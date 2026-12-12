@@ -108,9 +108,11 @@ inline const char *styleName(int id)
 struct Style
 {
 	bool present = false;
-	int foreground = -1, background = -1, fontStyle = 0, fontSize = 0, colorStyle = 1, nesting = 0;
+	int foreground = -1, background = -1, fontStyle = 0, fontSize = 0, colorStyle = 3, nesting = 0;
 	QString fontName;
 };
+
+inline QString decodeIndexedPart(const QString &encoded, int part);
 
 struct Definition
 {
@@ -134,8 +136,22 @@ inline bool sameDefinition(const Definition &a, const Definition &b)
 	if (a.name != b.name || a.extensions != b.extensions || a.caseIgnored != b.caseIgnored ||
 		a.allowFoldOfComments != b.allowFoldOfComments || a.foldCompact != b.foldCompact ||
 		a.forcePureLC != b.forcePureLC || a.decimalSeparator != b.decimalSeparator ||
-		a.prefix != b.prefix || a.keywords != b.keywords)
+		a.prefix != b.prefix)
 		return false;
+	for (int i = 0; i < SCE_USER_KWLIST_TOTAL; ++i)
+	{
+		if (a.keywords[i] == b.keywords[i])
+			continue;
+		if (i != SCE_USER_KWLIST_COMMENTS && i != SCE_USER_KWLIST_DELIMITERS)
+			return false;
+		// Empty indexed parts may be explicit positional markers (00 01 ...),
+		// absent in sparse XML, or differently spaced in imported upstream files.
+		// They are the same editable UDL value, not a synthetic modification.
+		const int parts = i == SCE_USER_KWLIST_COMMENTS ? 5 : 24;
+		for (int part = 0; part < parts; ++part)
+			if (decodeIndexedPart(a.keywords[i], part) != decodeIndexedPart(b.keywords[i], part))
+				return false;
+	}
 	for (int i = 0; i < 24; ++i)
 		if (!sameStyle(a.styles[i], b.styles[i]))
 			return false;
@@ -216,7 +232,7 @@ inline bool readDefinition(const QDomElement &node, Definition &out, QString *er
 		style.background = colour(child.attribute(QStringLiteral("bgColor")));
 		style.fontStyle = child.attribute(QStringLiteral("fontStyle")).toInt();
 		style.fontSize = child.attribute(QStringLiteral("fontSize")).toInt();
-		style.colorStyle = child.attribute(QStringLiteral("colorStyle"), QStringLiteral("1")).toInt();
+		style.colorStyle = child.attribute(QStringLiteral("colorStyle"), QStringLiteral("3")).toInt();
 		style.nesting = child.attribute(QStringLiteral("nesting")).toInt();
 		style.fontName = child.attribute(QStringLiteral("fontName"));
 	}
@@ -274,6 +290,82 @@ inline QDomDocument documentFor(const Definition &def)
 		item.setAttribute(QStringLiteral("nesting"), input.nesting);
 	}
 	return doc;
+}
+
+
+// UDL comment and delimiter editors encode every editable part as a
+// whitespace-separated token whose first two characters are the decimal part
+// number (00..04 for comments, 00..23 for delimiters). A ((multi word)) group
+// is one logical token; ungrouped words repeat the numeric prefix.
+inline QString encodeIndexedParts(const QVector<QString> &parts)
+{
+	QStringList out;
+	for (int i = 0; i < parts.size(); ++i)
+	{
+		const QString prefix = QStringLiteral("%1").arg(i, 2, 10, QLatin1Char('0'));
+		const QString text = parts[i].trimmed();
+		if (text.isEmpty())
+		{
+			out.append(prefix);
+			continue;
+		}
+		QString current;
+		bool grouped = false;
+		const auto flush = [&] {
+			if (!current.isEmpty())
+			{
+				out.append(prefix + current);
+				current.clear();
+			}
+		};
+		for (int pos = 0; pos < text.size(); ++pos)
+		{
+			const bool open = text.mid(pos, 2) == QStringLiteral("((") && (pos == 0 || text[pos - 1] == u' ');
+			if (open)
+				grouped = true;
+			if (text[pos].isSpace() && !grouped)
+			{
+				flush();
+				while (pos + 1 < text.size() && text[pos + 1].isSpace())
+					++pos;
+				continue;
+			}
+			current += text[pos];
+			if (grouped && pos >= 1 && text.mid(pos - 1, 2) == QStringLiteral("))"))
+				grouped = false;
+		}
+		flush();
+	}
+	return out.join(u' ');
+}
+
+inline QString decodeIndexedPart(const QString &encoded, int part)
+{
+	const QString prefix = QStringLiteral("%1").arg(part, 2, 10, QLatin1Char('0'));
+	QStringList values;
+	QString token;
+	bool grouped = false;
+	const auto flush = [&] {
+		if (token.startsWith(prefix))
+			values.append(token.mid(2));
+		token.clear();
+	};
+	for (int pos = 0; pos < encoded.size(); ++pos)
+	{
+		const QChar c = encoded[pos];
+		if (c.isSpace() && !grouped)
+		{
+			flush();
+			continue;
+		}
+		token += c;
+		if (token.endsWith(QStringLiteral("((")))
+			grouped = true;
+		if (grouped && token.endsWith(QStringLiteral("))")))
+			grouped = false;
+	}
+	flush();
+	return values.join(u' ');
 }
 
 class Store
@@ -465,7 +557,12 @@ public:
 			if (error) *error = file.errorString();
 			return false;
 		}
-		file.write(documentFor(def).toByteArray(2));
+		const QByteArray output = documentFor(def).toByteArray(2);
+		if (file.write(output) != output.size())
+		{
+			if (error) *error = file.errorString();
+			return false;
+		}
 		if (!file.commit())
 		{
 			if (error) *error = file.errorString();
@@ -837,13 +934,43 @@ inline QByteArray keywordSetBytes(QString text)
 	return out;
 }
 
+// LexUser keeps its parsed vectors in process-global maps keyed by the two
+// numeric properties below. The original uses the UserLangContainer and Buffer
+// addresses merely as unique tokens; stable process-local small integers give
+// the same isolation without depending on pointer decimal conversion.
+inline uintptr_t stableUdlToken(const QString &name)
+{
+	static QHash<QString, uintptr_t> tokens;
+	static uintptr_t next = 1;
+	if (name.isEmpty())
+		return 0;
+	auto it = tokens.constFind(name);
+	if (it != tokens.constEnd())
+		return *it;
+	const uintptr_t token = next++;
+	tokens.insert(name, token);
+	return token;
+}
+
+inline uintptr_t stableBufferToken(ScintillaEditBase &editor)
+{
+	quintptr key = static_cast<quintptr>(editor.send(SCI_GETDOCPOINTER));
+	if (!key)
+		key = reinterpret_cast<quintptr>(&editor);
+	static QHash<quintptr, uintptr_t> tokens;
+	static uintptr_t next = 1;
+	auto it = tokens.constFind(key);
+	if (it != tokens.constEnd())
+		return *it;
+	const uintptr_t token = next++;
+	tokens.insert(key, token);
+	return token;
+}
+
 // setUserLexer of the original: properties first, keyword sets in the compact
 // sequence expected by LexUser, then style colours and nesting masks.
-inline bool apply(ScintillaEditBase &editor, const QString &name, bool sharedLexer = false)
+inline bool applyDefinition(ScintillaEditBase &editor, const Definition &def, bool sharedLexer = false)
 {
-	const auto *def = Store::instance().byName(name);
-	if (!def)
-		return false;
 	if (!sharedLexer)
 	{
 		auto *lexer = lmUserDefine.Create();
@@ -851,11 +978,11 @@ inline bool apply(ScintillaEditBase &editor, const QString &name, bool sharedLex
 			return false;
 		editor.send(SCI_SETILEXER, 0, reinterpret_cast<intptr_t>(lexer));
 		editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("fold"), "1");
-		editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("userDefine.isCaseIgnored"), def->caseIgnored ? "1" : "0");
-		editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("userDefine.allowFoldOfComments"), def->allowFoldOfComments ? "1" : "0");
-		editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("userDefine.foldCompact"), def->foldCompact ? "1" : "0");
+		editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("userDefine.isCaseIgnored"), def.caseIgnored ? "1" : "0");
+		editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("userDefine.allowFoldOfComments"), def.allowFoldOfComments ? "1" : "0");
+		editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("userDefine.foldCompact"), def.foldCompact ? "1" : "0");
 		for (int i = 0; i < 8; ++i)
-			editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>(QByteArray("userDefine.prefixKeywords" + QByteArray::number(i + 1)).constData()), def->prefix[i] ? "1" : "0");
+			editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>(QByteArray("userDefine.prefixKeywords" + QByteArray::number(i + 1)).constData()), def.prefix[i] ? "1" : "0");
 		static const QHash<int, QByteArray> property = {
 			{SCE_USER_KWLIST_COMMENTS, "userDefine.comments"}, {SCE_USER_KWLIST_DELIMITERS, "userDefine.delimiters"},
 			{SCE_USER_KWLIST_OPERATORS1, "userDefine.operators1"}, {SCE_USER_KWLIST_NUMBER_PREFIX1, "userDefine.numberPrefix1"},
@@ -869,19 +996,19 @@ inline bool apply(ScintillaEditBase &editor, const QString &name, bool sharedLex
 		int slot = 0;
 		for (int i = 0; i < SCE_USER_KWLIST_TOTAL; ++i)
 		{
-			const QByteArray utf8 = def->keywords[i].toUtf8();
+			const QByteArray utf8 = def.keywords[i].toUtf8();
 			if (property.contains(i))
 				editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>(property[i].constData()), utf8.constData());
 			else
 			{
-				const QByteArray converted = keywordSetBytes(def->keywords[i]);
+				const QByteArray converted = keywordSetBytes(def.keywords[i]);
 				editor.sends(SCI_SETKEYWORDS, slot++, converted.constData());
 			}
 		}
-		editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("userDefine.forcePureLC"), QByteArray::number(def->forcePureLC).constData());
-		editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("userDefine.decimalSeparator"), QByteArray::number(def->decimalSeparator).constData());
-		editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("userDefine.udlName"), "0");
-		editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("userDefine.currentBufferID"), "0");
+		editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("userDefine.forcePureLC"), QByteArray::number(def.forcePureLC).constData());
+		editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("userDefine.decimalSeparator"), QByteArray::number(def.decimalSeparator).constData());
+		editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("userDefine.udlName"), QByteArray::number(qulonglong(stableUdlToken(def.name))).constData());
+		editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("userDefine.currentBufferID"), QByteArray::number(qulonglong(stableBufferToken(editor))).constData());
 	}
 
 	const bool dark = editor.palette().color(QPalette::Base).lightness() < 128;
@@ -901,12 +1028,12 @@ inline bool apply(ScintillaEditBase &editor, const QString &name, bool sharedLex
 		}
 	for (int id = 0; id < 24; ++id)
 	{
-		const auto &style = def->styles[id];
+		const auto &style = def.styles[id];
 		if (!style.present)
 			continue;
-		if (style.foreground >= 0)
+		if ((style.colorStyle & 1) && style.foreground >= 0)
 			editor.send(SCI_STYLESETFORE, id, style.foreground);
-		if (style.background >= 0)
+		if ((style.colorStyle & 2) && style.background >= 0)
 			editor.send(SCI_STYLESETBACK, id, style.background);
 		editor.send(SCI_STYLESETBOLD, id, style.fontStyle & 1);
 		editor.send(SCI_STYLESETITALIC, id, style.fontStyle & 2);
@@ -927,5 +1054,11 @@ inline bool apply(ScintillaEditBase &editor, const QString &name, bool sharedLex
 		editor.send(SCI_COLOURISE, 0, -1);
 	}
 	return true;
+}
+
+inline bool apply(ScintillaEditBase &editor, const QString &name, bool sharedLexer = false)
+{
+	const auto *def = Store::instance().byName(name);
+	return def && applyDefinition(editor, *def, sharedLexer);
 }
 }

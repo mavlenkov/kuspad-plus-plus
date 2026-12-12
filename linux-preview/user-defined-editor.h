@@ -1,0 +1,1010 @@
+#pragma once
+
+#include <functional>
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDockWidget>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QGridLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QInputDialog>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPointer>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QScrollArea>
+#include <QStandardPaths>
+#include <QSignalBlocker>
+#include <QSpinBox>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QTimer>
+#include <QVBoxLayout>
+
+#include "ui-language.h"
+#include "user-defined-languages.h"
+
+// Modeless public editor behind Language > User Defined Language > Define your
+// language.  The upstream window is a docking dialog; in Qt the docking shell
+// is a QDockWidget while this widget keeps the original dialog object names.
+class UserDefineEditor final : public QWidget
+{
+public:
+	using Snapshot = QVector<QPair<QString, QString>>; // ordered name/sourcePath pairs
+	using Changed = std::function<void(const Snapshot &)>;
+	using Preview = std::function<void(const NppUdl::Definition &)>;
+
+	UserDefineEditor(QWidget *parent, Changed changed, Preview preview) :
+		QWidget(parent), _changed(std::move(changed)), _preview(std::move(preview))
+	{
+		setObjectName(QStringLiteral("userDefineDialog"));
+		auto *layout = new QVBoxLayout(this);
+		auto *top = new QGridLayout;
+		layout->addLayout(top);
+
+		const auto label = [](int id) { return NppUiLanguage::dialog("UserDefine", id); };
+		_combo = new QComboBox(this);
+		_combo->setObjectName(QStringLiteral("udlLanguageCombo"));
+		top->addWidget(new QLabel(label(20007), this), 0, 0);
+		top->addWidget(_combo, 0, 1, 1, 3);
+		_ext = new QLineEdit(this);
+		_ext->setObjectName(QStringLiteral("udlExtensions"));
+		_extLabel = new QLabel(label(20009), this);
+		top->addWidget(_extLabel, 1, 0);
+		top->addWidget(_ext, 1, 1);
+		_caseIgnored = new QCheckBox(label(20012), this);
+		_caseIgnored->setObjectName(QStringLiteral("udlCaseIgnored"));
+		top->addWidget(_caseIgnored, 1, 2, 1, 2);
+
+		_tabs = new QTabWidget(this);
+		_tabs->setObjectName(QStringLiteral("udlTabs"));
+		layout->addWidget(_tabs, 1);
+		buildFolderTab();
+		buildKeywordsTab();
+		buildCommentTab();
+		buildOperatorsTab();
+		buildStylesTab();
+
+		auto *buttons = new QGridLayout;
+		layout->addLayout(buttons);
+		auto addButton = [&](const QString &object, int id, int row, int column) {
+			auto *button = new QPushButton(label(id), this);
+			button->setObjectName(object);
+			buttons->addWidget(button, row, column);
+			return button;
+		};
+		_create = addButton(QStringLiteral("udlCreate"), 20003, 0, 0);
+		_saveAs = addButton(QStringLiteral("udlSaveAs"), 20005, 0, 1);
+		_rename = addButton(QStringLiteral("udlRename"), 20002, 0, 2);
+		_remove = addButton(QStringLiteral("udlRemove"), 20004, 0, 3);
+		_import = addButton(QStringLiteral("udlImport"), 20015, 1, 0);
+		_export = addButton(QStringLiteral("udlExport"), 20016, 1, 1);
+		_dock = new QPushButton(this);
+		_dock->setObjectName(QStringLiteral("udlDock"));
+		buttons->addWidget(_dock, 1, 2);
+		_close = new QPushButton(NppUiLanguage::dialog("Preference", 6001, QStringLiteral("Close")), this);
+		_close->setObjectName(QStringLiteral("udlClose"));
+		buttons->addWidget(_close, 1, 3);
+		updateDockText();
+
+		connect(_combo, &QComboBox::currentIndexChanged, this, [this](int row) { selectRow(row); });
+		connect(_caseIgnored, &QCheckBox::toggled, this, [this] { edited(); });
+		connect(_ext, &QLineEdit::textChanged, this, [this] { edited(); });
+		connect(_create, &QPushButton::clicked, this, [this] { createLanguage(false); });
+		connect(_saveAs, &QPushButton::clicked, this, [this] { createLanguage(true); });
+		connect(_rename, &QPushButton::clicked, this, [this] { renameLanguage(); });
+		connect(_remove, &QPushButton::clicked, this, [this] { removeLanguage(); });
+		connect(_import, &QPushButton::clicked, this, [this] { importLanguage(); });
+		connect(_export, &QPushButton::clicked, this, [this] { exportLanguage(); });
+		connect(_dock, &QPushButton::clicked, this, [this] {
+			if (auto *dock = qobject_cast<QDockWidget *>(parentWidget()))
+			{
+				dock->setFloating(!dock->isFloating());
+				updateDockText();
+			}
+		});
+		connect(_close, &QPushButton::clicked, this, [this] {
+			if (commit())
+				closeShell();
+		});
+		reload();
+	}
+
+	bool dirty() const { return _dirty; }
+
+	void reload()
+	{
+		const QString selected = currentName();
+		reloadNames(selected.isEmpty() ? 0 : -1);
+		if (!selected.isEmpty())
+		{
+			const int row = _combo->findText(selected, Qt::MatchFixedString);
+			if (row > 0)
+				setRow(row);
+		}
+	}
+
+	QString currentName() const
+	{
+		const int index = languageIndex();
+		const auto *def = NppUdl::Store::instance().at(index);
+		return def ? def->name : QString();
+	}
+
+	// Merge the visible state into the selected stored definition. No semantic
+	// difference means no file write. A freshness/write refusal never overwrites
+	// the target XML: the user may keep editing, or explicitly discard the
+	// uncommitted panel state and adopt the external on-disk truth.
+	bool commit(int overrideIndex = -2)
+	{
+		const int index = overrideIndex == -2 ? languageIndex() : overrideIndex;
+		if (index < 0)
+		{
+			collect(_scratch);
+			_dirty = false;
+			return true;
+		}
+		const auto &store = NppUdl::Store::instance();
+		const auto *old = store.at(index);
+		if (!old)
+		{
+			_dirty = false;
+			return true;
+		}
+		auto def = *old;
+		collect(def);
+		if (!NppUdl::sameDefinition(def, *old))
+		{
+			const auto before = snapshot();
+			QString error;
+			if (!NppUdl::Store::instance().replace(index, def, &error))
+				return writeRefusalBox(error);
+			afterMutation(before);
+		}
+		_dirty = false;
+		return true;
+	}
+
+	void discardChanges()
+	{
+		const auto before = snapshot();
+		const QString selected = currentName();
+		NppUdl::Store::instance().reload();
+		if (_changed)
+			_changed(before);
+		reloadNames(0);
+		if (!selected.isEmpty())
+		{
+			const int found = _combo->findText(selected, Qt::MatchFixedString);
+			if (found >= 0)
+				setRow(found);
+		}
+		_dirty = false;
+	}
+
+	bool closeShell()
+	{
+		if (auto *dock = qobject_cast<QDockWidget *>(parentWidget()))
+		{
+			dock->hide();
+			return true;
+		}
+		hide();
+		return true;
+	}
+
+	void updateDockText()
+	{
+		const bool floating = qobject_cast<QDockWidget *>(parentWidget()) && qobject_cast<QDockWidget *>(parentWidget())->isFloating();
+		_dock->setText(NppUiLanguage::dialog("UserDefine", floating ? 20001 : 20017));
+	}
+
+private:
+	Changed _changed;
+	Preview _preview;
+	QComboBox *_combo = nullptr;
+	QLabel *_extLabel = nullptr;
+	QLineEdit *_ext = nullptr;
+	QCheckBox *_caseIgnored = nullptr;
+	QTabWidget *_tabs = nullptr;
+	QPushButton *_create = nullptr, *_saveAs = nullptr, *_rename = nullptr, *_remove = nullptr;
+	QPushButton *_import = nullptr, *_export = nullptr, *_dock = nullptr, *_close = nullptr;
+	QHash<int, QLineEdit *> _fields;
+	QVector<QCheckBox *> _prefix;
+	QVector<QLineEdit *> _commentParts, _delimiterParts;
+	QLineEdit *_rawComments = nullptr, *_rawDelimiters = nullptr;
+	QCheckBox *_allowFoldComments = nullptr, *_foldCompact = nullptr;
+	QRadioButton *_forceAnywhere = nullptr, *_forceBol = nullptr, *_forceWhitespace = nullptr;
+	QRadioButton *_decimalDot = nullptr, *_decimalComma = nullptr, *_decimalBoth = nullptr;
+	QTableWidget *_styles = nullptr;
+	QComboBox *_styleSelect = nullptr;
+	NppUdl::Definition _scratch;
+	bool _loading = false, _dirty = false;
+	int _row = 0;
+
+	static QString sectionLabel(const char *section, int id)
+	{
+		return NppUiLanguage::dialog((QStringLiteral("UserDefine/") + QLatin1String(section)).toLatin1().constData(), id);
+	}
+
+	int languageIndex() const { return _combo ? _combo->currentIndex() - 1 : -1; }
+
+	Snapshot snapshot() const
+	{
+		Snapshot before;
+		const auto &store = NppUdl::Store::instance();
+		for (int i = 0; i < store.count(); ++i)
+			before.append({store.at(i)->name, store.at(i)->sourcePath});
+		return before;
+	}
+
+	void afterMutation(const Snapshot &before)
+	{
+		NppUdl::Store::instance().reload();
+		if (_changed)
+			_changed(before);
+	}
+
+	QLineEdit *field(int id)
+	{
+		if (!_fields.contains(id))
+		{
+			auto *edit = new QLineEdit(this);
+			edit->setObjectName(QStringLiteral("udlKeyword%1").arg(id));
+			_fields.insert(id, edit);
+			connect(edit, &QLineEdit::textChanged, this, [this] { edited(); });
+		}
+		return _fields.value(id);
+	}
+
+	void addRow(QFormLayout *form, const char *section, int labelId, int keywordId)
+	{
+		form->addRow(sectionLabel(section, labelId), field(keywordId));
+	}
+
+	QWidget *scrollable(QWidget *page)
+	{
+		auto *scroll = new QScrollArea(this);
+		scroll->setWidgetResizable(true);
+		scroll->setWidget(page);
+		return scroll;
+	}
+
+	void buildFolderTab()
+	{
+		auto *page = new QWidget(this);
+		auto *grid = new QGridLayout(page);
+		_foldCompact = new QCheckBox(sectionLabel("Folder", 21106), page);
+		_foldCompact->setObjectName(QStringLiteral("udlFoldCompact"));
+		grid->addWidget(_foldCompact, 0, 0, 1, 3);
+		connect(_foldCompact, &QCheckBox::toggled, this, [this] { edited(); });
+		const struct { const char *section; int group; int keyword; int row; } specs[] = {
+			{"Folder", 21220, SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN, 1},
+			{"Folder", 21320, SCE_USER_KWLIST_FOLDERS_IN_CODE2_OPEN, 2},
+			{"Folder", 21420, SCE_USER_KWLIST_FOLDERS_IN_COMMENT_OPEN, 3}
+		};
+		for (const auto &spec : specs)
+		{
+			auto *group = new QGroupBox(sectionLabel(spec.section, spec.group), page);
+			auto *form = new QFormLayout(group);
+			addRow(form, spec.section, spec.group + 4, spec.keyword);
+			addRow(form, spec.section, spec.group + 5, spec.keyword + 1);
+			addRow(form, spec.section, spec.group + 6, spec.keyword + 2);
+			grid->addWidget(group, spec.row, 0, 1, 3);
+		}
+		_tabs->addTab(scrollable(page), NppUiLanguage::attribute("UserDefine/Folder", "title", QStringLiteral("Folder && Default")));
+	}
+
+	void buildKeywordsTab()
+	{
+		auto *page = new QWidget(this);
+		auto *grid = new QGridLayout(page);
+		static const int groupIds[8] = {22101, 22201, 22301, 22401, 22451, 22501, 22551, 22601};
+		static const int prefixIds[8] = {22121, 22221, 22321, 22421, 22471, 22521, 22571, 22621};
+		_prefix.resize(8);
+		for (int i = 0; i < 8; ++i)
+		{
+			auto *group = new QGroupBox(sectionLabel("Keywords", groupIds[i]), page);
+			auto *form = new QFormLayout(group);
+			auto *edit = field(SCE_USER_KWLIST_KEYWORDS1 + i);
+			if (i == 0)
+				edit->setObjectName(QStringLiteral("udlKeywords1"));
+			form->addRow(edit);
+			auto *prefix = new QCheckBox(sectionLabel("Keywords", prefixIds[i]), group);
+			prefix->setObjectName(QStringLiteral("udlPrefix%1").arg(i + 1));
+			connect(prefix, &QCheckBox::toggled, this, [this] { edited(); });
+			_prefix[i] = prefix;
+			form->addRow(prefix);
+			grid->addWidget(group, i / 2, i % 2);
+		}
+		_tabs->addTab(scrollable(page), NppUiLanguage::attribute("UserDefine/Keywords", "title", QStringLiteral("Keywords Lists")));
+	}
+
+	void buildCommentTab()
+	{
+		auto *page = new QWidget(this);
+		auto *grid = new QGridLayout(page);
+		_allowFoldComments = new QCheckBox(sectionLabel("Comment", 23001), page);
+		_allowFoldComments->setObjectName(QStringLiteral("udlAllowFoldComments"));
+		connect(_allowFoldComments, &QCheckBox::toggled, this, [this] { edited(); });
+		grid->addWidget(_allowFoldComments, 0, 1);
+
+		auto *position = new QGroupBox(sectionLabel("Comment", 23003), page);
+		auto *positionBox = new QVBoxLayout(position);
+		_forceAnywhere = new QRadioButton(sectionLabel("Comment", 23004), position);
+		_forceBol = new QRadioButton(sectionLabel("Comment", 23005), position);
+		_forceWhitespace = new QRadioButton(sectionLabel("Comment", 23006), position);
+		_forceAnywhere->setObjectName(QStringLiteral("udlLineCommentAnywhere"));
+		_forceBol->setObjectName(QStringLiteral("udlLineCommentBol"));
+		_forceWhitespace->setObjectName(QStringLiteral("udlLineCommentWhitespace"));
+		for (auto *radio : {_forceAnywhere, _forceBol, _forceWhitespace})
+		{
+			positionBox->addWidget(radio);
+			connect(radio, &QRadioButton::toggled, this, [this] { edited(); });
+		}
+		grid->addWidget(position, 0, 0);
+
+		auto addPart = [&](QVector<QLineEdit *> &target, int index, const QString &object, QWidget *parent, QFormLayout *form, const QString &caption) {
+			auto *edit = new QLineEdit(parent);
+			edit->setObjectName(object);
+			target[index] = edit;
+			form->addRow(caption, edit);
+			connect(edit, &QLineEdit::textChanged, this, [this] { edited(); });
+		};
+		_commentParts.resize(5);
+		auto *line = new QGroupBox(sectionLabel("Comment", 23301), page);
+		auto *lineForm = new QFormLayout(line);
+		addPart(_commentParts, 0, QStringLiteral("udlCommentLineOpen"), line, lineForm, sectionLabel("Comment", 23323));
+		addPart(_commentParts, 1, QStringLiteral("udlCommentLineContinue"), line, lineForm, sectionLabel("Comment", 23324));
+		addPart(_commentParts, 2, QStringLiteral("udlCommentLineClose"), line, lineForm, sectionLabel("Comment", 23325));
+		grid->addWidget(line, 1, 0);
+		auto *block = new QGroupBox(sectionLabel("Comment", 23101), page);
+		auto *blockForm = new QFormLayout(block);
+		addPart(_commentParts, 3, QStringLiteral("udlCommentOpen"), block, blockForm, sectionLabel("Comment", 23122));
+		addPart(_commentParts, 4, QStringLiteral("udlCommentClose"), block, blockForm, sectionLabel("Comment", 23123));
+		grid->addWidget(block, 1, 1);
+
+		auto *numbers = new QGroupBox(sectionLabel("Comment", 23201), page);
+		auto *numberForm = new QFormLayout(numbers);
+		addRow(numberForm, "Comment", 23230, SCE_USER_KWLIST_NUMBER_PREFIX1);
+		addRow(numberForm, "Comment", 23232, SCE_USER_KWLIST_NUMBER_PREFIX2);
+		addRow(numberForm, "Comment", 23234, SCE_USER_KWLIST_NUMBER_EXTRAS1);
+		addRow(numberForm, "Comment", 23236, SCE_USER_KWLIST_NUMBER_EXTRAS2);
+		addRow(numberForm, "Comment", 23238, SCE_USER_KWLIST_NUMBER_SUFFIX1);
+		addRow(numberForm, "Comment", 23240, SCE_USER_KWLIST_NUMBER_SUFFIX2);
+		addRow(numberForm, "Comment", 23242, SCE_USER_KWLIST_NUMBER_RANGE);
+		auto *decimal = new QGroupBox(sectionLabel("Comment", 23244), numbers);
+		auto *decimalBox = new QHBoxLayout(decimal);
+		_decimalDot = new QRadioButton(sectionLabel("Comment", 23245), decimal);
+		_decimalComma = new QRadioButton(sectionLabel("Comment", 23246), decimal);
+		_decimalBoth = new QRadioButton(sectionLabel("Comment", 23247), decimal);
+		_decimalDot->setObjectName(QStringLiteral("udlDecimalDot"));
+		_decimalComma->setObjectName(QStringLiteral("udlDecimalComma"));
+		_decimalBoth->setObjectName(QStringLiteral("udlDecimalBoth"));
+		for (auto *radio : {_decimalDot, _decimalComma, _decimalBoth})
+		{
+			decimalBox->addWidget(radio);
+			connect(radio, &QRadioButton::toggled, this, [this] { edited(); });
+		}
+		numberForm->addRow(decimal);
+		grid->addWidget(numbers, 2, 0, 1, 2);
+
+		_rawComments = new QLineEdit(this);
+		_rawComments->setObjectName(QStringLiteral("udlComments"));
+		_rawComments->hide();
+		connect(_rawComments, &QLineEdit::textChanged, this, [this] {
+			if (_loading)
+				return;
+			loadIndexedParts(_rawComments->text(), _commentParts);
+			edited();
+		});
+		_tabs->addTab(scrollable(page), NppUiLanguage::attribute("UserDefine/Comment", "title", QStringLiteral("Comment && Number")));
+	}
+
+	void buildOperatorsTab()
+	{
+		auto *page = new QWidget(this);
+		auto *grid = new QGridLayout(page);
+		auto *operators = new QGroupBox(sectionLabel("Operator", 24101), page);
+		auto *operatorForm = new QFormLayout(operators);
+		addRow(operatorForm, "Operator", 24116, SCE_USER_KWLIST_OPERATORS1);
+		addRow(operatorForm, "Operator", 24117, SCE_USER_KWLIST_OPERATORS2);
+		grid->addWidget(operators, 0, 0, 1, 2);
+		_delimiterParts.resize(24);
+		static const int base[8] = {24201, 24301, 24401, 24451, 24501, 24551, 24601, 24651};
+		for (int i = 0; i < 8; ++i)
+		{
+			auto *group = new QGroupBox(sectionLabel("Operator", base[i]), page);
+			auto *form = new QFormLayout(group);
+			const int labelBase = i < 3 ? base[i] + 19 : base[i] + 19;
+			const QString open = sectionLabel("Operator", labelBase);
+			const QString escape = sectionLabel("Operator", labelBase + 1);
+			const QString close = sectionLabel("Operator", labelBase + 2);
+			const int part = i * 3;
+			auto make = [&](int offset, const QString &kind, const QString &caption) {
+				auto *edit = new QLineEdit(group);
+				edit->setObjectName(QStringLiteral("udlDelimiter%1%2").arg(i + 1).arg(kind));
+				_delimiterParts[part + offset] = edit;
+				form->addRow(caption, edit);
+				connect(edit, &QLineEdit::textChanged, this, [this] { edited(); });
+			};
+			make(0, QStringLiteral("Open"), open);
+			make(1, QStringLiteral("Escape"), escape);
+			make(2, QStringLiteral("Close"), close);
+			grid->addWidget(group, 1 + i / 2, i % 2);
+		}
+		_rawDelimiters = new QLineEdit(this);
+		_rawDelimiters->setObjectName(QStringLiteral("udlDelimiters"));
+		_rawDelimiters->hide();
+		connect(_rawDelimiters, &QLineEdit::textChanged, this, [this] {
+			if (_loading)
+				return;
+			loadIndexedParts(_rawDelimiters->text(), _delimiterParts);
+			edited();
+		});
+		_tabs->addTab(scrollable(page), NppUiLanguage::attribute("UserDefine/Operator", "title", QStringLiteral("Operators && Delimiter")));
+	}
+
+	void buildStylesTab()
+	{
+		auto *page = new QWidget(this);
+		auto *layout = new QVBoxLayout(page);
+		auto *top = new QHBoxLayout;
+		_styleSelect = new QComboBox(page);
+		_styleSelect->setObjectName(QStringLiteral("udlStyleSelect"));
+		for (int i = 0; i < 24; ++i)
+			_styleSelect->addItem(QString::fromLatin1(NppUdl::styleName(i)));
+		top->addWidget(_styleSelect, 1);
+		auto *styler = new QPushButton(sectionLabel("Folder", 21102), page);
+		styler->setObjectName(QStringLiteral("udlStyler"));
+		top->addWidget(styler);
+		layout->addLayout(top);
+		_styles = new QTableWidget(24, 7, page);
+		_styles->setObjectName(QStringLiteral("udlStyleTable"));
+		_styles->setHorizontalHeaderLabels({
+			sectionLabel("StylerDialog", 25006), sectionLabel("StylerDialog", 25007), sectionLabel("StylerDialog", 25030),
+			sectionLabel("StylerDialog", 25032), sectionLabel("StylerDialog", 25029), sectionLabel("StylerDialog", 25031), NppUiLanguage::port("udl.color-style")});
+		for (int i = 0; i < 24; ++i)
+			_styles->setVerticalHeaderItem(i, new QTableWidgetItem(QString::fromLatin1(NppUdl::styleName(i))));
+		layout->addWidget(_styles, 1);
+		_tabs->addTab(page, NppUiLanguage::attribute("UserDefine/StylerDialog", "title", QStringLiteral("Styler Dialog")));
+		connect(_styles, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *) { edited(); });
+		connect(_styles, &QTableWidget::currentCellChanged, _styleSelect, [this](int row, int, int, int) {
+			if (row >= 0)
+				_styleSelect->setCurrentIndex(row);
+		});
+		connect(_styleSelect, &QComboBox::currentIndexChanged, _styles, [this](int row) {
+			if (row >= 0)
+				_styles->setCurrentCell(row, 0);
+		});
+		connect(styler, &QPushButton::clicked, this, [this] { editStyle(_styleSelect->currentIndex()); });
+	}
+
+	void loadIndexedParts(const QString &encoded, const QVector<QLineEdit *> &parts)
+	{
+		for (int i = 0; i < parts.size(); ++i)
+			if (parts[i])
+				parts[i]->setText(NppUdl::decodeIndexedPart(encoded, i));
+	}
+
+	QString indexedText(const QVector<QLineEdit *> &parts) const
+	{
+		QVector<QString> values(parts.size());
+		for (int i = 0; i < parts.size(); ++i)
+			values[i] = parts[i] ? parts[i]->text() : QString();
+		return NppUdl::encodeIndexedParts(values);
+	}
+
+	void setRow(int row)
+	{
+		QSignalBlocker blocker(_combo);
+		_combo->setCurrentIndex(row);
+		_row = row;
+		loadRow();
+	}
+
+	void reloadNames(int preferredRow)
+	{
+		_loading = true;
+		const QString selected = currentName();
+		_combo->clear();
+		_combo->addItem(QStringLiteral("User Defined Language"));
+		for (const auto &def : NppUdl::Store::instance().definitions())
+			_combo->addItem(def.name);
+		int row = preferredRow;
+		if (row < 0 && !selected.isEmpty())
+			row = _combo->findText(selected, Qt::MatchFixedString);
+		if (row < 0 || row >= _combo->count())
+			row = 0;
+		_combo->setCurrentIndex(row);
+		_row = row;
+		_loading = false;
+		loadRow();
+	}
+
+	void selectRow(int row)
+	{
+		if (_loading || row == _row)
+			return;
+		const int oldRow = _row;
+		// Scratch values are not profile data, but they must survive a round trip
+		// through another language just like the original generic UDL selection.
+		if (oldRow == 0)
+			collect(_scratch);
+		else if (_dirty && !commit(oldRow - 1))
+		{
+			QSignalBlocker blocker(_combo);
+			_combo->setCurrentIndex(oldRow);
+			return;
+		}
+		_row = row;
+		loadRow();
+	}
+
+	void loadRow()
+	{
+		_loading = true;
+		NppUdl::Definition def;
+		const int index = languageIndex();
+		if (const auto *stored = NppUdl::Store::instance().at(index))
+			def = *stored;
+		else
+			def = _scratch;
+		_ext->setText(def.extensions);
+		_caseIgnored->setChecked(def.caseIgnored);
+		_foldCompact->setChecked(def.foldCompact);
+		_allowFoldComments->setChecked(def.allowFoldOfComments);
+		_forceAnywhere->setChecked(def.forcePureLC == 0);
+		_forceBol->setChecked(def.forcePureLC == 1);
+		_forceWhitespace->setChecked(def.forcePureLC == 2);
+		_decimalDot->setChecked(def.decimalSeparator == 0);
+		_decimalComma->setChecked(def.decimalSeparator == 1);
+		_decimalBoth->setChecked(def.decimalSeparator == 2);
+		for (int i = 0; i < 8; ++i)
+			_prefix[i]->setChecked(def.prefix[i]);
+		for (auto it = _fields.begin(); it != _fields.end(); ++it)
+			it.value()->setText(def.keywords[it.key()]);
+		loadIndexedParts(def.keywords[SCE_USER_KWLIST_COMMENTS], _commentParts);
+		loadIndexedParts(def.keywords[SCE_USER_KWLIST_DELIMITERS], _delimiterParts);
+		_rawComments->setText(def.keywords[SCE_USER_KWLIST_COMMENTS]);
+		_rawDelimiters->setText(def.keywords[SCE_USER_KWLIST_DELIMITERS]);
+		for (int row = 0; row < 24; ++row)
+		{
+			const auto &style = def.styles[row];
+			const QStringList values{NppUdl::hexColour(style.foreground), NppUdl::hexColour(style.background),
+				QString::number(style.fontStyle), style.fontSize ? QString::number(style.fontSize) : QString(), QString::number(style.nesting),
+				style.fontName, QString::number(style.colorStyle)};
+			for (int column = 0; column < values.size(); ++column)
+			{
+				auto *item = _styles->item(row, column);
+				if (!item)
+				{
+					item = new QTableWidgetItem;
+					_styles->setItem(row, column, item);
+				}
+				item->setText(values[column]);
+			}
+		}
+		const bool named = index >= 0;
+		_ext->setVisible(named);
+		_extLabel->setVisible(named);
+		_rename->setVisible(named);
+		_remove->setVisible(named);
+		_dirty = false;
+		_loading = false;
+	}
+
+	QString itemText(int row, int column) const
+	{
+		return _styles->item(row, column) ? _styles->item(row, column)->text() : QString();
+	}
+
+	void collect(NppUdl::Definition &def)
+	{
+		def.extensions = _ext->text().trimmed();
+		def.caseIgnored = _caseIgnored->isChecked();
+		def.foldCompact = _foldCompact->isChecked();
+		def.allowFoldOfComments = _allowFoldComments->isChecked();
+		def.forcePureLC = _forceBol->isChecked() ? 1 : _forceWhitespace->isChecked() ? 2 : 0;
+		def.decimalSeparator = _decimalComma->isChecked() ? 1 : _decimalBoth->isChecked() ? 2 : 0;
+		for (int i = 0; i < 8; ++i)
+			def.prefix[i] = _prefix[i]->isChecked();
+		for (auto it = _fields.begin(); it != _fields.end(); ++it)
+			def.keywords[it.key()] = it.value()->text();
+		def.keywords[SCE_USER_KWLIST_COMMENTS] = indexedText(_commentParts);
+		def.keywords[SCE_USER_KWLIST_DELIMITERS] = indexedText(_delimiterParts);
+		{
+			QSignalBlocker blockComments(_rawComments), blockDelimiters(_rawDelimiters);
+			_rawComments->setText(def.keywords[SCE_USER_KWLIST_COMMENTS]);
+			_rawDelimiters->setText(def.keywords[SCE_USER_KWLIST_DELIMITERS]);
+		}
+		for (int row = 0; row < 24; ++row)
+		{
+			auto &style = def.styles[row];
+			style.present = true;
+			style.foreground = NppUdl::colour(itemText(row, 0));
+			style.background = NppUdl::colour(itemText(row, 1));
+			style.fontStyle = itemText(row, 2).toInt();
+			style.fontSize = itemText(row, 3).toInt();
+			style.nesting = itemText(row, 4).toInt();
+			style.fontName = itemText(row, 5);
+			style.colorStyle = itemText(row, 6).isEmpty() ? 3 : itemText(row, 6).toInt();
+		}
+	}
+
+	void edited()
+	{
+		if (_loading)
+			return;
+		_dirty = true;
+		if (_row == 0)
+			collect(_scratch);
+		if (_preview)
+		{
+			const int index = languageIndex();
+			const auto *stored = NppUdl::Store::instance().at(index);
+			if (stored)
+			{
+				auto def = *stored;
+				collect(def);
+				_preview(def);
+			}
+		}
+	}
+
+	void errorBox(const QString &error)
+	{
+		QMessageBox::warning(this, NppUiLanguage::message("UDLNewNameError", "title", QStringLiteral("UDL Error")),
+			error.isEmpty() ? NppUiLanguage::message("UDLNewNameError", "message") : error);
+	}
+
+	bool writeRefusalBox(const QString &error)
+	{
+		QMessageBox box(QMessageBox::Warning, NppUiLanguage::message("UDLNewNameError", "title", QStringLiteral("UDL Error")),
+			NppUiLanguage::port("udl.write-refusal-message"), QMessageBox::NoButton, this);
+		box.setObjectName(QStringLiteral("udlWriteRefusal"));
+		if (!error.isEmpty())
+			box.setInformativeText(error);
+		auto *keep = box.addButton(NppUiLanguage::port("udl.write-refusal-keep"), QMessageBox::AcceptRole);
+		auto *discard = box.addButton(NppUiLanguage::port("udl.write-refusal-discard"), QMessageBox::DestructiveRole);
+		box.setDefaultButton(qobject_cast<QPushButton *>(keep));
+		box.setEscapeButton(qobject_cast<QPushButton *>(keep));
+		box.exec();
+		if (box.clickedButton() != discard)
+			return false;
+		discardChanges();
+		return true;
+	}
+
+	void duplicateNameBox()
+	{
+		QMessageBox::warning(this, NppUiLanguage::message("UDLNewNameError", "title"), NppUiLanguage::message("UDLNewNameError", "message"));
+	}
+
+	QString askName(const QString &titleKey, const QString &initial)
+	{
+		QDialog dialog(this);
+		dialog.setObjectName(QStringLiteral("udlNameDialog"));
+		dialog.setWindowTitle(NppUiLanguage::misc(titleKey.toLatin1().constData()));
+		dialog.setModal(true);
+		auto *layout = new QVBoxLayout(&dialog);
+		auto *form = new QFormLayout;
+		auto *edit = new QLineEdit(initial, &dialog);
+		edit->setObjectName(QStringLiteral("udlNameEdit"));
+		edit->selectAll();
+		form->addRow(NppUiLanguage::misc("common-name"), edit);
+		layout->addLayout(form);
+		auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+		buttons->button(QDialogButtonBox::Ok)->setText(NppUiLanguage::misc("common-ok"));
+		buttons->button(QDialogButtonBox::Cancel)->setText(NppUiLanguage::misc("common-cancel"));
+		layout->addWidget(buttons);
+		connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+		connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+		if (dialog.exec() != QDialog::Accepted)
+			return {};
+		return edit->text().trimmed();
+	}
+
+	bool validNewName(const QString &name)
+	{
+		if (name.isEmpty())
+			return false;
+		if (NppUdl::Store::instance().byName(name))
+		{
+			duplicateNameBox();
+			return false;
+		}
+		return true;
+	}
+
+	void createLanguage(bool saveAs)
+	{
+		const int index = languageIndex();
+		if (saveAs && index < 0)
+			saveAs = false;
+		if (index >= 0 && _dirty && !commit())
+			return;
+		if (index < 0)
+			collect(_scratch);
+		const QString name = askName(saveAs ? QStringLiteral("userdefined-title-save") : QStringLiteral("userdefined-title-new"), QString());
+		if (!validNewName(name))
+			return;
+		const auto before = snapshot();
+		NppUdl::Definition def;
+		if (saveAs)
+		{
+			const auto *stored = NppUdl::Store::instance().at(index);
+			if (!stored)
+				return;
+			def = *stored;
+		}
+		else
+			def = _scratch;
+		def.name = name;
+		def.sourcePath = NppUdl::Store::instance().defaultPath();
+		QString error;
+		if (!NppUdl::Store::instance().add(def, &error))
+		{
+			errorBox(error);
+			return;
+		}
+		afterMutation(before);
+		reloadNames(0);
+		const int row = _combo->findText(name, Qt::MatchFixedString);
+		if (row >= 0)
+			setRow(row);
+	}
+
+	void renameLanguage()
+	{
+		const int index = languageIndex();
+		const auto *old = NppUdl::Store::instance().at(index);
+		if (!old)
+			return;
+		const QString name = askName(QStringLiteral("userdefined-title-rename"), old->name);
+		if (name.isEmpty() || name == old->name)
+			return;
+		if (!validNewName(name))
+			return;
+		auto def = *old;
+		collect(def);
+		def.name = name;
+		const auto before = snapshot();
+		QString error;
+		if (!NppUdl::Store::instance().replace(index, def, &error))
+		{
+			errorBox(error);
+			return;
+		}
+		afterMutation(before);
+		reloadNames(0);
+		const int row = _combo->findText(name, Qt::MatchFixedString);
+		if (row >= 0)
+			setRow(row);
+		_dirty = false;
+	}
+
+	void removeLanguage()
+	{
+		const int index = languageIndex();
+		const auto *old = NppUdl::Store::instance().at(index);
+		if (!old)
+			return;
+		if (QMessageBox::question(this, NppUiLanguage::message("UDLRemoveCurrentLang", "title"),
+			NppUiLanguage::message("UDLRemoveCurrentLang", "message"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+			return;
+		const auto before = snapshot();
+		QString error;
+		if (!NppUdl::Store::instance().remove(index, &error))
+		{
+			errorBox(error);
+			return;
+		}
+		afterMutation(before);
+		reloadNames(qMin(index + 1, _combo->count() - 1));
+		_dirty = false;
+	}
+
+	void importLanguage()
+	{
+		if (_dirty && !commit())
+			return;
+		const QString path = QFileDialog::getOpenFileName(this, NppUiLanguage::dialog("UserDefine", 20015), QString(), QStringLiteral("UDL (*.xml);;All files (*)"));
+		if (path.isEmpty())
+			return;
+		const auto before = snapshot();
+		int added = 0;
+		QString error;
+		if (!NppUdl::Store::instance().importFile(path, &added, &error) || added == 0)
+		{
+			QMessageBox::warning(this, NppUiLanguage::message("UDL_importFails", "title"), NppUiLanguage::message("UDL_importFails", "message"));
+			return;
+		}
+		afterMutation(before);
+		QMessageBox::information(this, NppUiLanguage::message("UDL_importSuccessful", "title"), NppUiLanguage::message("UDL_importSuccessful", "message"));
+		reloadNames(_row < _combo->count() ? _row : 0);
+	}
+
+	QString chooseExportPath(const QString &suggestedName)
+	{
+		// Start in the user's document area rather than beside the executable:
+		// export is a user-document operation and must never write profile data.
+		QString directory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+		if (directory.isEmpty())
+			directory = QDir::homePath();
+		QFileDialog picker(this, NppUiLanguage::dialog("UserDefine", 20016), directory, QStringLiteral("UDL (*.xml);;All files (*)"));
+		picker.setObjectName(QStringLiteral("udlExportFileDialog"));
+		picker.selectFile(QDir(directory).absoluteFilePath(suggestedName));
+		picker.setAcceptMode(QFileDialog::AcceptSave);
+		picker.setFileMode(QFileDialog::AnyFile);
+		picker.setDefaultSuffix(QStringLiteral("xml"));
+		picker.setOption(QFileDialog::DontConfirmOverwrite, true);
+		if (picker.exec() != QDialog::Accepted || picker.selectedFiles().isEmpty())
+			return {};
+		const QString path = picker.selectedFiles().constFirst();
+		if (!QFileInfo::exists(path))
+			return path;
+		QMessageBox confirm(QMessageBox::Warning, NppUiLanguage::port("project.confirm-overwrite-title"),
+			NppUiLanguage::port("project.confirm-overwrite-message").replace("%1", QFileInfo(path).fileName()), QMessageBox::NoButton, this);
+		confirm.setObjectName(QStringLiteral("udlOverwriteConfirm"));
+		auto *overwrite = confirm.addButton(NppUiLanguage::port("project.confirm-overwrite-overwrite"), QMessageBox::AcceptRole);
+		confirm.addButton(NppUiLanguage::port("project.confirm-overwrite-cancel"), QMessageBox::RejectRole);
+		confirm.exec();
+		return confirm.clickedButton() == overwrite ? path : QString();
+	}
+
+	void exportLanguage()
+	{
+		const int index = languageIndex();
+		const auto *stored = NppUdl::Store::instance().at(index);
+		if (!stored)
+		{
+			QMessageBox::information(this, NppUiLanguage::message("UDL_saveBeforeImport", "title"), NppUiLanguage::message("UDL_saveBeforeImport", "message"));
+			return;
+		}
+		auto def = *stored;
+		collect(def);
+		const QString path = chooseExportPath(def.name + QStringLiteral(".xml"));
+		if (path.isEmpty())
+			return;
+		QString error;
+		if (!NppUdl::Store::instance().exportDefinition(def, path, &error))
+		{
+			QMessageBox::warning(this, NppUiLanguage::message("UDL_exportFails", "title"), NppUiLanguage::message("UDL_exportFails", "message"));
+			return;
+		}
+		QMessageBox::information(this, NppUiLanguage::message("UDL_exportSuccessful", "title"), NppUiLanguage::message("UDL_exportSuccessful", "message"));
+	}
+
+	static int maskForObject(const QString &object, bool *ok)
+	{
+		static const QHash<QString, int> masks = {
+			{QStringLiteral("Delimiter1"), SCE_USER_MASK_NESTING_DELIMITER1}, {QStringLiteral("Delimiter2"), SCE_USER_MASK_NESTING_DELIMITER2},
+			{QStringLiteral("Delimiter3"), SCE_USER_MASK_NESTING_DELIMITER3}, {QStringLiteral("Delimiter4"), SCE_USER_MASK_NESTING_DELIMITER4},
+			{QStringLiteral("Delimiter5"), SCE_USER_MASK_NESTING_DELIMITER5}, {QStringLiteral("Delimiter6"), SCE_USER_MASK_NESTING_DELIMITER6},
+			{QStringLiteral("Delimiter7"), SCE_USER_MASK_NESTING_DELIMITER7}, {QStringLiteral("Delimiter8"), SCE_USER_MASK_NESTING_DELIMITER8},
+			{QStringLiteral("Comment"), SCE_USER_MASK_NESTING_COMMENT}, {QStringLiteral("CommentLine"), SCE_USER_MASK_NESTING_COMMENT_LINE},
+			{QStringLiteral("Keyword1"), SCE_USER_MASK_NESTING_KEYWORD1}, {QStringLiteral("Keyword2"), SCE_USER_MASK_NESTING_KEYWORD2},
+			{QStringLiteral("Keyword3"), SCE_USER_MASK_NESTING_KEYWORD3}, {QStringLiteral("Keyword4"), SCE_USER_MASK_NESTING_KEYWORD4},
+			{QStringLiteral("Keyword5"), SCE_USER_MASK_NESTING_KEYWORD5}, {QStringLiteral("Keyword6"), SCE_USER_MASK_NESTING_KEYWORD6},
+			{QStringLiteral("Keyword7"), SCE_USER_MASK_NESTING_KEYWORD7}, {QStringLiteral("Keyword8"), SCE_USER_MASK_NESTING_KEYWORD8},
+			{QStringLiteral("Operator1"), SCE_USER_MASK_NESTING_OPERATORS1}, {QStringLiteral("Operator2"), SCE_USER_MASK_NESTING_OPERATORS2},
+			{QStringLiteral("Numbers"), SCE_USER_MASK_NESTING_NUMBERS}
+		};
+		*ok = masks.contains(object);
+		return masks.value(object);
+	}
+
+	void editStyle(int row)
+	{
+		if (row < 0 || row >= 24)
+			return;
+		QDialog dialog(this);
+		dialog.setObjectName(QStringLiteral("udlStylerDialog"));
+		dialog.setWindowTitle(NppUiLanguage::attribute("UserDefine/StylerDialog", "title", QStringLiteral("Styler Dialog")));
+		dialog.setModal(true);
+		auto *layout = new QVBoxLayout(&dialog);
+		auto *form = new QFormLayout;
+		layout->addLayout(form);
+		auto *fontName = new QLineEdit(itemText(row, 5), &dialog);
+		fontName->setObjectName(QStringLiteral("udlStyleFontName"));
+		form->addRow(sectionLabel("StylerDialog", 25031), fontName);
+		auto *fontSize = new QLineEdit(itemText(row, 3), &dialog);
+		fontSize->setObjectName(QStringLiteral("udlStyleFontSize"));
+		form->addRow(sectionLabel("StylerDialog", 25032), fontSize);
+		auto *fg = new QLineEdit(itemText(row, 0), &dialog);
+		fg->setObjectName(QStringLiteral("udlStyleFgColor"));
+		form->addRow(sectionLabel("StylerDialog", 25006), fg);
+		auto *bg = new QLineEdit(itemText(row, 1), &dialog);
+		bg->setObjectName(QStringLiteral("udlStyleBgColor"));
+		form->addRow(sectionLabel("StylerDialog", 25007), bg);
+		const int fontStyle = itemText(row, 2).toInt();
+		auto *bold = new QCheckBox(sectionLabel("StylerDialog", 25001), &dialog);
+		auto *italic = new QCheckBox(sectionLabel("StylerDialog", 25002), &dialog);
+		auto *underline = new QCheckBox(sectionLabel("StylerDialog", 25003), &dialog);
+		bold->setObjectName(QStringLiteral("udlStyleBold"));
+		italic->setObjectName(QStringLiteral("udlStyleItalic"));
+		underline->setObjectName(QStringLiteral("udlStyleUnderline"));
+		bold->setChecked(fontStyle & 1);
+		italic->setChecked(fontStyle & 2);
+		underline->setChecked(fontStyle & 4);
+		auto *flags = new QHBoxLayout;
+		flags->addWidget(bold);
+		flags->addWidget(italic);
+		flags->addWidget(underline);
+		form->addRow(flags);
+		const int colorStyle = itemText(row, 6).isEmpty() ? 3 : itemText(row, 6).toInt();
+		auto *fgTransparent = new QCheckBox(sectionLabel("StylerDialog", 25033), &dialog);
+		auto *bgTransparent = new QCheckBox(sectionLabel("StylerDialog", 25034), &dialog);
+		fgTransparent->setObjectName(QStringLiteral("udlStyleFgTransparent"));
+		bgTransparent->setObjectName(QStringLiteral("udlStyleBgTransparent"));
+		fgTransparent->setChecked(!(colorStyle & 1));
+		bgTransparent->setChecked(!(colorStyle & 2));
+		form->addRow(sectionLabel("StylerDialog", 25006), fgTransparent);
+		form->addRow(sectionLabel("StylerDialog", 25007), bgTransparent);
+
+		auto *nestingGroup = new QGroupBox(sectionLabel("StylerDialog", 25029), &dialog);
+		auto *nestingGrid = new QGridLayout(nestingGroup);
+		const QStringList names = {"Delimiter1", "Delimiter2", "Delimiter3", "Delimiter4", "Delimiter5", "Delimiter6", "Delimiter7", "Delimiter8",
+			"Comment", "CommentLine", "Keyword1", "Keyword2", "Keyword3", "Keyword4", "Keyword5", "Keyword6", "Keyword7", "Keyword8",
+			"Operator1", "Operator2", "Numbers"};
+		static const QHash<QString, int> labelIds = {
+			{QStringLiteral("Delimiter1"), 25008}, {QStringLiteral("Delimiter2"), 25009}, {QStringLiteral("Delimiter3"), 25010}, {QStringLiteral("Delimiter4"), 25011},
+			{QStringLiteral("Delimiter5"), 25012}, {QStringLiteral("Delimiter6"), 25013}, {QStringLiteral("Delimiter7"), 25014}, {QStringLiteral("Delimiter8"), 25015},
+			{QStringLiteral("Comment"), 25016}, {QStringLiteral("CommentLine"), 25017},
+			{QStringLiteral("Keyword1"), 25018}, {QStringLiteral("Keyword2"), 25019}, {QStringLiteral("Keyword3"), 25020}, {QStringLiteral("Keyword4"), 25021},
+			{QStringLiteral("Keyword5"), 25022}, {QStringLiteral("Keyword6"), 25023}, {QStringLiteral("Keyword7"), 25024}, {QStringLiteral("Keyword8"), 25025},
+			{QStringLiteral("Operator1"), 25026}, {QStringLiteral("Operator2"), 25027}, {QStringLiteral("Numbers"), 25028}
+		};
+		const int nesting = itemText(row, 4).toInt();
+		QVector<QPair<QCheckBox *, int>> checks;
+		for (int i = 0; i < names.size(); ++i)
+		{
+			bool ok = false;
+			const int mask = maskForObject(names[i], &ok);
+			if (!ok)
+				continue;
+			auto *check = new QCheckBox(sectionLabel("StylerDialog", labelIds.value(names[i])), nestingGroup);
+			check->setObjectName(QStringLiteral("udlNesting") + names[i]);
+			check->setChecked(nesting & mask);
+			nestingGrid->addWidget(check, i / 3, i % 3);
+			checks.append({check, mask});
+		}
+		layout->addWidget(nestingGroup);
+		auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+		buttons->button(QDialogButtonBox::Ok)->setText(sectionLabel("StylerDialog", 1));
+		buttons->button(QDialogButtonBox::Cancel)->setText(sectionLabel("StylerDialog", 2));
+		layout->addWidget(buttons);
+		connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+		connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+		if (dialog.exec() != QDialog::Accepted)
+			return;
+		int mask = 0;
+		for (const auto &[check, bit] : checks)
+			if (check->isChecked())
+				mask |= bit;
+		int styleBits = (bold->isChecked() ? 1 : 0) | (italic->isChecked() ? 2 : 0) | (underline->isChecked() ? 4 : 0);
+		int colourBits = (fgTransparent->isChecked() ? 0 : 1) | (bgTransparent->isChecked() ? 0 : 2);
+		const QStringList values{fg->text().trimmed().toUpper(), bg->text().trimmed().toUpper(), QString::number(styleBits), fontSize->text().trimmed(),
+			QString::number(mask), fontName->text().trimmed(), QString::number(colourBits)};
+		for (int column = 0; column < values.size(); ++column)
+		{
+			auto *item = _styles->item(row, column);
+			if (!item)
+			{
+				item = new QTableWidgetItem;
+				_styles->setItem(row, column, item);
+			}
+			item->setText(values[column]);
+		}
+		edited();
+	}
+};

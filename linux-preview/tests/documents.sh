@@ -785,6 +785,26 @@ PYNPPUDL
         "$preview/work/npp-linux-preview" -nosession second.txt
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/editudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=restart \
         "$preview/work/npp-linux-preview" -nosession sample.rgt
+    # The complete public editor workflow is driven only through the modeless
+    # panel buttons, modal name/export/import dialogs and the Language menu. The
+    # first process leaves workflow-export.xml and workflow-transfer.xml in this
+    # private case directory for restart and independent-profile transfer runs.
+    mkdir -p "$case_dir/workflowudlcfg"
+    cp -a "$case_dir/udlcfg/notepad-plus-plus" "$case_dir/workflowudlcfg/"
+    timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/workflowudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=workflow \
+        "$preview/work/npp-linux-preview" -nosession sample.rgt second.txt
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/workflowudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=workflow-restart \
+        "$preview/work/npp-linux-preview" -nosession sample.rgt
+    mkdir -p "$case_dir/transferudlcfg"
+    cp -a "$case_dir/udlcfg/notepad-plus-plus" "$case_dir/transferudlcfg/"
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/transferudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=workflow-transfer \
+        "$preview/work/npp-linux-preview" -nosession second.txt
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/transferudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=workflow-transfer-restart \
+        "$preview/work/npp-linux-preview" -nosession second.txt
+    mkdir -p "$case_dir/workflowrucfg"
+    cp -a "$case_dir/udlcfg/notepad-plus-plus" "$case_dir/workflowrucfg/"
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/workflowrucfg" NPP_UI_LANGUAGE=russian PREVIEW_UDL_MODE=workflow-russian \
+        "$preview/work/npp-linux-preview" -nosession sample.rgt second.txt
     # Two simultaneous editor processes sharing one profile. A holds an open
     # dirty dialog, B commits first; A must get a freshness refusal without
     # erasing B's accepted edit or exposing neither input nor foreign bytes.

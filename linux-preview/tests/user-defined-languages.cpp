@@ -6,21 +6,26 @@
 #include "menuCmdID.h"
 #include "languages.h"
 #include "user-defined-languages.h"
+#include "ui-language.h"
 
+#include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
 #include <QDialog>
 #include <QDockWidget>
 #include <QFile>
 #include <QFileDialog>
+#include <QDir>
 #include <QMessageBox>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTest>
@@ -43,6 +48,13 @@ QByteArray bytes(ScintillaEditBase &editor)
 	return out;
 }
 
+int lexerPropertyNumber(ScintillaEditBase &editor, const char *name)
+{
+	QByteArray value(128, '\0');
+	const auto length = editor.send(SCI_GETPROPERTY, reinterpret_cast<uptr_t>(name), reinterpret_cast<sptr_t>(value.data()));
+	return value.left(qMax<int>(0, int(length))).toInt();
+}
+
 QMainWindow *mainWindow()
 {
 	for (auto *widget : QApplication::topLevelWidgets())
@@ -58,6 +70,16 @@ QAction *udlAction(QMainWindow &window, const QString &name)
 			return action;
 	return nullptr;
 }
+
+QWidget *udlPanel(QMainWindow &window)
+{
+	return window.findChild<QWidget *>(QStringLiteral("userDefineDialog"));
+}
+
+QWidget *openUdlPanel(QMainWindow &window);
+void clickClose(QWidget *dialog);
+void selectUdl(QWidget *dialog, const QString &name);
+QByteArray fileBytes(const QString &path);
 
 QJsonObject treeShape(QTreeWidget &tree)
 {
@@ -237,31 +259,21 @@ void editorStage()
 	QString error;
 	need(!store.add(duplicate, &error), "duplicate add accepted");
 	// Real GUI route: open Define your language, edit keyword/extension fields,
-	// edit a style cell and close. exec() is modal, so the interaction itself is
-	// scheduled before the menu action is triggered.
-	QTimer::singleShot(250, [] {
-		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-		need(dialog && dialog->objectName() == QStringLiteral("userDefineDialog"), "define dialog did not open");
-		need(dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs")), "keyword/style tabs missing");
-		auto *styleTable = dialog->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"));
-		need(styleTable, "style table missing");
-		auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"));
-		need(combo, "language combo missing");
-		const int row = combo->findText(QStringLiteral("regexGlobalTest"));
-		need(row >= 0, "regexGlobalTest row missing");
-		combo->setCurrentIndex(row);
-		auto *keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
-		auto *extensions = dialog->findChild<QLineEdit *>(QStringLiteral("udlExtensions"));
-		auto *close = dialog->findChild<QPushButton *>(QStringLiteral("udlClose"));
-		need(keywords && extensions && close, "dialog controls missing");
-		keywords->setText(QStringLiteral("alpha beta gamma"));
-		if (styleTable->item(SCE_USER_STYLE_KEYWORD1, 0)) styleTable->item(SCE_USER_STYLE_KEYWORD1, 0)->setText(QStringLiteral("00FF00"));
-		extensions->setText(QStringLiteral("rgt rgx"));
-		close->click();
-	});
-	for (auto *action : window->findChildren<QAction *>())
-		if (action->data().toInt() == IDM_LANG_USER_DLG) { action->trigger(); break; }
-	settle(150);
+	// edit a style cell and close through the public Close button. The panel is
+	// modeless like the upstream docking dialog, so the probe drives it only
+	// after the menu command has returned.
+	auto *dialog = openUdlPanel(*window);
+	need(dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs")), "keyword/style tabs missing");
+	auto *styleTable = dialog->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"));
+	need(styleTable, "style table missing");
+	selectUdl(dialog, QStringLiteral("regexGlobalTest"));
+	auto *keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
+	auto *extensions = dialog->findChild<QLineEdit *>(QStringLiteral("udlExtensions"));
+	need(keywords && extensions, "dialog controls missing");
+	keywords->setText(QStringLiteral("alpha beta gamma"));
+	if (styleTable->item(SCE_USER_STYLE_KEYWORD1, 0)) styleTable->item(SCE_USER_STYLE_KEYWORD1, 0)->setText(QStringLiteral("00FF00"));
+	extensions->setText(QStringLiteral("rgt rgx"));
+	clickClose(dialog);
 	const auto *edited = store.byName(QStringLiteral("regexGlobalTest"));
 	need(edited && edited->extensions.contains(QStringLiteral("rgx")), "dialog close did not save fields");
 	need(edited && edited->styles[SCE_USER_STYLE_KEYWORD1].foreground == NppUdl::colour(QStringLiteral("00FF00")), "dialog close did not save style colour");
@@ -294,6 +306,523 @@ void editorStage()
 	store.reload();
 	need(store.byName(QStringLiteral("regexRoundtrip")) && store.byName(QStringLiteral("Markdown (preinstalled)")), "imported definitions missing after reload");
 	std::puts("PASS UDL Define dialog live edit, menu refresh, duplicate refusal and XML round trip");
+	finish(editor);
+}
+
+
+void enterFilename(QFileDialog &dialog, const QString &path)
+{
+	auto *field = dialog.findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+	need(field && field->isVisible(), "file chooser editable filename missing");
+	field->setText(path);
+	need(dialog.selectedFiles() == QStringList{path}, "file chooser did not resolve the entered filename");
+	QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+}
+
+void answerMessageRole(QMessageBox &box, QMessageBox::ButtonRole role)
+{
+	for (auto *button : box.buttons())
+		if (box.buttonRole(button) == role)
+		{
+			button->click();
+			return;
+		}
+	qFatal("UDL: no matching message answer");
+}
+
+QPushButton *udlButton(QWidget *dialog, const char *object)
+{
+	auto *button = dialog->findChild<QPushButton *>(QLatin1String(object));
+	need(button, (QByteArray("UDL button missing: ") + object).constData());
+	return button;
+}
+
+void clickNameButton(QWidget *dialog, const char *object, const QString &name, bool accept, const QString &expectedTitle,
+	bool duplicate = false, QString *duplicateTitle = nullptr, QString *duplicateText = nullptr)
+{
+	bool handled = false, duplicateHandled = false;
+	QTimer::singleShot(0, [&, name, accept, expectedTitle, duplicate] {
+		auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		need(modal && modal->objectName() == QStringLiteral("udlNameDialog"), "localized name dialog missing");
+		need(modal->windowTitle() == expectedTitle, qPrintable("name dialog title: " + modal->windowTitle()));
+		auto *edit = modal->findChild<QLineEdit *>(QStringLiteral("udlNameEdit"));
+		need(edit, "name edit missing");
+		if (duplicate)
+			QTimer::singleShot(120, [&, duplicateTitle, duplicateText] {
+				auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+				need(box, "duplicate name refusal missing");
+				if (duplicateTitle) *duplicateTitle = box->windowTitle();
+				if (duplicateText) *duplicateText = box->text();
+				duplicateHandled = true;
+				answerMessageRole(*box, QMessageBox::AcceptRole);
+			});
+		edit->setText(name);
+		handled = true;
+		if (accept)
+			modal->accept();
+		else
+			modal->reject();
+	});
+	udlButton(dialog, object)->click();
+	QApplication::processEvents();
+	need(handled, "name dialog was not used");
+	need(!duplicate || duplicateHandled, "duplicate name warning was not answered");
+}
+
+void clickRemoveButton(QWidget *dialog, bool remove, QString *title = nullptr, QString *text = nullptr)
+{
+	bool handled = false;
+	QTimer::singleShot(0, [&, remove] {
+		auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+		need(box, "remove confirmation missing");
+		if (title) *title = box->windowTitle();
+		if (text) *text = box->text();
+		handled = true;
+		answerMessageRole(*box, remove ? QMessageBox::YesRole : QMessageBox::NoRole);
+	});
+	udlButton(dialog, "udlRemove")->click();
+	QApplication::processEvents();
+	need(handled, "remove confirmation was not used");
+}
+
+void clickImportButton(QWidget *dialog, const QString &path, bool expectSuccess, QString *title = nullptr, QString *text = nullptr)
+{
+	bool chooserHandled = false, messageHandled = false;
+	QTimer::singleShot(0, [&, path, expectSuccess] {
+		auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+		need(chooser, "import file chooser missing");
+		QTimer::singleShot(120, [&, expectSuccess] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			need(box, "import result message missing");
+			if (title) *title = box->windowTitle();
+			if (text) *text = box->text();
+			messageHandled = true;
+			answerMessageRole(*box, QMessageBox::AcceptRole);
+		});
+		chooserHandled = true;
+		enterFilename(*chooser, path);
+	});
+	udlButton(dialog, "udlImport")->click();
+	QApplication::processEvents();
+	need(chooserHandled, "import file chooser was not used");
+	need(messageHandled, "import result was not answered");
+	(void)expectSuccess;
+}
+
+void clickExportOverwrite(QWidget *dialog, const QString &path, bool overwrite, QString *title = nullptr, QString *text = nullptr)
+{
+	bool chooserHandled = false, confirmHandled = false, successHandled = false;
+	QTimer::singleShot(0, [&, path, overwrite] {
+		auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+		need(chooser && chooser->objectName() == QStringLiteral("udlExportFileDialog"), "export file chooser missing");
+		QTimer::singleShot(120, [&, overwrite] {
+			auto *confirm = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			need(confirm && confirm->objectName() == QStringLiteral("udlOverwriteConfirm"), "export overwrite confirmation missing");
+			confirmHandled = true;
+			if (overwrite)
+				QTimer::singleShot(120, [&] {
+					auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+					need(box, "export success message missing");
+					if (title) *title = box->windowTitle();
+					if (text) *text = box->text();
+					successHandled = true;
+					answerMessageRole(*box, QMessageBox::AcceptRole);
+				});
+			answerMessageRole(*confirm, overwrite ? QMessageBox::AcceptRole : QMessageBox::RejectRole);
+		});
+		chooserHandled = true;
+		enterFilename(*chooser, path);
+	});
+	udlButton(dialog, "udlExport")->click();
+	QApplication::processEvents();
+	need(chooserHandled, "export file chooser was not used");
+	need(confirmHandled, "overwrite confirmation was not used");
+	need(successHandled == overwrite, overwrite ? "export success was not answered" : "cancelled export unexpectedly reported success");
+}
+
+int definitionCount(const QString &name)
+{
+	int count = 0;
+	for (const auto &def : NppUdl::Store::instance().definitions())
+		if (def.name.compare(name, Qt::CaseInsensitive) == 0)
+			++count;
+	return count;
+}
+
+void checkWorkflowLabels(QWidget *dialog, bool russian)
+{
+	const QHash<QByteArray, QString> expected = russian ? QHash<QByteArray, QString>{
+		{"udlCreate", QStringLiteral("Создать...")}, {"udlSaveAs", QStringLiteral("Сохранить как...")},
+		{"udlRename", QStringLiteral("Новое имя")}, {"udlRemove", QStringLiteral("Удалить")},
+		{"udlImport", QStringLiteral("Импорт...")}, {"udlExport", QStringLiteral("Экспорт...")},
+		{"udlClose", QStringLiteral("За&крыть")}
+	} : QHash<QByteArray, QString>{
+		{"udlCreate", QStringLiteral("Create new...")}, {"udlSaveAs", QStringLiteral("Save As...")},
+		{"udlRename", QStringLiteral("Rename")}, {"udlRemove", QStringLiteral("Remove")},
+		{"udlImport", QStringLiteral("Import...")}, {"udlExport", QStringLiteral("Export...")},
+		{"udlClose", QStringLiteral("Close")}
+	};
+	for (auto it = expected.begin(); it != expected.end(); ++it)
+		need(udlButton(dialog, it.key().constData())->text() == it.value(), qPrintable("localized button mismatch " + it.key() + ": " + udlButton(dialog, it.key().constData())->text()));
+}
+
+void workflowStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count() >= 2, "two workflow documents");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->widget(0)); need(editor, "editor");
+	if (tabs->currentWidget() != editor)
+		tabs->setCurrentWidget(editor);
+	settle(150);
+	auto &store = NppUdl::Store::instance();
+	auto *dialog = openUdlPanel(*window);
+	need(!QApplication::activeModalWidget(), "UDL panel must be modeless");
+	checkWorkflowLabels(dialog, false);
+	auto *dock = window->findChild<QDockWidget *>(QStringLiteral("userDefineDock"));
+	need(dock && dock->windowTitle() == QStringLiteral("User-Defined"), "English UDL dock title mismatch");
+	need(dock && !dock->isFloating(), "UDL panel is not initially docked");
+	need(udlButton(dialog, "udlDock")->text() == QStringLiteral("Undock"), "initial dock button caption");
+
+	// Document switching remains possible while the modeless editor is open.
+	const int other = tabs->currentIndex() == 0 ? 1 : 0;
+	tabs->setCurrentIndex(other);
+	settle(120);
+	need(dialog->isVisible() && !QApplication::activeModalWidget(), "document switching is blocked by the UDL panel");
+	tabs->setCurrentWidget(editor);
+	settle(120);
+
+	selectUdl(dialog, QStringLiteral("regexGlobalTest"));
+	auto *keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
+	auto *extensions = dialog->findChild<QLineEdit *>(QStringLiteral("udlExtensions"));
+	auto *caseIgnored = dialog->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"));
+	auto *prefix = dialog->findChild<QCheckBox *>(QStringLiteral("udlPrefix1"));
+	auto *foldCompact = dialog->findChild<QCheckBox *>(QStringLiteral("udlFoldCompact"));
+	auto *foldComments = dialog->findChild<QCheckBox *>(QStringLiteral("udlAllowFoldComments"));
+	auto *commentWhitespace = dialog->findChild<QRadioButton *>(QStringLiteral("udlLineCommentWhitespace"));
+	auto *decimalBoth = dialog->findChild<QRadioButton *>(QStringLiteral("udlDecimalBoth"));
+	need(keywords && extensions && caseIgnored && prefix && foldCompact && foldComments && commentWhitespace && decimalBoth, "workflow property controls missing");
+
+	// Uncommitted controls are immediately previewed in the working document.
+	keywords->setText(QStringLiteral("alpha beta livepreview"));
+	const QByteArray token(" livepreview ");
+	const int tokenStart = int(editor->send(SCI_GETLENGTH));
+	editor->sends(SCI_APPENDTEXT, token.size(), token.constData());
+	editor->send(SCI_COLOURISE, tokenStart, -1);
+	settle(180);
+	need(editor->send(SCI_GETSTYLEINDEXAT, tokenStart + 1) == SCE_USER_STYLE_KEYWORD1, "live UDL edit did not update highlighting in the open document");
+
+	// Frequently used upstream properties, driven through their visible controls.
+	extensions->setText(QStringLiteral("rgt wfc"));
+	caseIgnored->setChecked(true);
+	prefix->setChecked(true);
+	foldCompact->setChecked(true);
+	foldComments->setChecked(true);
+	commentWhitespace->setChecked(true);
+	decimalBoth->setChecked(true);
+	auto setField = [&](int id, const QString &text) {
+		auto *field = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeyword%1").arg(id));
+		need(field, qPrintable(QStringLiteral("keyword field missing %1").arg(id)));
+		field->setText(text);
+	};
+	setField(SCE_USER_KWLIST_NUMBER_PREFIX1, QStringLiteral("0x"));
+	setField(SCE_USER_KWLIST_NUMBER_SUFFIX1, QStringLiteral("u"));
+	setField(SCE_USER_KWLIST_NUMBER_RANGE, QStringLiteral("0-9"));
+	setField(SCE_USER_KWLIST_OPERATORS1, QStringLiteral("+ -"));
+	setField(SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN, QStringLiteral("{"));
+	setField(SCE_USER_KWLIST_FOLDERS_IN_CODE1_CLOSE, QStringLiteral("}"));
+	dialog->findChild<QLineEdit *>(QStringLiteral("udlCommentLineOpen"))->setText(QStringLiteral("##"));
+	dialog->findChild<QLineEdit *>(QStringLiteral("udlCommentOpen"))->setText(QStringLiteral("<!--"));
+	dialog->findChild<QLineEdit *>(QStringLiteral("udlCommentClose"))->setText(QStringLiteral("-->"));
+	dialog->findChild<QLineEdit *>(QStringLiteral("udlDelimiter1Open"))->setText(QStringLiteral("["));
+	dialog->findChild<QLineEdit *>(QStringLiteral("udlDelimiter1Escape"))->setText(QStringLiteral("\\"));
+	dialog->findChild<QLineEdit *>(QStringLiteral("udlDelimiter1Close"))->setText(QStringLiteral("]"));
+
+	// The selected style is edited in the visible styler dialog, not by Store calls.
+	auto *styleSelect = dialog->findChild<QComboBox *>(QStringLiteral("udlStyleSelect"));
+	need(styleSelect, "style selector missing");
+	styleSelect->setCurrentIndex(SCE_USER_STYLE_KEYWORD1);
+	bool stylerHandled = false;
+	QTimer::singleShot(0, [&] {
+		auto *styler = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		need(styler && styler->objectName() == QStringLiteral("udlStylerDialog"), "styler dialog missing");
+		auto *fg = styler->findChild<QLineEdit *>(QStringLiteral("udlStyleFgColor"));
+		auto *bg = styler->findChild<QLineEdit *>(QStringLiteral("udlStyleBgColor"));
+		auto *bgTransparent = styler->findChild<QCheckBox *>(QStringLiteral("udlStyleBgTransparent"));
+		auto *bold = styler->findChild<QCheckBox *>(QStringLiteral("udlStyleBold"));
+		auto *nesting = styler->findChild<QCheckBox *>(QStringLiteral("udlNestingKeyword1"));
+		need(fg && bg && bgTransparent && bold && nesting, "styler controls missing");
+		need(styler->windowTitle() == QStringLiteral("Styler Dialog") && bold->text() == QStringLiteral("Bold") && nesting->text() == QStringLiteral("Keyword 1"), "English styler localization mismatch");
+		fg->setText(QStringLiteral("00AA00"));
+		bg->setText(QStringLiteral("0000FF"));
+		bgTransparent->setChecked(true);
+		bold->setChecked(true);
+		nesting->setChecked(true);
+		stylerHandled = true;
+		styler->accept();
+	});
+	udlButton(dialog, "udlStyler")->click();
+	QApplication::processEvents();
+	need(stylerHandled, "styler dialog was not used");
+	settle(160);
+	need(editor->send(SCI_STYLEGETBACK, SCE_USER_STYLE_KEYWORD1) == editor->send(SCI_STYLEGETBACK, STYLE_DEFAULT), "transparent background colour was applied to the live UDL style");
+
+	// Dock/undock is a real public control and returns to the docked state.
+	udlButton(dialog, "udlDock")->click();
+	settle(120);
+	need(dock->isFloating() && udlButton(dialog, "udlDock")->text() == QStringLiteral("Dock"), "undock did not floating the panel");
+	udlButton(dialog, "udlDock")->click();
+	settle(120);
+	need(!dock->isFloating() && udlButton(dialog, "udlDock")->text() == QStringLiteral("Undock"), "dock did not reattach the panel");
+
+	const QByteArray documentBeforeOperations = bytes(*editor);
+	// Rename through the localized StringDlg. Open documents follow the language name.
+	clickNameButton(dialog, "udlRename", QStringLiteral("WorkflowRenamed"), true, QStringLiteral("Rename Current Language Name"));
+	settle(180);
+	need(store.byName(QStringLiteral("WorkflowRenamed")) && !store.byName(QStringLiteral("regexGlobalTest")), "rename did not replace the definition");
+	need(udlAction(*window, QStringLiteral("WorkflowRenamed")) && !udlAction(*window, QStringLiteral("regexGlobalTest")), "rename did not refresh the language menu");
+	need(udlAction(*window, QStringLiteral("WorkflowRenamed"))->isChecked(), "open document did not follow renamed UDL");
+
+	// Save As creates a copy under a new name while retaining the source language.
+	clickNameButton(dialog, "udlSaveAs", QStringLiteral("WorkflowCopy"), true, QStringLiteral("Save Current Language Name As..."));
+	settle(180);
+	const auto *renamed = store.byName(QStringLiteral("WorkflowRenamed"));
+	const auto *copy = store.byName(QStringLiteral("WorkflowCopy"));
+	need(renamed && copy && definitionCount(QStringLiteral("WorkflowRenamed")) == 1 && definitionCount(QStringLiteral("WorkflowCopy")) == 1, "Save As did not preserve source and copy");
+	need(copy->extensions == renamed->extensions && copy->caseIgnored && copy->prefix[0] && copy->foldCompact && copy->allowFoldOfComments &&
+		copy->forcePureLC == 2 && copy->decimalSeparator == 2, "Save As copy lost common UDL properties");
+	need(copy->keywords[SCE_USER_KWLIST_NUMBER_PREFIX1] == QStringLiteral("0x") && copy->keywords[SCE_USER_KWLIST_OPERATORS1] == QStringLiteral("+ -") &&
+		copy->keywords[SCE_USER_KWLIST_COMMENTS].contains(QStringLiteral("00##")) && copy->keywords[SCE_USER_KWLIST_DELIMITERS].contains(QStringLiteral("00[")),
+		"Save As copy lost keyword/comment/delimiter properties");
+	need(copy->styles[SCE_USER_STYLE_KEYWORD1].foreground == NppUdl::colour(QStringLiteral("00AA00")) &&
+		(copy->styles[SCE_USER_STYLE_KEYWORD1].fontStyle & 1) && (copy->styles[SCE_USER_STYLE_KEYWORD1].nesting & SCE_USER_MASK_NESTING_KEYWORD1) &&
+		!(copy->styles[SCE_USER_STYLE_KEYWORD1].colorStyle & 2),
+		"Save As copy lost edited style properties");
+
+	// The cloned copy remains normally editable. Give it a distinct extension and
+	// commit that edit by switching away through the public combo, leaving the
+	// renamed source as the unique owner of .rgt.
+	extensions->setText(QStringLiteral("wfc"));
+	selectUdl(dialog, QStringLiteral("WorkflowRenamed"));
+	settle(150);
+	need(store.byName(QStringLiteral("WorkflowCopy"))->extensions == QStringLiteral("wfc"), "editing the Save As copy did not commit");
+
+	// Two simultaneous user languages keep the distinct numeric lexer identity
+	// tokens used by LexUser for its process-global parsed keyword/nesting maps.
+	auto *secondEditor = qobject_cast<ScintillaEditBase *>(tabs->widget(1));
+	auto *renamedAction = udlAction(*window, QStringLiteral("WorkflowRenamed"));
+	auto *copyAction = udlAction(*window, QStringLiteral("WorkflowCopy"));
+	need(secondEditor && secondEditor != editor && renamedAction && copyAction, "two-document UDL lexer fixture missing");
+	tabs->setCurrentWidget(editor);
+	renamedAction->trigger();
+	settle(150);
+	tabs->setCurrentWidget(secondEditor);
+	copyAction->trigger();
+	settle(220);
+	const int firstUdlToken = lexerPropertyNumber(*editor, "userDefine.udlName");
+	const int secondUdlToken = lexerPropertyNumber(*secondEditor, "userDefine.udlName");
+	const int firstBufferToken = lexerPropertyNumber(*editor, "userDefine.currentBufferID");
+	const int secondBufferToken = lexerPropertyNumber(*secondEditor, "userDefine.currentBufferID");
+	need(firstUdlToken > 0 && secondUdlToken > 0 && firstUdlToken != secondUdlToken, "simultaneous UDLs share the LexUser language token");
+	need(firstBufferToken > 0 && secondBufferToken > 0 && firstBufferToken != secondBufferToken, "simultaneous documents share the LexUser buffer token");
+	tabs->setCurrentWidget(editor);
+	settle(120);
+
+	// A duplicate Rename is refused; both existing definitions survive once.
+	selectUdl(dialog, QStringLiteral("WorkflowCopy"));
+	QString duplicateTitle, duplicateText;
+	clickNameButton(dialog, "udlRename", QStringLiteral("WorkflowRenamed"), true, QStringLiteral("Rename Current Language Name"), true, &duplicateTitle, &duplicateText);
+	need(duplicateTitle == QStringLiteral("UDL Error") && duplicateText.contains(QStringLiteral("another language")), "duplicate refusal was not localized");
+	need(definitionCount(QStringLiteral("WorkflowRenamed")) == 1 && definitionCount(QStringLiteral("WorkflowCopy")) == 1, "duplicate rename collapsed or duplicated definitions");
+	need(bytes(*editor) == documentBeforeOperations, "duplicate rename changed the open document");
+
+	// Create new starts from the blank generic definition. Then Remove/Yes really removes it.
+	auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"));
+	combo->setCurrentIndex(0);
+	settle(120);
+	clickNameButton(dialog, "udlCreate", QStringLiteral("WorkflowCreated"), true, QStringLiteral("Create New Language..."));
+	settle(180);
+	const auto *created = store.byName(QStringLiteral("WorkflowCreated"));
+	need(created && created->keywords[SCE_USER_KWLIST_KEYWORDS1].isEmpty(), "Create new did not add a clean definition");
+	clickRemoveButton(dialog, true);
+	settle(180);
+	need(!store.byName(QStringLiteral("WorkflowCreated")) && !udlAction(*window, QStringLiteral("WorkflowCreated")), "Remove/Yes did not remove the created language");
+
+	// Remove/No preserves the language, profile data and the open document.
+	selectUdl(dialog, QStringLiteral("WorkflowCopy"));
+	QString removeTitle, removeText;
+	clickRemoveButton(dialog, false, &removeTitle, &removeText);
+	need(removeTitle == QStringLiteral("Remove the current language") && removeText == QStringLiteral("Are you sure?"), "remove confirmation was not localized");
+	need(definitionCount(QStringLiteral("WorkflowCopy")) == 1 && bytes(*editor) == documentBeforeOperations, "Remove/No lost the definition or document data");
+
+	// Import is driven through the real file picker and reports the upstream message.
+	const QString markdown = QDir::current().absoluteFilePath(QStringLiteral("markdown-import.xml"));
+	QString importTitle, importText;
+	clickImportButton(dialog, markdown, true, &importTitle, &importText);
+	settle(180);
+	need(importTitle == QStringLiteral("User Defined Language") && importText == QStringLiteral("Import successful."), "import success was not localized");
+	need(store.byName(QStringLiteral("Markdown (preinstalled)")) && udlAction(*window, QStringLiteral("Markdown (preinstalled)")), "imported UDL missing from store or menu");
+	clickImportButton(dialog, markdown, false, &importTitle, &importText);
+	need(importText == QStringLiteral("Failed to import."), "duplicate import did not show the localized failure");
+	need(definitionCount(QStringLiteral("Markdown (preinstalled)")) == 1, "failed duplicate import duplicated a definition");
+
+	// Export overwrite Cancel preserves the existing file and the whole profile;
+	// explicit overwrite then writes exactly the selected definition.
+	const QString exportPath = QDir::current().absoluteFilePath(QStringLiteral("workflow-export.xml"));
+	{
+		QFile seed(exportPath);
+		need(seed.open(QIODevice::WriteOnly), "export fixture not writable");
+		seed.write("ORIGINAL");
+	}
+	const QByteArray defaultBeforeExport = fileBytes(store.defaultPath());
+	const QByteArray renamedBeforeExport = fileBytes(store.byName(QStringLiteral("WorkflowRenamed"))->sourcePath);
+	selectUdl(dialog, QStringLiteral("WorkflowCopy"));
+	clickExportOverwrite(dialog, exportPath, false);
+	need(fileBytes(exportPath) == "ORIGINAL", "overwrite Cancel replaced the target file");
+	need(fileBytes(store.defaultPath()) == defaultBeforeExport && fileBytes(store.byName(QStringLiteral("WorkflowRenamed"))->sourcePath) == renamedBeforeExport,
+		"export rewrote profile data");
+	QString exportTitle, exportText;
+	clickExportOverwrite(dialog, exportPath, true, &exportTitle, &exportText);
+	need(exportTitle == QStringLiteral("User Defined Language") && exportText == QStringLiteral("Export successful."), "export success was not localized");
+	const QByteArray exportedBytes = fileBytes(exportPath);
+	need(exportedBytes.contains("name=\"WorkflowCopy\"") && exportedBytes.contains("00##") && exportedBytes.contains("colorStyle="), "export is not a compatible UDL XML definition");
+	need(fileBytes(store.defaultPath()) == defaultBeforeExport && fileBytes(store.byName(QStringLiteral("WorkflowRenamed"))->sourcePath) == renamedBeforeExport,
+		"successful export rewrote profile data");
+	QString transferred = QString::fromUtf8(exportedBytes);
+	transferred.replace(QStringLiteral("name=\"WorkflowCopy\""), QStringLiteral("name=\"TransferredLanguage\""));
+	transferred.replace(QStringLiteral("ext=\"wfc\""), QStringLiteral("ext=\"tfr\""));
+	QFile transfer(QDir::current().absoluteFilePath(QStringLiteral("workflow-transfer.xml")));
+	need(transfer.open(QIODevice::WriteOnly), "transfer fixture not writable");
+	transfer.write(transferred.toUtf8());
+	transfer.close();
+
+	clickClose(dialog);
+
+	// A still-open modeless panel is committed by the real application-close
+	// path as well; the restart stage proves that this is not lost scratch state.
+	dialog = openUdlPanel(*window);
+	selectUdl(dialog, QStringLiteral("WorkflowCopy"));
+	keywords->setText(keywords->text() + QStringLiteral(" closepersist"));
+	while (editor->send(SCI_CANUNDO)) editor->send(SCI_UNDO);
+	editor->send(SCI_SETSAVEPOINT);
+	std::puts("PASS UDL public workflow: localized controls, live preview, dock, properties, create/rename/save-as/remove/import/export and overwrite cancel");
+	window->close();
+	settle(500);
+	need(!window->isVisible(), "editor close did not accept the pending UDL commit");
+	qApp->quit();
+}
+
+void workflowRestartStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	auto &store = NppUdl::Store::instance();
+	const auto *renamed = store.byName(QStringLiteral("WorkflowRenamed"));
+	const auto *copy = store.byName(QStringLiteral("WorkflowCopy"));
+	need(renamed && copy && store.byName(QStringLiteral("Markdown (preinstalled)")) && !store.byName(QStringLiteral("WorkflowCreated")),
+		"workflow definitions did not persist through restart");
+	need(copy->caseIgnored && copy->prefix[0] && copy->foldCompact && copy->allowFoldOfComments && copy->forcePureLC == 2 && copy->decimalSeparator == 2,
+		"workflow global properties did not persist through restart");
+	need(copy->keywords[SCE_USER_KWLIST_KEYWORDS1].contains(QStringLiteral("livepreview")) && copy->keywords[SCE_USER_KWLIST_KEYWORDS1].contains(QStringLiteral("closepersist")) &&
+		copy->keywords[SCE_USER_KWLIST_COMMENTS].contains(QStringLiteral("00##")),
+		"workflow keywords/comments did not persist through restart");
+	auto *action = udlAction(*window, QStringLiteral("WorkflowRenamed"));
+	need(action && action->isChecked(), "renamed UDL extension was not selected after restart");
+	std::puts("PASS UDL workflow definitions and properties persist through restart");
+	finish(editor);
+}
+
+void workflowTransferStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	auto *dialog = openUdlPanel(*window);
+	const QString transferPath = QDir::current().absoluteFilePath(QStringLiteral("workflow-transfer.xml"));
+	need(QFileInfo::exists(transferPath), "prepared transfer export missing");
+	QString title, text;
+	clickImportButton(dialog, transferPath, true, &title, &text);
+	settle(180);
+	const auto *def = NppUdl::Store::instance().byName(QStringLiteral("TransferredLanguage"));
+	need(def && def->extensions == QStringLiteral("tfr") && def->caseIgnored && def->keywords[SCE_USER_KWLIST_COMMENTS].contains(QStringLiteral("00##")),
+		"exported UDL did not transfer into the independent profile");
+	need(udlAction(*window, QStringLiteral("TransferredLanguage")), "transferred UDL missing from menu");
+	clickClose(dialog);
+	std::puts("PASS UDL exported XML transfers into another profile through Import");
+	finish(editor);
+}
+
+void workflowTransferRestartStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	const auto *def = NppUdl::Store::instance().byName(QStringLiteral("TransferredLanguage"));
+	need(def && def->extensions == QStringLiteral("tfr") && def->styles[SCE_USER_STYLE_KEYWORD1].foreground == NppUdl::colour(QStringLiteral("00AA00")),
+		"transferred UDL did not persist through restart");
+	std::puts("PASS transferred UDL persists through restart");
+	finish(editor);
+}
+
+void workflowRussianStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	auto *dialog = openUdlPanel(*window);
+	checkWorkflowLabels(dialog, true);
+	auto *dock = window->findChild<QDockWidget *>(QStringLiteral("userDefineDock"));
+	need(dock && dock->windowTitle() == QStringLiteral("Пользовательский Синтаксис"), "Russian UDL dock title mismatch");
+	need(dock && udlButton(dialog, "udlDock")->text() == QStringLiteral("Открепить"), "Russian dock caption mismatch");
+
+	selectUdl(dialog, QStringLiteral("regexGlobalTest"));
+	QString removeTitle, removeText;
+	clickRemoveButton(dialog, false, &removeTitle, &removeText);
+	need(removeTitle == QStringLiteral("Удаление текущего языка") && removeText == QStringLiteral("Вы уверены?"), "Russian remove confirmation mismatch");
+	need(NppUdl::Store::instance().byName(QStringLiteral("regexGlobalTest")), "Russian Remove/No lost the language");
+
+	clickNameButton(dialog, "udlSaveAs", QStringLiteral("ОтменённоеИмя"), false, QStringLiteral("Сохранить Имя Синтаксиса Как..."));
+	need(definitionCount(QStringLiteral("ОтменённоеИмя")) == 0, "cancelled Russian Save As created a language");
+	bool stylerHandled = false;
+	QString stylerTitle, boldCaption, nestingCaption;
+	QTimer::singleShot(0, [&] {
+		auto *styler = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		need(styler && styler->objectName() == QStringLiteral("udlStylerDialog"), "Russian styler dialog missing");
+		stylerTitle = styler->windowTitle();
+		auto *bold = styler->findChild<QCheckBox *>(QStringLiteral("udlStyleBold"));
+		auto *nesting = styler->findChild<QCheckBox *>(QStringLiteral("udlNestingKeyword1"));
+		need(bold && nesting, "Russian styler controls missing");
+		boldCaption = bold->text();
+		nestingCaption = nesting->text();
+		stylerHandled = true;
+		styler->reject();
+	});
+	udlButton(dialog, "udlStyler")->click();
+	QApplication::processEvents();
+	need(stylerHandled, "Russian styler dialog was not used");
+	need(stylerTitle == QStringLiteral("Настройки Стиля") && boldCaption == QStringLiteral("Полужирный") && nestingCaption == QStringLiteral("Ключевое слово 1"), "Russian styler localization mismatch");
+	auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"));
+	combo->setCurrentIndex(0);
+	settle(120);
+	bool exportMessageHandled = false;
+	QString exportTitle, exportText;
+	QTimer::singleShot(0, [&] {
+		auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+		need(box, "Russian save-before-export message missing");
+		exportTitle = box->windowTitle();
+		exportText = box->text();
+		exportMessageHandled = true;
+		answerMessageRole(*box, QMessageBox::AcceptRole);
+	});
+	udlButton(dialog, "udlExport")->click();
+	QApplication::processEvents();
+	need(exportMessageHandled, "Russian save-before-export message was not answered");
+	need(exportTitle == QStringLiteral("Польз. Синтаксис") && exportText.contains(QStringLiteral("Сохранить как...")), "Russian save-before-export text mismatch");
+	need(NppUiLanguage::port("udl.write-refusal-keep") == QStringLiteral("Продолжить редактирование") &&
+		NppUiLanguage::port("udl.write-refusal-discard") == QStringLiteral("Отбросить изменения") &&
+		NppUiLanguage::port("udl.write-refusal-message").contains(QStringLiteral("XML пользовательского языка")), "Russian write refusal localization missing");
+	clickClose(dialog);
+	std::puts("PASS Russian UDL controls, name dialog, remove cancel and save-before-export message");
 	finish(editor);
 }
 
@@ -348,9 +877,69 @@ void triggerUdlDialog(QMainWindow &window)
 	need(false, "UDL dialog command missing");
 }
 
-void selectUdl(QDialog *dialog, const QString &name)
+QWidget *openUdlPanel(QMainWindow &window)
 {
-	need(dialog && dialog->objectName() == QStringLiteral("userDefineDialog"), "define dialog did not open");
+	triggerUdlDialog(window);
+	settle(120);
+	auto *dialog = udlPanel(window);
+	need(dialog && dialog->isVisible(), "define dialog did not open");
+	return dialog;
+}
+
+void clickClose(QWidget *dialog)
+{
+	auto *close = dialog->findChild<QPushButton *>(QStringLiteral("udlClose"));
+	need(close, "close button missing");
+	QTimer::singleShot(0, [] {
+		if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+			box->accept();
+	});
+	close->click();
+	settle(160);
+}
+
+void clickCloseKeepAfterRefusal(QWidget *dialog, QString *title = nullptr, QString *text = nullptr, QString *keepText = nullptr, QString *discardText = nullptr)
+{
+	auto *close = dialog->findChild<QPushButton *>(QStringLiteral("udlClose"));
+	need(close, "close button missing");
+	bool handled = false;
+	QTimer::singleShot(0, [&] {
+		auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+		need(box && box->objectName() == QStringLiteral("udlWriteRefusal"), "write refusal choice missing");
+		if (title) *title = box->windowTitle();
+		if (text) *text = box->text();
+		for (auto *button : box->buttons())
+		{
+			if (keepText && box->buttonRole(button) == QMessageBox::AcceptRole) *keepText = button->text();
+			if (discardText && box->buttonRole(button) == QMessageBox::DestructiveRole) *discardText = button->text();
+		}
+		handled = true;
+		answerMessageRole(*box, QMessageBox::AcceptRole);
+	});
+	close->click();
+	settle(160);
+	need(handled, "write refusal keep-editing choice was not offered");
+}
+
+void clickCloseDiscard(QWidget *dialog)
+{
+	auto *close = dialog->findChild<QPushButton *>(QStringLiteral("udlClose"));
+	need(close, "close button missing");
+	bool handled = false;
+	QTimer::singleShot(0, [&] {
+		auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+		need(box && box->objectName() == QStringLiteral("udlWriteRefusal"), "write refusal choice missing");
+		handled = true;
+		answerMessageRole(*box, QMessageBox::DestructiveRole);
+	});
+	close->click();
+	settle(160);
+	need(handled, "write refusal discard was not offered");
+}
+
+void selectUdl(QWidget *dialog, const QString &name)
+{
+	need(dialog, "define dialog did not open");
 	auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"));
 	need(combo, "language combo missing");
 	const int row = combo->findText(name);
@@ -374,39 +963,32 @@ void preservationStage()
 	// proves that absent optional style nodes do not count as a synthetic edit.
 	for (const QString &name : {QStringLiteral("Sparse"), QStringLiteral("regexGlobalTest")})
 	{
-		QTimer::singleShot(250, [name] {
-			auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-			selectUdl(dialog, name);
-			dialog->findChild<QPushButton *>(QStringLiteral("udlClose"))->click();
-		});
-		triggerUdlDialog(*window);
-		settle(150);
+		auto *dialog = openUdlPanel(*window);
+		selectUdl(dialog, name);
+		clickClose(dialog);
 	}
 	need(fileBytes(defaultPath) == defaultBefore && fileBytes(separatePath) == separateBefore && fileBytes(sparsePath) == sparseBefore, "unchanged close rewrote profile");
 
 	// Export + cancel before any filename is accepted: still no profile write.
-	QTimer::singleShot(250, [] {
-		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+	{
+		auto *dialog = openUdlPanel(*window);
 		selectUdl(dialog, QStringLiteral("regexGlobalTest"));
-		auto *save = dialog->findChild<QPushButton *>(QStringLiteral("udlSaveAs"));
+		auto *save = dialog->findChild<QPushButton *>(QStringLiteral("udlExport"));
 		need(save, "export button missing");
-		QTimer::singleShot(250, [] {
+		QTimer::singleShot(0, [] {
 			if (auto *fileDialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget()))
 				fileDialog->reject();
-			else if (auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget()); modal && modal->objectName() != QStringLiteral("userDefineDialog"))
-				modal->reject();
 		});
 		save->click();
-		dialog->findChild<QPushButton *>(QStringLiteral("udlClose"))->click();
-	});
-	triggerUdlDialog(*window);
-	settle(250);
+		settle(120);
+		clickClose(dialog);
+	}
 	need(fileBytes(defaultPath) == defaultBefore && fileBytes(separatePath) == separateBefore, "cancelled export rewrote profile");
 
 	// A valid external insertion while this dialog is dirty is a freshness
 	// conflict: explicit refusal, foreign bytes intact, user input still present.
-	QTimer::singleShot(250, [defaultPath] {
-		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+	{
+		auto *dialog = openUdlPanel(*window);
 		selectUdl(dialog, QStringLiteral("DefaultLang"));
 		auto *keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
 		need(keywords, "keywords field missing");
@@ -415,22 +997,23 @@ void preservationStage()
 		xml.replace(QStringLiteral("</NotepadPlus>"), QStringLiteral("<UserLang name=\"ExternalNew\" ext=\"exn\" udlVersion=\"2.1\"><Settings><Global /></Settings><KeywordLists /><Styles /></UserLang></NotepadPlus>"));
 		QFile out(defaultPath); need(out.open(QIODevice::WriteOnly), "external write fixture failed");
 		out.write(xml.toUtf8()); out.close();
-		QTimer::singleShot(350, [dialog, keywords] {
-			if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
-				box->accept();
-			QApplication::processEvents();
-			need(QApplication::activeModalWidget() == dialog, "freshness failure did not keep editor dialog open");
-			need(keywords->text() == QStringLiteral("stale-input-token"), "freshness failure discarded user input");
-			dialog->reject();
-		});
-		dialog->findChild<QPushButton *>(QStringLiteral("udlClose"))->click();
-	});
-	triggerUdlDialog(*window);
-	settle(250);
+		QString refusalTitle, refusalText, keepCaption, discardCaption;
+		clickCloseKeepAfterRefusal(dialog, &refusalTitle, &refusalText, &keepCaption, &discardCaption);
+		need(refusalTitle == QStringLiteral("UDL Error") && refusalText == QStringLiteral("The user language XML changed on disk or could not be written. Your edits were not saved over it."), "write refusal was not localized");
+		need(keepCaption == QStringLiteral("Keep editing") && discardCaption == QStringLiteral("Discard changes"), "write refusal buttons were not localized");
+		QApplication::processEvents();
+		need(dialog->isVisible(), "freshness failure did not keep editor panel open");
+		need(keywords->text() == QStringLiteral("stale-input-token"), "freshness failure discarded user input");
+		clickClose(dialog);
+		QApplication::processEvents();
+		need(dialog->isVisible() && keywords->text() == QStringLiteral("stale-input-token"), "repeated freshness refusal did not preserve editing state");
+		clickCloseDiscard(dialog);
+		need(!dialog->isVisible(), "explicit discard did not close editor panel");
+	}
 	const QByteArray externallyKept = fileBytes(defaultPath);
 	need(externallyKept.contains("ExternalNew") && !externallyKept.contains("stale-input-token"), "external edit was overwritten or stale input committed");
 	need(externallyKept.contains("ForeignRoot") && externallyKept.contains("root-comment"), "foreign default XML lost in freshness refusal");
-	std::puts("PASS UDL XML preservation: unchanged close, cancelled export and external freshness refusal");
+	std::puts("PASS UDL XML preservation: unchanged close, cancelled export, freshness refusal and explicit discard");
 	finish(editor);
 }
 
@@ -495,40 +1078,32 @@ void concurrentStage()
 	const QString sync = QString::fromUtf8(qgetenv("PREVIEW_UDL_SYNC"));
 	const QByteArray role = qgetenv("PREVIEW_UDL_ROLE");
 	const QString token = role == "a" ? QStringLiteral("process-alpha-token") : QStringLiteral("process-beta-token");
-	QTimer::singleShot(300, [role, sync, token] {
-		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-		selectUdl(dialog, QStringLiteral("DefaultLang"));
-		auto *keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
-		keywords->setText(token);
-		if (role == "a")
-		{
-			writeMarker(sync + QStringLiteral("/a-ready"));
-			need(waitMarker(sync + QStringLiteral("/b-done"), 15000), "second UDL process did not commit");
-			QTimer::singleShot(350, [dialog] {
-				if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) box->accept();
-				QApplication::processEvents();
-				QTimer::singleShot(150, [dialog] { dialog->reject(); });
-			});
-		}
-		else
-		{
-			need(waitMarker(sync + QStringLiteral("/a-ready"), 15000), "first UDL process did not become ready");
-		}
-		dialog->findChild<QPushButton *>(QStringLiteral("udlClose"))->click();
-		if (role == "b")
-			writeMarker(sync + QStringLiteral("/b-done"));
-	});
-	triggerUdlDialog(*window);
-	settle(300);
+	auto *dialog = openUdlPanel(*window);
+	selectUdl(dialog, QStringLiteral("DefaultLang"));
+	auto *keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
+	need(keywords, "keywords field missing");
+	keywords->setText(token);
+	if (role == "a")
+	{
+		writeMarker(sync + QStringLiteral("/a-ready"));
+		need(waitMarker(sync + QStringLiteral("/b-done"), 15000), "second UDL process did not commit");
+		clickClose(dialog);
+	}
+	else
+	{
+		need(waitMarker(sync + QStringLiteral("/a-ready"), 15000), "first UDL process did not become ready");
+		clickClose(dialog);
+		writeMarker(sync + QStringLiteral("/b-done"));
+	}
 	if (role == "a")
 	{
 		const QByteArray xml = fileBytes(NppUdl::Store::instance().defaultPath());
 		need(xml.contains("process-beta-token") && !xml.contains("process-alpha-token"), "stale concurrent process overwrote accepted edit");
-		std::puts("PASS concurrent UDL stale writer refusal");
+		clickCloseDiscard(dialog);
+		std::puts("PASS concurrent UDL stale writer refusal and explicit discard");
 	}
 	else
 	{
-		need(fileBytes(NppUdl::Store::instance().defaultPath()).contains("process-beta-token"), "first concurrent process did not save normal edit");
 		std::puts("PASS concurrent UDL first writer save");
 	}
 	finish(editor);
@@ -539,6 +1114,11 @@ void stage()
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
 	if (mode == "function") functionStage();
 	else if (mode == "editor") editorStage();
+	else if (mode == "workflow") workflowStage();
+	else if (mode == "workflow-restart") workflowRestartStage();
+	else if (mode == "workflow-transfer") workflowTransferStage();
+	else if (mode == "workflow-transfer-restart") workflowTransferRestartStage();
+	else if (mode == "workflow-russian") workflowRussianStage();
 	else if (mode == "restart") restartStage();
 	else if (mode == "safety") safetyStage();
 	else if (mode == "preservation") preservationStage();
