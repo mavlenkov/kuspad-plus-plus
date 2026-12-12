@@ -8,7 +8,6 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
-#include <QKeyEvent>
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QMenu>
@@ -177,20 +176,26 @@ void pretty(QMainWindow &window)
 	editor.send(SCI_SETUSETABS, 1);
 	editor.send(SCI_SETTABWIDTH, 4);
 	editor.send(SCI_SETEMPTYSELECTION, 0);
-	editor.setFocus();
 	window.activateWindow();
 	QApplication::processEvents();
 	waitUntil([&] { return window.isActiveWindow(); }, "window active for shortcut dispatch");
+	editor.setFocus();
+	QApplication::processEvents();
+	waitUntil([&] { return QApplication::focusWidget() == &editor; }, "editor focused for compositor input");
 	const QByteArray expected = "<?xml version=\"1.0\"?>\r\n<root>\r\n\t<head/>\r\n\t<piece extra=\"1\" more=\"2\">\r\n\t\t<a>Кириллица</a>\r\n\t\t<empty/>\r\n\t</piece>\r\n\t<tail>конец</tail>\r\n</root>";
 
-	// Dispatch the real shortcut through the application, as the user presses it.
+	// The harness sends one compositor-delivered Ctrl+Alt+Shift+B only after this
+	// explicit proof that the compositor activated the window and Qt focus reached
+	// the document. Injecting a synthetic key event here bypasses the very input
+	// path under test; Scintilla also reads physical modifiers globally, so its
+	// text field can become a literal character instead of a shortcut.
+	const QByteArray readyName = qgetenv("NPP_PRETTY_READY_FILE");
+	check(!readyName.isEmpty(), "external input synchronization is configured");
 	{
-		QKeyEvent press(QEvent::KeyPress, Qt::Key_B, Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier, QStringLiteral("b"));
-		QApplication::sendEvent(&editor, &press);
-		QKeyEvent release(QEvent::KeyRelease, Qt::Key_B, Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier);
-		QApplication::sendEvent(&editor, &release);
+		QFile ready(QString::fromUtf8(readyName));
+		check(ready.open(QIODevice::WriteOnly), "create the input readiness signal");
+		ready.write("active+focused\n");
 	}
-	QApplication::processEvents();
 	waitUntil([&] { return contents(editor) != body; }, "Ctrl+Alt+Shift+B formats the whole document");
 	if (contents(editor) != expected)
 	{

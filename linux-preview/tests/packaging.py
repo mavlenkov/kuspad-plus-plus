@@ -2,7 +2,7 @@
 
 Phases: clean-tree package build, isolated prefix install with layout checks,
 X11 scenarios (edit/save/save-as/plugin/BOM) plus the full session suite on the
-installed binary, and a headless KWin Wayland smoke of the same binary.
+installed binary, and a nested KWin Wayland smoke of the same binary.
 The editor under test never sees the source or build tree.
 """
 
@@ -321,13 +321,70 @@ def profile(root, env):
     return p
 
 
-def run_editor(binary, stage, cwd, arg, env):
+def xtst_press(display, *keysyms):
+    """Physical key input through XTestFakeKeyEvent of libXtst. On Wayland the
+    display is the outer X server hosting the nested compositor, so the event
+    reaches the client through KWin's seat exactly like keyboard input."""
+    from ctypes import CDLL, c_char_p, c_int, c_uint, c_ulong, c_void_p
+    x11 = CDLL("libX11.so.6")
+    xtstlib = CDLL("libXtst.so.6")
+    x11.XOpenDisplay.argtypes = [c_char_p]
+    x11.XOpenDisplay.restype = c_void_p
+    x11.XStringToKeysym.argtypes = [c_char_p]
+    x11.XStringToKeysym.restype = c_ulong
+    x11.XKeysymToKeycode.argtypes = [c_void_p, c_ulong]
+    x11.XKeysymToKeycode.restype = c_uint
+    xtstlib.XTestFakeKeyEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
+    xtstlib.XTestFakeKeyEvent.restype = c_int
+    x11.XSync.argtypes = [c_void_p, c_int]
+    x11.XSync.restype = c_int
+    x11.XCloseDisplay.argtypes = [c_void_p]
+    x11.XCloseDisplay.restype = c_int
+    connection = x11.XOpenDisplay(display.encode())
+    if not connection:
+        raise RuntimeError("cannot open input display " + display)
+    try:
+        codes = [x11.XKeysymToKeycode(connection, x11.XStringToKeysym(k.encode())) for k in keysyms]
+        if not codes or not all(codes):
+            raise RuntimeError("no input keycodes for " + str(keysyms))
+        for pressed, group in ((1, codes), (0, list(reversed(codes)))):
+            for code in group:
+                if not xtstlib.XTestFakeKeyEvent(connection, code, pressed, 0):
+                    raise RuntimeError("XTest key event refused on " + display)
+                x11.XSync(connection, 0)
+                time.sleep(0.03)
+    finally:
+        x11.XCloseDisplay(connection)
+
+
+def run_editor(binary, stage, cwd, arg, env, input_display=None):
     logfile = cwd / "editor.log"
+    ready = cwd / "pretty-input-ready"
+    run_env = {**env, "NPP_SESSION_TEST_STAGE": stage}
+    if stage == "packaging-pretty":
+        assert input_display, "physical shortcut input needs its XTest display"
+        ready.unlink(missing_ok=True)
+        run_env["NPP_PRETTY_READY_FILE"] = str(ready)
     print("launching", stage, flush=True)
     with logfile.open("wb") as out:
-        proc = subprocess.run([binary, "-nosession", arg], cwd=cwd,
-                              env={**env, "NPP_SESSION_TEST_STAGE": stage},
-                              stdout=out, stderr=subprocess.STDOUT, timeout=40)
+        proc = subprocess.Popen([binary, "-nosession", arg], cwd=cwd,
+                                env=run_env, stdout=out, stderr=subprocess.STDOUT)
+        try:
+            if stage == "packaging-pretty":
+                deadline = time.monotonic() + 15
+                while not ready.exists():
+                    if proc.poll() is not None:
+                        raise RuntimeError("editor exited before confirming active input focus")
+                    if time.monotonic() > deadline:
+                        raise RuntimeError("editor did not confirm active input focus")
+                    time.sleep(0.02)
+                xtst_press(input_display, "Control_L", "Alt_L", "Shift_L", "b")
+            proc.wait(timeout=40)
+        except BaseException:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            raise
     print("finished", stage, "rc", proc.returncode, flush=True)
     log = logfile.read_bytes().decode(errors="replace")
     if proc.returncode:
@@ -346,7 +403,8 @@ def x11_scenarios(root, env, probe, binary):
         p = profile(root / ("x11-" + stage), base)
         fixture = p.directory / fixture_name
         fixture.write_bytes(data)
-        run_editor(binary, stage, p.directory, fixture_name, p.env)
+        run_editor(binary, stage, p.directory, fixture_name, p.env,
+                   input_display=env.get("DISPLAY"))
         if stage == "packaging-installed":
             copy = p.directory / "копия.xml"
             assert copy.exists(), "save-as copy written"
@@ -376,25 +434,27 @@ def x11_scenarios(root, env, probe, binary):
 
 
 def wayland_scenarios(root, env, probe, binary):
-    # The compositor environment descends from the prepared harness env:
-    # private HOME and all XDG directories, a short private runtime dir and
-    # the harness-private real bus all stay. What goes away is only what a
-    # Wayland compositor must not see: the X11 display and the probe
-    # preload (it intercepts file operations — inside KWin that is fatal).
+    # Nested KWin uses the private outer Xvfb display as its output and input
+    # seat. Only the compositor sees that X11 display; Wayland clients get the
+    # private socket. KWin itself must never inherit the probe preload (it
+    # intercepts file operations — inside the compositor that is fatal).
+    outer_display = env.get("DISPLAY")
+    assert outer_display, "nested KWin Wayland needs the harness-private outer X display"
     wl = dict(env)
     for n in ("DISPLAY", "XAUTHORITY", "QT_QPA_PLATFORM", "WAYLAND_DISPLAY"):
         wl.pop(n, None)
     runtime = Path(wl["XDG_RUNTIME_DIR"])
-    # KWin itself must NOT inherit the probe: it intercepts file ops in the compositor.
     wl.update(XDG_SESSION_TYPE="wayland", LIBGL_ALWAYS_SOFTWARE="1", QT_QUICK_BACKEND="software",
               KWIN_COMPOSE="Q", GALLIUM_DRIVER="llvmpipe", NO_AT_BRIDGE="1")
     wl.pop("LD_PRELOAD", None)
     wl.pop("LD_LIBRARY_PATH", None)
+    compositor_env = dict(wl, DISPLAY=outer_display)
     socket = private_desktop.unique_socket_name("npp-pkg-wl")
     with open(work / "packaging-kwin.log", "wb") as log:
-        wm = private_desktop.spawn(["kwin_wayland", "--virtual", "--width", "1280", "--height", "800",
+        wm = private_desktop.spawn(["kwin_wayland", "--x11-display", outer_display,
+                               "--width", "1280", "--height", "800",
                                "--no-lockscreen", "--no-global-shortcuts", "--no-kactivities",
-                               "--socket", socket], env=wl, stdout=log, stderr=subprocess.STDOUT)
+                               "--socket", socket], env=compositor_env, stdout=log, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + 10
             while not (runtime / socket).is_socket():
@@ -411,7 +471,8 @@ def wayland_scenarios(root, env, probe, binary):
                 p.env.update(LD_PRELOAD=probe.name, LD_LIBRARY_PATH=str(root))
                 fixture = p.directory / fixture_name
                 fixture.write_bytes(data)
-                run_editor(binary, stage, p.directory, fixture_name, p.env)
+                run_editor(binary, stage, p.directory, fixture_name, p.env,
+                           input_display=outer_display)
                 if stage == "packaging-installed":
                     copy = p.directory / "копия.xml"
                     assert copy.exists() and copy.read_bytes().startswith("⚠".encode()), "wayland copy bytes"
@@ -422,7 +483,7 @@ def wayland_scenarios(root, env, probe, binary):
             except subprocess.TimeoutExpired:
                 wm.kill()
                 wm.wait()
-    print("PASS headless KWin Wayland: same scenarios through the installed binary", flush=True)
+    print("PASS nested KWin Wayland: same scenarios through the installed binary", flush=True)
 
 
 def exercise(root, env):
