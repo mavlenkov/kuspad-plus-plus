@@ -4,8 +4,8 @@
 
 | Счётчик | Единиц |
 | --- | ---: |
-| есть ссылка в тесте (не доказательство поведения) | 278 |
-| ссылка в логике порта, тест не именует | 85 |
+| есть ссылка в тесте (не доказательство поведения) | 279 |
+| ссылка в логике порта, тест не именует | 84 |
 | динамическое семейство | 0 |
 | согласованное отложенное поведение первого выпуска | 2 |
 | пробел: нет обработчика | 4 |
@@ -42,11 +42,10 @@
 | IDM_SETTING_IMPORTPLUGIN | Se&ttings › Import | Import plugin(s)... |  |
 | IDM_SETTING_IMPORTSTYLETHEMES | Se&ttings › Import | Import style theme(s)... |  |
 
-## Ссылка в логике без именующего теста (84)
+## Ссылка в логике без именующего теста (83)
 
 | Команда | Меню | Строка ресурса | Связь |
 | --- | --- | --- | --- |
-| IDM_EDIT_TOGGLESYSTEMREADONLY | &Edit | Read-Only Attribute in Windows | window.cpp |
 | IDM_FORMAT_TOMAC | &Edit › &EOL Conversion | Macintosh (CR) | window.cpp |
 | IDM_FORMAT_TODOS | &Edit › &EOL Conversion | Windows (CR LF) | window.cpp |
 | IDM_EDIT_SPLIT_LINES | &Edit › &Line Operations | Split Lines | edit-commands.h |
@@ -146,7 +145,7 @@
 
 | Группа | Сценарии |
 | --- | --- |
-| Файл: открытие/сохранение/сессии | documents.cpp, sessions.py, absent-files.py — открытие, правка, сохранение по байтам, авария и восстановление черновиков |
+| Файл: открытие/сохранение/сессии | documents.cpp, system-readonly.cpp, sessions.py, absent-files.py — открытие, правка, сохранение по байтам, POSIX write bits, авария и восстановление черновиков |
 | Правка строк/пробелы/сортировка | line-sort.cpp (16 команд на эталонах), blank-operations.cpp (8 команд, ожидания выведены из обработчиков оригинала), comments.cpp (5 команд по langs.model.xml), column-editor.cpp, edit-commands.cpp |
 | Буфер обмена | clipboard-history.cpp — история и вставка из панели |
 | Панель «Таблица символов ASCII» | character-panel.cpp — шесть столбцов nativeLang, строки 0..255, Enter/двойной щелчок, два шага Undo с выделением, NUL, &amp;, read-only, Windows-1251 и отказ непредставимой записи |

@@ -148,6 +148,7 @@
 #include "search-results.h"
 #include "session-store.h"
 #include "session-view.h"
+#include "system-readonly.h"
 #include "tab-colours.h"
 #include "tab-context.h"
 #include "tab-preferences.h"
@@ -415,6 +416,9 @@ struct DocumentState
 	bool manualLanguage = false;
 	bool userReadOnly = false;
 	bool diskReadOnly = false;
+	bool rememberSystemWriteBits = false;
+	mode_t rememberedSystemWriteBits = 0;
+	QString systemWriteIdentity;
 	bool unavailable = false;
 	bool availableForReload = false;
 	QString declinedReturn;
@@ -432,6 +436,13 @@ struct DocumentState
 	void recordDiskRevision(const NppFileStatus::Observation &disk)
 	{
 		diskStamp = NppFileStatus::stampWithDigest(disk.stamp, QByteArray(reinterpret_cast<const char *>(info.digest), sizeof(info.digest)));
+		const auto identity = NppSystemReadOnly::identityFromStamp(diskStamp);
+		if (!identity.isEmpty() && !systemWriteIdentity.isEmpty() && systemWriteIdentity != identity)
+		{
+			rememberSystemWriteBits = false;
+			rememberedSystemWriteBits = 0;
+			systemWriteIdentity.clear();
+		}
 		acknowledgedChange.clear();
 		dirtyBeyondUndo = false;
 	}
@@ -1217,6 +1228,7 @@ private:
 	void applyReadOnly(DocumentPage *page);
 	void setUserReadOnly(DocumentPage *page, bool enabled);
 	void setDiskReadOnly(DocumentPage *page, bool enabled);
+	void toggleSystemReadOnly();
 	void updateEditActions();
 	void updateUndoActions(const DocumentPage *page);
 	void addViewMenu();
@@ -6778,7 +6790,7 @@ void PreviewWindow::addEditMenu()
 	onCommand(IDM_EDIT_TOGGLEREADONLY, [this](bool enabled) {
 		setUserReadOnly(currentDocument(), enabled);
 	})->setCheckable(true);
-	_menus.command(IDM_EDIT_TOGGLESYSTEMREADONLY)->setCheckable(true);
+	onCommand(IDM_EDIT_TOGGLESYSTEMREADONLY, [this] { toggleSystemReadOnly(); })->setCheckable(true);
 	for (int id : {IDM_EDIT_SETREADONLYFORALLDOCS, IDM_EDIT_CLEARREADONLYFORALLDOCS})
 		onCommand(id, [this, id] {
 			for (auto *page : uniqueDocuments())
@@ -7336,6 +7348,49 @@ void PreviewWindow::setDiskReadOnly(DocumentPage *page, bool enabled)
 	applyReadOnly(page);
 }
 
+void PreviewWindow::toggleSystemReadOnly()
+{
+	auto *page = currentDocument();
+	if (!page || page->doc->source != Source::File || page->doc->unavailable || page->doc->path.isEmpty())
+		return;
+	auto &doc = *page->doc;
+	const auto documentIdentity = NppSystemReadOnly::identityFromStamp(doc.diskStamp);
+	auto result = NppSystemReadOnly::toggle(doc.path, documentIdentity,
+		doc.rememberSystemWriteBits ? doc.systemWriteIdentity : QString(), doc.rememberedSystemWriteBits);
+	if (!result.ok)
+	{
+		const auto disk = NppFileStatus::inspect(doc.path);
+		if (disk.state != NppFileStatus::State::Inaccessible)
+			setDiskReadOnly(page, disk.readOnly);
+		updateReadOnlyActions(page);
+		QString reason;
+		if (result.identityChanged)
+			reason = NppUiLanguage::port("file.system-readonly-replaced");
+		else if (result.missing)
+			reason = NppUiLanguage::port("io.file-not-found");
+		else
+		{
+			QString systemError;
+			if (result.error == EACCES || result.error == EPERM)
+				systemError = NppUiLanguage::port("file.system-readonly-access-denied");
+			else if (result.error == EROFS)
+				systemError = NppUiLanguage::port("file.system-readonly-rofs");
+			else
+				systemError = QString::fromLocal8Bit(std::strerror(result.error));
+			reason = NppUiLanguage::port("file.system-readonly-failed").arg(systemError);
+		}
+		showFileError(NppUiLanguage::message("NoAdminRight2ChangeReadOnlyFileAttribute", "title"), reason, doc.path);
+		return;
+	}
+
+	doc.rememberSystemWriteBits = result.rememberValid;
+	doc.rememberedSystemWriteBits = result.rememberedWriteBits;
+	doc.systemWriteIdentity = result.rememberValid ? result.identity : QString();
+	const auto disk = NppFileStatus::inspect(doc.path);
+	setDiskReadOnly(page, disk.state == NppFileStatus::State::Present ? disk.readOnly : !(result.permissions & NppSystemReadOnly::writeMask));
+	updateReadOnlyActions(page);
+}
+
 void PreviewWindow::addEncodingMenu()
 {
 	auto *choices = new QActionGroup(this);
@@ -7424,7 +7479,9 @@ void PreviewWindow::updateReadOnlyActions(DocumentPage *page)
 	userReadOnly->setChecked(monitored || page->doc->userReadOnly);
 	for (int id : {IDM_EDIT_SETREADONLYFORALLDOCS, IDM_EDIT_CLEARREADONLYFORALLDOCS})
 		_menus.command(id)->setEnabled(available && !monitored);
-	_menus.command(IDM_EDIT_TOGGLESYSTEMREADONLY)->setChecked(available && page->doc->diskReadOnly);
+	auto *systemReadOnly = _menus.command(IDM_EDIT_TOGGLESYSTEMREADONLY);
+	systemReadOnly->setEnabled(available && page->doc->source == Source::File);
+	systemReadOnly->setChecked(available && page->doc->source == Source::File && page->doc->diskReadOnly);
 	for (int id : {IDM_VIEW_GOTO_ANOTHER_VIEW, IDM_VIEW_CLONE_TO_ANOTHER_VIEW, IDM_EDIT_COLUMNMODE})
 		_menus.command(id)->setEnabled(available);
 	// Notepad_plus.cpp:2826-2827 verbatim: both instance commands are off for

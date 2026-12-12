@@ -988,6 +988,35 @@ EOFMACROXML
     done
     exit 0
 fi
+if [[ $probe == system-readonly ]]; then
+    make_system_fixtures() {
+        rm -rf -- blockeddir foreign.txt link.txt
+        printf 'cycle bytes\n' > cycle.txt
+        chmod 0640 cycle.txt
+        printf 'group bytes\n' > group.txt
+        chmod 0664 group.txt
+        printf 'exec bytes\n' > exec.txt
+        chmod 0751 exec.txt
+        printf 'unknown bytes\n' > unknown.txt
+        chmod 0440 unknown.txt
+        printf 'other bytes\n' > other.txt
+        chmod 0644 other.txt
+        printf 'linked bytes\n' > target.txt
+        chmod 0664 target.txt
+        ln -s target.txt link.txt
+        mkdir -m 0700 blockeddir
+        printf 'denied bytes\n' > blockeddir/denied.txt
+        chmod 0644 blockeddir/denied.txt
+    }
+    fixture_args=(cycle.txt group.txt exec.txt unknown.txt other.txt link.txt blockeddir/denied.txt)
+    make_system_fixtures
+    timeout 60s "${probe_env[@]}" PREVIEW_SYSTEM_STAGE=full NPP_UI_LANGUAGE=english \
+        "$preview/work/npp-linux-preview" -nosession "${fixture_args[@]}"
+    make_system_fixtures
+    timeout 30s "${probe_env[@]}" PREVIEW_SYSTEM_STAGE=errors NPP_UI_LANGUAGE=russian \
+        "$preview/work/npp-linux-preview" -nosession "${fixture_args[@]}"
+    exit 0
+fi
 probe_timeout=30s
 if [[ $probe == macros ]]; then
     probe_timeout=160s

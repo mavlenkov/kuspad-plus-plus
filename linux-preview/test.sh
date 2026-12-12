@@ -62,6 +62,7 @@ python3 -B "$preview/tests/run-native-lifecycle.py"
 "$preview/tests/documents.sh" file-language
 "$preview/tests/documents.sh" encodings
 "$preview/tests/documents.sh" file-status
+"$preview/tests/documents.sh" system-readonly
 "$preview/tests/documents.sh" monitoring
 "$preview/tests/documents.sh" monitor-async
 "$preview/tests/documents.sh" platform-language
