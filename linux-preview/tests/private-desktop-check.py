@@ -62,6 +62,15 @@ def check(label, ok, detail=""):
         failures.append(label)
 
 
+def primary_diagnostic(text):
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    for needle in ("fatal error:", "undefined reference to", "collect2: error", " error:"):
+        for line in lines:
+            if needle in line:
+                return line[:180]
+    return (lines[-1] if lines else "no output")[:180]
+
+
 def lifecycle(root, tag):
     """One full X11+bus lifecycle through the shared primitives, in a
     hostile inherited environment, with a deliberate exception in the
@@ -386,7 +395,7 @@ def main():
         out, _ = normal.communicate()
     shell_text = out.decode(errors="replace")
     check("shell entry passes under the hostile session environment",
-          normal.returncode == 0, (shell_text.strip().splitlines() or ["no output"])[-1][:110])
+          normal.returncode == 0, primary_diagnostic(shell_text))
     broken = [rel for rel, digest in shell_canaries.items()
               if not (shell_decoy / rel).exists()
               or hashlib.sha256((shell_decoy / rel).read_bytes()).hexdigest() != digest]

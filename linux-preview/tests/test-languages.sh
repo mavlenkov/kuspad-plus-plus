@@ -15,11 +15,12 @@ if [[ ! -e "$engines/libScintillaEditBase.so" || ! -e "$engines/liblexilla.so" ]
     "$preview/build-engines.sh"
 fi
 python3 "$preview/language-data.py" > "$work/language-data.inc"
-pkg-config --cflags --libs Qt6Widgets > "$work/qt.flags"
-c++ -std=c++17 -fPIC -DSCINTILLA_QT=1 \
+pkg-config --cflags --libs Qt6Widgets Qt6Xml > "$work/qt.flags"
+c++ -std=c++17 -fPIC -DSCINTILLA_QT=1 -include cstdint -include cstring \
     -I"$preview" -I"$work" -I"$repo/scintilla/include" -I"$repo/scintilla/src" \
-    -I"$repo/scintilla/qt/ScintillaEditBase" -I"$repo/lexilla/include" \
-    "$preview/tests/languages.cpp" @"$work/qt.flags" -L"$engines" -lScintillaEditBase -llexilla \
+    -I"$repo/scintilla/qt/ScintillaEditBase" -I"$repo/lexilla/include" -I"$repo/lexilla/lexlib" \
+    "$preview/tests/languages.cpp" "$repo/lexilla/lexers/LexUser.cxx" "$repo/lexilla/lexlib"/*.cxx \
+    @"$work/qt.flags" -L"$engines" -lScintillaEditBase -llexilla \
     "-Wl,-rpath,\$ORIGIN/../engines" -o "$work/test-languages"
 export QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=generic XDG_CURRENT_DESKTOP=generic
 "$work/test-languages" "$repo"

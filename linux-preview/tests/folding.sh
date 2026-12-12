@@ -16,9 +16,10 @@ if [[ ! -e "$engines/libScintillaEditBase.so.5" || ! -e "$engines/liblexilla.so"
 fi
 python3 "$preview/menu-data.py" "$case_dir/menu-data.inc"
 python3 "$preview/language-data.py" > "$case_dir/language-data.inc"
-pkg-config --cflags --libs Qt6Widgets Qt6Test > "$case_dir/qt.flags"
-c++ -std=c++17 -fPIC -Wall -Wextra -Wpedantic -DSCINTILLA_QT=1 \
+pkg-config --cflags --libs Qt6Widgets Qt6Test Qt6Xml > "$case_dir/qt.flags"
+c++ -std=c++17 -fPIC -Wall -Wextra -Wpedantic -DSCINTILLA_QT=1 -include cstdint -include cstring \
     -I"$repo/scintilla/qt/ScintillaEditBase" -I"$repo/scintilla/include" -I"$repo/scintilla/src" \
-    -I"$repo/lexilla/include" -I"$case_dir" "$preview/tests/folding.cpp" -L"$engines" \
+    -I"$repo/lexilla/include" -I"$repo/lexilla/lexlib" -I"$preview" -I"$case_dir" \
+    "$preview/tests/folding.cpp" "$repo/lexilla/lexers/LexUser.cxx" "$repo/lexilla/lexlib"/*.cxx -L"$engines" \
     -lScintillaEditBase -llexilla "@$case_dir/qt.flags" "-Wl,-rpath,$engines" -o "$case_dir/check"
 QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=generic QT_STYLE_OVERRIDE=Fusion "$case_dir/check"

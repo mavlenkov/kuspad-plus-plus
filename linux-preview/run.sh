@@ -124,7 +124,7 @@ cp -f -- "$repo/PowerEditor/installer/functionList/"*.xml "$work/functionList/"
         c++ -std=c++17 -O1 -fPIC -shared -Wl,-z,defs -DSCINTILLA_QT=1 -DSCI_OWNREGEX \
             -include cstdint -include cstring -include "$verinc" \
             -I"$repo/scintilla/qt/ScintillaEditBase" -I"$repo/scintilla/include" \
-            -I"$repo/scintilla/src" -I"$repo/lexilla/include" -I"$repo/lexilla/lexlib" -I"$preview" -I"$work" "$preview/window.cpp" "$preview/encoding-detect.cpp" "$tab_icons" "$detector" "$repo/lexilla/lexers/LexUser.cxx" $repo/lexilla/lexlib/*.cxx \
+            -I"$repo/scintilla/src" -I"$repo/lexilla/include" -I"$repo/lexilla/lexlib" -I"$preview" -I"$work" "$preview/window.cpp" "$preview/encoding-detect.cpp" "$tab_icons" "$detector" "$repo/lexilla/lexers/LexUser.cxx" "$repo/lexilla/lexlib"/*.cxx \
             -L"$engines" -lScintillaEditBase -llexilla "@$work/qt-widgets.flags" "@$work/gio.flags" \
             "-Wl,--enable-new-dtags,-rpath,\$ORIGIN/engines" -o "$bridge.new"
         touch -r "$started" -- "$bridge.new"
@@ -195,6 +195,7 @@ cp -f -- "$repo/PowerEditor/installer/functionList/"*.xml "$work/functionList/"
         else
             mv -- "$work/version.rs.new" "$work/version.rs"
         fi
+        touch -r "$started" -- "$work/messages.rs" "$work/version.rs"
         PREVIEW_BUILD_DIR="$work" rustc --edition=2024 "$preview/main.rs" \
             -L "native=$work" -L "native=$engines" -l dylib=preview-window \
             -C "link-arg=-Wl,--enable-new-dtags,-rpath,\$ORIGIN:\$ORIGIN/engines" -o "$binary.new"
