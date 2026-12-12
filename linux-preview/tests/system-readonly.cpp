@@ -310,6 +310,35 @@ void verifyFull(QMainWindow &window)
 	sameIdentity(groupBefore, groupPath);
 	check(disk(groupPath) == groupBytes && !group.send(SCI_GETMODIFY), "0664 round trip preserves bytes and restores group write");
 
+	const auto externalChmod = [](const QString &path, mode_t mode) {
+		check(::chmod(QFile::encodeName(path).constData(), mode) == 0, "external chmod fixture");
+	};
+	command(window, IDM_EDIT_TOGGLESYSTEMREADONLY);
+	expectMode(groupPath, 0444);
+	externalChmod(groupPath, 0444);
+	command(window, IDM_EDIT_TOGGLESYSTEMREADONLY);
+	expectMode(groupPath, 0644);
+	check(!(statPath(groupPath).st_mode & S_IWGRP), "ctime-only external chmod prevents restoring group write");
+	externalChmod(groupPath, 0664);
+
+	command(window, IDM_EDIT_TOGGLESYSTEMREADONLY);
+	expectMode(groupPath, 0444);
+	externalChmod(groupPath, 0400);
+	command(window, IDM_EDIT_TOGGLESYSTEMREADONLY);
+	expectMode(groupPath, 0600);
+	check(!(statPath(groupPath).st_mode & S_IWGRP), "external mode change prevents restoring group write");
+	externalChmod(groupPath, 0664);
+
+	command(window, IDM_EDIT_TOGGLESYSTEMREADONLY);
+	expectMode(groupPath, 0444);
+	command(window, IDM_EDIT_TOGGLESYSTEMREADONLY);
+	expectMode(groupPath, 0664);
+	externalChmod(groupPath, 0444);
+	command(window, IDM_EDIT_TOGGLESYSTEMREADONLY);
+	expectMode(groupPath, 0644);
+	check(!(statPath(groupPath).st_mode & S_IWGRP), "completed restoration resets the write-bit memory");
+	externalChmod(groupPath, 0664);
+
 	const QString execPath = QStringLiteral("exec.txt");
 	auto &exec = activate(window, *main, QStringLiteral("exec.txt"));
 	const auto execBefore = statPath(execPath);
@@ -397,7 +426,7 @@ void verifyFull(QMainWindow &window)
 	command(window, IDM_EDIT_TOGGLESYSTEMREADONLY);
 	expectMode(cyclePath, 0640);
 	check(disk(cyclePath) == QByteArray("external bytes\n"),
-		"the same-inode memory restores 0640 even after an external chmod to 0440");
+		"an external chmod invalidates memory, so only owner write is restored on the owner-writable fixture");
 
 	command(window, IDM_FILE_NEW);
 	const auto untitledProtected = statPath(cyclePath);
@@ -456,7 +485,7 @@ void verifyFull(QMainWindow &window)
 	check(S_ISLNK(statPath(linkPath, false).st_mode), "refusal does not replace the redirected symlink");
 
 	expectPermissionFailure(window, *main, errors);
-	std::printf("stat evidence: cycle.txt 0640->0440->0640; group.txt 0664->0444->0664; exec.txt 0751->0551->0751; unknown.txt 0440->0640; link target 0664->0444->0664; foreign replacement stayed 0444\n");
+	std::printf("stat evidence: cycle.txt 0640->0440->0640; group.txt 0664->0444->0664; external ctime 0444->0644, external 0400->0600, completed cycle 0444->0644; exec.txt 0751->0551->0751; unknown.txt 0440->0640; link target 0664->0444->0664; foreign replacement stayed 0444\n");
 	std::printf("PASS English system read-only POSIX bits, memory, clones, dirty undo, save, symlink, external replacement and refusal paths\n");
 	qApp->exit(0);
 }

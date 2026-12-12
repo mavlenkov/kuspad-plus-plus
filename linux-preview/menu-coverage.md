@@ -145,7 +145,7 @@
 
 | Группа | Сценарии |
 | --- | --- |
-| Файл: открытие/сохранение/сессии | documents.cpp, system-readonly.cpp, sessions.py, absent-files.py — открытие, правка, сохранение по байтам, POSIX write bits, авария и восстановление черновиков |
+| Файл: открытие/сохранение/сессии | documents.cpp, system-readonly.cpp, sessions.py, absent-files.py — открытие, правка, сохранение по байтам, POSIX write bits с консервативным восстановлением, авария и восстановление черновиков |
 | Правка строк/пробелы/сортировка | line-sort.cpp (16 команд на эталонах), blank-operations.cpp (8 команд, ожидания выведены из обработчиков оригинала), comments.cpp (5 команд по langs.model.xml), column-editor.cpp, edit-commands.cpp |
 | Буфер обмена | clipboard-history.cpp — история и вставка из панели |
 | Панель «Таблица символов ASCII» | character-panel.cpp — шесть столбцов nativeLang, строки 0..255, Enter/двойной щелчок, два шага Undo с выделением, NUL, &amp;, read-only, Windows-1251 и отказ непредставимой записи |

@@ -419,6 +419,7 @@ struct DocumentState
 	bool rememberSystemWriteBits = false;
 	mode_t rememberedSystemWriteBits = 0;
 	QString systemWriteIdentity;
+	QString systemWriteState;
 	bool unavailable = false;
 	bool availableForReload = false;
 	QString declinedReturn;
@@ -442,6 +443,7 @@ struct DocumentState
 			rememberSystemWriteBits = false;
 			rememberedSystemWriteBits = 0;
 			systemWriteIdentity.clear();
+			systemWriteState.clear();
 		}
 		acknowledgedChange.clear();
 		dirtyBeyondUndo = false;
@@ -7356,7 +7358,8 @@ void PreviewWindow::toggleSystemReadOnly()
 	auto &doc = *page->doc;
 	const auto documentIdentity = NppSystemReadOnly::identityFromStamp(doc.diskStamp);
 	auto result = NppSystemReadOnly::toggle(doc.path, documentIdentity,
-		doc.rememberSystemWriteBits ? doc.systemWriteIdentity : QString(), doc.rememberedSystemWriteBits);
+		doc.rememberSystemWriteBits ? doc.systemWriteIdentity : QString(),
+		doc.rememberSystemWriteBits ? doc.systemWriteState : QString(), doc.rememberedSystemWriteBits);
 	if (!result.ok)
 	{
 		const auto disk = NppFileStatus::inspect(doc.path);
@@ -7386,6 +7389,7 @@ void PreviewWindow::toggleSystemReadOnly()
 	doc.rememberSystemWriteBits = result.rememberValid;
 	doc.rememberedSystemWriteBits = result.rememberedWriteBits;
 	doc.systemWriteIdentity = result.rememberValid ? result.identity : QString();
+	doc.systemWriteState = result.rememberValid ? result.memoryState : QString();
 	const auto disk = NppFileStatus::inspect(doc.path);
 	setDiskReadOnly(page, disk.state == NppFileStatus::State::Present ? disk.readOnly : !(result.permissions & NppSystemReadOnly::writeMask));
 	updateReadOnlyActions(page);

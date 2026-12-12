@@ -24,6 +24,7 @@ struct Result
 	QString identity;
 	bool rememberValid = false;
 	mode_t rememberedWriteBits = 0;
+	QString memoryState;
 };
 
 inline QString identityOf(const struct stat &info)
@@ -42,8 +43,14 @@ inline QString identityFromStamp(const QString &stamp)
 	return device + ':' + inode;
 }
 
+inline QString memoryStateOf(const struct stat &info)
+{
+	return QStringLiteral("%1:%2:%3").arg(static_cast<qulonglong>(info.st_mode & permissionsMask))
+		.arg(static_cast<qlonglong>(info.st_ctim.tv_sec)).arg(static_cast<qlonglong>(info.st_ctim.tv_nsec));
+}
+
 inline Result toggle(const QString &path, const QString &documentIdentity,
-	const QString &rememberedIdentity, mode_t rememberedWriteBits)
+	const QString &rememberedIdentity, const QString &rememberedState, mode_t rememberedWriteBits)
 {
 	Result result;
 	if (path.isEmpty() || path.contains(QChar::Null))
@@ -84,7 +91,8 @@ inline Result toggle(const QString &path, const QString &documentIdentity,
 
 	const mode_t permissions = before.st_mode & permissionsMask;
 	const mode_t writeBits = permissions & writeMask;
-	const bool useRemembered = !writeBits && rememberedIdentity == result.identity && (rememberedWriteBits & writeMask) != 0;
+	const bool useRemembered = !writeBits && rememberedIdentity == result.identity &&
+		rememberedState == memoryStateOf(before) && (rememberedWriteBits & writeMask) != 0;
 	const mode_t restoreBits = useRemembered ? rememberedWriteBits & writeMask : static_cast<mode_t>(S_IWUSR);
 	const mode_t target = writeBits ? permissions & ~writeMask : permissions | restoreBits;
 	const QByteArray procPath = QByteArrayLiteral("/proc/self/fd/") + QByteArray::number(fd);
@@ -111,8 +119,9 @@ inline Result toggle(const QString &path, const QString &documentIdentity,
 
 	result.ok = true;
 	result.permissions = pinned.st_mode & permissionsMask;
-	result.rememberValid = writeBits != 0 || useRemembered;
-	result.rememberedWriteBits = writeBits ? writeBits : rememberedWriteBits & writeMask;
+	result.rememberValid = writeBits != 0 && (pinned.st_mode & permissionsMask) == target;
+	result.rememberedWriteBits = writeBits;
+	result.memoryState = memoryStateOf(pinned);
 	return finish();
 }
 }
