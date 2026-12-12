@@ -991,6 +991,24 @@ xml = f'''<?xml version="1.0" encoding="UTF-8" ?>
             <Action type="3" message="1702" wParam="0" lParam="32" sParam="" />
             <Action type="3" message="1701" wParam="0" lParam="1660" sParam="" />
         </Macro>
+        <Macro name="unicode-current-standard" Ctrl="no" Alt="no" Shift="no" Key="0">
+            <Action type="3" message="1700" wParam="0" lParam="0" sParam="" />
+            <Action type="3" message="1601" wParam="0" lParam="0" sParam="[[:punct:]]" />
+            <Action type="3" message="1625" wParam="0" lParam="2" sParam="" />
+            <Action type="3" message="1602" wParam="0" lParam="0" sParam="X" />
+            <Action type="3" message="1702" wParam="0" lParam="768" sParam="" />
+            <Action type="3" message="1701" wParam="0" lParam="1609" sParam="" />
+        </Macro>
+        <Macro name="unicode-files-standard" Ctrl="no" Alt="no" Shift="no" Key="0">
+            <Action type="3" message="1700" wParam="0" lParam="0" sParam="" />
+            <Action type="3" message="1601" wParam="0" lParam="0" sParam="[[:punct:]]" />
+            <Action type="3" message="1625" wParam="0" lParam="2" sParam="" />
+            <Action type="3" message="1602" wParam="0" lParam="0" sParam="X" />
+            <Action type="3" message="1653" wParam="0" lParam="0" sParam="{folder}" />
+            <Action type="3" message="1652" wParam="0" lParam="0" sParam="*.txt" />
+            <Action type="3" message="1702" wParam="0" lParam="32" sParam="" />
+            <Action type="3" message="1701" wParam="0" lParam="1660" sParam="" />
+        </Macro>
     </Macros>
     <UserDefinedCommands />
     <PluginCommands />

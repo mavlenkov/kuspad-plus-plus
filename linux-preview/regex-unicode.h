@@ -19,11 +19,15 @@
 //
 // CT_CTYPE1 punctuation is not the Unicode P* category alone: the ASCII
 // punctuation range still includes the mathematical/currency signs (+, $ and
-// the other printable non-alphanumeric ASCII bytes), while non-ASCII symbols
-// such as U+20AC and U+2211 are neither C1_PUNCT nor part of the Win32 graph
-// class. libstdc++ already encodes graph as alpha|digit|punct, so once punct
-// carries that Win32 boundary the composite graph query must be left to the
-// ordinary bit intersection rather than broadened to every printable symbol.
+// the other printable non-alphanumeric ASCII bytes). The legacy Latin-1 half
+// is broader still: every U+00A1..U+00BF character carries C1_PUNCT, even when
+// it is simultaneously alphabetic or a digit, as are multiplication/division.
+// Soft hyphen is simultaneously C1_CNTRL and C1_PUNCT. Boost's print and graph
+// queries are bit intersections over that CT_CTYPE1 value, not exclusions:
+// a character with both control and punctuation bits is therefore still print
+// and graph. Symbols outside that table (U+20AC, U+2116, U+2122, U+2211 and
+// U+02DC among the fixed acceptance corpus) have no CT_CTYPE1 bits and are not
+// print/graph merely because Unicode calls them printable.
 
 #include "ScintillaEditBase.h"
 #include "BoostRegexSearch.h"
@@ -36,45 +40,80 @@
 namespace NppRegexUnicode
 {
 
+constexpr unsigned c1Upper = 0x0001;
+constexpr unsigned c1Lower = 0x0002;
+constexpr unsigned c1Digit = 0x0004;
+constexpr unsigned c1Space = 0x0008;
+constexpr unsigned c1Punct = 0x0010;
+constexpr unsigned c1Cntrl = 0x0020;
+constexpr unsigned c1Blank = 0x0040;
+constexpr unsigned c1Xdigit = 0x0080;
+constexpr unsigned c1Alpha = 0x0100;
+constexpr unsigned c1GraphIntersection = c1Upper | c1Lower | c1Digit | c1Punct | c1Xdigit | c1Alpha;
+constexpr unsigned c1PrintIntersection = c1GraphIntersection | c1Space | c1Blank;
+
+inline unsigned windowsCtype1(char32_t u)
+{
+	unsigned bits = 0;
+	if (QChar::isUpper(u) || QChar::isTitleCase(u))
+		bits |= c1Upper;
+	if (QChar::isLower(u))
+		bits |= c1Lower;
+	// The Latin-1 superscripts are the historical CT_CTYPE1 digit exceptions;
+	// other Unicode numeric-letter characters are not decimal digits here.
+	if (QChar::isDigit(u) || u == 0x00b2 || u == 0x00b3 || u == 0x00b9)
+		bits |= c1Digit;
+	if (QChar::isSpace(u))
+		bits |= c1Space;
+	const bool asciiPunct = (u >= 0x21 && u <= 0x2f) || (u >= 0x3a && u <= 0x40)
+		|| (u >= 0x5b && u <= 0x60) || (u >= 0x7b && u <= 0x7e);
+	const bool latin1Punct = (u >= 0x00a1 && u <= 0x00bf) || u == 0x00d7 || u == 0x00f7;
+	if (QChar::isPunct(u) || asciiPunct || latin1Punct)
+		bits |= c1Punct;
+	if (QChar::category(u) == QChar::Other_Control || u == 0x00ad)
+		bits |= c1Cntrl;
+	if (u == u' ' || u == u'\t' || u == 0x00a0)
+		bits |= c1Blank;
+	if ((u >= u'0' && u <= u'9') || (u >= u'a' && u <= u'f') || (u >= u'A' && u <= u'F'))
+		bits |= c1Xdigit;
+	if (QChar::isLetter(u))
+		bits |= c1Alpha;
+	return bits;
+}
+
 class UnicodeCtype final : public std::ctype<wchar_t>
 {
 protected:
 	bool do_is(mask m, char_type c) const override
 	{
-		const char32_t u = static_cast<char32_t>(c);
-		const bool isAlpha = QChar::isLetter(u);
-		const bool isDigit = QChar::isDigit(u);
-		// Win32 keeps the historical ASCII ctype boundary: every printable
-		// ASCII byte that is neither alphanumeric nor blank is punctuation,
-		// including plus (Sm) and dollar (Sc). Outside ASCII only real Unicode
-		// punctuation receives C1_PUNCT; mathematical/currency symbols do not.
-		const bool asciiPunct = (u >= 0x21 && u <= 0x2f) || (u >= 0x3a && u <= 0x40)
-			|| (u >= 0x5b && u <= 0x60) || (u >= 0x7b && u <= 0x7e);
-		const bool isPunct = QChar::isPunct(u) || asciiPunct;
-		const bool isPrint = QChar::isPrint(u);
-		const bool isSpace = QChar::isSpace(u);
-		const bool isCntrl = QChar::category(u) == QChar::Other_Control;
+		const unsigned win32 = windowsCtype1(static_cast<char32_t>(c));
 		mask value = 0;
-		if (isAlpha)
+		if (win32 & c1Alpha)
 			value |= alpha;
-		if (isDigit)
+		if (win32 & c1Digit)
 			value |= digit;
-		if (QChar::isLower(u))
+		if (win32 & c1Lower)
 			value |= lower;
-		if (QChar::isUpper(u) || QChar::isTitleCase(u))
+		if (win32 & c1Upper)
 			value |= upper;
-		if (isPunct)
+		if (win32 & c1Punct)
 			value |= punct;
-		if (isPrint)
+		if (win32 & c1PrintIntersection)
 			value |= print;
-		if (isSpace)
+		if (win32 & c1Space)
 			value |= space;
-		if (isCntrl)
+		if (win32 & c1Cntrl)
 			value |= cntrl;
-		if ((u >= '0' && u <= '9') || (u >= 'a' && u <= 'f') || (u >= 'A' && u <= 'F'))
+		if (win32 & c1Xdigit)
 			value |= xdigit;
-		if (u == ' ' || u == '\t')
+		if (win32 & c1Blank)
 			value |= blank;
+		// libstdc++ defines graph as the composite alnum|punct rather than as
+		// an independent bit. ORing that constant into value would make every
+		// punctuation character alphanumeric. Answer the composite query before
+		// the ordinary intersection instead, exactly as Boost's Win32 mask does.
+		if ((m & graph) == graph && (win32 & c1GraphIntersection))
+			return true;
 		return (value & m) != 0;
 	}
 

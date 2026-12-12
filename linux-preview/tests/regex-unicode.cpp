@@ -22,6 +22,7 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <cstdio>
+#include <cstring>
 #include <tuple>
 #include <unistd.h>
 
@@ -187,14 +188,172 @@ QByteArray readFile(const QString &path)
 	return file.readAll();
 }
 
-void acceptModal(const char *objectName, bool &answered)
+void answerModal(const char *objectName, bool &answered, QMessageBox::StandardButton choice)
 {
-	QTimer::singleShot(20, qApp, [objectName, &answered] {
+	QTimer::singleShot(20, qApp, [objectName, &answered, choice] {
 		auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
 		check(box && box->objectName() == objectName, "expected modal confirmation " + QString::fromLatin1(objectName));
 		answered = true;
-		box->button(QMessageBox::Ok)->click();
+		box->button(choice)->click();
 	});
+}
+
+void acceptModal(const char *objectName, bool &answered)
+{
+	answerModal(objectName, answered, QMessageBox::Ok);
+}
+
+void cancelModal(const char *objectName, bool &answered)
+{
+	answerModal(objectName, answered, QMessageBox::Cancel);
+}
+
+
+constexpr int standardCorpusSize = 313;
+constexpr char16_t standardCorpusExtra[] = {
+		0x0152, 0x0153, 0x0160, 0x0161, 0x0178, 0x017d, 0x017e, 0x0192,
+		0x02c6, 0x02dc, 0x0401, 0x0402, 0x0403, 0x0404, 0x0405, 0x0406,
+		0x0407, 0x0408, 0x0409, 0x040a, 0x040b, 0x040c, 0x040e, 0x040f,
+		0x0410, 0x0411, 0x0412, 0x0413, 0x0414, 0x0415, 0x0416, 0x0417,
+		0x0418, 0x0419, 0x041a, 0x041b, 0x041c, 0x041d, 0x041e, 0x041f,
+		0x0420, 0x0421, 0x0422, 0x0423, 0x0424, 0x0425, 0x0426, 0x0427,
+		0x0428, 0x0429, 0x042a, 0x042b, 0x042c, 0x042d, 0x042e, 0x042f,
+		0x0430, 0x0431, 0x0432, 0x0433, 0x0434, 0x0435, 0x0436, 0x0437,
+		0x0438, 0x0439, 0x043a, 0x043b, 0x043c, 0x043d, 0x043e, 0x043f,
+		0x0440, 0x0441, 0x0442, 0x0443, 0x0444, 0x0445, 0x0446, 0x0447,
+		0x0448, 0x0449, 0x044a, 0x044b, 0x044c, 0x044d, 0x044e, 0x044f,
+		0x0451, 0x0452, 0x0453, 0x0454, 0x0455, 0x0456, 0x0457, 0x0458,
+		0x0459, 0x045a, 0x045b, 0x045c, 0x045e, 0x045f, 0x0490, 0x0491,
+		0x2013, 0x2014, 0x2018, 0x2019, 0x201a, 0x201c, 0x201d, 0x201e,
+		0x2020, 0x2021, 0x2022, 0x2026, 0x2030, 0x2039, 0x203a, 0x20ac,
+		0x2116, 0x2122
+};
+
+struct StandardClass
+{
+	const char *label;
+	const char *expression;
+	const char *matches;
+	int count;
+};
+
+// Bit i of each little-endian nibble stream is the Windows 8.9.9.1 result for
+// corpus character i in the same public case-insensitive Replace All route.
+// The 13 streams are the fixed acceptance matrix: 313 distinct printable
+// CP1251/CP1252 characters, 4069 combinations and 1863 positive matches.
+const StandardClass standardClasses[] = {
+	{"w", "\\w", "0000ff30efffff78efffff7000206138fffffbfffffffbffffeffffffffffffffffffffff700000", 234},
+	{"d", "\\d", "0000ff3000000000000000000000601000000000000000000000000000000000000000000000000", 13},
+	{"s", "\\s", "1000000000000000000000080000000000000000000000000000000000000000000000000000000", 2},
+	{"alnum", "[[:alnum:]]", "0000ff30efffff70efffff7000206138fffffbfffffffbffffeffffffffffffffffffffff700000", 233},
+	{"alpha", "[[:alpha:]]", "00000000efffff70efffff7000200128fffffbfffffffbffffeffffffffffffffffffffff700000", 220},
+	{"blank", "[[:blank:]]", "1000000000000000000000080000000000000000000000000000000000000000000000000000000", 2},
+	{"cntrl", "[[:cntrl:]]", "0000000000000000000000000001000000000000000000000000000000000000000000000000000", 1},
+	{"graph", "[[:graph:]]", "effffffffffffffffffffff7ffffffffffffffffffffffffffeffffffffffffffffffffffffff30", 307},
+	{"lower", "[[:lower:]]", "00000000efffff70efffff7000200128fffffbfffffffbffffeffffffffffffffffffffff700000", 220},
+	{"print", "[[:print:]]", "ffffffffffffffffffffffffffffffffffffffffffffffffffeffffffffffffffffffffffffff30", 309},
+	{"punct", "[[:punct:]]", "efff00cf1000008f10000087fffffff7000004000000040000000000000000000000000008fff30", 80},
+	{"upper", "[[:upper:]]", "00000000efffff70efffff7000200128fffffbfffffffbffffeffffffffffffffffffffff700000", 220},
+	{"xdigit", "[[:xdigit:]]", "0000ff30e7000000e70000000000000000000000000000000000000000000000000000000000000", 22},
+};
+
+QString standardCorpusChars()
+{
+	QString chars;
+	for (char16_t u = 0x20; u <= 0x7e; ++u)
+		chars.append(QChar(u));
+	for (char16_t u = 0xa0; u <= 0xff; ++u)
+		chars.append(QChar(u));
+	for (char16_t u : standardCorpusExtra)
+		chars.append(QChar(u));
+	check(chars.size() == standardCorpusSize, "fixed CP1251/CP1252 corpus contains 313 distinct characters");
+	return chars;
+}
+
+bool standardMatch(const StandardClass &standard, int index)
+{
+	const char digit = standard.matches[index / 4];
+	const int value = digit <= '9' ? digit - '0' : digit - 'a' + 10;
+	return ((value >> (index % 4)) & 1) != 0;
+}
+
+void checkExactBytes(const QByteArray &actual, const QByteArray &expected, const QString &message)
+{
+	if (actual == expected)
+		return;
+	int position = 0;
+	while (position < actual.size() && position < expected.size() && actual[position] == expected[position])
+		++position;
+	qFatal("regex-unicode [%s]: %s — first differing byte %d, actual size %d, expected size %d, actual hex %s, expected hex %s",
+		qgetenv("PREVIEW_REGEX_STAGE").constData(), qPrintable(message), position, int(actual.size()), int(expected.size()),
+		actual.mid(position, 32).toHex().constData(), expected.mid(position, 32).toHex().constData());
+}
+
+void checkStatusCount(const QString &status, int expected, const QString &message)
+{
+	int value = -1;
+	for (qsizetype start = 0; start < status.size(); ++start)
+		if (status.at(start).isDigit())
+		{
+			qsizetype end = start + 1;
+			while (end < status.size() && status.at(end).isDigit())
+				++end;
+			value = status.mid(start, end - start).toInt();
+			break;
+		}
+	check(value == expected, message + " — expected count " + QString::number(expected) + ", status: " + status);
+}
+
+void standardCorpusChecks(Editor &e, FindControls &find)
+{
+	const QString chars = standardCorpusChars();
+	for (const auto &standard : standardClasses)
+	{
+		check(std::strlen(standard.matches) == (standardCorpusSize + 3) / 4,
+			"fixed corpus bitstream width for " + QString::fromLatin1(standard.label));
+		int encoded = 0;
+		for (int i = 0; i < standardCorpusSize; ++i)
+			encoded += standardMatch(standard, i) ? 1 : 0;
+		check(encoded == standard.count, "fixed corpus bitstream count for " + QString::fromLatin1(standard.label));
+	}
+	QStringList inputLines;
+	QStringList expectedLines;
+	for (const auto &standard : standardClasses)
+	{
+		const QString label = QString::fromLatin1(standard.label);
+		for (int i = 0; i < chars.size(); ++i)
+		{
+			const QString prefix = label + u'.' + QString::number(chars.at(i).unicode(), 16).toUpper().rightJustified(4, u'0') + u':';
+			inputLines.append(prefix + chars.at(i));
+			expectedLines.append(prefix + (standardMatch(standard, i) ? u'X' : chars.at(i)));
+		}
+	}
+	const QString input = inputLines.join(u'\n');
+	const QString expected = expectedLines.join(u'\n');
+	find.matchCase.setChecked(false);
+	e.reset(utf8Line(input));
+	for (const auto &standard : standardClasses)
+	{
+		const QString pattern = QStringLiteral("(%1\\.[0-9A-F]{4}:)(%2)")
+			.arg(QString::fromLatin1(standard.label), QString::fromLatin1(standard.expression));
+		find.replaceNow(pattern, QStringLiteral("$1X"));
+		checkStatusCount(find.status.text(), standard.count, "fixed corpus replacement count for " + QString::fromLatin1(standard.label));
+	}
+	const QByteArray expectedBytes = utf8Line(expected);
+	checkExactBytes(e.text(), expectedBytes, QStringLiteral("4069-cell fixed Windows class matrix after public Replace All"));
+	e.run(IDM_FILE_SAVE);
+	waitUntil([&] { return !e.page.send(SCI_GETMODIFY); }, "fixed corpus replacement saves through the public command");
+	checkExactBytes(readFile(QStringLiteral("regexwords.txt")), QByteArray("\xef\xbb\xbf") + expectedBytes,
+		QStringLiteral("fixed corpus Save keeps exact BOM/CRLF bytes"));
+	for (int i = 0; i < int(std::size(standardClasses)); ++i)
+		e.run(IDM_EDIT_UNDO);
+	checkExactBytes(e.text(), utf8Line(input), QStringLiteral("thirteen public Undo commands restore the fixed corpus"));
+	e.run(IDM_FILE_SAVE);
+	waitUntil([&] { return !e.page.send(SCI_GETMODIFY); }, "fixed corpus Undo saves through the public command");
+	checkExactBytes(readFile(QStringLiteral("regexwords.txt")), QByteArray("\xef\xbb\xbf") + utf8Line(input),
+		QStringLiteral("fixed corpus Undo+Save restores exact BOM/CRLF bytes"));
+	std::puts("PASS regex Windows fixed CP1251/CP1252 corpus, 4069 combinations, Save and Undo");
+	fflush(stdout);
 }
 
 void interactiveDocumentChecks(Editor &e)
@@ -208,7 +367,7 @@ void interactiveDocumentChecks(Editor &e)
 	// one Undo and Save. Every script is one \w word, while punctuation stays.
 	find.replaceNow(QStringLiteral("\\w+"), QStringLiteral("X"));
 	expectText(e, QStringLiteral("X X X X X —!?"), "multilingual Replace All result");
-	check(find.status.text().contains('5'), "Replace All counts five Unicode words: " + find.status.text());
+	checkStatusCount(find.status.text(), 5, "Replace All counts five Unicode words");
 	check(e.page.send(SCI_GETMODIFY), "replacement leaves the document dirty");
 	// Saving the replaced state first makes the following Undo cross the save
 	// point, so the second Save really writes instead of being a clean no-op.
@@ -230,7 +389,7 @@ void interactiveDocumentChecks(Editor &e)
 	const Case cases[] = {
 		{QStringLiteral("βeta 和文 123."), QStringLiteral("\\w+"), QStringLiteral("X"), QStringLiteral("X X X."), "mixed Greek/CJK/decimal word runs"},
 		{QStringLiteral("café naïve Ångström façade"), QStringLiteral("\\w+"), QStringLiteral("X"), QStringLiteral("X X X X"), "Latin letters with diacritics"},
-		{QStringLiteral("١٢٣ ۱۲۳ १२३ ４５²"), QStringLiteral("\\w+"), QStringLiteral("X"), QStringLiteral("X X X X²"), "non-ASCII decimal digits, excluding superscript two"},
+		{QStringLiteral("١٢٣ ۱۲۳ १२३ ４５²"), QStringLiteral("\\w+"), QStringLiteral("X"), QStringLiteral("X X X X"), "non-ASCII decimal digits and the Latin-1 superscript digit"},
 		{QStringLiteral("Привет-mundo Δείγμα-和文"), QStringLiteral("(\\w+)-(\\w+)"), QStringLiteral("$2/$1"), QStringLiteral("mundo/Привет 和文/Δείγμα"), "groups and numeric backreferences in replacement"},
 		{QStringLiteral("xβeta βeta"), QStringLiteral("\\bβeta\\b"), QStringLiteral("X"), QStringLiteral("xβeta X"), "Unicode word boundaries do not split inside a word"},
 		{QStringLiteral("é,ß;+"), QStringLiteral("\\w"), QStringLiteral("X"), QStringLiteral("X,X;+"), "punctuation and symbols are not word characters"},
@@ -281,7 +440,7 @@ void interactiveDocumentChecks(Editor &e)
 		e.reset(utf8Line(matrixInput));
 		find.replaceNow(pattern, QStringLiteral("X"));
 		expectText(e, expectedChars.join(u'\n'), "20-character Windows matrix for " + pattern);
-		check(find.status.text().contains(QString::number(count)), "matrix replacement count for " + pattern + ": " + find.status.text());
+		checkStatusCount(find.status.text(), count, "matrix replacement count for " + pattern);
 	}
 
 	// The compact reproduction from acceptance: every ASCII punctuation byte in
@@ -292,6 +451,8 @@ void interactiveDocumentChecks(Editor &e)
 	expectText(e, QStringLiteral("AXXXA"), "compact [[:punct:]] reproduction includes + and $");
 	e.run(IDM_EDIT_UNDO);
 	expectText(e, compactInput, "one Undo restores the compact POSIX-class replacement");
+
+	standardCorpusChecks(e, find);
 
 	// In-selection replacement uses byte positions of the original UTF-8 text:
 	// only the selected first two Cyrillic words change, the third remains intact.
@@ -346,7 +507,33 @@ void interactiveDocumentChecks(Editor &e)
 	find.fill(QStringLiteral("\\w+"), QStringLiteral("X"), find.regex);
 	control<QPushButton>(find.dialog, "findAllCurrent").click();
 	pump(80);
-	check(find.status.text().contains('5'), "Find All enumerates five Unicode words: " + find.status.text());
+	checkStatusCount(find.status.text(), 5, "Find All enumerates five Unicode words");
+
+	// Ordinary Find Next uses the same public search route for the fixed
+	// Latin-1 boundary: € and ™ are not punctuation, while £ and the superscript
+	// digit ¹ are. Positions are byte offsets in the UTF-8 document.
+	e.reset(utf8Line(QStringLiteral("€£¹™©\u00ad")));
+	find.fill(QStringLiteral("[[:punct:]]"), QStringLiteral("X"), find.regex);
+	e.page.send(SCI_SETSEL, 0, 0);
+	find.findNext.click();
+	pump();
+	auto selStart = e.page.send(SCI_GETSELECTIONSTART);
+	auto selEnd = e.page.send(SCI_GETSELECTIONEND);
+	check(selEnd > selStart && e.text().mid(selStart, selEnd - selStart) == QStringLiteral("£").toUtf8(),
+		"ordinary Find Next selects £ as the first fixed-corpus punctuation match");
+	find.findNext.click();
+	pump();
+	selStart = e.page.send(SCI_GETSELECTIONSTART);
+	selEnd = e.page.send(SCI_GETSELECTIONEND);
+	check(selEnd > selStart && e.text().mid(selStart, selEnd - selStart) == QStringLiteral("¹").toUtf8(),
+		"ordinary Find Next selects superscript one as punctuation and a digit");
+	// print is the Win32/Boost bit intersection, not Unicode isPrint: €, ™ and
+	// U+02DC do not match, while A, space and the control+punctuation soft hyphen do.
+	e.reset(QString(QStringLiteral("€™˜A \u00ad")).toUtf8());
+	find.fill(QStringLiteral("[[:print:]]"), QStringLiteral("X"), find.regex);
+	control<QPushButton>(find.dialog, "findAllCurrent").click();
+	pump(80);
+	checkStatusCount(find.status.text(), 3, "Find All enumerates the three fixed print intersections");
 	find.dialog.close();
 	pump();
 	e.run(IDM_SEARCH_REPLACE);
@@ -388,7 +575,7 @@ void interactiveDocumentChecks(Editor &e)
 	expectText(e, QStringLiteral("X X X X X —!?"), "first document replaced through opened-documents route");
 	const QByteArray secondResult {reinterpret_cast<const char *>(second->send(SCI_GETCHARACTERPOINTER)), second->send(SCI_GETLENGTH)};
 	check(secondResult == utf8Line(QStringLiteral("X X X X.")), "second opened document replaced through opened-documents route");
-	check(find.status.text().contains('9'), "opened-documents route counts nine Unicode replacements: " + find.status.text());
+	checkStatusCount(find.status.text(), 9, "opened-documents route counts nine Unicode replacements");
 	check(e.page.send(SCI_CANUNDO) && second->send(SCI_CANUNDO), "each opened document keeps its replacement undo chain");
 	check(second->send(SCI_GETMODIFY), "replacement in the dirty opened document does not silently save or clean it");
 	find.dialog.close();
@@ -420,17 +607,21 @@ void fileChecks(Editor &e)
 	const QByteArray secondExpected = utf8Line(QStringLiteral("X X X."), "\n");
 	check(readFile(firstPath) == firstExpected, "replace-in-files preserves BOM/CRLF exactly");
 	check(readFile(secondPath) == secondExpected, "replace-in-files preserves LF and surrounding punctuation exactly");
-	check(find.status.text().contains('8'), "replace-in-files counts eight Unicode replacements: " + find.status.text());
+	checkStatusCount(find.status.text(), 8, "replace-in-files counts eight Unicode replacements");
 	find.dialog.close();
 	pump();
 
 	// The same POSIX class semantics apply to real disk writes: both files keep
-	// their BOM while one uses CRLF and the other LF, and +/$ are replaced.
+	// their BOM while one uses CRLF and the other LF. Besides the historical
+	// ASCII +/$, the fixed Latin-1 boundary covers punctuation that is
+	// simultaneously alphabetic (µ) or a digit (¹), while € and ™ stay intact.
 	const QString classFolder = QDir::current().absoluteFilePath(QStringLiteral("unicode-class-targets"));
 	const QString crlfPath = classFolder + QStringLiteral("/классы-crlf.txt");
 	const QString lfPath = classFolder + QStringLiteral("/классы-lf.txt");
-	writeFile(crlfPath, QByteArray("\xef\xbb\xbf") + utf8Line(QStringLiteral("A+$!A")));
-	writeFile(lfPath, QByteArray("\xef\xbb\xbf") + utf8Line(QStringLiteral("A+$!A"), "\n"));
+	const QString classInput = QStringLiteral("A+$£¹™©µ€×÷\u00ad");
+	const QString classExpected = QStringLiteral("AXXXX™XX€XXX");
+	writeFile(crlfPath, QByteArray("\xef\xbb\xbf") + utf8Line(classInput));
+	writeFile(lfPath, QByteArray("\xef\xbb\xbf") + utf8Line(classInput, "\n"));
 	auto classFind = openFiles(e);
 	classFind.fill(QStringLiteral("[[:punct:]]"), QStringLiteral("X"), classFind.regex);
 	classFind.filters.setEditText(QStringLiteral("*.txt"));
@@ -440,12 +631,34 @@ void fileChecks(Editor &e)
 	classFind.replaceInFiles.click();
 	waitUntil([&] { return answered && !QApplication::activeModalWidget() && !classFind.status.text().isEmpty(); },
 		"POSIX-class replace-in-files confirmation and worker complete");
-	check(readFile(crlfPath) == QByteArray("\xef\xbb\xbf") + utf8Line(QStringLiteral("AXXXA")),
-		"POSIX-class file replacement preserves BOM/CRLF exactly");
-	check(readFile(lfPath) == QByteArray("\xef\xbb\xbf") + utf8Line(QStringLiteral("AXXXA"), "\n"),
-		"POSIX-class file replacement preserves BOM/LF exactly");
-	check(classFind.status.text().contains('6'), "POSIX-class replace-in-files counts six replacements: " + classFind.status.text());
+	check(readFile(crlfPath) == QByteArray("\xef\xbb\xbf") + utf8Line(classExpected),
+		"fixed-class file replacement preserves BOM/CRLF exactly");
+	check(readFile(lfPath) == QByteArray("\xef\xbb\xbf") + utf8Line(classExpected, "\n"),
+		"fixed-class file replacement preserves BOM/LF exactly");
+	checkStatusCount(classFind.status.text(), 18, "fixed-class replace-in-files counts eighteen replacements");
 	classFind.dialog.close();
+	pump();
+
+	// Declining the same directory replacement is a real cancel answer, not an
+	// absent worker: both target files remain byte-identical before the dialog closes.
+	const QString cancelFolder = QDir::current().absoluteFilePath(QStringLiteral("unicode-class-cancel"));
+	const QString cancelFirstPath = cancelFolder + QStringLiteral("/первый.txt");
+	const QString cancelSecondPath = cancelFolder + QStringLiteral("/второй.txt");
+	writeFile(cancelFirstPath, QByteArray("\xef\xbb\xbf") + utf8Line(classInput));
+	writeFile(cancelSecondPath, QByteArray("\xef\xbb\xbf") + utf8Line(classInput, "\n"));
+	auto cancelFind = openFiles(e);
+	cancelFind.fill(QStringLiteral("[[:punct:]]"), QStringLiteral("X"), cancelFind.regex);
+	cancelFind.filters.setEditText(QStringLiteral("*.txt"));
+	cancelFind.directory.setEditText(cancelFolder);
+	answered = false;
+	cancelModal("replaceInFilesConfirm", answered);
+	cancelFind.replaceInFiles.click();
+	waitUntil([&] { return answered && !QApplication::activeModalWidget(); }, "replace-in-files cancel confirmation completes");
+	check(readFile(cancelFirstPath) == QByteArray("\xef\xbb\xbf") + utf8Line(classInput),
+		"cancel leaves the first fixed-class file byte-identical");
+	check(readFile(cancelSecondPath) == QByteArray("\xef\xbb\xbf") + utf8Line(classInput, "\n"),
+		"cancel leaves the second fixed-class file byte-identical");
+	cancelFind.dialog.close();
 	pump();
 	std::puts("PASS regex Unicode replace-in-files route");
 	fflush(stdout);
@@ -481,6 +694,59 @@ void macroChecks(Editor &e)
 	check(firstActual == firstExpected, "Windows-format file macro preserves BOM/CRLF exactly — actual hex " + firstActual.toHex());
 	const auto secondActual = readFile(root + QStringLiteral("/Второй.txt"));
 	check(secondActual == secondExpected, "Windows-format file macro preserves LF exactly — actual hex " + secondActual.toHex());
+
+	// The saved-macro route uses the same fixed Latin-1 classes, including the
+	// overlapping punctuation/letter and punctuation/digit bits.
+	const QString standardInput = QStringLiteral("A+$£¹™©µ€×÷\u00ad");
+	const QString standardExpected = QStringLiteral("AXXXX™XX€XXX");
+	e.reset(utf8Line(standardInput));
+	macroAction(e, QStringLiteral("unicode-current-standard"))->trigger();
+	pump(80);
+	expectText(e, standardExpected, "Windows-format current-document macro replays fixed standard classes");
+	e.page.send(SCI_UNDO);
+	check(e.text() == utf8Line(standardInput), "one Undo reverts the fixed-class current-document macro");
+	const QByteArray ignoredBytes("preserved raw\r\n");
+	writeFile(root + QStringLiteral("/Чужой.bak"), ignoredBytes);
+	writeFile(root + QStringLiteral("/Первый.txt"), QByteArray("\xef\xbb\xbf") + utf8Line(standardInput));
+	writeFile(root + QStringLiteral("/Второй.txt"), utf8Line(standardInput, "\n"));
+	answered = false;
+	acceptModal("replaceInFilesConfirm", answered);
+	macroAction(e, QStringLiteral("unicode-files-standard"))->trigger();
+	waitUntil([&] { return answered && !QApplication::activeModalWidget(); }, "Windows-format fixed-class file macro confirmation completes");
+	const auto firstStandardActual = readFile(root + QStringLiteral("/Первый.txt"));
+	check(firstStandardActual == QByteArray("\xef\xbb\xbf") + utf8Line(standardExpected),
+		"Windows-format fixed-class macro preserves BOM/CRLF exactly — actual hex " + firstStandardActual.toHex());
+	const auto secondStandardActual = readFile(root + QStringLiteral("/Второй.txt"));
+	check(secondStandardActual == utf8Line(standardExpected, "\n"),
+		"Windows-format fixed-class macro preserves LF exactly — actual hex " + secondStandardActual.toHex());
+	check(readFile(root + QStringLiteral("/Чужой.bak")) == ignoredBytes,
+		"fixed-class file macro leaves the extension-excluded file byte-identical");
+
+	// Cancelling the recorded folder operation must be a real negative answer:
+	// no file worker rewrites the targets or the excluded file, and the unrelated
+	// dirty editor keeps one independent undo step for its own insertion.
+	writeFile(root + QStringLiteral("/Первый.txt"), QByteArray("\xef\xbb\xbf") + utf8Line(standardInput));
+	writeFile(root + QStringLiteral("/Второй.txt"), utf8Line(standardInput, "\n"));
+	writeFile(root + QStringLiteral("/Чужой.bak"), ignoredBytes);
+	const QByteArray draftOriginal = utf8Line(QStringLiteral("unrelated draft"));
+	e.reset(draftOriginal);
+	e.page.sends(SCI_INSERTTEXT, e.page.send(SCI_GETLENGTH), "Z");
+	const QByteArray draftEdited = draftOriginal + 'Z';
+	check(e.text() == draftEdited && e.page.send(SCI_GETMODIFY), "unrelated draft starts dirty before folder macro cancel");
+	answered = false;
+	cancelModal("replaceInFilesConfirm", answered);
+	macroAction(e, QStringLiteral("unicode-files-standard"))->trigger();
+	waitUntil([&] { return answered && !QApplication::activeModalWidget(); }, "Windows-format fixed-class file macro cancel completes");
+	check(e.text() == draftEdited && e.page.send(SCI_GETMODIFY), "folder macro cancel preserves the unrelated dirty draft");
+	e.run(IDM_EDIT_UNDO);
+	pump();
+	check(e.text() == draftOriginal && !e.page.send(SCI_GETMODIFY), "one public Undo reverts the unrelated draft after folder macro cancel");
+	check(readFile(root + QStringLiteral("/Первый.txt")) == QByteArray("\xef\xbb\xbf") + utf8Line(standardInput),
+		"folder macro cancel leaves the first target byte-identical");
+	check(readFile(root + QStringLiteral("/Второй.txt")) == utf8Line(standardInput, "\n"),
+		"folder macro cancel leaves the second target byte-identical");
+	check(readFile(root + QStringLiteral("/Чужой.bak")) == ignoredBytes,
+		"folder macro cancel leaves the extension-excluded file byte-identical");
 	std::puts("PASS regex Unicode Windows-format macro playback");
 	fflush(stdout);
 }
