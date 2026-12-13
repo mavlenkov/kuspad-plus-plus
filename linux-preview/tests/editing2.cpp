@@ -545,6 +545,81 @@ void stageImeAtomic(QMainWindow &window)
 	std::puts("PASS editing2 ime-atomic");
 }
 
+void stageImeCompose(QMainWindow &window)
+{
+	// The real Ctrl+Shift+U sequence: preedit digits land tentatively first,
+	// then the refused control commit arrives as a separate event.
+	auto &page = pageAt(window, 0);
+	page.send(SCI_SETTEXT, 0, reinterpret_cast<sptr_t>(""));
+	page.send(SCI_EMPTYUNDOBUFFER);
+	const QByteArray original = QByteArray::fromHex("616263c2a0f09f998220d0bcd0b8d180");
+	page.send(SCI_ADDTEXT, original.size(), reinterpret_cast<sptr_t>(original.constData()));
+	page.send(SCI_SETSAVEPOINT);
+	page.send(SCI_GOTOPOS, 3);
+	QApplication::processEvents();
+	// step one: the composition shows the digits tentatively.
+	{
+		QInputMethodEvent preedit(QStringLiteral("u0001"), {});
+		QApplication::sendEvent(&page, &preedit);
+		QApplication::processEvents();
+	}
+	QByteArray tentative = original;
+	tentative.insert(3, "u0001");
+	check(documentBytes(page) == tentative, "preedit digits show tentatively");
+	// step two: the refused control commit must roll the composition back.
+	{
+		QInputMethodEvent reject(QString(), {});
+		reject.setCommitString(QString(QChar(1)));
+		QApplication::sendEvent(&page, &reject);
+		QApplication::processEvents();
+	}
+	check(documentBytes(page) == original, "interrupted composition rolled back completely");
+	check(!page.send(SCI_GETMODIFY), "document clean after the rolled-back composition");
+	check(page.send(SCI_GETCURRENTPOS) == 3, "caret back at the composition start");
+	// undo history of the fixture is the only one, the composition left none.
+	page.send(SCI_UNDO);
+	check(documentBytes(page).isEmpty(), "single undo reaches the empty start — no composition actions");
+	page.send(SCI_REDO);
+	check(documentBytes(page) == original, "redo restores the fixture");
+	// previous unsaved edits survive the interrupted composition with their undo.
+	QTest::keyClick(&page, Qt::Key_Home);
+	QTest::keyClick(&page, Qt::Key_X);
+	QByteArray edited = original;
+	edited.insert(0, 'x');
+	check(documentBytes(page) == edited, "plain edit before the composition");
+	{
+		QInputMethodEvent preedit(QStringLiteral("u0001"), {});
+		QApplication::sendEvent(&page, &preedit);
+		QApplication::processEvents();
+		QInputMethodEvent reject(QString(), {});
+		reject.setCommitString(QString(QChar(1)));
+		QApplication::sendEvent(&page, &reject);
+		QApplication::processEvents();
+	}
+	check(documentBytes(page) == edited, "unsaved edit intact after the refused sequence");
+	page.send(SCI_UNDO);
+	check(documentBytes(page) == original, "undo of the pre-composition edit still exact");
+	page.send(SCI_REDO);
+	check(documentBytes(page) == edited, "redo of the pre-composition edit exact");
+	// without an active composition the refusal leaves the selection alone.
+	page.send(SCI_SETSEL, 1, 5);
+	{
+		QInputMethodEvent reject(QString(), {});
+		reject.setCommitString(QString(QChar(1)));
+		QApplication::sendEvent(&page, &reject);
+		QApplication::processEvents();
+	}
+	check(page.send(SCI_GETSELECTIONSTART) == 1 && page.send(SCI_GETSELECTIONEND) == 5,
+		"selection intact without an active composition");
+	page.send(SCI_SETEMPTYSELECTION, 3);
+	// normal input after the rolled-back composition works and saves exactly.
+	QTest::keyClick(&page, Qt::Key_Z);
+	QByteArray afterTyping = edited;
+	afterTyping.insert(3, 'z');
+	check(documentBytes(page) == afterTyping, "normal typing after the rolled-back composition");
+	std::puts("PASS editing2 ime-compose");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -555,6 +630,7 @@ void verify(QMainWindow &window)
 	else if (stage == "npc-live") stageNpcLive(window);
 	else if (stage == "noinputc0") stageNoInputC0(window);
 	else if (stage == "launch") stageLaunch(window);
+	else if (stage == "ime-compose") stageImeCompose(window);
 	else if (stage == "ime-reject") stageImeReject(window);
 	else if (stage == "ime-atomic") stageImeAtomic(window);
 	else if (stage == "restart") stageRestart(window);

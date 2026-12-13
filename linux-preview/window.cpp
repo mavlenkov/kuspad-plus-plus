@@ -834,18 +834,17 @@ protected:
 			// A fully refused commit must not become a deletion: the base
 			// implementation always applies replacementStart/Length with
 			// DeleteChars before looking at the commit text, so swallowing
-			// "" would otherwise eat the replaced range, the selection,
-			// undo history and the clean state. Only the preedit composition
-			// (if any) is forwarded, with the replacement stripped — an
-			// intentionally empty commit of the IME (no characters dropped)
-			// never takes this branch and keeps its deleting replacement.
-			if (event->preeditString().isEmpty())
-			{
-				event->accept();
-				return;
-			}
-			QInputMethodEvent preeditOnly(event->preeditString(), event->attributes());
-			ScintillaEditBase::inputMethodEvent(&preeditOnly);
+			// U+0001 would otherwise eat the replaced range, the selection,
+			// undo history and the clean state. The refusal is still forwarded
+			// with the replacement stripped and the commit emptied: the base
+			// then performs its regular TentativeUndo of any interrupted
+			// composition (the Ctrl+Shift+U digits of preedit vanish, the
+			// original bytes and the save point come back) and leaves the
+			// selection alone when no composition was active. An intentionally
+			// empty commit of the IME (no characters dropped) never takes
+			// this branch and keeps its deleting replacement.
+			QInputMethodEvent refused(event->preeditString(), event->attributes());
+			ScintillaEditBase::inputMethodEvent(&refused);
 			event->accept();
 			return;
 		}

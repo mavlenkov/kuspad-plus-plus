@@ -1853,6 +1853,8 @@ FIXGEN
     # Refused IME commits: no deletion/selection/undo/dirty damage, intentional
     # empty commits and preedit composition intact, atomic replacement undo.
     run_probe "$basecfg" ime-reject english "$fixdir/plain.txt"
+    # The real two-step Ctrl+Shift+U sequence: preedit digits then the refused commit.
+    run_probe "$basecfg" ime-compose english "$fixdir/plain.txt"
     imecfg="$case_dir/edit2-imecfg"
     ini_env "$imecfg"
     printf '[Editing]\nnpcNoInputC0=false\n' > "$imecfg/notepad-plus-plus/linux-preview.ini"
