@@ -145,6 +145,7 @@
 #include "autocompletion.h"
 #include "auto-insert.h"
 #include "delimiter-preferences.h"
+#include "performance-preferences.h"
 #include "searching-preferences.h"
 #include "autocompletion-preferences.h"
 #include "comments.h"
@@ -434,6 +435,11 @@ struct DocumentState
 	}
 	int language = 0;
 	bool manualLanguage = false;
+	// Buffer::_isLargeFile of the original: fixed once at buffer creation from
+	// the on-disk size, never recomputed on reload — the large-file restriction
+	// gates styling, word wrap, brace match, auto-completion, smart highlight,
+	// clickable links, backup-on-save and the periodic snapshot off it.
+	bool largeFile = false;
 	bool userReadOnly = false;
 	bool diskReadOnly = false;
 	bool rememberSystemWriteBits = false;
@@ -522,6 +528,10 @@ public:
 			// like NppNotification.cpp does.
 			if (autoIndentInput)
 				autoIndentInput(ch);
+			// Buffer::allowAutoCompletion of the original: the restriction
+			// suppresses the automatic completion of large files entirely.
+			if (completionSuppressed && completionSuppressed())
+				return;
 			const auto &dict = NppAutoCompletion::dictionary(doc->language);
 			NppAutoCompletion::charAdded(*this, dict, callTip, ch, NppAutoCompletion::Settings::load());
 		});
@@ -536,6 +546,8 @@ public:
 	std::function<void()> applyIndentation;
 	std::function<void(qint64)> delimiterInput;
 	std::function<void(qint64)> linkInput;
+	std::function<bool()> stylingSuppressed;
+	std::function<bool()> completionSuppressed;
 	std::function<void()> applyWordChars;
 	// An empty document cannot represent positions, folds or bookmarks from the session.
 	std::optional<NppSession::File> deferredView;
@@ -616,6 +628,19 @@ public:
 	{
 		if (id == doc->language && !force)
 			return true;
+		// SC_DOCUMENTOPTION_STYLES_NONE of the original: a large-file document
+		// never receives lexer styling no matter which language the buffer
+		// carries — the lexer is never even run, so nothing is ever styled.
+		if (stylingSuppressed && stylingSuppressed())
+		{
+			send(SCI_SETILEXER, 0, 0);
+			doc->language = id;
+			if (applyIndentation)
+				applyIndentation();
+			if (applyWordChars)
+				applyWordChars();
+			return true;
+		}
 		if (!Languages::apply(*this, id, sharedLexer))
 			return false;
 		ViewOptions::languageChanged(*this, id);
@@ -1741,7 +1766,10 @@ void PreviewWindow::applySessionFile(DocumentPage *page, const NppSession::File 
 		SessionView::restore(*page, file);
 		setUserReadOnly(page, file.userReadOnly);
 	}
-	setDocumentWrap(page, file.wordWrap);
+	// The wrap restoration of the original: a large file keeps word wrap off
+	// while the restriction deactivates it, regardless of the saved state.
+	if (!page->doc->largeFile || !_preferences.value(NppPerformance::deactivateWordWrapKey, true).toBool())
+		setDocumentWrap(page, file.wordWrap);
 	// Per-buffer direction like the original File@RTL: absent means LTR, so
 	// old sessions open unchanged. Clones share the document direction.
 	if (NppTextDirection::isRTL(*page) != file.rtl)
@@ -1817,7 +1845,10 @@ bool PreviewWindow::snapshot(bool includeChanges, QString &error)
 			// as text-dirty, or a crash recovery would restore unsaved bytes while
 			// believing the document is already saved.
 			item.textDirty = item.dirty && (page->send(SCI_GETMODIFY) || page->doc->dirtyBeyondUndo);
-			if (item.dirty && page->doc->needsBackup && !captured.contains(page->doc.get()))
+			// FileManager::backupCurrentBuffer of the original returns early
+			// for a large file: no snapshot contents are written at all, and a
+			// crash recovery reopens the clean disk file instead.
+			if (item.dirty && page->doc->needsBackup && !captured.contains(page->doc.get()) && !page->doc->largeFile)
 			{
 				const auto length = page->send(SCI_GETLENGTH);
 				const auto *bytes = reinterpret_cast<const char *>(page->send(SCI_GETCHARACTERPOINTER));
@@ -2860,6 +2891,16 @@ void PreviewWindow::preparePage(DocumentPage &page)
 	page.applyIndentation = [this, &page] { NppIndentation::apply(page, page.doc->language, _preferences); };
 	page.applyWordChars = [this, &page] { NppDelimiter::applyWordChars(page, _preferences); };
 	page.applyWordChars();
+	// SC_DOCUMENTOPTION_STYLES_NONE of the original is fixed at document
+	// creation together with the large flag: later preference changes do not
+	// restyle an already open large file — reopening is required, exactly as
+	// the restriction tip of the original says.
+	page.stylingSuppressed = [&page] {
+		return page.doc->largeFile;
+	};
+	page.completionSuppressed = [this, &page] {
+		return page.doc->largeFile && !NppPerformance::allowed(_preferences, true, NppPerformance::allowAutoCompletionKey);
+	};
 	page.delimiterInput = [this, &page](qint64 at) {
 		NppDelimiter::selectInsideDelimiters(page, at, NppDelimiter::leftmost(_preferences), NppDelimiter::rightmost(_preferences),
 			_preferences.value(QLatin1String(NppDelimiter::severalLinesKey), false).toBool());
@@ -2935,6 +2976,29 @@ bool PreviewWindow::addDocument(Source source, const QString &path, DocumentPage
 	const bool recovered = entry && entry->dirty && entry->contents.has_value();
 	const auto disk = NppFileStatus::inspect(path);
 	page->doc->unavailable = unavailable && !recovered && disk.state != NppFileStatus::State::Present;
+
+	// Buffer::isLargeFile of the original: the on-disk byte size against the
+	// configured threshold, fixed at buffer creation. Reloading reuses the
+	// document, so the flag intentionally survives later size changes.
+	if (source == Source::File && disk.state == NppFileStatus::State::Present)
+		page->doc->largeFile = NppPerformance::isLargeFile(_preferences, QFileInfo(path).size());
+	// FileManager::loadFileData of the original: an x64 build warns before
+	// reading a file whose load would cross INT_MAX (fileSize plus the in-place
+	// growth headroom of min(1MiB, fileSize/6)), unless the user suppressed it.
+	if (source == Source::File && !recovered && !page->doc->unavailable
+		&& NppPerformance::needs2GBWarning(QFileInfo(path).size())
+		&& !NppPerformance::suppress2GBWarning(_preferences))
+	{
+		QMessageBox ask(QMessageBox::Warning,
+			NppUiLanguage::message("WantToOpenHugeFile", "title"),
+			NppUiLanguage::message("WantToOpenHugeFile", "message"),
+			QMessageBox::Yes | QMessageBox::No, this);
+		ask.setObjectName(QStringLiteral("hugeFileWarning"));
+		ask.setEscapeButton(QMessageBox::No);
+		ask.setDefaultButton(QMessageBox::No);
+		if (ask.exec() != QMessageBox::Yes)
+			return false;
+	}
 	if (recovered)
 	{
 		page->doc->diskStamp = entry->diskStamp;
@@ -3094,17 +3158,21 @@ DocumentPage *PreviewWindow::attachPage(std::unique_ptr<DocumentPage> page, Docu
 						focused->doc->path, _preferences.value(NppTagMatch::attributesKey, true).toBool());
 				const bool sameDocument = otherPage
 					&& otherPage->send(SCI_GETDOCPOINTER, 0, 0) == focused->send(SCI_GETDOCPOINTER, 0, 0);
-				NppSmartHighlight::update(*focused, otherPage, otherPage && other->isVisible(), sameDocument, _preferences);
+				// Buffer::allowSmartHilite of the original: the highlight scan
+				// does not run at all for a large file unless the user allowed it.
+				if (NppPerformance::allowed(_preferences, focused->doc->largeFile, NppPerformance::allowSmartHiliteKey))
+					NppSmartHighlight::update(*focused, otherPage, otherPage && other->isVisible(), sameDocument, _preferences);
 			}
 			else if (otherPage == editor)
 				NppSmartHighlight::updateUnfocused(*focused, *editor, _preferences);
 		}
 		// addHotSpot of the original: the URL hotspots follow the visible
 		// lines on vertical scroll and content changes; selection-only updates
-		// cost nothing. The buffer-level allowClickableLink gate of the
-		// original is wired to the large-file restriction in a later stage.
+		// cost nothing. Buffer::allowClickableLink of the original gates the
+		// scan off entirely for a large file unless the user allowed it.
 		if ((static_cast<int>(updated) & (SC_UPDATE_CONTENT | SC_UPDATE_V_SCROLL)) != 0)
-			NppClickableLink::update(*editor, _preferences, true);
+			NppClickableLink::update(*editor, _preferences,
+				NppPerformance::allowed(_preferences, editor->doc->largeFile, NppPerformance::allowClickableLinkKey));
 	});
 	// SCN_MACRORECORD of the original: the notification is only emitted while
 	// Scintilla records, and the string payload is copied here — the pointer is
@@ -3131,7 +3199,8 @@ DocumentPage *PreviewWindow::attachPage(std::unique_ptr<DocumentPage> page, Docu
 			auto *otherPage = other->count() ? static_cast<DocumentPage *>(other->currentWidget()) : nullptr;
 			const bool sameDocument = otherPage
 				&& otherPage->send(SCI_GETDOCPOINTER, 0, 0) == editor->send(SCI_GETDOCPOINTER, 0, 0);
-			NppSmartHighlight::update(*editor, otherPage, otherPage && other->isVisible(), sameDocument, _preferences);
+			if (NppPerformance::allowed(_preferences, editor->doc->largeFile, NppPerformance::allowSmartHiliteKey))
+				NppSmartHighlight::update(*editor, otherPage, otherPage && other->isVisible(), sameDocument, _preferences);
 		}
 	});
 	editor->filesDropped = [this, editor](const QStringList &paths) {
@@ -3971,7 +4040,7 @@ void PreviewWindow::addPreferencesMenu()
 		auto *layout = new QGridLayout(&dialog);
 		auto *categories = new QListWidget(&dialog);
 		for (const char *section : {"Preference/Global", "Preference/Tabbar", "Preference/Scintillas2", "Preference/NewDoc", "Preference/DefaultDir", "Preference/RecentFilesHistory", "Preference/Indentation", "Preference/Highlighting",
-			"Preference/Searching", "Preference/Backup", "Preference/MultiInstance", "Preference/Print", "Preference/AutoCompletion", "Preference/Delimiter", "Preference/Cloud", "Preference/SearchEngine", "Preference/MISC"})
+			"Preference/Searching", "Preference/Backup", "Preference/MultiInstance", "Preference/Print", "Preference/AutoCompletion", "Preference/Delimiter", "Preference/Performance", "Preference/Cloud", "Preference/SearchEngine", "Preference/MISC"})
 			categories->addItem(NppUiLanguage::attribute(section, "title"));
 		categories->setMaximumWidth(190);
 		layout->addWidget(categories, 0, 0);
@@ -4404,6 +4473,35 @@ void PreviewWindow::addPreferencesMenu()
 			for (auto *openPage : allPages())
 				NppDelimiter::applyWordChars(*openPage, _preferences);
 		}));
+		// IDD_PREFERENCE_SUB_PERFORMANCE: the Large File Restriction group.
+		// Live changes follow the original: toggling the restriction on cleans
+		// the smart highlight of every buffer, toggling it off or flipping the
+		// clickable-link allowance re-runs the URL scan where it is permitted.
+		pages->addWidget(NppPerformance::page(pages, _preferences,
+			[this](bool enabledNow) {
+				for (auto *openPage : allPages())
+				{
+					if (enabledNow)
+						NppSmartHighlight::clear(*openPage);
+					else
+						NppClickableLink::update(*openPage, _preferences,
+							NppPerformance::allowed(_preferences, openPage->doc->largeFile, NppPerformance::allowClickableLinkKey));
+				}
+			},
+			[this](const char *allowKey, bool allowedNow) {
+				using namespace NppPerformance;
+				// The original cleans the matching indicators when an allowance
+				// is withdrawn, and re-runs the URL scan on either direction of
+				// the clickable-link allowance; autoc/word-wrap/suppress persist only.
+				const std::string key(allowKey);
+				for (auto *openPage : allPages())
+				{
+					if (key == allowSmartHiliteKey && !allowedNow)
+						NppSmartHighlight::clear(*openPage);
+					if (key == allowClickableLinkKey)
+						NppClickableLink::update(*openPage, _preferences, allowed(_preferences, openPage->doc->largeFile, allowClickableLinkKey));
+				}
+			}));
 		// The Cloud & Link page of the original hosts the cloud-location radios
 		// above this group; the cloud profile sync is not ported yet, so the
 		// page carries the Clickable Link Settings alone. Changes apply live
@@ -4417,7 +4515,8 @@ void PreviewWindow::addPreferencesMenu()
 				if (disabled)
 					NppClickableLink::clearAll(*openPage);
 				else
-					NppClickableLink::update(*openPage, _preferences, true);
+					NppClickableLink::update(*openPage, _preferences,
+						NppPerformance::allowed(_preferences, openPage->doc->largeFile, NppPerformance::allowClickableLinkKey));
 			}
 		}));
 		cloudLayout->addStretch();
@@ -7439,7 +7538,8 @@ bool PreviewWindow::writeFile(DocumentPage *page, const QString &path, bool copy
 				return false;
 			continue;
 		}
-		if (!backupDeclined)
+		// fileSave of the original skips the backup copy for large files.
+		if (!backupDeclined && !page->doc->largeFile)
 		{
 			QString backupTarget, backupError;
 			if (NppBackupOnSave::perform(path, _preferences, &backupTarget, &backupError))
@@ -10901,7 +11001,10 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 	setAcceptDrops(true);
 	_recentFiles = new RecentFiles(_menus, _preferences, [this](const QStringList &paths) { openPaths(paths); });
 	addLanguageActions();
-	_navigation = new NppNavigation(this, _menus, [this] { return currentDocument(); });
+	_navigation = new NppNavigation(this, _menus, [this] { return currentDocument(); }, [this] {
+		auto *page = currentDocument();
+		return !page || NppPerformance::allowed(_preferences, page->doc->largeFile, NppPerformance::allowBraceMatchKey);
+	});
 	addPreferencesMenu();
 	addToolBar(Qt::TopToolBarArea, new EditorToolBar(_menus, this));
 

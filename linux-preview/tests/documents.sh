@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link ]]; then
+if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -1813,6 +1813,85 @@ SMARTB
     exit 0
 fi
 
+if [[ $probe == performance ]]; then
+    fixdir="$case_dir/perffix"
+    mkdir -m 700 -p "$fixdir"
+    export PREVIEW_PERF_FIXTURES="$fixdir"
+    python3 - "$fixdir" <<'FIXGEN'
+import sys, os
+d = sys.argv[1]
+mib = 1024 * 1024
+def sized(name, size, head):
+    body = head + b"\n// " + b"x" * size
+    with open(os.path.join(d, name), "wb") as fh:
+        fh.write(body[:size])
+sized("below.cpp", mib - 1, b"int main() { return 0; }")
+sized("exact.cpp", mib, b"int main() { return 0; }")
+sized("above.cpp", mib + 1, b"int main() { return 0; }")
+shared = b"target alpha target beta (braces) http://example.com/x end\n"
+with open(os.path.join(d, "small.txt"), "wb") as fh:
+    fh.write(shared)
+with open(os.path.join(d, "large.txt"), "wb") as fh:
+    fh.write(shared + b"fill " * ((mib // 5) + 10))
+with open(os.path.join(d, "large-shrink.txt"), "wb") as fh:
+    fh.write(shared + b"fill " * ((mib // 5) + 10))
+with open(os.path.join(d, "large-backup.txt"), "wb") as fh:
+    fh.write(shared + b"fill " * ((mib // 5) + 10))
+with open(os.path.join(d, "small-backup.txt"), "wb") as fh:
+    fh.write(shared)
+# 3 GiB sparse: apparent size without data blocks.
+with open(os.path.join(d, "huge.bin"), "wb") as fh:
+    fh.truncate(3 * 1024 * 1024 * 1024)
+FIXGEN
+    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    perf_ini() {
+        ini_env "$1"
+        printf '[Performance]\nFileSizeMB=1\n' > "$1/notepad-plus-plus/linux-preview.ini"
+    }
+    run_probe() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_PERF_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+    }
+    # Pure logic: the 2GB boundary predicate and the ini clamping.
+    basecfg="$case_dir/perf-basecfg"
+    ini_env "$basecfg"
+    run_probe "$basecfg" unit english
+    # Page composition, exact EN/RU labels, defaults, gating, validation.
+    for language in english russian; do
+        uicfg="$case_dir/perf-uicfg-$language"
+        ini_env "$uicfg"
+        run_probe "$uicfg" ui "$language"
+    done
+    # The on-disk byte threshold at 1 MiB: below/exact/above.
+    thrcfg="$case_dir/perf-thrcfg"
+    perf_ini "$thrcfg"
+    run_probe "$thrcfg" threshold english "$fixdir/below.cpp" "$fixdir/exact.cpp" "$fixdir/above.cpp"
+    # Disabled restriction: the same sizes load fully featured.
+    discfg="$case_dir/perf-discfg"
+    ini_env "$discfg"
+    printf '[Performance]\nEnabled=false\nFileSizeMB=1\n' > "$discfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$discfg" disabled english "$fixdir/exact.cpp"
+    # Per-feature gates with an unaffected small neighbour, live allowances, clones.
+    run_probe "$thrcfg" gates english "$fixdir/large.txt" "$fixdir/small.txt"
+    run_probe "$thrcfg" live-allow english "$fixdir/large.txt"
+    run_probe "$thrcfg" clone english "$fixdir/large.txt"
+    run_probe "$thrcfg" reload english "$fixdir/large-shrink.txt"
+    # Backup-on-save skipped for the large file only.
+    bakcfg="$case_dir/perf-bakcfg"
+    ini_env "$bakcfg"
+    printf '[Performance]\nFileSizeMB=1\n[Backup]\nOnSave=1\n' > "$bakcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$bakcfg" backup english "$fixdir/large-backup.txt" "$fixdir/small-backup.txt"
+    # The 2GB warning on a sparse file, refused before any reading happens.
+    run_probe "$basecfg" huge-warning english "$fixdir/huge.bin"
+    # Persistence across a restart.
+    restcfg="$case_dir/perf-restcfg"
+    ini_env "$restcfg"
+    run_probe "$restcfg" seed english
+    run_probe "$restcfg" restart english
+    exit 0
+fi
 if [[ $probe == clickable-link ]]; then
     # The fake desktop handler: xdg-open as a shell script logging every URI
     # into a file; no real application, no network, PATH-local substitution.

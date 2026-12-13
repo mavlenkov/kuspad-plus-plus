@@ -66,6 +66,7 @@ python3 -B "$preview/tests/run-native-lifecycle.py"
 "$preview/tests/documents.sh" smart-highlight
 "$preview/tests/documents.sh" tag-match
 "$preview/tests/documents.sh" clickable-link
+"$preview/tests/documents.sh" performance
 "$preview/tests/documents.sh" new-document
 "$preview/tests/documents.sh" file-language
 "$preview/tests/documents.sh" encodings

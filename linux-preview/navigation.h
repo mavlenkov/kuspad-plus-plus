@@ -22,8 +22,8 @@ class NppNavigation : public QDialog
 public:
 	using ActiveEditor = std::function<ScintillaEditBase *()>;
 
-	NppNavigation(QWidget *owner, UpstreamMenu &menus, ActiveEditor active) :
-		QDialog(owner), _active(std::move(active))
+	NppNavigation(QWidget *owner, UpstreamMenu &menus, ActiveEditor active, std::function<bool()> bracesAllowed = {}) :
+		QDialog(owner), _active(std::move(active)), _bracesAllowed(std::move(bracesAllowed))
 	{
 		setWindowTitle(NppUiLanguage::attribute("GoToLine", "title"));
 		const auto controlText = [](int id) { return NppUiLanguage::dialog("GoToLine", id); };
@@ -79,7 +79,10 @@ public:
 	void refresh()
 	{
 		auto *editor = _active();
-		const bool matched = editor && bracePair(*editor).second >= 0;
+		// Buffer::allowBraceMach of the original: the brace commands stay
+		// disabled for a large file unless the user allowed the feature.
+		const bool bracesPermitted = !_bracesAllowed || _bracesAllowed();
+		const bool matched = editor && bracesPermitted && bracePair(*editor).second >= 0;
 		_goToBrace->setEnabled(matched);
 		_selectBraces->setEnabled(matched);
 		if (isVisible())
@@ -169,6 +172,7 @@ private:
 	}
 
 	ActiveEditor _active;
+	std::function<bool()> _bracesAllowed;
 	QRadioButton *_line;
 	QLineEdit *_current;
 	QLineEdit *_target;
