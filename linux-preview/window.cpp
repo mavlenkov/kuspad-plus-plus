@@ -157,6 +157,7 @@
 #include "mark-styles.h"
 #include "navigation.h"
 #include "recent-files.h"
+#include "default-directory-preferences.h"
 #include "recent-files-preferences.h"
 #include "regex-unicode.h"
 #include "search-messages.h"
@@ -398,7 +399,7 @@ constexpr auto keepFindDialog = "Search/findDlgAlwaysVisible";
 constexpr auto preferSearchDisk = "Search/FiF_ignoreunsavedChangesInOpenedFiles";
 constexpr auto workspaceSymlinks = "File/isFawSymlinkAllowed";
 constexpr auto workspaceFileExtension = "GUI/workspaceExt";
-constexpr auto dropOpenFiles = "File/isFolderDroppedOpenFiles";
+constexpr auto dropOpenFiles = NppDefaultDir::dropFolderKey;
 
 std::optional<timespec> modifiedFromStamp(const QString &stamp)
 {
@@ -1087,6 +1088,13 @@ private:
 	void updateActiveInfo(DocumentPage *page);
 	void showFileError(const QString &title, const QString &reason, const QString &path);
 	void openFiles();
+	// The Default Directory rules of the original: the initial folder of the
+	// Open/Save As/Save a Copy As dialogs follows the active document, the
+	// remembered last used folder or the custom path, never the process CWD.
+	QString initialDir() const;
+	void trackWorkingDir(DocumentPage *page);
+	void rememberUsedDir(const QString &path);
+	QString _workingDir;
 	void updateSaveActions();
 	void addEditMenu();
 	void addSearchMenu();
@@ -3079,11 +3087,60 @@ DocumentPage *PreviewWindow::attachPage(std::unique_ptr<DocumentPage> page, Docu
 	return editor;
 }
 
+void PreviewWindow::trackWorkingDir(DocumentPage *page)
+{
+	// notifyBufferActivated of the original: the working directory follows
+	// the active document; untitled tabs leave the last tracked one alone.
+	if (page && page->doc->source == Source::File)
+	{
+		const QString dir = QFileInfo(page->doc->path).absolutePath();
+		if (QDir(dir).exists())
+			_workingDir = dir;
+	}
+}
+
+QString PreviewWindow::initialDir() const
+{
+	switch (NppDefaultDir::openSaveDir(_preferences))
+	{
+		case NppDefaultDir::dirRememberLast:
+			// dir_last of the original: only dialog-confirmed folders feed
+			// this, document switching never touches it.
+			return _preferences.value(QLatin1String(NppDefaultDir::lastUsedDirKey)).toString();
+		case NppDefaultDir::dirUserDefined:
+		{
+			const QString expanded = NppDefaultDir::expandEnvVars(_preferences.value(QLatin1String(NppDefaultDir::defaultDirKey)).toString());
+			if (!expanded.isEmpty() && QDir(expanded).exists())
+				return expanded;
+			// setWorkingDir(NULL) of the original falls back to the program
+			// directory when the custom path does not exist.
+			return QCoreApplication::applicationDirPath();
+		}
+		default:
+		{
+			if (auto *page = currentDocument(); page && page->doc->source == Source::File)
+				return QFileInfo(page->doc->path).absolutePath();
+			return _workingDir;
+		}
+	}
+}
+
+void PreviewWindow::rememberUsedDir(const QString &path)
+{
+	// IFileDialog does not change the process directory: the original copies
+	// the dialog-confirmed folder itself, and only in the remember mode.
+	if (NppDefaultDir::openSaveDir(_preferences) != NppDefaultDir::dirRememberLast || path.isEmpty())
+		return;
+	const QString dir = QFileInfo(path).isDir() ? path : QFileInfo(path).absolutePath();
+	if (QDir(dir).exists())
+		_preferences.setValue(QLatin1String(NppDefaultDir::lastUsedDirKey), dir);
+}
+
 void PreviewWindow::openFiles()
 {
-	const QString currentPath = currentDocument()->doc->path;
-	const auto paths = QFileDialog::getOpenFileNames(this, NppUiLanguage::commandCaption(IDM_FILE_OPEN),
-		currentPath.isEmpty() ? QString() : QFileInfo(currentPath).absolutePath());
+	const auto paths = QFileDialog::getOpenFileNames(this, NppUiLanguage::commandCaption(IDM_FILE_OPEN), initialDir());
+	if (!paths.isEmpty())
+		rememberUsedDir(paths.first());
 	openPaths(paths);
 }
 
@@ -3879,14 +3936,7 @@ void PreviewWindow::addPreferencesMenu()
 		pages->addWidget(_tabPreferences->page(pages));
 		pages->addWidget(multiEditingPage(pages));
 		pages->addWidget(NppNewDocument::page(pages, _preferences));
-		auto *directory = new QWidget(pages);
-		auto *directoryLayout = new QVBoxLayout(directory);
-		auto *openDropped = new QCheckBox(NppUiLanguage::dialog("Preference/DefaultDir", IDC_OPENSAVEDIR_CHECK_DROPFOLDEROPENFILES), directory);
-		openDropped->setChecked(_preferences.value(dropOpenFiles, false).toBool());
-		connect(openDropped, &QCheckBox::toggled, &dialog, [this](bool checked) { _preferences.setValue(dropOpenFiles, checked); });
-		directoryLayout->addWidget(openDropped);
-		directoryLayout->addStretch();
-		pages->addWidget(directory);
+		pages->addWidget(NppDefaultDir::page(pages, _preferences));
 		pages->addWidget(NppRecentFiles::page(pages, _preferences, [this] {
 			// The NPPM_INTERNAL_RECENTFILELIST_UPDATE/SWITCH messages of the
 			// original: the running editor applies the change at once.
@@ -5295,8 +5345,14 @@ bool PreviewWindow::saveAs(DocumentPage *page)
 {
 	if (page->doc->unavailable)
 		return false;
-	const QString path = QFileDialog::getSaveFileName(this, NppUiLanguage::commandCaption(IDM_FILE_SAVEAS), page->suggestedPath());
-	return !path.isEmpty() && writeFile(page, path);
+	// setDefFileName of the original seeds only the file NAME: the folder
+	// comes from the Default Directory mode even for file-backed documents.
+	const QString start = QDir(initialDir()).filePath(QFileInfo(page->suggestedPath()).fileName());
+	const QString path = QFileDialog::getSaveFileName(this, NppUiLanguage::commandCaption(IDM_FILE_SAVEAS), start);
+	if (path.isEmpty())
+		return false;
+	rememberUsedDir(path);
+	return writeFile(page, path);
 }
 
 void PreviewWindow::renameDocument()
@@ -10593,6 +10649,7 @@ void PreviewWindow::addLanguageActions()
 PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocument forget, ExportSpellings exportSpellings, Load load, Restore restore, Save save, Search search, FindMatches matches, CollectStats stats, NppLineSort::Sort sort, FileLoader fileLoader) :
 	_load(load), _fileLoader(fileLoader), _track(track), _editorGone(editorGone), _forget(forget), _exportSpellings(exportSpellings), _restore(restore), _save(save), _search(search), _matches(matches), _stats(stats), _sort(sort), _menus(menuBar())
 {
+	_workingDir = QDir::currentPath();
 	NppUdl::configureFromSettings();
 	NppStyleTheme::Store::instance().configure(QFileInfo(_preferences.fileName()).absolutePath(), QCoreApplication::applicationDirPath(),
 		palette().color(QPalette::Base).lightness() < 128);
@@ -10626,9 +10683,13 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 	connect(qobject_cast<QMenu *>(_menus.command(IDM_FILE_OPEN_FOLDER)->parent()), &QMenu::aboutToShow, this, [this] { refreshDiskActions(); });
 	onCommand(IDM_FILE_SAVECOPYAS, [this] {
 		auto *page = currentDocument();
-		const auto path = QFileDialog::getSaveFileName(this, NppUiLanguage::commandCaption(IDM_FILE_SAVECOPYAS), page->suggestedPath());
+		const QString start = QDir(initialDir()).filePath(QFileInfo(page->suggestedPath()).fileName());
+		const auto path = QFileDialog::getSaveFileName(this, NppUiLanguage::commandCaption(IDM_FILE_SAVECOPYAS), start);
 		if (!path.isEmpty())
+		{
+			rememberUsedDir(path);
 			writeFile(page, path, true);
+		}
 	});
 	addEncodingMenu();
 	for (auto [id, mode] : {std::pair{IDM_FORMAT_TODOS, SC_EOL_CRLF}, std::pair{IDM_FORMAT_TOUNIX, SC_EOL_LF},
@@ -10752,6 +10813,7 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 				auto *editor = static_cast<DocumentPage *>(view->widget(index));
 				statusBar()->clearMessage();
 				updateActiveInfo(editor);
+				trackWorkingDir(editor);
 				queueFileCheck();
 				editor->setFocus();
 			}

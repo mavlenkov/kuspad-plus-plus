@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history ]]; then
+if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -538,6 +538,48 @@ if [[ $probe == delimiter ]]; then
     misccfg="$case_dir/delim-misccfg"
     ini_env "$misccfg"
     run_probe "$misccfg" misc english sample.txt
+    exit 0
+fi
+if [[ $probe == default-directory ]]; then
+    mkdir -p dda ddb ddout ddlast
+    printf 'alpha\n' > dda/one.txt
+    printf 'beta\n' > ddb/two.txt
+    printf 'OTHER\n' > ddout/two.txt
+    abs() { printf '%s' "$(cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")"; }
+    dira=$(abs dda); dirb=$(abs ddb); dirout=$(abs ddout); dirlast=$(abs ddlast)
+    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    run_probe() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 60s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_DD_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            PREVIEW_DD_DIRA="$dira" PREVIEW_DD_DIRB="$dirb" PREVIEW_DD_DIROUT="$dirout" PREVIEW_DD_REMEMBER="$dirlast" \
+            PREVIEW_DD_CWD="$(pwd)" NPP_DD_OUT="$dirout" \
+            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+    }
+    # Page composition EN/RU, factory defaults, wiring, raw persistence.
+    for language in english russian; do
+        uicfg="$case_dir/dd-uicfg-$language"
+        ini_env "$uicfg"
+        run_probe "$uicfg" ui "$language" ddb/two.txt
+    done
+    # Follow-current mode with tabs of different directories and untitled.
+    fcfg="$case_dir/dd-fcfg"
+    ini_env "$fcfg"
+    run_probe "$fcfg" follow english dda/one.txt ddb/two.txt
+    # Save As / Save a Copy As: cancellation, bytes, single overwrite confirmation.
+    scfg="$case_dir/dd-scfg"
+    ini_env "$scfg"
+    run_probe "$scfg" save english dda/one.txt ddb/two.txt
+    # Remember-last mode: seeded memory, confirmation reseeds, tabs irrelevant.
+    rcfg="$case_dir/dd-rcfg"
+    ini_env "$rcfg"
+    printf '[DefaultDir]\nopenSaveDir=1\nlastUsedDir=%s\n' "$dirlast" > "$rcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$rcfg" remember english dda/one.txt ddb/two.txt
+    # Custom mode: Windows-style env expansion, missing-path fallback.
+    ccfg="$case_dir/dd-ccfg"
+    ini_env "$ccfg"
+    printf '[DefaultDir]\nopenSaveDir=2\ndefaultDir=%%NPP_DD_OUT%%\n' > "$ccfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$ccfg" custom english ddb/two.txt
     exit 0
 fi
 if [[ $probe == recent-history ]]; then
