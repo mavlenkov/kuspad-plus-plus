@@ -591,6 +591,16 @@ if [[ $probe == searching ]]; then
     ini_env "$splitcfg"
     printf '[Search]\nfinderShowOnlyOneEntryPerFoundLine=false\n' > "$splitcfg/notepad-plus-plus/linux-preview.ini"
     run_probe "$splitcfg" results-split english sample.txt
+    # Coordinate picking on merged rows with real mouse clicks, EN and RU.
+    for language in english russian; do
+        clickcfg="$case_dir/search-clickcfg-$language"
+        ini_env "$clickcfg"
+        run_probe "$clickcfg" results-click "$language" sample.txt
+    done
+    splitclick="$case_dir/search-splitclickcfg"
+    ini_env "$splitclick"
+    printf '[Search]\nfinderShowOnlyOneEntryPerFoundLine=false\n' > "$splitclick/notepad-plus-plus/linux-preview.ini"
+    run_probe "$splitclick" results-click-split english sample.txt
     exit 0
 fi
 export NPP_UI_LANGUAGE=${NPP_UI_LANGUAGE:-russian}

@@ -4,8 +4,8 @@
 
 | Счётчик | Единиц |
 | --- | ---: |
-| есть ссылка в тесте (не доказательство поведения) | 283 |
-| ссылка в логике порта, тест не именует | 84 |
+| есть ссылка в тесте (не доказательство поведения) | 284 |
+| ссылка в логике порта, тест не именует | 83 |
 | динамическое семейство | 0 |
 | согласованное отложенное поведение первого выпуска | 2 |
 | пробел: нет обработчика | 0 |
@@ -38,7 +38,7 @@
 | Команда | Меню | Строка ресурса | Сочетание по умолчанию |
 | --- | --- | --- | --- |
 
-## Ссылка в логике без именующего теста (83)
+## Ссылка в логике без именующего теста (82)
 
 | Команда | Меню | Строка ресурса | Связь |
 | --- | --- | --- | --- |
@@ -52,7 +52,6 @@
 | IDM_FILE_CLOSEALL_UNCHANGED | &File › Close &Multiple Documents | Close All Unchanged | window.cpp |
 | IDM_FILE_CLOSEALL_TORIGHT | &File › Close &Multiple Documents | Close All to the Right | window.cpp |
 | IDM_SEARCH_GOTOLINE | &Search | &Go to... | navigation.h, window.cpp |
-| IDM_SEARCH_GOTOPREVFOUND | &Search | Previous Search Resul&t | window.cpp |
 | IDM_FOCUS_ON_FOUND_RESULTS | &Search | Search Results &Window | window.cpp |
 | IDM_SEARCH_NEXT_BOOKMARK | &Search › &Bookmark | Next Bookmark | bookmarks.h |
 | IDM_SEARCH_PREV_BOOKMARK | &Search › &Bookmark | Previous Bookmark | bookmarks.h |

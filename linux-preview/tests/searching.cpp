@@ -8,13 +8,16 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
+#include <QDockWidget>
 #include <QGroupBox>
+#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMainWindow>
 #include <QMenu>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSettings>
 #include <QTabWidget>
 #include <QTest>
@@ -23,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <algorithm>
 
 namespace {
 void check(bool passed, const char *what)
@@ -471,6 +475,159 @@ void stageResults(QMainWindow &window, bool oneEntry)
 	std::puts(oneEntry ? "PASS one-entry merging and per-occurrence navigation" : "PASS separate entries per occurrence");
 }
 
+
+// Real mouse double-clicks across a merged results row: the occurrence under
+// the cursor must be the one selected, repeatably, with the keyboard paths
+// and the horizontal scrolling intact.
+void stageResultsClick(QMainWindow &window, bool merged)
+{
+	auto &page = editor(window);
+	// The long tail keeps the excerpt wider than the results viewport so the
+	// horizontal scrolling path is exercised; every occurrence still shares
+	// the same excerpt window and the rows merge.
+	resetEditor(page, "\xD0\x96 \xF0\x9F\x99\x82 needle + \xD0\xBA\xD0\xB8\xD1\x80\xD0\xB8\xD0\xBB\xD0\xBB\xD0\xB8\xD1\x86\xD0\xB0 needle + x needle." + QByteArray(320, 'z') + ".\nsecond needle line\n");
+	openFind(window);
+	auto &dialog = findDialog(window);
+	auto *find = dialog.findChild<QComboBox *>("findWhat");
+	find->setEditText(QStringLiteral("needle"));
+	QApplication::processEvents();
+	auto *all = dialog.findChild<QPushButton *>("findAllCurrent");
+	check(all && all->isEnabled(), "find all in current document enabled");
+	all->click();
+	settle(400);
+	closeFind(window);
+
+	auto *dock = window.findChild<QDockWidget *>("searchResults");
+	check(dock && dock->isVisible(), "results dock visible");
+	auto *tree = dock->findChild<QTreeView *>();
+	check(tree, "results tree present");
+	tree->expandAll();
+	settle();
+	const auto model = tree->model();
+	const auto file = model->index(0, 0, model->index(0, 0));
+	const int rows = model->rowCount(file);
+	check(rows == (merged ? 2 : 4), merged ? "merged rows for the two lines" : "separate rows per occurrence");
+
+	const QByteArray text = contents(page);
+	QList<qintptr> needles;
+	for (int at = 0; (at = text.indexOf("needle", at)) >= 0; at += 1)
+		needles << at;
+	check(needles.size() == 4, "four needle positions in the document");
+	std::printf("FACT needles=%lld,%lld,%lld,%lld\n", qlonglong(needles[0]), qlonglong(needles[1]), qlonglong(needles[2]), qlonglong(needles[3]));
+
+	const auto clickAt = [&](const QModelIndex &row, int x) {
+		const QRect rect = tree->visualRect(row);
+		QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(x, rect.center().y()));
+		QCoreApplication::processEvents();
+		return static_cast<qintptr>(page.send(SCI_GETSELECTIONSTART));
+	};
+	const auto scanRow = [&](const QModelIndex &row) {
+		QVector<QPair<int, qintptr>> out;
+		const QRect rect = tree->visualRect(row);
+		const int right = std::min(rect.right(), tree->viewport()->width() - 2);
+		for (int x = rect.left() + 1; x <= right; x += 2)
+			out.append({x, clickAt(row, x)});
+		return out;
+	};
+	const auto island = [](const QVector<QPair<int, qintptr>> &scan, qintptr target) {
+		QList<int> xs;
+		for (const auto &[x, sel] : scan)
+			if (sel == target)
+				xs << x;
+		return xs;
+	};
+
+	if (!merged)
+	{
+		// Every entry row carries its single occurrence wherever it is hit.
+		const auto second = model->index(1, 0, file);
+		const auto scan = scanRow(second);
+		check(!scan.isEmpty(), "separate row scanned");
+		bool allSecond = true;
+		for (const auto &[x, sel] : scan)
+			if (sel != needles[1])
+				allSecond = false;
+		check(allSecond, "separate entry row leads to its own occurrence everywhere");
+		std::puts("PASS separate rows pick their own occurrence at any x");
+		return;
+	}
+
+	const auto row = model->index(0, 0, file);
+	tree->scrollTo(row);
+	const auto scan = scanRow(row);
+	const auto xs2 = island(scan, needles[1]);
+	const auto xs3 = island(scan, needles[2]);
+	const auto xs1 = island(scan, needles[0]);
+	std::printf("FACT islands p1=%d p2=%d p3=%d\n", int(xs1.size()), int(xs2.size()), int(xs3.size()));
+	check(!xs2.isEmpty(), "an x band selecting the second occurrence exists");
+	check(!xs3.isEmpty(), "an x band selecting the third occurrence exists");
+	check(xs2.first() < xs3.first() && xs2.last() < xs3.first(), "the third band lies right of the second");
+	// The painted bands are wide enough to be hit deliberately.
+	check(xs2.size() >= 2 && xs3.size() >= 2, "occurrence bands span the needle glyphs");
+
+	// Repeatability: clicking the same spot again yields the same occurrence.
+	const int mid2 = xs2[xs2.size() / 2];
+	check(clickAt(row, mid2) == needles[1], "second needle under the cursor selected");
+	check(clickAt(row, mid2) == needles[1], "repeating the click keeps the second occurrence");
+	const int mid3 = xs3[xs3.size() / 2];
+	check(clickAt(row, mid3) == needles[2] && clickAt(row, mid3) == needles[2], "third needle repeatable");
+	// The line prefix and the gaps between the occurrences fall back to the
+	// first range — including repeated clicks on the first needle itself,
+	// which must never advance to the following occurrences.
+	const QRect rect = tree->visualRect(row);
+	check(clickAt(row, rect.left() + 2) == needles[0], "prefix click leads to the first occurrence");
+	check(!xs1.isEmpty(), "first occurrence band present");
+	const int mid1 = xs1[xs1.size() / 2];
+	check(clickAt(row, mid1) == needles[0] && clickAt(row, mid1) == needles[0], "first needle click never advances");
+
+	// Keyboard navigation continues from the mouse-picked occurrence.
+	clickAt(row, mid2);
+	tree->setCurrentIndex(row);
+	command(window, IDM_SEARCH_GOTONEXTFOUND);
+	settle();
+	check(page.send(SCI_GETSELECTIONSTART) == needles[2], "F4 after the mouse jump reaches the next occurrence");
+	command(window, IDM_SEARCH_GOTOPREVFOUND);
+	settle();
+	check(page.send(SCI_GETSELECTIONSTART) == needles[1], "Shift+F4 steps back to the mouse-picked occurrence");
+	clickAt(row, mid2);
+	tree->setFocus();
+	QTest::keyClick(tree, Qt::Key_Return);
+	settle();
+	check(page.send(SCI_GETSELECTIONSTART) == needles[2], "Enter continues the merged occurrences after the mouse jump");
+	tree->setFocus();
+	QTest::keyClick(tree, Qt::Key_Return);
+	settle();
+	std::printf("FACT enter-wrap=%lld\n", qlonglong(page.send(SCI_GETSELECTIONSTART)));
+	check(page.send(SCI_GETSELECTIONSTART) == needles[0], "Enter wraps around the merged occurrences");
+
+	// Horizontal scrolling: narrow the dock until the excerpt overflows, then
+	// the same bands must still select their occurrences at the shifted
+	// viewport coordinates.
+	// The single column tracks the viewport while it is wider than the
+	// excerpt; widening it to the painted content puts the tree into the same
+	// horizontally scrolled state a narrow or crowded panel produces.
+	tree->header()->resizeSection(0, 2400);
+	settle();
+	auto *scroll = tree->horizontalScrollBar();
+	check(scroll, "horizontal scroll bar object present");
+	std::printf("FACT scrollmax=%d\n", int(scroll->maximum()));
+	if (scroll->maximum() > 0)
+	{
+		scroll->setValue(std::min(60, scroll->maximum()));
+		settle();
+		const auto rescanned = scanRow(row);
+		const auto rs2 = island(rescanned, needles[1]);
+		const auto rs3 = island(rescanned, needles[2]);
+		check(!rs2.isEmpty() && !rs3.isEmpty(), "occurrence bands survive horizontal scrolling");
+		const int rm2 = rs2[rs2.size() / 2];
+		check(clickAt(row, rm2) == needles[1] && clickAt(row, rm2) == needles[1], "scrolled clicks pick the occurrence under the cursor");
+		std::printf("FACT scrolled p2=%d p3=%d max=%d\n", int(rs2.size()), int(rs3.size()), int(scroll->maximum()));
+	}
+	else
+		qFatal("Searching: the widened content column must overflow the viewport");
+	std::puts("PASS merged row coordinate picking, repeatability, keyboard and scrolling");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -484,6 +641,8 @@ void verify(QMainWindow &window)
 	else if (stage == "mono") stageMono(window);
 	else if (stage == "results-merge") stageResults(window, true);
 	else if (stage == "results-split") stageResults(window, false);
+	else if (stage == "results-click") stageResultsClick(window, true);
+	else if (stage == "results-click-split") stageResultsClick(window, false);
 	else qFatal("Searching: unknown stage");
 	std::fflush(stdout);
 	std::exit(0);

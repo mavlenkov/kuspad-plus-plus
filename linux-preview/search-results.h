@@ -13,6 +13,7 @@
 #include <QDockWidget>
 #include <QHeaderView>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
 #include <QShortcut>
@@ -236,6 +237,42 @@ class Delegate final : public QStyledItemDelegate
 {
 public:
 	using QStyledItemDelegate::QStyledItemDelegate;
+	// Finder::gotoFoundLine of the original picks the occurrence by the click
+	// position inside the displayed line: the first marked segment containing
+	// the position wins, and a click outside every segment leads to the first
+	// range of the entry. The column lookup reuses the exact layout geometry
+	// of the painting below, so the font, the prefix, the excerpt ellipses and
+	// the horizontal scrolling are all accounted for.
+	qsizetype occurrenceAtX(const QModelIndex &index, int xPos, const QRect &visualRect) const
+	{
+		const auto *file = static_cast<const Model *>(index.model())->fileForHit(index);
+		if (!file)
+			return 0;
+		const auto &hit = file->hits[index.row()];
+		const QString prefix = Model::prefix(hit);
+		QStyleOptionViewItem background;
+		background.rect = visualRect;
+		background.widget = static_cast<QWidget *>(parent());
+		initStyleOption(&background, index);
+		background.text.clear();
+		const auto *style = background.widget ? background.widget->style() : QApplication::style();
+		const QRect area = style->subElementRect(QStyle::SE_ItemViewItemText, &background, background.widget).adjusted(2, 0, -2, 0);
+		QTextLayout layout(prefix + hit.snippet, background.font);
+		layout.beginLayout();
+		const auto line = layout.createLine();
+		layout.endLayout();
+		if (!line.isValid())
+			return 0;
+		const int column = line.xToCursor(xPos - area.left());
+		for (qsizetype at = 0; at < static_cast<qsizetype>(hit.marks.size()); ++at)
+		{
+			const auto &[markStart, markLength] = hit.marks[at];
+			const qsizetype first = prefix.size() + markStart;
+			if (first <= column && column <= first + markLength)
+				return at;
+		}
+		return 0;
+	}
 	void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
 	{
 		const auto *file = static_cast<const Model *>(index.model())->fileForHit(index);
@@ -278,6 +315,24 @@ public:
 		painter->restore();
 	}
 };
+
+// Double-clicks on hit rows are routed to the occurrence picking of the dock
+// with their viewport coordinates; other rows keep the tree behaviour. Hit
+// rows never reach the base implementation so a single activation is issued.
+class Tree final : public QTreeView
+{
+public:
+	using QTreeView::QTreeView;
+	std::function<bool(const QModelIndex &, const QPoint &)> hitDoubleClick;
+protected:
+	void mouseDoubleClickEvent(QMouseEvent *event) override
+	{
+		const auto row = indexAt(event->pos());
+		if (row.isValid() && hitDoubleClick && hitDoubleClick(row, event->pos()))
+			return;
+		QTreeView::mouseDoubleClickEvent(event);
+	}
+};
 }
 
 class SearchResults final : public QDockWidget
@@ -291,16 +346,22 @@ public:
 		QDockWidget(NppUiLanguage::misc("find-result-caption"), parent), _navigate(std::move(navigate))
 	{
 		setObjectName("searchResults");
-		_tree = new QTreeView(this);
+		auto *tree = new SearchResultData::Tree(this);
+		_tree = tree;
 		_tree->setAccessibleName(windowTitle());
 		_tree->setHeaderHidden(true);
 		_tree->setUniformRowHeights(true);
 		_tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
 		_tree->setModel(&_model);
 		_tree->setItemDelegate(new SearchResultData::Delegate(_tree));
+		tree->hitDoubleClick = [this](const QModelIndex &row, const QPoint &pos) {
+			if (!_model.fileForHit(row))
+				return false;
+			visitAt(row, pos);
+			return true;
+		};
 		setWidget(_tree);
 		setFocusProxy(_tree);
-		connect(_tree, &QTreeView::doubleClicked, this, [this](const QModelIndex &row) { visit(row); });
 		for (const auto key : {Qt::Key_Return, Qt::Key_Enter})
 		{
 			auto *open = new QShortcut(QKeySequence(key), _tree);
@@ -463,6 +524,30 @@ private:
 		++_group->matches;
 	}
 
+	// A mouse activation leads to the occurrence under the cursor: the click
+	// position inside the painted excerpt selects the marked segment there,
+	// exactly like gotoFoundLine maps the position in the results line of the
+	// original. Clicking outside every segment — the line prefix included —
+	// leads to the first range of the entry, and repeating the same click
+	// visits the same occurrence again.
+	void visitAt(const QModelIndex &row, const QPoint &pos)
+	{
+		if (const auto *file = _model.fileForHit(row))
+		{
+			const auto &hit = file->hits[row.row()];
+			if (hit.ranges.empty())
+				return;
+			auto *delegate = static_cast<SearchResultData::Delegate *>(_tree->itemDelegate());
+			qsizetype occurrence = delegate->occurrenceAtX(row, pos.x(), _tree->visualRect(row));
+			if (occurrence >= static_cast<qsizetype>(hit.ranges.size()))
+				occurrence = 0;
+			_lastHitRow = row;
+			_lastOccurrence = occurrence;
+			const auto [start, end] = hit.ranges[occurrence];
+			_navigate(file->document.data(), file->path, start, end);
+		}
+	}
+
 	void visit(const QModelIndex &row)
 	{
 		if (const auto *file = _model.fileForHit(row))
@@ -471,8 +556,8 @@ private:
 			if (hit.ranges.empty())
 				return;
 			// A merged row leads to each of its occurrences: activating the
-			// row again advances to the next one, like the occurrence lookup
-			// of the original double-click inside a multiplied line entry.
+			// row again by keyboard advances to the next one, like the
+			// occurrence lookup of the original inside a multiplied line entry.
 			qsizetype occurrence = 0;
 			if (_lastHitRow == row && _lastOccurrence + 1 < static_cast<qsizetype>(hit.ranges.size()))
 				occurrence = _lastOccurrence + 1;
