@@ -59,7 +59,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper ]]; then
+if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -1158,6 +1158,96 @@ if [[ $probe == system-readonly ]]; then
     make_system_fixtures
     timeout 30s "${probe_env[@]}" PREVIEW_SYSTEM_STAGE=errors NPP_UI_LANGUAGE=russian \
         "$preview/work/npp-linux-preview" -nosession "${fixture_args[@]}"
+    exit 0
+fi
+if [[ $probe == backup-on-save ]]; then
+    # Fixtures: cp1251 Cyrillic with CRLF and a UTF-16LE BOM document prove the
+    # backup copies the previous on-disk bytes verbatim, not a re-encoded
+    # serialization of the edited document.
+    python3 - <<'FIXTURE'
+from pathlib import Path
+cp = "ПРИВЕТ\r\nСТРОКА\r\n".encode("cp1251")
+Path("simple.txt").write_bytes(cp)
+Path("expected-simple.bin").write_bytes(cp)
+Path("none.txt").write_bytes(cp)
+vb = "\ufeffВЕРСИЯ\r\nодна\r\n".encode("utf-16-le")
+vb = b"\xff\xfe" + vb
+Path("verbose.txt").write_bytes(vb)
+Path("expected-verbose.bin").write_bytes(vb)
+Path("custom.txt").write_bytes(cp)
+Path("saveas.txt").write_bytes(cp)
+Path("fragile.txt").write_bytes(cp)
+victim = "невинные байты\r\n".encode("cp1251")
+Path("victim.txt").write_bytes(victim)
+Path("expected-victim.bin").write_bytes(victim)
+Path("linkdoc.txt").write_bytes(cp)
+Path("expected-linkdoc.bin").write_bytes(cp)
+Path("restart.txt").write_bytes(cp)
+FIXTURE
+    chmod 0640 simple.txt
+    mkdir -p custompool
+    ini_env() {
+        local cfg="$1"
+        mkdir -m 700 -p "$cfg/notepad-plus-plus"
+    }
+    run_probe() {
+        local cfg="$1" stage="$2" language="$3" file="$4"
+        shift 4
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_BACKUP_STAGE="$stage" NPP_UI_LANGUAGE="$language"             "$preview/work/npp-linux-preview" -multiInst -nosession "$file"
+    }
+    for language in english russian; do
+        uicfg="$case_dir/uicfg-$language"
+        ini_env "$uicfg"
+        run_probe "$uicfg" ui "$language" simple.txt
+    done
+    # None is the factory default: the same typed save must not produce a copy.
+    nonecfg="$case_dir/nonecfg"
+    ini_env "$nonecfg"
+    run_probe "$nonecfg" none english none.txt
+    # Restart chain in one shared profile: the ui stage sets simple mode through
+    # the real dialog, the second launch restores it and still backs up.
+    sharedcfg="$case_dir/sharedcfg"
+    ini_env "$sharedcfg"
+    run_probe "$sharedcfg" ui english restart.txt
+    run_probe "$sharedcfg" restart english restart.txt
+    # Simple mode seeded directly: exact previous bytes, permission bits, rotation.
+    simcfg="$case_dir/simcfg"
+    ini_env "$simcfg"
+    printf '[Backup]\nOnSave=1\n' > "$simcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$simcfg" simple english simple.txt
+    # Verbose with two saves inside one timestamp second.
+    vercfg="$case_dir/vercfg"
+    ini_env "$vercfg"
+    printf '[Backup]\nOnSave=2\n' > "$vercfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$vercfg" verbose english verbose.txt
+    # Custom directory.
+    custcfg="$case_dir/custcfg"
+    ini_env "$custcfg"
+    printf '[Backup]\nOnSave=1\nUseCustomDir=true\nCustomDir=%s\n' "$case_dir/custompool" > "$custcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$custcfg" custom english custom.txt
+    # A symlinked backup destination is replaced, never followed into the victim.
+    ln -s victim.txt linkdoc.txt.bak
+    slcfg="$case_dir/slcfg"
+    ini_env "$slcfg"
+    printf '[Backup]\nOnSave=1\n' > "$slcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$slcfg" symlink english linkdoc.txt
+    # Save As of a different path must not back anything up even in simple mode.
+    sacfg="$case_dir/sacfg"
+    ini_env "$sacfg"
+    printf '[Backup]\nOnSave=1\n' > "$sacfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$sacfg" saveas english saveas.txt
+    # Backup failure: the custom directory path is a regular file. No aborts the
+    # save keeping everything; an explicit Yes saves without a copy. One run in
+    # russian proves the exact localized FileBackupFailed title.
+    printf 'not a directory\n' > broken-target
+    failcfg="$case_dir/failcfg"
+    ini_env "$failcfg"
+    printf '[Backup]\nOnSave=1\nUseCustomDir=true\nCustomDir=%s\n' "$case_dir/broken-target" > "$failcfg/notepad-plus-plus/linux-preview.ini"
+    printf 'ПРИВЕТ\r\nСТРОКА\r\n' | iconv -f utf-8 -t cp1251 > fragile.txt
+    cp fragile.txt fragile-keep.bin
+    run_probe "$failcfg" fail-no russian fragile.txt
+    cmp -s fragile.txt fragile-keep.bin || { echo "FAIL: No answer must keep the file bytes" >&2; exit 1; }
+    run_probe "$failcfg" fail-yes english fragile.txt
     exit 0
 fi
 probe_timeout=30s

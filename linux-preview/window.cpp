@@ -135,6 +135,7 @@
 #include "file-status.h"
 #include "file-status-preferences.h"
 #include "absent-files.h"
+#include "backup-on-save.h"
 #include "folding.h"
 #include "languages.h"
 #include "user-defined-editor.h"
@@ -3839,7 +3840,9 @@ void PreviewWindow::addPreferencesMenu()
 		}
 		searchOptions->addStretch();
 		pages->addWidget(searching);
-		auto *backup = new QGroupBox(backupLabel(IDC_BACKUPDIR_RESTORESESSION_GRP_STATIC), pages);
+		auto *backupPage = new QWidget(pages);
+		auto *backupPageLayout = new QVBoxLayout(backupPage);
+		auto *backup = new QGroupBox(backupLabel(IDC_BACKUPDIR_RESTORESESSION_GRP_STATIC), backupPage);
 		auto *options = new QVBoxLayout(backup);
 		auto *remember = new QCheckBox(backupLabel(IDC_CHECK_REMEMBERSESSION), backup);
 		auto *periodic = new QCheckBox(backupLabel(IDC_BACKUPDIR_RESTORESESSION_CHECK), backup);
@@ -3869,6 +3872,76 @@ void PreviewWindow::addPreferencesMenu()
 		options->addLayout(pathRow);
 		options->addWidget(NppAbsentFiles::checkBox(backup, _preferences));
 		options->addStretch();
+		backupPageLayout->addWidget(backup);
+		// Backup on save: the second group of IDD_PREFERENCE_SUB_BACKUP. None is
+		// the upstream default; the custom directory row is enabled exactly by
+		// the updateBackupOnSaveGUI rule of preferenceDlg.cpp.
+		auto *onSave = new QGroupBox(backupLabel(IDC_BACKUPDIR_GRP_STATIC), backupPage);
+		onSave->setObjectName(QStringLiteral("backupOnSaveGroup"));
+		auto *onSaveLayout = new QVBoxLayout(onSave);
+		auto *radioNone = new QRadioButton(backupLabel(IDC_RADIO_BKNONE), onSave);
+		radioNone->setObjectName(QStringLiteral("backupOnSaveNone"));
+		auto *radioSimple = new QRadioButton(backupLabel(IDC_RADIO_BKSIMPLE), onSave);
+		radioSimple->setObjectName(QStringLiteral("backupOnSaveSimple"));
+		auto *radioVerbose = new QRadioButton(backupLabel(IDC_RADIO_BKVERBOSE), onSave);
+		radioVerbose->setObjectName(QStringLiteral("backupOnSaveVerbose"));
+		onSaveLayout->addWidget(radioNone);
+		onSaveLayout->addWidget(radioSimple);
+		onSaveLayout->addWidget(radioVerbose);
+		auto *customCheck = new QCheckBox(backupLabel(IDC_BACKUPDIR_CHECK), onSave);
+		customCheck->setObjectName(QStringLiteral("backupCustomDirCheck"));
+		onSaveLayout->addWidget(customCheck);
+		auto *backupCustomRow = new QHBoxLayout;
+		backupCustomRow->addWidget(new QLabel(backupLabel(IDD_BACKUPDIR_STATIC), onSave));
+		auto *backupCustomEdit = new QLineEdit(_preferences.value(QLatin1String(NppBackupOnSave::customDirKey)).toString(), onSave);
+		backupCustomEdit->setObjectName(QStringLiteral("backupCustomDirEdit"));
+		backupCustomRow->addWidget(backupCustomEdit);
+		auto *browse = new QPushButton(QStringLiteral("..."), onSave);
+		browse->setObjectName(QStringLiteral("backupCustomDirBrowse"));
+		browse->setAccessibleName(NppUiLanguage::misc("backup-select-folder", QStringLiteral("Select a folder as backup directory")));
+		backupCustomRow->addWidget(browse);
+		onSaveLayout->addLayout(backupCustomRow);
+		backupPageLayout->addWidget(onSave);
+		backupPageLayout->addStretch();
+		const int savedMode = std::clamp(_preferences.value(QLatin1String(NppBackupOnSave::modeKey), 0).toInt(), 0, 2);
+		(savedMode == 1 ? radioSimple : savedMode == 2 ? radioVerbose : radioNone)->setChecked(true);
+		customCheck->setChecked(_preferences.value(QLatin1String(NppBackupOnSave::useCustomDirKey), false).toBool());
+		const auto updateBackupOnSave = [this, radioNone, customCheck, backupCustomEdit, browse] {
+			const bool active = !radioNone->isChecked();
+			customCheck->setEnabled(active);
+			const bool custom = active && customCheck->isChecked();
+			backupCustomEdit->setEnabled(custom);
+			browse->setEnabled(custom);
+		};
+		updateBackupOnSave();
+		connect(radioNone, &QRadioButton::toggled, &dialog, [this, updateBackupOnSave](bool checked) {
+			if (checked)
+				_preferences.setValue(QLatin1String(NppBackupOnSave::modeKey), 0);
+			updateBackupOnSave();
+		});
+		connect(radioSimple, &QRadioButton::toggled, &dialog, [this, updateBackupOnSave](bool checked) {
+			if (checked)
+				_preferences.setValue(QLatin1String(NppBackupOnSave::modeKey), 1);
+			updateBackupOnSave();
+		});
+		connect(radioVerbose, &QRadioButton::toggled, &dialog, [this, updateBackupOnSave](bool checked) {
+			if (checked)
+				_preferences.setValue(QLatin1String(NppBackupOnSave::modeKey), 2);
+			updateBackupOnSave();
+		});
+		connect(customCheck, &QCheckBox::toggled, &dialog, [this, updateBackupOnSave](bool checked) {
+			_preferences.setValue(QLatin1String(NppBackupOnSave::useCustomDirKey), checked);
+			updateBackupOnSave();
+		});
+		connect(backupCustomEdit, &QLineEdit::textChanged, &dialog, [this](const QString &text) {
+			_preferences.setValue(QLatin1String(NppBackupOnSave::customDirKey), text);
+		});
+		connect(browse, &QPushButton::clicked, &dialog, [this, backupCustomEdit] {
+			const QString chosen = QFileDialog::getExistingDirectory(this,
+				NppUiLanguage::misc("backup-select-folder", QStringLiteral("Select a folder as backup directory")), backupCustomEdit->text());
+			if (!chosen.isEmpty())
+				backupCustomEdit->setText(chosen);
+		});
 		connect(remember, &QCheckBox::toggled, &dialog, [this, periodic](bool checked) {
 			_preferences.setValue(rememberSession, checked);
 			periodic->setEnabled(checked);
@@ -3886,7 +3959,7 @@ void PreviewWindow::addPreferencesMenu()
 			_preferences.setValue(backupInterval, value);
 			configureBackupTimer();
 		});
-		pages->addWidget(backup);
+		pages->addWidget(backupPage);
 		auto *instances = new QWidget(pages);
 		auto *instanceLayout = new QVBoxLayout(instances);
 		const auto panelLabel = [](int id) { return NppUiLanguage::dialog("Preference/MultiInstance", id); };
@@ -6906,7 +6979,24 @@ bool PreviewWindow::writeFile(DocumentPage *page, const QString &path, bool copy
 	if (page->doc->unavailable)
 		return false;
 	const bool samePath = page->doc->source == Source::File && fileKey(path) == fileKey(page->doc->path);
+	if (auto *existing = findFile(path, copy ? nullptr : page))
+	{
+		showFileError(NppUiLanguage::message("FileLockedWarning", "title"), NppUiLanguage::message("FileAlreadyOpenedInNpp", "message"), path);
+		activatePage(existing);
+		return false;
+	}
+
 	auto approved = page->doc->diskStamp;
+	// Backup on save of the original fileSave: an in-place overwrite of a named
+	// file first copies the previous on-disk bytes. Save As of a different
+	// path, Save a Copy and untitled documents leave the loop before the backup
+	// stage, exactly like the original. A failed copy asks the localized
+	// FileBackupFailed question; only an explicit Yes continues, and the loop
+	// then re-inspects the source so a change made while the user was reading
+	// goes through the standard overwrite confirmation — No, Escape or closing
+	// the dialog aborts the save with the original file, the dirty tab, undo
+	// history and the session snapshot untouched.
+	bool backupDeclined = false;
 	for (;;)
 	{
 		auto disk = NppFileStatus::inspect(path);
@@ -6928,21 +7018,35 @@ bool PreviewWindow::writeFile(DocumentPage *page, const QString &path, bool copy
 			approved = disk.state == NppFileStatus::State::Missing ? QStringLiteral("missing") : disk.stamp;
 			break;
 		}
-		if (NppFileStatus::matchesRevision(path, disk, approved))
-			break;
-		approved = NppFileStatus::revision(path, disk);
-		QMessageBox dialog(QMessageBox::Warning, NppUiLanguage::port("file.changed-on-disk"),
-			NppUiLanguage::port("file.confirm-overwrite"),
-			QMessageBox::Yes | QMessageBox::No, this);
-		dialog.setInformativeText(path);
-		if (!confirmFileChange(dialog))
-			return false;
-	}
-	if (auto *existing = findFile(path, copy ? nullptr : page))
-	{
-		showFileError(NppUiLanguage::message("FileLockedWarning", "title"), NppUiLanguage::message("FileAlreadyOpenedInNpp", "message"), path);
-		activatePage(existing);
-		return false;
+		if (!NppFileStatus::matchesRevision(path, disk, approved))
+		{
+			approved = NppFileStatus::revision(path, disk);
+			QMessageBox dialog(QMessageBox::Warning, NppUiLanguage::port("file.changed-on-disk"),
+				NppUiLanguage::port("file.confirm-overwrite"),
+				QMessageBox::Yes | QMessageBox::No, this);
+			dialog.setInformativeText(path);
+			if (!confirmFileChange(dialog))
+				return false;
+			continue;
+		}
+		if (!backupDeclined)
+		{
+			QString backupTarget, backupError;
+			if (NppBackupOnSave::perform(path, _preferences, &backupTarget, &backupError))
+				break;
+			QMessageBox ask(QMessageBox::Warning, NppUiLanguage::message("FileBackupFailed", "title", QStringLiteral("File Backup Failed")),
+				NppUiLanguage::message("FileBackupFailed", "message",
+					QStringLiteral("The previous version of the file could not be saved into the backup directory at \"$STR_REPLACE$\".\n\nDo you want to save the current file anyway?"))
+					.replace("$STR_REPLACE$", backupTarget),
+				QMessageBox::Yes | QMessageBox::No, this);
+			ask.setEscapeButton(QMessageBox::No);
+			ask.setDefaultButton(QMessageBox::No);
+			if (ask.exec() != QMessageBox::Yes)
+				return false;
+			backupDeclined = true;
+			continue;
+		}
+		break;
 	}
 
 	SaveDestination destination(path, approved);
