@@ -603,28 +603,50 @@ void stageResultsClick(QMainWindow &window, bool merged)
 	// Horizontal scrolling: narrow the dock until the excerpt overflows, then
 	// the same bands must still select their occurrences at the shifted
 	// viewport coordinates.
-	// The single column tracks the viewport while it is wider than the
-	// excerpt; widening it to the painted content puts the tree into the same
-	// horizontally scrolled state a narrow or crowded panel produces.
-	tree->header()->resizeSection(0, 2400);
-	settle();
+	// Natural horizontal access: the long excerpt must overflow the viewport
+	// with no test interference in the header or the column widths, exactly
+	// what a user gets in the installed panel.
 	auto *scroll = tree->horizontalScrollBar();
 	check(scroll, "horizontal scroll bar object present");
-	std::printf("FACT scrollmax=%d\n", int(scroll->maximum()));
-	if (scroll->maximum() > 0)
-	{
-		scroll->setValue(std::min(60, scroll->maximum()));
-		settle();
-		const auto rescanned = scanRow(row);
-		const auto rs2 = island(rescanned, needles[1]);
-		const auto rs3 = island(rescanned, needles[2]);
-		check(!rs2.isEmpty() && !rs3.isEmpty(), "occurrence bands survive horizontal scrolling");
-		const int rm2 = rs2[rs2.size() / 2];
-		check(clickAt(row, rm2) == needles[1] && clickAt(row, rm2) == needles[1], "scrolled clicks pick the occurrence under the cursor");
-		std::printf("FACT scrolled p2=%d p3=%d max=%d\n", int(rs2.size()), int(rs3.size()), int(scroll->maximum()));
-	}
-	else
-		qFatal("Searching: the widened content column must overflow the viewport");
+	std::printf("FACT natural scrollmax=%d viewport=%d\n", int(scroll->maximum()), tree->viewport()->width());
+	check(scroll->maximum() > 0, "natural horizontal scroll of long result lines");
+	scroll->setValue(std::min(60, scroll->maximum()));
+	settle();
+	const auto rescanned = scanRow(row);
+	const auto rs2 = island(rescanned, needles[1]);
+	const auto rs3 = island(rescanned, needles[2]);
+	check(!rs2.isEmpty() && !rs3.isEmpty(), "occurrence bands survive horizontal scrolling");
+	const int rm2 = rs2[rs2.size() / 2];
+	check(clickAt(row, rm2) == needles[1] && clickAt(row, rm2) == needles[1], "scrolled clicks pick the occurrence under the cursor");
+	const int rm3 = rs3[rs3.size() / 2];
+	check(clickAt(row, rm3) == needles[2] && clickAt(row, rm3) == needles[2], "scrolled third occurrence repeatable");
+	std::printf("FACT scrolled p2=%d p3=%d max=%d\n", int(rs2.size()), int(rs3.size()), int(scroll->maximum()));
+	scroll->setValue(0);
+	settle();
+
+	// Resizing the window keeps the scrolling geometry consistent.
+	const QSize before = window.size();
+	window.resize(before.width() + 120, before.height());
+	settle(200);
+	std::printf("FACT resized scrollmax=%d viewport=%d\n", int(scroll->maximum()), tree->viewport()->width());
+	check(scroll->maximum() >= 0 && tree->header()->sectionSize(0) >= tree->viewport()->width(), "column tracks viewport growth");
+	window.resize(before);
+	settle(200);
+
+	// Clearing all results releases the wide content: the column returns to
+	// the viewport and the scroll range collapses.
+	bool cleared = false;
+	for (auto *entry : tree->actions())
+		if (entry->text().contains(QStringLiteral("clear"), Qt::CaseInsensitive) || entry->text().contains(QStringLiteral("Очист"), Qt::CaseInsensitive))
+		{
+			entry->trigger();
+			cleared = true;
+		}
+	check(cleared, "clear-all action present");
+	settle();
+	std::printf("FACT afterclear scrollmax=%d rows=%d\n", int(scroll->maximum()), model->rowCount());
+	check(model->rowCount() == 0, "results cleared");
+	check(scroll->maximum() == 0, "scroll range collapses after clearing");
 	std::puts("PASS merged row coordinate picking, repeatability, keyboard and scrolling");
 }
 

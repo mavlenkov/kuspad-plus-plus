@@ -227,6 +227,8 @@ public:
 		}
 		return {};
 	}
+	// Display text of a non-hit row for the content width account.
+	QString rowText(const QModelIndex &index) const { return data(index).toString(); }
 private:
 	std::vector<std::unique_ptr<Group>> _groups;
 	static const Node *parentNode(const QModelIndex &index) { return static_cast<const Node *>(index.internalPointer()); }
@@ -324,6 +326,7 @@ class Tree final : public QTreeView
 public:
 	using QTreeView::QTreeView;
 	std::function<bool(const QModelIndex &, const QPoint &)> hitDoubleClick;
+	std::function<void()> resized;
 protected:
 	void mouseDoubleClickEvent(QMouseEvent *event) override
 	{
@@ -331,6 +334,12 @@ protected:
 		if (row.isValid() && hitDoubleClick && hitDoubleClick(row, event->pos()))
 			return;
 		QTreeView::mouseDoubleClickEvent(event);
+	}
+	void resizeEvent(QResizeEvent *event) override
+	{
+		QTreeView::resizeEvent(event);
+		if (resized)
+			resized();
 	}
 };
 }
@@ -360,6 +369,7 @@ public:
 			visitAt(row, pos);
 			return true;
 		};
+		tree->resized = [this] { applyColumnWidth(); };
 		setWidget(_tree);
 		setFocusProxy(_tree);
 		for (const auto key : {Qt::Key_Return, Qt::Key_Enter})
@@ -378,7 +388,11 @@ public:
 				QApplication::clipboard()->setText(row.data().toString());
 		});
 		auto *clear = _tree->addAction(NppUiLanguage::misc("finder-clear-all"));
-		connect(clear, &QAction::triggered, this, [this] { _model.clear(); });
+		connect(clear, &QAction::triggered, this, [this] {
+			_model.clear();
+			_contentWidth = 0;
+			applyColumnWidth();
+		});
 	}
 
 	void beginSearch(const QString &pattern) { _group = std::make_unique<SearchResultData::Group>(pattern); _file = nullptr; }
@@ -412,6 +426,11 @@ public:
 				_tree->expand(_model.index(i, 0, group));
 		_tree->setCurrentIndex(group);
 		_tree->scrollTo(group);
+		// The group and file rows join the hit excerpts in the content width.
+		accountRow(widthOf(_model.rowText(group), 0));
+		for (int i = 0; i < _model.rowCount(group); ++i)
+			accountRow(widthOf(_model.rowText(_model.index(i, 0, group)), 1));
+		applyColumnWidth();
 		show();
 		raise();
 		return matches;
@@ -477,6 +496,29 @@ private:
 	std::function<bool()> _oneEntryPerLine;
 	QPersistentModelIndex _lastHitRow;
 	qsizetype _lastOccurrence = 0;
+	int _contentWidth = 0;
+
+	// The single column never shrinks below the viewport, like the stretched
+	// column before, and grows to the widest entry so the horizontal scroll
+	// bar appears exactly when an excerpt or a file row overflows — the
+	// natural scrolling the Scintilla finder of the original always has.
+	int widthOf(const QString &text, int depth) const
+	{
+		return _tree->indentation() * (depth + 1) + 12 + QFontMetrics(_tree->font()).horizontalAdvance(text);
+	}
+	void accountRow(int width)
+	{
+		if (width > _contentWidth)
+			_contentWidth = width;
+	}
+	void applyColumnWidth()
+	{
+		if (!_tree)
+			return;
+		const int width = std::max(_tree->viewport()->width(), _contentWidth);
+		if (_tree->header()->sectionSize(0) != width)
+			_tree->header()->resizeSection(0, width);
+	}
 
 	void append(const SearchHit &data)
 	{
@@ -516,6 +558,9 @@ private:
 		else
 		{
 			Hit hit{data.line, std::move(snippet), {}, {}};
+			// The widest excerpt decides the content width: one advance pass per
+			// new row, never a model sweep per append or per paint.
+			accountRow(widthOf(Model::prefix(hit) + hit.snippet, 2));
 			hit.ranges.emplace_back(data.start, data.end);
 			hit.marks.emplace_back(start, markLength);
 			hits.push_back(std::move(hit));
