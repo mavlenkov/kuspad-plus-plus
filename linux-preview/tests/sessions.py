@@ -315,7 +315,8 @@ def main(exercise=exercise, probe_source=preview / "tests/sessions.cpp", scratch
         probe = root / "libsession-probe.so"
         subprocess.run(["c++", "-std=c++17", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
                         "-I" + str(scintilla / "qt/ScintillaEditBase"), "-I" + str(scintilla / "include"),
-                        "-I" + str(scintilla / "src"), "-I" + str(preview.parent / "PowerEditor/src"),
+                        "-I" + str(scintilla / "src"), "-I" + str(preview.parent / "lexilla/include"),
+                        "-I" + str(preview.parent / "PowerEditor/src"),
                         probe_source, "@" + str(work / "qt-widgets.flags"),
                         "-o", probe], env=env, check=True)
         display = None

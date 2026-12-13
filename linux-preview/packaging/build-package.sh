@@ -61,6 +61,13 @@ ln -sfn libScintillaEditBase.so.5 "$lib/engines/libScintillaEditBase.so"
 install -m 0755 "$work/engines/liblexilla.so" "$lib/engines/liblexilla.so"
 install -m 0644 "$work/ui-languages.rcc" "$lib/ui-languages.rcc"
 install -m 0644 "$work/api-dictionaries.rcc" "$lib/api-dictionaries.rcc"
+# The original read-only theme bank ships next to the executable. The Style
+# Configurator writes modified selections only into the per-user profile.
+install -m 0644 "$scratch/tree/PowerEditor/src/stylers.model.xml" "$lib/stylers.xml"
+mkdir -p -- "$lib/themes"
+for theme in "$scratch/tree/PowerEditor/installer/themes/"*.xml; do
+	install -m 0644 "$theme" "$lib/themes/$(basename -- "$theme")"
+done
 # The Function List parser definitions ship verbatim with the package exactly
 # like the original installer — the panel loads them next to the executable
 # with no source tree needed, and the user profile copy overrides them.

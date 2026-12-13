@@ -721,6 +721,27 @@ if [[ $probe == blank-operations ]]; then
     done
     exit 0
 fi
+if [[ $probe == style-configurator ]]; then
+    cat > sample.cpp <<'STYLECPP'
+int answer = 42;
+// комментарий
+STYLECPP
+    for language in english russian; do
+        rm -rf -- "каталог с пробелами"
+        cfg="$case_dir/stylecfg-$language"
+        mkdir -p "$cfg"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=setup \
+            "$preview/work/npp-linux-preview" -nosession sample.cpp
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=verify \
+            "$preview/work/npp-linux-preview" -nosession sample.cpp
+        broken="$case_dir/stylecfg-broken-$language"
+        mkdir -p "$broken"
+        rm -rf -- "каталог с пробелами"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$broken" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=broken \
+            "$preview/work/npp-linux-preview" -nosession sample.cpp
+    done
+    exit 0
+fi
 if [[ $probe == user-defined-languages ]]; then
     cfg="$case_dir/udlcfg/notepad-plus-plus"
     mkdir -m 700 -p "$cfg/functionList" "$cfg/userDefineLangs"

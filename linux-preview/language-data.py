@@ -165,7 +165,7 @@ def config(key, lang, setups, cpp):
                          ["setHTMLLexer", "setEmbeddedJSLexer", "setEmbeddedPhpLexer", "setEmbeddedAspLexer"])
         properties.update({"fold.html": "1", "fold.hypertext.comment": "1"})
         word_sets = [(0,"html","instre1"), (5,"html","instre2"), (1,"javascript","instre1"),
-                     (4,"php","instre1"), (2,"vb","instre1")]
+                     (4,"php","instre1"), (2,"vb","instre1","asp")]
         allocations = [("SCE_H_TAG","html",1,4), ("SCE_H_ATTRIBUTE","html",5,4),
                        ("SCE_HJ_WORD","javascript",1,8), ("SCE_HPHP_WORD","php",1,8), ("SCE_HB_WORD","asp",1,8)]
     elif key == "xml":
@@ -215,19 +215,28 @@ def generate():
     texts = {}
     styles, keywords, substyles, properties, fills = (Table() for _ in range(5))
     definitions = []
+    style_group_rows = []
 
-    def get_words(key, group):
+    def get_word_parts(key, group, theme_source=None):
+        # WordList data has two distinct sources upstream: immutable default
+        # keywords from langs.xml and the user prefix in the active stylers XML.
+        # Keep them separate so a non-default runtime theme does not inherit
+        # stylers.model.xml customisations it does not contain.
         lang = xml[key].find(f"Keywords[@name='{group}']")
-        parts = [lang.text or ""] if lang is not None else []
-        for entry in stylers.get(key, ()):
+        base = " ".join((lang.text or "").split()) if lang is not None else ""
+        extra_parts = []
+        for entry in stylers.get(theme_source or key, ()):
             if entry.get("keywordClass") == group:
-                parts.append(entry.text or "")
-        words = " ".join(" ".join(parts).split())
-        if not words:
-            return None
-        if words not in texts:
-            texts[words] = f"words{len(texts)}"
-        return texts[words]
+                extra_parts.append(entry.text or "")
+        extra = " ".join(" ".join(extra_parts).split())
+
+        def intern(words):
+            if not words:
+                return None
+            if words not in texts:
+                texts[words] = f"words{len(texts)}"
+            return texts[words]
+        return intern(base), intern(extra)
 
     # Keep langs.xml order: upstream checks extensions from the last language to the first.
     for key, language in xml.items():
@@ -238,10 +247,13 @@ def generate():
         if key in MARKUP:
             lexer = labels["L_HTML"][2]
         names, lists, groups, props, eol, chars = config(key, lang, setups, cpp)
+        style_group_rows.append((key, names))
         words = []
-        for slot, source, group in lists:
-            if item := get_words(source, group):
-                words.append((slot, item))
+        for slot, source, group, *theme_source in lists:
+            active_source = theme_source[0] if theme_source else source
+            base, extra = get_word_parts(source, group, active_source)
+            if base or extra:
+                words.append((slot, base or "nullptr", literal(active_source), literal(group), extra or "nullptr"))
         alloc = []
         for base, source, first, size in groups:
             ids = {style.get("keywordClass"): int(style.attrib["styleID"]) for style in stylers.get(source, ())}
@@ -250,8 +262,9 @@ def generate():
                 continue
             alloc.append((base, first_style, size))
             for offset in range(size):
-                if item := get_words(source, f"substyle{first+offset}"):
-                    words.append((first_style+offset, item))
+                base, extra = get_word_parts(source, f"substyle{first+offset}")
+                if base or extra:
+                    words.append((first_style+offset, base or "nullptr", literal(source), literal(f"substyle{first+offset}"), extra or "nullptr"))
         definitions.append((command, lang_types[lang], literal(canonical[command]), literal(key), literal(description), literal(lexer),
                             literal(language.get("ext","")), literal(chars),
                             literal(language.get("commentLine","")), literal(language.get("commentStart","")), literal(language.get("commentEnd","")),
@@ -269,6 +282,10 @@ def generate():
     for value, symbol in texts.items():
         print(f"inline constexpr char {symbol}[] = {literal(value)};")
     print(f"inline constexpr int baseColours[][2] = {{{{{light_base[0]}, {light_base[1]}}}, {{{dark_base[0]}, {dark_base[1]}}}}};")
+    print("inline constexpr LanguageGroups languageGroups[] = {")
+    for key, names in style_group_rows:
+        print(f"    {{{literal(key)}, {literal(' '.join(names))}}},")
+    print("};")
     for table, kind, name in [(styles,"Style","styles"),(keywords,"WordList","wordLists"),(substyles,"Substyle","groups"),
                               (properties,"Property","properties"),(fills,"int","filled"),(None,"Definition","definitions")]:
         if table is None:

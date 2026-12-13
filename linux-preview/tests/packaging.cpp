@@ -16,6 +16,8 @@
 #include <QTabWidget>
 #include <QTimer>
 
+#include "style-configurator-probe.h"
+
 namespace {
 
 void check(bool condition, const QString &reason)
@@ -273,6 +275,12 @@ void schedule()
 						bombed(*window);
 					else if (stage == "packaging-pretty")
 						pretty(*window);
+					else if (stage == "packaging-style-setup")
+						StyleProbe::setup(*window);
+					else if (stage == "packaging-style-verify")
+						StyleProbe::verify(*window);
+					else if (stage == "packaging-style-broken")
+						StyleProbe::brokenDirectory(*window);
 					else
 						qFatal("Packaging: unknown stage %s", stage.constData());
 					QApplication::processEvents();

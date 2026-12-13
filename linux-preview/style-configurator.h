@@ -1,0 +1,535 @@
+#pragma once
+
+#include <algorithm>
+#include <functional>
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QColorDialog>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFontComboBox>
+#include <QGridLayout>
+#include <QGroupBox>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QVBoxLayout>
+
+#include "print-support.h"
+#include "style-theme.h"
+#include "ui-language.h"
+
+namespace NppStyleConfigurator
+{
+class ColourButton final : public QPushButton
+{
+public:
+	explicit ColourButton(QWidget *parent = nullptr) : QPushButton(parent)
+	{
+		connect(this, &QPushButton::clicked, this, [this] {
+			const QColor chosen = QColorDialog::getColor(_colour.isValid() ? _colour : Qt::black, this);
+			if (chosen.isValid())
+				setColour(chosen);
+		});
+	}
+
+	std::function<void(const QColor &)> colourChanged;
+
+	void setColour(const QColor &colour)
+	{
+		if (colour == _colour)
+			return;
+		_colour = colour;
+		setText(colour.name().toUpper());
+		setStyleSheet(QStringLiteral("background:%1; color:%2").arg(colour.name(), colour.lightness() < 128 ? QStringLiteral("white") : QStringLiteral("black")));
+		if (colourChanged)
+			colourChanged(colour);
+	}
+
+	QColor colour() const { return _colour; }
+
+
+private:
+	QColor _colour;
+};
+
+inline QDomElement findLexer(QDomDocument &document, const QString &name)
+{
+	const auto root = document.documentElement();
+	const auto group = root.firstChildElement(QStringLiteral("LexerStyles"));
+	for (auto lexer = group.firstChildElement(QStringLiteral("LexerType")); !lexer.isNull(); lexer = lexer.nextSiblingElement(QStringLiteral("LexerType")))
+		if (lexer.attribute(QStringLiteral("name")).compare(name, Qt::CaseInsensitive) == 0)
+			return lexer;
+	return {};
+}
+
+inline QDomElement findStyleElement(QDomDocument &document, bool global, const QString &lexerName, const QString &styleName)
+{
+	const auto parent = global ? document.documentElement().firstChildElement(QStringLiteral("GlobalStyles")) : findLexer(document, lexerName);
+	const auto tag = global ? QStringLiteral("WidgetStyle") : QStringLiteral("WordsStyle");
+	for (auto element = parent.firstChildElement(tag); !element.isNull(); element = element.nextSiblingElement(tag))
+		if (element.attribute(QStringLiteral("name")) == styleName)
+			return element;
+	return {};
+}
+
+class Dialog final : public QDialog
+{
+public:
+	using Apply = std::function<void()>;
+
+	Dialog(QWidget *parent, Apply apply) : QDialog(parent), _apply(std::move(apply))
+	{
+		setObjectName(QStringLiteral("styleConfigurator"));
+		setWindowTitle(NppUiLanguage::attribute("StyleConfig", "title", QStringLiteral("Style Configurator")));
+		auto &store = NppStyleTheme::Store::instance();
+		_originalPath = store.active.path;
+		_originalName = store.active.name;
+		_originalXml = store.active.document.toString(2).toUtf8();
+		_working = store.active.document;
+		if (_working.isNull() && store.active.valid)
+			_working.setContent(_originalXml);
+
+		auto *layout = new QVBoxLayout(this);
+		auto *themeRow = new QGridLayout;
+		auto *themeLabel = new QLabel(NppUiLanguage::dialog("StyleConfig", 2306, QStringLiteral("Select theme:")), this);
+		_theme = new QComboBox(this);
+		_theme->setObjectName(QStringLiteral("themeSelect"));
+		themeLabel->setBuddy(_theme);
+		themeRow->addWidget(themeLabel, 0, 0);
+		themeRow->addWidget(_theme, 0, 1);
+		layout->addLayout(themeRow);
+
+		auto *split = new QGridLayout;
+		layout->addLayout(split, 1);
+		auto *languageLabel = new QLabel(NppUiLanguage::dialog("StyleConfig/SubDialog", 2225, QStringLiteral("Language:")), this);
+		_languages = new QComboBox(this);
+		_languages->setObjectName(QStringLiteral("languageSelect"));
+		languageLabel->setBuddy(_languages);
+		split->addWidget(languageLabel, 0, 0);
+		split->addWidget(_languages, 1, 0);
+		auto *styleLabel = new QLabel(NppUiLanguage::dialog("StyleConfig/SubDialog", 2211, QStringLiteral("Style:")), this);
+		_styles = new QListWidget(this);
+		_styles->setObjectName(QStringLiteral("styleList"));
+		styleLabel->setBuddy(_styles);
+		split->addWidget(styleLabel, 0, 1);
+		split->addWidget(_styles, 1, 1);
+
+		auto *colourGroup = new QGroupBox(NppUiLanguage::dialog("StyleConfig/SubDialog", 2212, QStringLiteral("Color Style")), this);
+		auto *colours = new QGridLayout(colourGroup);
+		_fgEnable = new QCheckBox(NppUiLanguage::dialog("StyleConfig/SubDialog", 2206, QStringLiteral("Foreground color")), colourGroup);
+		_fgEnable->setObjectName(QStringLiteral("foregroundEnabled"));
+		_bgEnable = new QCheckBox(NppUiLanguage::dialog("StyleConfig/SubDialog", 2207, QStringLiteral("Background color")), colourGroup);
+		_bgEnable->setObjectName(QStringLiteral("backgroundEnabled"));
+		_fg = new ColourButton(colourGroup);
+		_fg->setObjectName(QStringLiteral("foregroundColor"));
+		_bg = new ColourButton(colourGroup);
+		_bg->setObjectName(QStringLiteral("backgroundColor"));
+		colours->addWidget(_fgEnable, 0, 0);
+		colours->addWidget(_fg, 0, 1);
+		colours->addWidget(_bgEnable, 1, 0);
+		colours->addWidget(_bg, 1, 1);
+		layout->addWidget(colourGroup);
+
+		auto *fontGroup = new QGroupBox(NppUiLanguage::dialog("StyleConfig/SubDialog", 2213, QStringLiteral("Font Style")), this);
+		auto *fonts = new QGridLayout(fontGroup);
+		auto *fontNameLabel = new QLabel(NppUiLanguage::dialog("StyleConfig/SubDialog", 2208, QStringLiteral("Font name:")), fontGroup);
+		_fontName = new QFontComboBox(fontGroup);
+		_fontName->setObjectName(QStringLiteral("fontName"));
+		_fontName->setEditable(true);
+		fontNameLabel->setBuddy(_fontName);
+		auto *fontSizeLabel = new QLabel(NppUiLanguage::dialog("StyleConfig/SubDialog", 2209, QStringLiteral("Font size:")), fontGroup);
+		_fontSize = new QComboBox(fontGroup);
+		_fontSize->setObjectName(QStringLiteral("fontSize"));
+		_fontSize->setEditable(true);
+		_fontSize->addItem(QString(), 0);
+		for (int size : {5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28})
+			_fontSize->addItem(QString::number(size), size);
+		fontSizeLabel->setBuddy(_fontSize);
+		_bold = new QCheckBox(NppUiLanguage::dialog("StyleConfig/SubDialog", 2204, QStringLiteral("Bold")), fontGroup);
+		_bold->setObjectName(QStringLiteral("bold"));
+		_italic = new QCheckBox(NppUiLanguage::dialog("StyleConfig/SubDialog", 2205, QStringLiteral("Italic")), fontGroup);
+		_italic->setObjectName(QStringLiteral("italic"));
+		_underline = new QCheckBox(NppUiLanguage::dialog("StyleConfig/SubDialog", 2218, QStringLiteral("Underline")), fontGroup);
+		_underline->setObjectName(QStringLiteral("underline"));
+		fonts->addWidget(fontNameLabel, 0, 0);
+		fonts->addWidget(_fontName, 0, 1, 1, 3);
+		fonts->addWidget(fontSizeLabel, 1, 0);
+		fonts->addWidget(_fontSize, 1, 1);
+		fonts->addWidget(_bold, 1, 2);
+		fonts->addWidget(_italic, 2, 2);
+		fonts->addWidget(_underline, 2, 3);
+		layout->addWidget(fontGroup);
+
+		auto *buttons = new QDialogButtonBox(this);
+		_save = buttons->addButton(NppUiLanguage::dialog("StyleConfig", 2301, QStringLiteral("Save && Close")), QDialogButtonBox::AcceptRole);
+		_save->setObjectName(QStringLiteral("saveClose"));
+		_cancel = buttons->addButton(NppUiLanguage::dialog("StyleConfig", 2, QStringLiteral("Cancel")), QDialogButtonBox::RejectRole);
+		_cancel->setObjectName(QStringLiteral("cancel"));
+		layout->addWidget(buttons);
+
+		for (const auto &entry : store.themes())
+			_theme->addItem(entry.first, entry.second);
+		int current = 0;
+		if (!_originalPath.isEmpty())
+			for (int i = 0; i < _theme->count(); ++i)
+				if (QFileInfo(_theme->itemData(i).toString()).canonicalFilePath() == QFileInfo(_originalPath).canonicalFilePath())
+				{
+					current = i;
+					break;
+				}
+		_theme->setCurrentIndex(current);
+		_currentThemeIndex = current;
+		_currentThemeName = _theme->currentText();
+
+		connect(_theme, &QComboBox::currentIndexChanged, this, [this](int) { switchTheme(); });
+		connect(_languages, &QComboBox::currentIndexChanged, this, [this](int) { populateStyles(); });
+		connect(_styles, &QListWidget::currentRowChanged, this, [this](int) { showStyle(); });
+		connect(_fgEnable, &QCheckBox::toggled, this, [this](bool) { editCurrent(editForeground); });
+		connect(_bgEnable, &QCheckBox::toggled, this, [this](bool) { editCurrent(editBackground); });
+		_fg->colourChanged = [this](const QColor &) { editCurrent(editForeground); };
+		_bg->colourChanged = [this](const QColor &) { editCurrent(editBackground); };
+		connect(_fontName, &QComboBox::currentTextChanged, this, [this](const QString &) { editCurrent(editFontName); });
+		connect(_fontSize, &QComboBox::currentTextChanged, this, [this](const QString &) { editCurrent(editFontSize); });
+		connect(_bold, &QCheckBox::toggled, this, [this](bool) { editCurrent(editFontStyle); });
+		connect(_italic, &QCheckBox::toggled, this, [this](bool) { editCurrent(editFontStyle); });
+		connect(_underline, &QCheckBox::toggled, this, [this](bool) { editCurrent(editFontStyle); });
+		connect(_save, &QPushButton::clicked, this, [this] { saveAndClose(); });
+		connect(_cancel, &QPushButton::clicked, this, [this] { cancel(); });
+
+		populateLanguages();
+		switchTheme(true);
+		resize(720, 560);
+	}
+
+	QString selectedThemeName() const { return _theme->currentText(); }
+
+private:
+	static NppStyleTheme::Theme parse(const QDomDocument &document, const QString &path, const QString &name)
+	{
+		NppStyleTheme::Theme theme;
+		if (NppStyleTheme::parseDocument(document, theme))
+		{
+			theme.path = path;
+			theme.name = name;
+		}
+		return theme;
+	}
+
+	void liveApply()
+	{
+		auto &store = NppStyleTheme::Store::instance();
+		auto theme = parse(_working, _theme->currentData().toString(), _theme->currentText());
+		if (!theme.valid)
+			return;
+		theme.path = _themePath;
+		theme.name = _theme->currentText();
+		store.replaceActive(theme);
+		if (_apply)
+			_apply();
+	}
+
+	void switchTheme(bool first = false)
+	{
+		if (_loading)
+			return;
+		const QString path = _theme->currentData().toString();
+		const QString name = _theme->currentText();
+		if (!first && _dirty)
+		{
+			const QString message = NppUiLanguage::message("SwitchUnsavedThemeWarning", "message",
+				QStringLiteral("Unsaved changes are about to be discarded!\nDo you want to save your changes before switching themes?"));
+			const auto answer = QMessageBox::question(this, _currentThemeName, message, QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+			if (answer == QMessageBox::Yes)
+			{
+				liveApply();
+				QString error;
+				if (!NppStyleTheme::Store::instance().saveActive(_currentThemeName, &error))
+				{
+					QMessageBox::warning(this, windowTitle(), error.isEmpty() ? QStringLiteral("Cannot write the user theme XML.") : error);
+					{
+						const QSignalBlocker block(_theme);
+						_theme->setCurrentIndex(_currentThemeIndex);
+					}
+					return;
+				}
+			}
+		}
+		NppStyleTheme::Theme loaded;
+		QString actual = path;
+		if (name == QString::fromLatin1(NppStyleTheme::defaultThemeName) && !QFileInfo::exists(path))
+			actual = NppStyleTheme::Store::instance().installedDefaultPath();
+		if (!NppStyleTheme::loadFile(actual, loaded))
+		{
+			if (!first)
+			{
+				const QString message = NppUiLanguage::message("LoadStylersFailed", "message", QStringLiteral("Load \"$STR_REPLACE$\" failed!"));
+				QMessageBox::warning(this, NppUiLanguage::message("LoadStylersFailed", "title", QStringLiteral("Load stylers.xml failed")),
+					QString(message).replace(QStringLiteral("$STR_REPLACE$"), actual));
+				const QSignalBlocker block(_theme);
+				_theme->setCurrentIndex(_currentThemeIndex);
+			}
+			return;
+		}
+		QDomDocument copy;
+		copy.setContent(loaded.document.toString(2).toUtf8());
+		_working = copy;
+		_themePath = actual;
+		_currentThemeIndex = _theme->currentIndex();
+		_currentThemeName = name;
+		_dirty = false;
+		_loading = true;
+		populateLanguages();
+		_loading = false;
+		// Language-change signals are intentionally suppressed while the new XML
+		// is installed. Repopulate explicitly afterwards: otherwise the old
+		// theme's style list and checkbox state leak into the newly loaded one.
+		populateStyles();
+		liveApply();
+	}
+
+	void populateLanguages()
+	{
+		const QString previous = _languages ? _languages->currentData().toString() : QString();
+		const bool wasLoading = _loading;
+		_loading = true;
+		_languages->clear();
+		_languages->addItem(QStringLiteral("Global Styles"), QString());
+		struct LanguageRow { QString description, name; };
+		QList<LanguageRow> rows;
+		const auto root = _working.documentElement().firstChildElement(QStringLiteral("LexerStyles"));
+		for (auto lexer = root.firstChildElement(QStringLiteral("LexerType")); !lexer.isNull(); lexer = lexer.nextSiblingElement(QStringLiteral("LexerType")))
+		{
+			const QString name = lexer.attribute(QStringLiteral("name"));
+			QString description = lexer.attribute(QStringLiteral("desc"));
+			if (description.isEmpty())
+				description = name;
+			rows.append({description, name});
+		}
+		// LexerStylerArray::sort upstream orders the friendly descriptions and
+		// keeps Search result last; item data remains the XML lexer key.
+		std::sort(rows.begin(), rows.end(), [](const LanguageRow &a, const LanguageRow &b) {
+			const bool searchA = a.description == QLatin1String("Search result");
+			const bool searchB = b.description == QLatin1String("Search result");
+			if (searchA != searchB)
+				return searchB;
+			return QString::compare(a.description, b.description, Qt::CaseSensitive) < 0;
+		});
+		for (const auto &row : rows)
+			_languages->addItem(row.description, row.name);
+		const int restore = _languages->findData(previous);
+		_languages->setCurrentIndex(restore >= 0 ? restore : 0);
+		_loading = wasLoading;
+		populateStyles();
+	}
+
+	void populateStyles()
+	{
+		if (_loading)
+			return;
+		const int previous = _styles->currentRow();
+		_loading = true;
+		_styles->clear();
+		const bool global = _languages->currentData().toString().isEmpty();
+		if (global)
+		{
+			const auto group = _working.documentElement().firstChildElement(QStringLiteral("GlobalStyles"));
+			for (auto element = group.firstChildElement(QStringLiteral("WidgetStyle")); !element.isNull(); element = element.nextSiblingElement(QStringLiteral("WidgetStyle")))
+			{
+				auto *item = new QListWidgetItem(element.attribute(QStringLiteral("name")), _styles);
+				item->setData(Qt::UserRole, true);
+			}
+		}
+		else
+		{
+			const auto lexer = findLexer(_working, _languages->currentData().toString());
+			for (auto element = lexer.firstChildElement(QStringLiteral("WordsStyle")); !element.isNull(); element = element.nextSiblingElement(QStringLiteral("WordsStyle")))
+			{
+				auto *item = new QListWidgetItem(element.attribute(QStringLiteral("name")), _styles);
+				item->setData(Qt::UserRole, false);
+			}
+		}
+		_loading = false;
+		if (_styles->count())
+			_styles->setCurrentRow(qBound(0, previous, _styles->count() - 1));
+	}
+
+	void showStyle()
+	{
+		if (_loading || !_styles->currentItem())
+			return;
+		const auto element = currentElement();
+		if (element.isNull())
+			return;
+		NppStyleTheme::XmlStyle value;
+		NppStyleTheme::readStyle(value, element);
+		_loading = true;
+		_fgEnable->setChecked((value.colorStyle & 1) != 0);
+		_bgEnable->setChecked((value.colorStyle & 2) != 0);
+		if (value.foreground >= 0)
+			_fg->setColour(NppPrint::sciColour(value.foreground));
+		if (value.background >= 0)
+			_bg->setColour(NppPrint::sciColour(value.background));
+		_fontName->setCurrentText(value.fontName);
+		_fontSize->setCurrentText(value.fontSize > 0 ? QString::number(value.fontSize) : QString());
+		const int fontStyle = value.fontStyle >= 0 ? value.fontStyle : 0;
+		_bold->setChecked((fontStyle & NppStyleTheme::fontBold) != 0);
+		_italic->setChecked((fontStyle & NppStyleTheme::fontItalic) != 0);
+		_underline->setChecked((fontStyle & NppStyleTheme::fontUnderline) != 0);
+		_fontName->setEnabled(value.fontEnabled);
+		_fontSize->setEnabled(value.fontEnabled);
+		_bold->setEnabled(value.fontEnabled);
+		_italic->setEnabled(value.fontEnabled);
+		_underline->setEnabled(value.fontEnabled);
+		_loading = false;
+	}
+
+	QDomElement currentElement()
+	{
+		if (!_styles->currentItem())
+			return {};
+		return findStyleElement(_working, _styles->currentItem()->data(Qt::UserRole).toBool(), _languages->currentData().toString(), _styles->currentItem()->text());
+	}
+
+	enum EditPart { editForeground = 1, editBackground = 2, editFontName = 4, editFontSize = 8, editFontStyle = 16 };
+
+	void editCurrent(int parts)
+	{
+		if (_loading)
+			return;
+		auto element = currentElement();
+		if (element.isNull())
+			return;
+		if (parts & (editForeground | editBackground))
+		{
+			int colorStyle = element.attribute(QStringLiteral("colorStyle"), QStringLiteral("3")).toInt();
+			if (parts & editForeground)
+			{
+				colorStyle = (colorStyle & ~1) | (_fgEnable->isChecked() ? 1 : 0);
+				if (_fg->colour().isValid())
+					element.setAttribute(QStringLiteral("fgColor"), NppStyleTheme::colourXml((_fg->colour().blue() << 16) | (_fg->colour().green() << 8) | _fg->colour().red()));
+			}
+			if (parts & editBackground)
+			{
+				colorStyle = (colorStyle & ~2) | (_bgEnable->isChecked() ? 2 : 0);
+				if (_bg->colour().isValid())
+					element.setAttribute(QStringLiteral("bgColor"), NppStyleTheme::colourXml((_bg->colour().blue() << 16) | (_bg->colour().green() << 8) | _bg->colour().red()));
+			}
+			if (colorStyle == 3)
+				element.removeAttribute(QStringLiteral("colorStyle"));
+			else
+				element.setAttribute(QStringLiteral("colorStyle"), colorStyle);
+		}
+		if (parts & editFontStyle)
+		{
+			const auto existing = element.attribute(QStringLiteral("fontStyle"));
+			int fontStyle = existing.isEmpty() ? 0 : existing.toInt();
+			fontStyle = (fontStyle & ~NppStyleTheme::fontBold) | (_bold->isChecked() ? NppStyleTheme::fontBold : 0);
+			fontStyle = (fontStyle & ~NppStyleTheme::fontItalic) | (_italic->isChecked() ? NppStyleTheme::fontItalic : 0);
+			fontStyle = (fontStyle & ~NppStyleTheme::fontUnderline) | (_underline->isChecked() ? NppStyleTheme::fontUnderline : 0);
+			element.setAttribute(QStringLiteral("fontStyle"), fontStyle);
+		}
+		if (parts & editFontName)
+		{
+			const auto fontName = _fontName->currentText().trimmed();
+			if (fontName.isEmpty() && !element.hasAttribute(QStringLiteral("fontName")))
+				element.removeAttribute(QStringLiteral("fontName"));
+			else
+				element.setAttribute(QStringLiteral("fontName"), fontName);
+		}
+		if (parts & editFontSize)
+		{
+			bool validSize = false;
+			const int size = _fontSize->currentText().trimmed().toInt(&validSize);
+			if (validSize && size > 0)
+				element.setAttribute(QStringLiteral("fontSize"), size);
+			else if (element.hasAttribute(QStringLiteral("fontSize")))
+				element.setAttribute(QStringLiteral("fontSize"), QString());
+		}
+		_dirty = true;
+		liveApply();
+	}
+
+	void saveAndClose()
+	{
+		liveApply();
+		QString error;
+		auto &store = NppStyleTheme::Store::instance();
+		if (!store.saveActive(_theme->currentText(), &error))
+		{
+			QMessageBox::warning(this, windowTitle(), error.isEmpty() ? QStringLiteral("Cannot write the user theme XML.") : error);
+			return;
+		}
+		_dirty = false;
+		accept();
+	}
+
+	void cancel()
+	{
+		reject();
+	}
+
+	void reject() override
+	{
+		QDomDocument document;
+		document.setContent(_originalXml);
+		auto theme = parse(document, _originalPath, _originalName);
+		if (theme.valid)
+		{
+			theme.path = _originalPath;
+			theme.name = _originalName;
+			NppStyleTheme::Store::instance().replaceActive(theme);
+			if (_apply)
+				_apply();
+		}
+		QDialog::reject();
+	}
+
+	QComboBox *_theme = nullptr, *_languages = nullptr, *_fontSize = nullptr;
+	QListWidget *_styles = nullptr;
+	QCheckBox *_fgEnable = nullptr, *_bgEnable = nullptr, *_bold = nullptr, *_italic = nullptr, *_underline = nullptr;
+	ColourButton *_fg = nullptr, *_bg = nullptr;
+	QFontComboBox *_fontName = nullptr;
+	QPushButton *_save = nullptr, *_cancel = nullptr;
+	Apply _apply;
+	QDomDocument _working;
+	QByteArray _originalXml;
+	QString _originalPath, _originalName, _themePath, _currentThemeName;
+	int _currentThemeIndex = 0;
+	bool _loading = false, _dirty = false;
+};
+
+inline int importThemes(QWidget *parent)
+{
+	auto &store = NppStyleTheme::Store::instance();
+	QFileDialog dialog(parent, NppUiLanguage::commandCaption(48006));
+	dialog.setObjectName(QStringLiteral("styleThemeImportDialog"));
+	dialog.setOption(QFileDialog::DontUseNativeDialog);
+	dialog.setFileMode(QFileDialog::ExistingFiles);
+	dialog.setNameFilter(QStringLiteral("Notepad++ style themes (*.xml)"));
+	if (dialog.exec() != QDialog::Accepted)
+		return 0;
+	int imported = 0;
+	for (const auto &source : dialog.selectedFiles())
+	{
+		// addNppComponents upstream performs no XML validation: every selected
+		// .xml file is copied with CopyFile(..., FALSE), while existing targets
+		// are silently refused. Malformed content is therefore preserved as a
+		// file and only fails if the user later tries to load that theme.
+		const QString name = QFileInfo(source).completeBaseName();
+		if (name.isEmpty() || store.themeNameExists(name))
+			continue;
+		QDir().mkpath(store.userThemeDir());
+		const QString target = store.userThemeDir() + QLatin1Char('/') + QFileInfo(source).fileName();
+		if (!QFileInfo::exists(target) && QFile::copy(source, target))
+			++imported;
+	}
+	return imported;
+}
+}

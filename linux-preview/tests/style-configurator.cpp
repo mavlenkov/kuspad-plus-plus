@@ -1,0 +1,32 @@
+#include "style-configurator-probe.h"
+
+namespace
+{
+void schedule()
+{
+	QTimer::singleShot(500, [] {
+		for (auto *widget : QApplication::topLevelWidgets())
+			if (auto *window = qobject_cast<QMainWindow *>(widget); window && window->isVisible())
+			{
+				const auto stage = qgetenv("PREVIEW_STYLE_STAGE");
+				if (stage == "verify")
+					StyleProbe::verify(*window);
+				else if (stage == "broken")
+					StyleProbe::brokenDirectory(*window);
+				else
+					StyleProbe::setup(*window);
+				QApplication::processEvents();
+				QCoreApplication::exit(0);
+				return;
+			}
+		qFatal("Style Configurator: main window not found");
+	});
+	QTimer::singleShot(25000, [] {
+		for (auto *widget : QApplication::topLevelWidgets())
+			if (widget->isVisible())
+				std::fprintf(stderr, "VISIBLE %s title=%s modal=%d\n", widget->metaObject()->className(), widget->windowTitle().toUtf8().constData(), int(widget->isModal()));
+		qFatal("Style Configurator: timeout");
+	});
+}
+}
+Q_COREAPP_STARTUP_FUNCTION(schedule)

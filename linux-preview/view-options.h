@@ -10,6 +10,7 @@
 #include "ScintillaEditBase.h"
 #include "SciLexer.h"
 #include "upstream-menu.h"
+#include "style-theme.h"
 
 class ViewOptions final : public QObject
 {
@@ -103,6 +104,11 @@ private:
 
 	static void applyColours(ScintillaEditBase &editor)
 	{
+		if (NppStyleTheme::Store::instance().active.valid)
+		{
+			NppStyleTheme::applyGlobalFrame(editor, false);
+			return;
+		}
 		const auto &theme = colours[editor.palette().color(QPalette::Base).lightness() < 128];
 		editor.send(SCI_SETWHITESPACEFORE, true, theme.whitespace);
 		editor.send(SCI_STYLESETFORE, STYLE_INDENTGUIDE, theme.guideForeground);

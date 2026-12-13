@@ -10,6 +10,11 @@ mkdir -p -- "$work/tmp"
 # same executable-relative location the installed package uses.
 mkdir -p -- "$work/functionList"
 cp -f -- "$repo/PowerEditor/installer/functionList/"*.xml "$work/functionList/"
+# Read-only bank of the original style themes. User-modified copies live in
+# the profile; these executable-relative files are never written.
+cp -f -- "$repo/PowerEditor/src/stylers.model.xml" "$work/stylers.xml"
+mkdir -p -- "$work/themes"
+cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
 
 (
     # KDE uses the desktop session's temporary directory for local IPC sockets.
@@ -96,7 +101,7 @@ cp -f -- "$repo/PowerEditor/installer/functionList/"*.xml "$work/functionList/"
         "$preview/line-sort.h" -nt "$bridge" || "$preview/locale-sort.h" -nt "$bridge" || "$preview/blank-operations.h" -nt "$bridge" || "$preview/comments.h" -nt "$bridge" || "$preview/hash-tools.h" -nt "$bridge" || "$preview/about-tools.h" -nt "$bridge" || "$preview/print-support.h" -nt "$bridge" || "$preview/print-preferences.h" -nt "$bridge" || "$preview/autocompletion.h" -nt "$bridge" || "$preview/autocompletion-preferences.h" -nt "$bridge" || "$preview/quotes-data.inc" -nt "$bridge" || "$preview/about-licence.inc" -nt "$bridge" || "$work/bridge-version.inc" -nt "$bridge" || "$work/help-text.inc" -nt "$bridge" ||
         "$preview/column-edit.h" -nt "$bridge" || "$preview/column-dialog.h" -nt "$bridge" || "$preview/mark.h" -nt "$bridge" ||
         "$preview/mark-styles.h" -nt "$bridge" || "$work/mark-colours.inc" -nt "$bridge" ||
-        "$preview/languages.h" -nt "$bridge" || "$preview/user-defined-languages.h" -nt "$bridge" || "$preview/user-defined-editor.h" -nt "$bridge" || "$preview/windows.h" -nt "$bridge" || "$repo/lexilla/lexers/LexUser.cxx" -nt "$bridge" || "$work/language-data.inc" -nt "$bridge" ||
+        "$preview/languages.h" -nt "$bridge" || "$preview/style-theme.h" -nt "$bridge" || "$preview/style-configurator.h" -nt "$bridge" || "$preview/user-defined-languages.h" -nt "$bridge" || "$preview/user-defined-editor.h" -nt "$bridge" || "$preview/windows.h" -nt "$bridge" || "$repo/lexilla/lexers/LexUser.cxx" -nt "$bridge" || "$work/language-data.inc" -nt "$bridge" ||
         "$preview/upstream-menu.h" -nt "$bridge" || "$preview/tab-context.h" -nt "$bridge" || "$work/tab-context.inc" -nt "$bridge" || "$menu_data" -nt "$bridge" || "$repo/PowerEditor/src/menuCmdID.h" -nt "$bridge" ||
         "$tab_icons" -nt "$bridge" || "$scih" -nt "$bridge" || "$boosth" -nt "$bridge" || "$lexh" -nt "$bridge" || "$0" -nt "$bridge" ]]; then
         # An edit during compilation must still be newer than the published output.

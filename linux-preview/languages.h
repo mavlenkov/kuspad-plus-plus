@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <numeric>
 
 #include <QByteArray>
@@ -19,6 +20,7 @@
 #include "SciLexer.h"
 #include "../PowerEditor/src/menuCmdID.h"
 #include "user-defined-languages.h"
+#include "style-theme.h"
 
 namespace Languages
 {
@@ -40,7 +42,8 @@ struct Range
 };
 
 struct Style { int id, foreground, background, fontStyle; };
-struct WordList { int slot; const char *words; };
+struct LanguageGroups { const char *language, *names; };
+struct WordList { int slot; const char *words, *styleLanguage, *keywordClass, *modelUserWords; };
 struct Substyle { int base, first, count; };
 struct Property { const char *name, *value; };
 struct Detection { const char *pattern; int command; };
@@ -61,6 +64,14 @@ inline const Definition *definition(int command)
 		if (language.command == command)
 			return &language;
 	return nullptr;
+}
+
+inline QStringList styleGroups(const Definition &language)
+{
+	for (const auto &row : languageGroups)
+		if (!std::strcmp(row.language, language.name))
+			return QString::fromLatin1(row.names).split(QLatin1Char(' '), Qt::SkipEmptyParts);
+	return {QString::fromLatin1(language.name)};
 }
 
 inline const QHash<QString, int> &extensions()
@@ -87,6 +98,36 @@ inline void setStyle(ScintillaEditBase &editor, int id, int fg, int bg, int font
 	editor.send(SCI_STYLESETITALIC, id, (font & 2) != 0);
 	editor.send(SCI_STYLESETUNDERLINE, id, (font & 4) != 0);
 }
+
+inline void setThemeStyle(ScintillaEditBase &editor, int id, const NppStyleTheme::XmlStyle &style)
+{
+	// setSpecialStyle of the original: colorStyle decides whether a colour is
+	// sent at all; the raw -1 sentinel is intentionally not hidden here.
+	if (style.colorStyle & 1)
+		editor.send(SCI_STYLESETFORE, id, style.foreground);
+	if (style.colorStyle & 2)
+		editor.send(SCI_STYLESETBACK, id, style.background);
+	if (!style.fontName.isEmpty())
+	{
+		const auto encoded = NppStyleTheme::scintillaFontName(style.fontName);
+		editor.send(SCI_STYLESETFONT, id, reinterpret_cast<sptr_t>(encoded.constData()));
+	}
+	if (style.fontSize > 0)
+		editor.send(SCI_STYLESETSIZE, id, style.fontSize);
+	if (style.fontStyle >= 0)
+	{
+		editor.send(SCI_STYLESETBOLD, id, (style.fontStyle & NppStyleTheme::fontBold) != 0);
+		editor.send(SCI_STYLESETITALIC, id, (style.fontStyle & NppStyleTheme::fontItalic) != 0);
+		editor.send(SCI_STYLESETUNDERLINE, id, (style.fontStyle & NppStyleTheme::fontUnderline) != 0);
+	}
+}
+}
+
+inline QString nameOf(int command)
+{
+	if (const auto *found = Detail::definition(command))
+		return QString::fromLatin1(found->name);
+	return {};
 }
 
 inline const QList<int> &commands()
@@ -277,28 +318,74 @@ inline bool apply(ScintillaEditBase &editor, int command, bool sharedLexer = fal
 	{
 		for (const auto &list : lang->keywords.in(wordLists))
 		{
+			// concatToBuildKeywordList of the original prepends user keywords
+			// from the active stylers XML to the immutable langs.xml list. With
+			// the compile-time fallback the reference user rows are those of
+			// stylers.model.xml; with any XML theme only that theme contributes.
+			QByteArray userWords;
+			if (NppStyleTheme::Store::instance().active.valid)
+			{
+				const int keywordClass = NppStyleTheme::keywordClassIndex(QString::fromLatin1(list.keywordClass));
+				if (keywordClass >= 0)
+					userWords = NppStyleTheme::Store::instance().lexerKeywords(QString::fromLatin1(list.styleLanguage), keywordClass).toUtf8();
+			}
+			else if (list.modelUserWords)
+				userWords = list.modelUserWords;
+			QByteArray words;
+			if (!userWords.isEmpty())
+			{
+				words += userWords;
+				words += ' ';
+			}
+			if (list.words)
+				words += list.words;
 			if (list.slot >= 128)
-				editor.sends(SCI_SETIDENTIFIERS, styleIds[list.slot], list.words);
+				editor.sends(SCI_SETIDENTIFIERS, styleIds[list.slot], words.constData());
 			else
-				editor.sends(SCI_SETKEYWORDS, list.slot, list.words);
+				editor.sends(SCI_SETKEYWORDS, list.slot, words.constData());
 		}
 	}
 
 	const bool dark = editor.palette().color(QPalette::Base).lightness() < 128;
 	const auto &base = baseColours[dark];
-	editor.send(SCI_STYLESETFORE, STYLE_DEFAULT, base[0]);
-	editor.send(SCI_STYLESETBACK, STYLE_DEFAULT, base[1]);
-	// Preserve the view's predefined styles (line numbers, brace matching and call tips).
-	for (int id = 0; id <= STYLE_MAX; ++id)
+	NppStyleTheme::XmlStyle baseStyle;
+	baseStyle.foreground = base[0];
+	baseStyle.background = base[1];
+	baseStyle.fontStyle = 0;
+	baseStyle = NppStyleTheme::globalDefault(baseStyle);
+	// defineDocType deliberately overrides transparency of STYLE_DEFAULT.
+	baseStyle.colorStyle = 3;
+	setThemeStyle(editor, STYLE_DEFAULT, baseStyle);
+	if (NppStyleTheme::Store::instance().active.valid)
 	{
-		if (id < STYLE_DEFAULT || id > STYLE_LASTPREDEFINED)
-		{
-			setStyle(editor, id, base[0], base[1], 0);
-			editor.send(SCI_STYLESETEOLFILLED, id, false);
-		}
+		// In XML themes an absent lexer attribute inherits STYLE_DEFAULT.
+		// Scintilla implements exactly that inheritance through STYLE_CLEARALL.
+		editor.send(SCI_STYLECLEARALL);
 	}
+	else
+	{
+		// The compile-time fallback intentionally keeps the view's predefined
+		// styles (line numbers, brace matching and call tips), as before themes.
+		for (int id = 0; id <= STYLE_MAX; ++id)
+			if (id < STYLE_DEFAULT || id > STYLE_LASTPREDEFINED)
+				setStyle(editor, id, base[0], base[1], 0);
+	}
+	for (int id = 0; id <= STYLE_MAX; ++id)
+		if (id < STYLE_DEFAULT || id > STYLE_LASTPREDEFINED)
+			editor.send(SCI_STYLESETEOLFILLED, id, false);
+	const auto lexerGroups = styleGroups(*lang);
 	for (const auto &style : (dark ? lang->darkStyles : lang->lightStyles).in(styles))
-		setStyle(editor, styleIds[style.id], style.foreground, style.background, style.fontStyle);
+	{
+		NppStyleTheme::XmlStyle fallback;
+		fallback.foreground = style.foreground;
+		fallback.background = style.background;
+		fallback.fontStyle = style.fontStyle;
+		NppStyleTheme::XmlStyle value;
+		if (NppStyleTheme::mergedLexerValue(lexerGroups, style.id, fallback, value))
+			setThemeStyle(editor, styleIds[style.id], value);
+	}
+	if (NppStyleTheme::Store::instance().active.valid)
+		NppStyleTheme::applyGlobalFrame(editor, false);
 	for (const int id : lang->eol.in(filled))
 		editor.send(SCI_STYLESETEOLFILLED, id, true);
 

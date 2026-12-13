@@ -147,6 +147,7 @@
 #include "regex-unicode.h"
 #include "search-messages.h"
 #include "search-results.h"
+#include "style-configurator.h"
 #include "session-store.h"
 #include "session-view.h"
 #include "system-readonly.h"
@@ -1113,6 +1114,8 @@ private:
 	UserDefineEditor *_userDefineEditor = nullptr;
 	QWidget *multiEditingPage(QWidget *parent);
 	void addPreferencesMenu();
+	void applyStyleTheme();
+	void showStyleConfigurator();
 	template <class Handler> QAction *onCommand(int id, Handler handler)
 	{
 		auto *item = _menus.activate(id);
@@ -3111,8 +3114,27 @@ QWidget *PreviewWindow::multiEditingPage(QWidget *parent)
 	return page;
 }
 
+void PreviewWindow::applyStyleTheme()
+{
+	// WM_UPDATESCINTILLAS of the original: styling is reapplied in place to
+	// both views and to the shared document map; document bytes, positions,
+	// selections and undo history are never rewritten.
+	for (auto *page : uniqueDocuments())
+		setDocumentLanguage(page, page->doc->language, true);
+	if (_documentMap)
+		_documentMap->refreshTheme();
+}
+
+void PreviewWindow::showStyleConfigurator()
+{
+	NppStyleConfigurator::Dialog dialog(this, [this] { applyStyleTheme(); });
+	dialog.exec();
+}
+
 void PreviewWindow::addPreferencesMenu()
 {
+	onCommand(IDM_LANGSTYLE_CONFIG_DLG, [this] { showStyleConfigurator(); });
+	onCommand(IDM_SETTING_IMPORTSTYLETHEMES, [this] { NppStyleConfigurator::importThemes(this); });
 	onCommand(IDM_SETTING_PREFERENCE, [this] {
 		QDialog dialog(this);
 		dialog.setWindowTitle(NppUiLanguage::attribute("Preference", "title", "Preferences"));
@@ -9563,6 +9585,8 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 	_load(load), _fileLoader(fileLoader), _track(track), _editorGone(editorGone), _forget(forget), _exportSpellings(exportSpellings), _restore(restore), _save(save), _search(search), _matches(matches), _stats(stats), _sort(sort), _menus(menuBar())
 {
 	NppUdl::configureFromSettings();
+	NppStyleTheme::Store::instance().configure(QFileInfo(_preferences.fileName()).absolutePath(), QCoreApplication::applicationDirPath(),
+		palette().color(QPalette::Base).lightness() < 128);
 	onCommand(IDM_FILE_NEW, [this] { addDocument(Source::Untitled); });
 	connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
 		if (state == Qt::ApplicationActive)

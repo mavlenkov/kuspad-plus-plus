@@ -136,7 +136,8 @@ def install_isolated(tarball, root):
                      "plugins/jsontools/jsontools.so",
                      "plugins/nppexport/nppexport.so",
                      "plugins/compareplus/compareplus.so",
-                     "functionList/cpp.xml", "functionList/python.xml", "functionList/overrideMap.xml"):
+                     "functionList/cpp.xml", "functionList/python.xml", "functionList/overrideMap.xml",
+                     "stylers.xml", "themes/Obsidian.xml", "themes/Monokai.xml", "themes/Black board.xml"):
         assert (libdir / required).exists(), f"runtime file installed: {required}"
     assert (target / "share/applications/notepad-plus-plus.desktop").exists()
     for sz in (16, 32, 48, 64, 128, 256):
@@ -431,6 +432,18 @@ def x11_scenarios(root, env, probe, binary):
     assert nodisplay.returncode == 0 and "8.9.9.1" in nodisplay.stdout
     print("PASS X11: cyrillic open, edit/undo, plain save bytes, save-as copy bytes, "
           "installed XML Tools linearize, BOM/CRLF decoding, --version separator, Pretty print by shortcut and selection matching the upstream reference", flush=True)
+    for language in ("english", "russian"):
+        p = profile(root / ("x11-style-" + language), base)
+        p.env["NPP_UI_LANGUAGE"] = language
+        (p.directory / "sample.cpp").write_text("int answer = 42;\n// комментарий\n", encoding="utf-8")
+        run_editor(binary, "packaging-style-setup", p.directory, "sample.cpp", p.env)
+        run_editor(binary, "packaging-style-verify", p.directory, "sample.cpp", p.env)
+        broken = profile(root / ("x11-style-broken-" + language), base)
+        broken.env["NPP_UI_LANGUAGE"] = language
+        (broken.directory / "sample.cpp").write_text("int answer = 42;\n", encoding="utf-8")
+        run_editor(binary, "packaging-style-broken", broken.directory, "sample.cpp", broken.env)
+    print("PASS X11 installed Style Configurator: RU/EN menus, live SCI_STYLEGET values, cancel rollback, "
+          "Cyrillic import path, restart persistence and Document map colours", flush=True)
 
 
 def wayland_scenarios(root, env, probe, binary):
@@ -476,6 +489,11 @@ def wayland_scenarios(root, env, probe, binary):
                 if stage == "packaging-installed":
                     copy = p.directory / "копия.xml"
                     assert copy.exists() and copy.read_bytes().startswith("⚠".encode()), "wayland copy bytes"
+            p = profile(root / "wayland-style", wl)
+            p.env.update(LD_PRELOAD=probe.name, LD_LIBRARY_PATH=str(root), NPP_UI_LANGUAGE="russian")
+            (p.directory / "sample.cpp").write_text("int answer = 42;\n// комментарий\n", encoding="utf-8")
+            run_editor(binary, "packaging-style-setup", p.directory, "sample.cpp", p.env)
+            run_editor(binary, "packaging-style-verify", p.directory, "sample.cpp", p.env)
         finally:
             wm.terminate()
             try:

@@ -21,6 +21,7 @@
 
 #include "ScintillaEditBase.h"
 #include "languages.h"
+#include "print-support.h"
 #include "ui-language.h"
 
 #include <QDebug>
@@ -67,6 +68,17 @@ public:
 
 		int center() const { return (_higher + _lower) / 2; }
 
+		void setColours(const QColor &focus, const QColor &frost)
+		{
+			setProperty("focusColor", focus);
+			setProperty("frostColor", frost);
+			if (focus == _focus && frost == _frost)
+				return;
+			_focus = focus;
+			_frost = frost;
+			update();
+		}
+
 	protected:
 		void paintEvent(QPaintEvent *) override
 		{
@@ -74,11 +86,17 @@ public:
 			// Keep the miniature text crisp and readable: use only a subtle tint
 			// outside the focus zone (upstream sets layered window alpha 50/256)
 			// and highlight the visible viewport slice clearly.
-			painter.fillRect(rect(), QColor(255, 255, 255, 20));
+			QColor frost = _frost;
+			frost.setAlpha(20);
+			painter.fillRect(rect(), frost);
 			if (_lower > _higher)
 			{
-				painter.fillRect(QRect(0, _higher, width(), _lower - _higher), QColor(255, 128, 0, 80));
-				painter.setPen(QColor(255, 128, 0, 220));
+				QColor fill = _focus;
+				fill.setAlpha(80);
+				painter.fillRect(QRect(0, _higher, width(), _lower - _higher), fill);
+				QColor border = _focus;
+				border.setAlpha(220);
+				painter.setPen(border);
 				painter.drawLine(0, _higher, width(), _higher);
 				painter.drawLine(0, _lower - 1, width(), _lower - 1);
 			}
@@ -92,6 +110,7 @@ public:
 	private:
 		DocumentMapPanel *_panel;
 		int _higher = 0, _lower = 0;
+		QColor _focus{255, 128, 0}, _frost{255, 255, 255};
 
 		friend class DocumentMapPanel;
 	};
@@ -105,6 +124,7 @@ public:
 		auto *layout = new QVBoxLayout(_body);
 		layout->setContentsMargins(0, 0, 0, 0);
 		_map = new ScintillaEditBase(_body);
+		_map->setObjectName(QStringLiteral("documentMapView"));
 		_map->send(SCI_SETZOOM, -8);
 		_map->send(SCI_SETVSCROLLBAR, 0);
 		_map->send(SCI_SETHSCROLLBAR, 0);
@@ -120,6 +140,8 @@ public:
 		// second line of defence keeping every edit gesture away from the
 		// shared document even if the overlay geometry ever lags a resize.
 		_overlay = new Overlay(this, _map->viewport());
+		_overlay->setObjectName(QStringLiteral("documentMapOverlay"));
+		applyThemeColours();
 		_overlay->show();
 		_overlay->raise();
 		_intentTimer.setInterval(80);
@@ -150,8 +172,32 @@ public:
 		const int language = _languageOf ? _languageOf() : -1;
 		if (language >= 0 && language != _language && Languages::apply(*_map, language, true))
 			_language = language;
+		applyThemeColours();
 		syncFolds(editor);
 		syncZone();
+	}
+
+	// Reapply the current XML theme to the already shared miniature lexer and
+	// mirror the WidgetStyle named Document map into the overlay. The upstream
+	// WordStyleDlg performs this through ViewZoneDlg::setColour(focus, frost).
+	void refreshTheme()
+	{
+		const int language = _languageOf ? _languageOf() : -1;
+		if (language >= 0 && _language >= 0 && Languages::apply(*_map, language, true))
+			_language = language;
+		applyThemeColours();
+	}
+
+	void applyThemeColours()
+	{
+		const auto *style = NppStyleTheme::Store::instance().global(QStringLiteral("Document map"));
+		if (!style)
+			return;
+		// WidgetStyle direct readers upstream do not apply the lexer colorStyle
+		// bitmask here; the stored colour drives focus/frost even when the bit is off.
+		const QColor focus = NppPrint::sciColour(style->foreground);
+		const QColor frost = NppPrint::sciColour(style->background);
+		_overlay->setColours(focus, frost);
 	}
 
 	// getCurrentFoldStates + syncFoldStateWith of the original, in both

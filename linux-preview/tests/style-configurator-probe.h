@@ -1,0 +1,685 @@
+#pragma once
+
+#include "ScintillaEditBase.h"
+#include "menuCmdID.h"
+#include "../style-configurator.h"
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDir>
+#include <QDockWidget>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMainWindow>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QSettings>
+#include <QTabWidget>
+#include <QThread>
+#include <QTimer>
+
+namespace StyleProbe
+{
+inline void check(bool condition, const QString &reason)
+{
+	if (!condition)
+		qFatal("Style Configurator [%s]: %s", qgetenv("PREVIEW_STYLE_STAGE").constData(), qPrintable(reason));
+}
+
+template <typename Condition>
+void waitUntil(Condition done, const QString &reason)
+{
+	QElapsedTimer clock;
+	clock.start();
+	while (!done())
+	{
+		check(clock.elapsed() < 10000, reason);
+		QEventLoop turn;
+		QTimer::singleShot(10, &turn, &QEventLoop::quit);
+		turn.exec();
+	}
+}
+
+inline int xmlColour(const char *rgb)
+{
+	const QString text = QString::fromLatin1(rgb);
+	bool ok = false;
+	const unsigned value = text.toUInt(&ok, 16);
+	check(ok && text.size() == 6, "test colour parses");
+	return int((value >> 16) & 0xff) | (int((value >> 8) & 0xff) << 8) | (int(value & 0xff) << 16);
+}
+
+inline QByteArray contents(ScintillaEditBase &editor)
+{
+	return {reinterpret_cast<const char *>(editor.send(SCI_GETCHARACTERPOINTER)), editor.send(SCI_GETLENGTH)};
+}
+
+inline QByteArray fontOf(ScintillaEditBase &editor, int style)
+{
+	QByteArray font(int(editor.send(SCI_STYLEGETFONT, style, 0)) + 1, '\0');
+	editor.send(SCI_STYLEGETFONT, style, reinterpret_cast<sptr_t>(font.data()));
+	while (!font.isEmpty() && font.back() == '\0')
+		font.chop(1);
+	return font;
+}
+
+inline QAction *command(QMainWindow &window, int id)
+{
+	for (auto *action : window.menuBar()->findChildren<QAction *>())
+		if (action->data().toInt() == id)
+			return action;
+	return nullptr;
+}
+
+inline ScintillaEditBase &editor(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	check(tabs && tabs->currentWidget(), "document tab exists");
+	return *static_cast<ScintillaEditBase *>(tabs->currentWidget());
+}
+
+inline ScintillaEditBase *subEditor(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("subDocumentTabs"));
+	return tabs ? static_cast<ScintillaEditBase *>(tabs->currentWidget()) : nullptr;
+}
+
+inline ScintillaEditBase &activeEditor(QMainWindow &window)
+{
+	// Commands are bound to the active splitter view, not always to the first
+	// pane. DocumentTabs mirrors that state in nppInactiveView for tab styling.
+	auto *main = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	auto *sub = window.findChild<QTabWidget *>(QStringLiteral("subDocumentTabs"));
+	check(main && main->currentWidget(), "active document tab exists");
+	QTabWidget *tabs = main;
+	if (sub && sub->currentWidget() && !sub->tabBar()->property("nppInactiveView").toBool())
+		tabs = sub;
+	return *static_cast<ScintillaEditBase *>(tabs->currentWidget());
+}
+
+inline QByteArray fileBytes(const QString &path)
+{
+	QFile file(path);
+	check(file.open(QIODevice::ReadOnly), "read file: " + path);
+	return file.readAll();
+}
+
+inline void writeFile(const QString &path, const QByteArray &bytes)
+{
+	QFile file(path);
+	check(file.open(QIODevice::WriteOnly), "write file: " + path);
+	check(file.write(bytes) == bytes.size(), "write complete file: " + path);
+}
+
+inline QString profileDir()
+{
+	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+	return QFileInfo(settings.fileName()).absolutePath();
+}
+
+inline void runImport(QMainWindow &window, const QStringList &paths)
+{
+	bool usedChooser = false;
+	QTimer::singleShot(0, [&] {
+		auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+		check(chooser && chooser->objectName() == QStringLiteral("styleThemeImportDialog"), "import uses the XML theme chooser");
+		check(!paths.isEmpty(), "import fixture has paths");
+		chooser->setDirectory(QFileInfo(paths.first()).absolutePath());
+		for (const auto &path : paths)
+			chooser->selectFile(QFileInfo(path).fileName());
+		if (chooser->selectedFiles().size() != paths.size())
+		{
+			auto *field = chooser->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+			check(field, "import chooser filename field exists");
+			QStringList quoted;
+			for (const auto &path : paths)
+				quoted.append(QStringLiteral("\"%1\"").arg(QFileInfo(path).fileName()));
+			field->setText(quoted.join(QLatin1Char(' ')));
+		}
+		check(chooser->selectedFiles().size() == paths.size(), QStringLiteral("import files selected, got %1").arg(chooser->selectedFiles().size()));
+		usedChooser = true;
+		QMetaObject::invokeMethod(chooser, "accept", Qt::DirectConnection);
+	});
+	auto *action = command(window, IDM_SETTING_IMPORTSTYLETHEMES);
+	check(action, "Import style theme(s) menu command exists");
+	action->trigger();
+	QApplication::processEvents();
+	check(usedChooser, "theme chooser was not driven");
+}
+
+inline void withDialog(QMainWindow &window, const std::function<void (QDialog &)> &driver)
+{
+	bool seen = false;
+	QTimer::singleShot(0, [&seen, driver] {
+		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		check(dialog && dialog->objectName() == QStringLiteral("styleConfigurator"), "Style Configurator dialog opens");
+		seen = true;
+		driver(*dialog);
+	});
+	auto *action = command(window, IDM_LANGSTYLE_CONFIG_DLG);
+	check(action, "Style Configurator menu command exists");
+	action->trigger();
+	QApplication::processEvents();
+	check(seen, "Style Configurator driver did not run");
+}
+
+inline void chooseTheme(QDialog &dialog, const QString &name)
+{
+	auto *themes = dialog.findChild<QComboBox *>(QStringLiteral("themeSelect"));
+	check(themes, "theme selector exists");
+	const int index = themes->findText(name);
+	check(index >= 0, "theme listed: " + name);
+	themes->setCurrentIndex(index);
+	QApplication::processEvents();
+}
+
+inline void chooseStyle(QDialog &dialog, const QString &language, const QString &style)
+{
+	auto *languages = dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"));
+	auto *styles = dialog.findChild<QListWidget *>(QStringLiteral("styleList"));
+	check(languages && styles, "language and style selectors exist");
+	const int languageIndex = language.isEmpty() ? 0 : languages->findData(language);
+	check(languageIndex >= 0, "language listed: " + language);
+	languages->setCurrentIndex(languageIndex);
+	QApplication::processEvents();
+	for (int row = 0; row < styles->count(); ++row)
+		if (styles->item(row)->text() == style)
+		{
+			styles->setCurrentRow(row);
+			QApplication::processEvents();
+			return;
+		}
+	qFatal("Style Configurator: style missing %s", qPrintable(style));
+}
+
+inline QWidget *overlay(QMainWindow &window)
+{
+	auto *found = window.findChild<QWidget *>(QStringLiteral("documentMapOverlay"));
+	check(found, "document map overlay exists");
+	return found;
+}
+
+inline ScintillaEditBase *mapView(QMainWindow &window)
+{
+	auto *found = window.findChild<ScintillaEditBase *>(QStringLiteral("documentMapView"));
+	check(found, "document map miniature exists");
+	return found;
+}
+
+inline void checkMapColours(QMainWindow &window, const QColor &focus, const QColor &frost, int fg, int bg)
+{
+	check(overlay(window)->property("focusColor").value<QColor>() == focus, "document map focus zone colour follows Document map fgColor");
+	check(overlay(window)->property("frostColor").value<QColor>() == frost, "document map frost colour follows Document map bgColor");
+	check(mapView(window)->send(SCI_STYLEGETFORE, 4) == fg, "document map miniature foreground follows the lexer theme");
+	check(mapView(window)->send(SCI_STYLEGETBACK, 4) == bg, "document map miniature background follows the lexer theme");
+}
+
+inline void mutateWordsStyle(QDomDocument &document, const QString &lexerName, const QString &styleName,
+	const QString &foreground, const QString &background, const QString &colorStyle = QString(), const QString &fontName = QString())
+{
+	const auto lexers = document.documentElement().firstChildElement(QStringLiteral("LexerStyles"));
+	for (auto lexer = lexers.firstChildElement(QStringLiteral("LexerType")); !lexer.isNull(); lexer = lexer.nextSiblingElement(QStringLiteral("LexerType")))
+	{
+		if (lexer.attribute(QStringLiteral("name")) != lexerName)
+			continue;
+		for (auto style = lexer.firstChildElement(QStringLiteral("WordsStyle")); !style.isNull(); style = style.nextSiblingElement(QStringLiteral("WordsStyle")))
+			if (style.attribute(QStringLiteral("name")) == styleName)
+			{
+				style.setAttribute(QStringLiteral("fgColor"), foreground);
+				style.setAttribute(QStringLiteral("bgColor"), background);
+				if (!colorStyle.isEmpty())
+					style.setAttribute(QStringLiteral("colorStyle"), colorStyle);
+				if (!fontName.isEmpty())
+					style.setAttribute(QStringLiteral("fontName"), fontName);
+				return;
+			}
+	}
+	qFatal("Style Configurator: semantic fixture style missing %s/%s", qPrintable(lexerName), qPrintable(styleName));
+}
+
+inline void prepareSemanticFixture(const QString &source, const QString &target)
+{
+	check(QFile::copy(source, target), "copy the semantic theme fixture");
+	QFile file(target);
+	check(file.open(QIODevice::ReadOnly), "read semantic theme fixture");
+	QDomDocument document;
+	check(static_cast<bool>(document.setContent(&file)), "parse semantic theme fixture");
+	file.close();
+	// colorStyle=1 applies only foreground. The stored background is still real
+	// XML data and must survive the edit/save round trip rather than be erased.
+	mutateWordsStyle(document, QStringLiteral("cpp"), QStringLiteral("NUMBER"), QStringLiteral("102030"), QStringLiteral("A0B0C0"), QStringLiteral("1"), QStringLiteral("Definitely Missing NPP Font"));
+	// The four embedded markup groups own disjoint Scintilla ranges in the HTML
+	// lexer. Distinct values expose whether every group, not just html, is read.
+	mutateWordsStyle(document, QStringLiteral("html"), QStringLiteral("NUMBER"), QStringLiteral("212223"), QStringLiteral("313233"));
+	mutateWordsStyle(document, QStringLiteral("javascript"), QStringLiteral("NUMBER"), QStringLiteral("010203"), QStringLiteral("111213"));
+	mutateWordsStyle(document, QStringLiteral("php"), QStringLiteral("NUMBER"), QStringLiteral("040506"), QStringLiteral("141516"));
+	mutateWordsStyle(document, QStringLiteral("asp"), QStringLiteral("NUMBER"), QStringLiteral("070809"), QStringLiteral("171819"));
+	const auto globals = document.documentElement().firstChildElement(QStringLiteral("GlobalStyles"));
+	for (auto style = globals.firstChildElement(QStringLiteral("WidgetStyle")); !style.isNull(); style = style.nextSiblingElement(QStringLiteral("WidgetStyle")))
+		if (style.attribute(QStringLiteral("name")) == QStringLiteral("Document map"))
+		{
+			// Global widget readers upstream do not use colorStyle; even with the
+			// bits off these stored colours still drive the open document map.
+			style.setAttribute(QStringLiteral("fgColor"), QStringLiteral("A1A2A3"));
+			style.setAttribute(QStringLiteral("bgColor"), QStringLiteral("B1B2B3"));
+			style.setAttribute(QStringLiteral("colorStyle"), QStringLiteral("0"));
+			break;
+		}
+	check(file.open(QIODevice::WriteOnly | QIODevice::Truncate), "write semantic theme fixture");
+	check(file.write(document.toString(2).toUtf8()) > 0, "serialize semantic theme fixture");
+}
+
+inline void prepareObsidianOverride(const QString &target)
+{
+	const QString source = QCoreApplication::applicationDirPath() + QStringLiteral("/themes/Obsidian.xml");
+	check(QFile::copy(source, target), "seed a user theme overriding the installed Obsidian name");
+	QFile file(target);
+	check(file.open(QIODevice::ReadOnly), "read user Obsidian override");
+	QDomDocument document;
+	check(static_cast<bool>(document.setContent(&file)), "parse user Obsidian override");
+	file.close();
+	const auto globals = document.documentElement().firstChildElement(QStringLiteral("GlobalStyles"));
+	for (auto style = globals.firstChildElement(QStringLiteral("WidgetStyle")); !style.isNull(); style = style.nextSiblingElement(QStringLiteral("WidgetStyle")))
+		if (style.attribute(QStringLiteral("name")) == QStringLiteral("Edge colour"))
+		{
+			style.setAttribute(QStringLiteral("fgColor"), QStringLiteral("010101"));
+			break;
+		}
+	check(file.open(QIODevice::WriteOnly | QIODevice::Truncate), "write user Obsidian override");
+	check(file.write(document.toString(2).toUtf8()) > 0, "serialize user Obsidian override");
+}
+
+inline void prepareImportFixture(QMainWindow &window, QString *valid, QString *invalid, QString *duplicate)
+{
+	const QString dir = QDir::current().absoluteFilePath(QStringLiteral("каталог с пробелами"));
+	check(QDir().mkpath(dir), "create Cyrillic import directory with spaces");
+	const QString appThemes = QCoreApplication::applicationDirPath() + QStringLiteral("/themes");
+	*valid = dir + QStringLiteral("/Тема Импорт.xml");
+	*invalid = dir + QStringLiteral("/сломанная.xml");
+	*duplicate = dir + QStringLiteral("/Obsidian.xml");
+	check(QFile::copy(appThemes + QStringLiteral("/Black board.xml"), *valid), "copy an original shipped theme into the import directory");
+	// Keep this valid original-format theme byte-importable while adding a
+	// lexer keyword payload. Theme XML WordsStyle text is meaningful upstream
+	// data: it is prepended to the immutable langs.xml keyword list.
+	{
+		QFile file(*valid);
+		check(file.open(QIODevice::ReadOnly), "read the valid import fixture");
+		QDomDocument document;
+		check(static_cast<bool>(document.setContent(&file)), "parse the valid import fixture");
+		file.close();
+		for (auto lexer = document.documentElement().firstChildElement(QStringLiteral("LexerStyles")).firstChildElement(QStringLiteral("LexerType"));
+			!lexer.isNull(); lexer = lexer.nextSiblingElement(QStringLiteral("LexerType")))
+			if (lexer.attribute(QStringLiteral("name")) == QStringLiteral("matlab"))
+				for (auto style = lexer.firstChildElement(QStringLiteral("WordsStyle")); !style.isNull(); style = style.nextSiblingElement(QStringLiteral("WordsStyle")))
+					if (style.attribute(QStringLiteral("name")) == QStringLiteral("INSTRUCTION WORD"))
+						style.appendChild(document.createTextNode(QStringLiteral("endfunction endif")));
+		check(file.open(QIODevice::WriteOnly | QIODevice::Truncate), "write the valid import fixture keyword payload");
+		check(file.write(document.toString(2).toUtf8()) > 0, "serialize the valid import fixture");
+	}
+	check(QFile::copy(appThemes + QStringLiteral("/Obsidian.xml"), *duplicate), "copy a duplicate shipped theme");
+	QFile bad(*invalid);
+	check(bad.open(QIODevice::WriteOnly), "write invalid XML fixture");
+	bad.write("<NotepadPlus><LexerStyles>");
+	bad.close();
+	(void)window;
+}
+
+inline void setup(QMainWindow &window)
+{
+	const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";
+	auto *open = command(window, IDM_LANGSTYLE_CONFIG_DLG);
+	auto *import = command(window, IDM_SETTING_IMPORTSTYLETHEMES);
+	check(open && import, "Settings menu contains Style Configurator and Import style theme(s)");
+	const QString expectedOpen = russian ? QStringLiteral("Конфигуратор стилей") : QStringLiteral("Style Configurator");
+	const QString expectedImport = russian ? QStringLiteral("Импортировать Тему(ы)") : QStringLiteral("Import style theme(s)");
+	check(open->text().remove('&').section('\t', 0, 0).startsWith(expectedOpen), "localized Style Configurator menu caption: " + open->text());
+	check(import->text().remove('&').section('\t', 0, 0).startsWith(expectedImport), "localized Import menu caption: " + import->text());
+
+	auto *clone = command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	check(clone, "Clone to Other View command exists");
+	clone->trigger();
+	QApplication::processEvents();
+	auto *peer = subEditor(window);
+	check(peer, "document cloned into the second view");
+	auto *mapToggle = command(window, IDM_VIEW_DOC_MAP);
+	check(mapToggle, "Document map command exists");
+	mapToggle->trigger();
+	QApplication::processEvents();
+	auto &page = editor(window);
+	const QByteArray originalBytes = contents(page);
+	const auto originalPos = page.send(SCI_GETCURRENTPOS);
+	page.send(SCI_EMPTYUNDOBUFFER);
+	page.send(SCI_SETSAVEPOINT);
+	page.sends(SCI_APPENDTEXT, 3, "//x");
+	check(page.send(SCI_CANUNDO), "undo state fixture armed");
+	const auto beforeFg = page.send(SCI_STYLEGETFORE, 4);
+	const auto beforeBack = page.send(SCI_STYLEGETBACK, 4);
+	const auto beforeFont = fontOf(page, 4);
+	const auto beforeBold = page.send(SCI_STYLEGETBOLD, 4);
+	const QColor defaultFocus(255, 128, 0), defaultFrost(255, 255, 255);
+	checkMapColours(window, defaultFocus, defaultFrost, int(beforeFg), int(beforeBack));
+
+	// A same-named user XML outranks the read-only installation bank. It is
+	// seeded before the first preview and must remain untouched when the later
+	// unsaved-switch answer is No.
+	const QString userThemes = profileDir() + QStringLiteral("/themes");
+	check(QDir().mkpath(userThemes), "create user theme directory for the override fixture");
+	const QString obsidianOverride = userThemes + QStringLiteral("/Obsidian.xml");
+	prepareObsidianOverride(obsidianOverride);
+	const QByteArray obsidianOverrideBefore = fileBytes(obsidianOverride);
+
+	// Theme switching is a live preview: real Scintilla values and the already
+	// open Document map change before Save & Close, then Cancel restores all.
+	withDialog(window, [&](QDialog &dialog) {
+		check(dialog.windowTitle() == expectedOpen, "localized Style Configurator dialog title: " + dialog.windowTitle());
+		auto *fgEnableText = dialog.findChild<QCheckBox *>(QStringLiteral("foregroundEnabled"));
+		auto *boldText = dialog.findChild<QCheckBox *>(QStringLiteral("bold"));
+		check(fgEnableText && boldText, "localized style controls exist");
+		check(fgEnableText->text() == (russian ? QStringLiteral("Цвет текста") : QStringLiteral("Foreground color")),
+			"nested foreground-control caption follows nativeLang.xml: " + fgEnableText->text());
+		check(boldText->text() == (russian ? QStringLiteral("Полужирный") : QStringLiteral("Bold")),
+			"nested bold-control caption follows nativeLang.xml: " + boldText->text());
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		auto *initialThemes = dialog.findChild<QComboBox *>(QStringLiteral("themeSelect"));
+		check(QFileInfo(initialThemes->currentData().toString()).absoluteFilePath() == QFileInfo(obsidianOverride).absoluteFilePath(),
+			"the user theme overrides the installed bank entry with the same name");
+		check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("FFCD22"), QStringLiteral("Obsidian NUMBER foreground is live in SCI_STYLEGETFORE, got %1").arg(page.send(SCI_STYLEGETFORE, 4), 0, 16));
+		check(peer->send(SCI_STYLEGETFORE, 4) == xmlColour("FFCD22") && peer->send(SCI_STYLEGETBACK, 4) == xmlColour("293134"), "theme preview reaches the clone in the second view");
+		check(page.send(SCI_STYLEGETBACK, 4) == xmlColour("293134"), "Obsidian NUMBER background is live in SCI_STYLEGETBACK");
+		check(fontOf(page, 4) == "Courier New", "Obsidian default font is visible through SCI_STYLEGETFONT");
+		checkMapColours(window, QColor("#E0E2E4"), QColor("#293134"), xmlColour("FFCD22"), xmlColour("293134"));
+		check((page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_SELECTION_BACK) & 0xffffff) == xmlColour("404E51"), "theme selection background reaches Scintilla elements");
+		check((page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_CARET) & 0xffffff) == xmlColour("C1CBD2"), "theme caret colour reaches Scintilla elements");
+		check((page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_CARET_LINE_BACK) & 0xffffff) == xmlColour("2F393C"), "theme current-line colour reaches Scintilla elements");
+		check(page.send(SCI_GETEDGECOLOUR) == xmlColour("010101"), "theme edge colour reaches Scintilla from the user override");
+		check(page.send(SCI_GETMARGINBACKN, 1) == xmlColour("3F4B4E") && page.send(SCI_GETMARGINBACKN, 2) == xmlColour("3F4B4E"),
+			"bookmark and change-history margins follow their theme backgrounds");
+		check(page.send(SCI_STYLEGETFORE, STYLE_LINENUMBER) == xmlColour("81969A") && page.send(SCI_STYLEGETBACK, STYLE_LINENUMBER) == xmlColour("3F4B4E"),
+			"line-number margin foreground/background follow the theme");
+		check(page.send(SCI_INDICGETFORE, INDICATOR_HISTORY_MODIFIED_INSERTION) == xmlColour("FF8000"),
+			"change-history insertion indicator foreground follows the theme");
+		check(page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_SELECTION_TEXT) == 0,
+			"selection text stays syntax-coloured while the single-colour preference is off");
+		check(page.send(SCI_INDICGETFORE, SCE_UNIVERSAL_FOUND_STYLE) == xmlColour("6B8189")
+			&& page.send(SCI_INDICGETFORE, SCE_UNIVERSAL_FOUND_STYLE_SMART) == xmlColour("56676D"),
+			"find and smart-highlight indicators follow GlobalStyles bgColor");
+		check(page.send(SCI_INDICGETFORE, SCE_UNIVERSAL_FOUND_STYLE_INC) == xmlColour("0080FF")
+			&& page.send(SCI_INDICGETFORE, 30) == xmlColour("0080FF"),
+			"incremental and find-dialog highlight indicators share the theme colour");
+		check(page.send(SCI_INDICGETFORE, SCE_UNIVERSAL_FOUND_STYLE_EXT1) == xmlColour("00659B")
+			&& page.send(SCI_INDICGETFORE, SCE_UNIVERSAL_TAGMATCH) == xmlColour("4D5C62"),
+			"mark-style and tag indicators follow GlobalStyles bgColor");
+		check(page.send(SCI_INDICGETHOVERFORE, 8) == xmlColour("FFFFFF"), "URL hovered foreground reaches its indicator channel");
+		check((page.send(SCI_GETREPRESENTATIONCOLOUR, reinterpret_cast<uptr_t>("\r")) & 0xffffff) == xmlColour("808080")
+			&& (page.send(SCI_GETREPRESENTATIONCOLOUR, reinterpret_cast<uptr_t>("\n")) & 0xffffff) == xmlColour("808080"),
+			"EOL custom colour reaches the CR/LF representation channels");
+
+		// Exercise the upstream selection-text preference without opening the
+		// separate Preferences stage, then restore the default before proceeding.
+		{
+			QSettings prefs(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+			prefs.setValue(QStringLiteral("Scintilla/selectedTextForegroundSingleColor"), true);
+			prefs.sync();
+		}
+		command(window, IDM_LANG_HTML)->trigger();
+		QApplication::processEvents();
+		check(page.send(SCI_STYLEGETFORE, 5) == xmlColour("FFCD22") && page.send(SCI_STYLEGETFORE, 45) == xmlColour("FFCD22")
+			&& page.send(SCI_STYLEGETFORE, 83) == xmlColour("FFCD22") && page.send(SCI_STYLEGETFORE, 122) == xmlColour("FFCD22"),
+			"HTML preview reads the html/javascript/asp/php embedded lexer groups");
+		check((page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_SELECTION_TEXT) & 0xffffff) == xmlColour("C00000"),
+			"selection foreground is applied only when the upstream preference is enabled");
+		{
+			QSettings prefs(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+			prefs.setValue(QStringLiteral("Scintilla/selectedTextForegroundSingleColor"), false);
+			prefs.sync();
+		}
+		command(window, IDM_LANG_CPP)->trigger();
+		QApplication::processEvents();
+		check(page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_SELECTION_TEXT) == 0,
+			"disabling the preference resets all selection-text element colours");
+
+		// The Document map widget style is edited through the same GlobalStyles
+		// path and immediately recolours both the focus zone and the frosted rest.
+		chooseStyle(dialog, QString(), QStringLiteral("Document map"));
+		auto *mapFg = static_cast<NppStyleConfigurator::ColourButton *>(dialog.findChild<QPushButton *>(QStringLiteral("foregroundColor")));
+		auto *mapBg = static_cast<NppStyleConfigurator::ColourButton *>(dialog.findChild<QPushButton *>(QStringLiteral("backgroundColor")));
+		mapFg->setColour(QColor("#102030"));
+		mapBg->setColour(QColor("#304050"));
+		QApplication::processEvents();
+		check(overlay(window)->property("focusColor").value<QColor>() == QColor("#102030"), "edited Document map fgColor previews in the open zone");
+		check(overlay(window)->property("frostColor").value<QColor>() == QColor("#304050"), "edited Document map bgColor previews in the open map");
+
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+		auto *fgEnable = dialog.findChild<QCheckBox *>(QStringLiteral("foregroundEnabled"));
+		auto *bgEnable = dialog.findChild<QCheckBox *>(QStringLiteral("backgroundEnabled"));
+		auto *fg = static_cast<NppStyleConfigurator::ColourButton *>(dialog.findChild<QPushButton *>(QStringLiteral("foregroundColor")));
+		auto *bg = static_cast<NppStyleConfigurator::ColourButton *>(dialog.findChild<QPushButton *>(QStringLiteral("backgroundColor")));
+		auto *fontName = dialog.findChild<QComboBox *>(QStringLiteral("fontName"));
+		auto *fontSize = dialog.findChild<QComboBox *>(QStringLiteral("fontSize"));
+		auto *bold = dialog.findChild<QCheckBox *>(QStringLiteral("bold"));
+		check(fgEnable && bgEnable && fg && bg && fontName && fontSize && bold, "colour, font and font-style controls exist");
+		fgEnable->setChecked(true);
+		bgEnable->setChecked(true);
+		fg->setColour(QColor("#123456"));
+		bg->setColour(QColor("#654321"));
+		fontName->setCurrentText(QStringLiteral("DejaVu Sans Mono"));
+		fontSize->setCurrentText(QStringLiteral("12"));
+		bold->setChecked(true);
+		QApplication::processEvents();
+		check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("123456"), "edited foreground previews in the open editor");
+		check(page.send(SCI_STYLEGETBACK, 4) == xmlColour("654321"), "edited background previews in the open editor");
+		check(fontOf(page, 4) == "DejaVu Sans Mono", "edited font previews through SCI_STYLEGETFONT");
+		check(page.send(SCI_STYLEGETSIZE, 4) == 12, "edited font size previews");
+		check(page.send(SCI_STYLEGETBOLD, 4), "edited bold previews");
+
+		// Canonical unsaved-theme warning: answering No discards the in-memory
+		// edit and completes the switch rather than silently keeping either state.
+		bool warningAnswered = false;
+		QTimer::singleShot(250, [&warningAnswered] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			check(box, "unsaved theme switch warning appears");
+			auto *no = box->button(QMessageBox::No);
+			check(no, "unsaved theme switch warning has No");
+			warningAnswered = true;
+			no->click();
+		});
+		auto *themes = dialog.findChild<QComboBox *>(QStringLiteral("themeSelect"));
+		const int monokai = themes->findText(QStringLiteral("Monokai"));
+		check(monokai >= 0, "Monokai theme listed");
+		themes->setCurrentIndex(monokai);
+		QApplication::processEvents();
+		check(warningAnswered, "unsaved theme switch warning was answered");
+		check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("AE81FF") && page.send(SCI_STYLEGETBACK, 4) == xmlColour("272822"),
+			"answering No discards unsaved edits and applies the newly selected theme");
+		checkMapColours(window, QColor("#F8F8F2"), QColor("#272822"), xmlColour("AE81FF"), xmlColour("272822"));
+		// Monokai distinguishes the two XML cases exactly as the original does:
+		// cpp NUMBER has fontStyle="" (an explicit regular style), while nfo
+		// DEFAULT omits fontStyle and therefore inherits bold from Default Style.
+		chooseStyle(dialog, QString(), QStringLiteral("Default Style"));
+		dialog.findChild<QCheckBox *>(QStringLiteral("bold"))->setChecked(true);
+		QApplication::processEvents();
+		check(!page.send(SCI_STYLEGETBOLD, 4), "an empty fontStyle attribute is explicit zero, not inheritance");
+		command(window, IDM_LANG_ASCII)->trigger();
+		QApplication::processEvents();
+		check(page.send(SCI_STYLEGETBOLD, STYLE_DEFAULT), "a missing fontStyle attribute inherits bold through STYLE_CLEARALL");
+		command(window, IDM_LANG_CPP)->trigger();
+		QApplication::processEvents();
+		check(!page.send(SCI_STYLEGETBOLD, 4), "returning to cpp reapplies the explicit empty fontStyle zero");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	check(contents(page).endsWith("//x") && contents(page).startsWith(originalBytes), "cancel never rewrites document bytes");
+	check(page.send(SCI_GETCURRENTPOS) == originalPos, "cancel preserves the exact caret position");
+	check(page.send(SCI_CANUNDO), "cancel preserves undo history");
+	check(page.send(SCI_STYLEGETFORE, 4) == beforeFg && page.send(SCI_STYLEGETBACK, 4) == beforeBack, "cancel restores exact lexer colours");
+	check(peer->send(SCI_STYLEGETFORE, 4) == beforeFg && peer->send(SCI_STYLEGETBACK, 4) == beforeBack, "cancel restores the second view too");
+	check(fontOf(page, 4) == beforeFont && page.send(SCI_STYLEGETBOLD, 4) == beforeBold, "cancel restores exact font state");
+	checkMapColours(window, defaultFocus, defaultFrost, int(beforeFg), int(beforeBack));
+	check(fileBytes(obsidianOverride) == obsidianOverrideBefore, "cancel and No leave the pre-existing user theme file byte-for-byte untouched");
+
+	// Import from a path containing spaces and Cyrillic. Valid original XML is
+	// copied, malformed XML and a duplicate bank name are refused without writes.
+	QString valid, invalid, duplicate;
+	prepareImportFixture(window, &valid, &invalid, &duplicate);
+	const QString conflict = QFileInfo(valid).absolutePath() + QStringLiteral("/Конфликт.xml");
+	check(QFile::copy(valid, conflict), "copy a valid theme under a user-conflicting custom name");
+	const QString semanticSource = QFileInfo(valid).absolutePath() + QStringLiteral("/Семантика Тест.xml");
+	prepareSemanticFixture(valid, semanticSource);
+	check(QDir().mkpath(userThemes), "create the user theme directory for the collision fixture");
+	writeFile(userThemes + QStringLiteral("/Конфликт.xml"), "foreign-conflict-user-data");
+	runImport(window, {valid, semanticSource, invalid, duplicate, conflict});
+	const QString imported = userThemes + QStringLiteral("/Тема Импорт.xml");
+	check(QFileInfo::exists(imported), "valid original theme imported into the writable user theme directory");
+	const QString semanticImported = userThemes + QStringLiteral("/Семантика Тест.xml");
+	check(QFileInfo::exists(semanticImported), "semantic theme fixture imported from the Cyrillic directory with spaces");
+	check(fileBytes(userThemes + QStringLiteral("/сломанная.xml")) == fileBytes(invalid),
+		"malformed XML is copied byte-for-byte like upstream import, without overwriting existing files");
+	check(fileBytes(userThemes + QStringLiteral("/Obsidian.xml")) == obsidianOverrideBefore, "duplicate installed-bank name was neither copied nor allowed to overwrite the user override");
+	check(fileBytes(userThemes + QStringLiteral("/Конфликт.xml")) == "foreign-conflict-user-data", "pre-existing user file with the same theme name was not overwritten");
+	check(!fileBytes(QCoreApplication::applicationDirPath() + QStringLiteral("/themes/Black board.xml")).isEmpty(), "installed read-only theme bank remains intact");
+
+	// Insert a foreign node into the user copy before loading it: saving through
+	// the configurator must not strip foreign XML while changing known styles.
+	{
+		QFile file(imported);
+		check(file.open(QIODevice::ReadOnly), "read imported user copy");
+		QByteArray xml = file.readAll();
+		file.close();
+		xml.replace("</NotepadPlus>", "<ForeignThemeNode keep=\"yes\"><Nested value=\"1\"/></ForeignThemeNode></NotepadPlus>");
+		check(file.open(QIODevice::WriteOnly | QIODevice::Truncate), "seed foreign XML in the user copy");
+		file.write(xml);
+	}
+
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Семантика Тест"));
+		check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("102030"), "colorStyle foreground bit applies the stored lexer colour");
+		check(page.send(SCI_STYLEGETBACK, 4) == xmlColour("0C1021"), "disabled colorStyle background bit leaves the theme default background");
+		check(fontOf(page, 4) == "Courier New", "an unavailable XML font falls back to the upstream Courier New name");
+		check(overlay(window)->property("focusColor").value<QColor>() == QColor("#A1A2A3")
+			&& overlay(window)->property("frostColor").value<QColor>() == QColor("#B1B2B3"),
+			"Document map uses raw widget colours even when colorStyle bits are off");
+		command(window, IDM_LANG_HTML)->trigger();
+		QApplication::processEvents();
+		check(page.send(SCI_STYLEGETFORE, 5) == xmlColour("212223") && page.send(SCI_STYLEGETBACK, 5) == xmlColour("313233"), "semantic html group applies");
+		check(page.send(SCI_STYLEGETFORE, 45) == xmlColour("010203") && page.send(SCI_STYLEGETBACK, 45) == xmlColour("111213"), "semantic embedded javascript group applies");
+		check(page.send(SCI_STYLEGETFORE, 83) == xmlColour("070809") && page.send(SCI_STYLEGETBACK, 83) == xmlColour("171819"), "semantic embedded asp group applies");
+		check(page.send(SCI_STYLEGETFORE, 122) == xmlColour("040506") && page.send(SCI_STYLEGETBACK, 122) == xmlColour("141516"), "semantic embedded php group applies");
+		command(window, IDM_LANG_CPP)->trigger();
+		QApplication::processEvents();
+		auto *languages = dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"));
+		const int cppDisplay = languages->findText(QStringLiteral("C++"));
+		check(cppDisplay >= 0 && languages->itemData(cppDisplay).toString() == QStringLiteral("cpp"),
+			"language list displays upstream descriptions while retaining XML lexer keys");
+		chooseStyle(dialog, QString(), QStringLiteral("Document map"));
+		check(!dialog.findChild<QComboBox *>(QStringLiteral("fontName"))->isEnabled()
+			&& !dialog.findChild<QCheckBox *>(QStringLiteral("bold"))->isEnabled(),
+			"a WidgetStyle without fontName disables the upstream font controls");
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+		dialog.findChild<QCheckBox *>(QStringLiteral("bold"))->setChecked(true);
+		QApplication::processEvents();
+		bool semanticWarningAnswered = false;
+		QTimer::singleShot(250, [&semanticWarningAnswered] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			check(box, "unsaved semantic theme warning appears");
+			auto *yes = box->button(QMessageBox::Yes);
+			check(yes, "unsaved semantic theme warning has Yes");
+			semanticWarningAnswered = true;
+			yes->click();
+		});
+		chooseTheme(dialog, QStringLiteral("Тема Импорт"));
+		QApplication::processEvents();
+		check(semanticWarningAnswered, "unsaved semantic theme warning Yes was answered");
+		const QByteArray savedSemantic = fileBytes(semanticImported);
+		QDomDocument semanticDocument;
+		check(static_cast<bool>(semanticDocument.setContent(savedSemantic)), "saved semantic theme remains well-formed XML");
+		const auto semanticRow = NppStyleConfigurator::findStyleElement(semanticDocument, false, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+		check(!semanticRow.isNull(), "saved semantic cpp NUMBER row exists");
+		check(semanticRow.attribute(QStringLiteral("colorStyle")) == QStringLiteral("1")
+			&& semanticRow.attribute(QStringLiteral("bgColor")) == QStringLiteral("A0B0C0"),
+			"Yes-saving a switch preserves a stored background even when its colorStyle bit is disabled");
+		check(semanticRow.attribute(QStringLiteral("fontStyle")) == QStringLiteral("1"), "Yes-saving a switch writes the edited bold bit into the semantic theme");
+		check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("D8FA3C"), "imported original theme applies to the editor");
+		check(page.send(SCI_STYLEGETBACK, 4) == xmlColour("0C1021"), "imported original theme background applies");
+		checkMapColours(window, QColor("#F8F8F8"), QColor("#0C1021"), xmlColour("D8FA3C"), xmlColour("0C1021"));
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+		auto *bold = dialog.findChild<QCheckBox *>(QStringLiteral("bold"));
+		bold->setChecked(true);
+		QApplication::processEvents();
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+	});
+	const QByteArray savedUser = fileBytes(imported);
+	check(savedUser.contains("ForeignThemeNode") && savedUser.contains("Nested value=\"1\""), "save preserves foreign XML nodes in the user theme");
+	check(savedUser.contains("name=\"NUMBER\""), "save keeps the edited lexer style element");
+	check(QFileInfo(profileDir() + QStringLiteral("/linux-preview.ini")).exists(), "user selection is persisted in profile settings");
+	check(contents(page).endsWith("//x") && contents(page).startsWith(originalBytes), "save never rewrites document bytes");
+	check(page.send(SCI_GETCURRENTPOS) == originalPos && page.send(SCI_CANUNDO), "save preserves caret position and undo history");
+	// Documents created after the save use the persisted working theme immediately.
+	command(window, IDM_FILE_NEW)->trigger();
+	QApplication::processEvents();
+	auto &fresh = activeEditor(window);
+	fresh.sends(SCI_SETTEXT, 0, "int fresh = 42;\n");
+	command(window, IDM_LANG_CPP)->trigger();
+	QApplication::processEvents();
+	check(fresh.send(SCI_STYLEGETFORE, 4) == xmlColour("D8FA3C") && fresh.send(SCI_STYLEGETBACK, 4) == xmlColour("0C1021"),
+		"new documents receive the saved user theme");
+	// The imported XML carries two MATLAB user keywords absent from
+	// langs.model.xml. Real lexing must style those complete words without
+	// styling an ordinary identifier.
+	fresh.sends(SCI_SETTEXT, 0, "endfunction endif ordinary\n");
+	command(window, IDM_LANG_MATLAB)->trigger();
+	QApplication::processEvents();
+	fresh.send(SCI_COLOURISE, 0, -1);
+	QByteArray lexerName(int(fresh.send(SCI_GETLEXERLANGUAGE, 0, 0)) + 1, '\0');
+	fresh.send(SCI_GETLEXERLANGUAGE, 0, reinterpret_cast<sptr_t>(lexerName.data()));
+	check(fresh.send(SCI_GETSTYLEAT, 0) == 4 && fresh.send(SCI_GETSTYLEAT, 12) == 4,
+		QStringLiteral("theme WordsStyle user keywords reach the real MATLAB lexer, styles %1/%2/%3 lexer %4")
+			.arg(fresh.send(SCI_GETSTYLEAT, 0)).arg(fresh.send(SCI_GETSTYLEAT, 12)).arg(fresh.send(SCI_GETSTYLEAT, 18)).arg(QString::fromUtf8(lexerName)));
+	check(fresh.send(SCI_GETSTYLEAT, 18) != 4, "ordinary MATLAB identifier is not promoted to a keyword");
+	std::printf("PASS style configurator setup %s: menu, live preview, real Scintilla values, cancel rollback, import, both views, new documents, document map, lexer keywords and save\n", russian ? "russian" : "english");
+}
+
+inline void brokenDirectory(QMainWindow &window)
+{
+	QString valid, invalid, duplicate;
+	prepareImportFixture(window, &valid, &invalid, &duplicate);
+	const QString userThemes = profileDir() + QStringLiteral("/themes");
+	check(QDir().mkpath(userThemes), "create user theme directory for the broken-directory case");
+	const QString foreign = userThemes + QStringLiteral("/foreign.keep");
+	{
+		QFile file(foreign);
+		check(file.open(QIODevice::WriteOnly), "write pre-existing foreign user file");
+		file.write("foreign-user-data");
+	}
+	check(QFile::setPermissions(userThemes, QFileDevice::ReadOwner | QFileDevice::ExeOwner), "make the user theme directory unwritable");
+	runImport(window, {valid, invalid, duplicate});
+	check(!QFileInfo::exists(userThemes + QStringLiteral("/Тема Импорт.xml")), "unwritable user theme directory was not bypassed");
+	check(fileBytes(foreign) == "foreign-user-data", "pre-existing foreign user file survived the broken directory");
+	check(QFile::setPermissions(userThemes, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner), "restore fixture permissions");
+	std::puts("PASS style theme import refuses an unwritable user directory without destroying foreign files");
+}
+
+inline void verify(QMainWindow &window)
+{
+	auto &page = editor(window);
+	check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("D8FA3C"), "imported theme foreground persists after restart");
+	check(page.send(SCI_STYLEGETBACK, 4) == xmlColour("0C1021"), "imported theme background persists after restart");
+	check(page.send(SCI_STYLEGETBOLD, 4), "edited bold font style persists after restart");
+	auto *mapToggle = command(window, IDM_VIEW_DOC_MAP);
+	mapToggle->trigger();
+	QApplication::processEvents();
+	checkMapColours(window, QColor("#F8F8F8"), QColor("#0C1021"), xmlColour("D8FA3C"), xmlColour("0C1021"));
+	page.sends(SCI_SETTEXT, 0, "endfunction endif ordinary\n");
+	command(window, IDM_LANG_MATLAB)->trigger();
+	QApplication::processEvents();
+	page.send(SCI_COLOURISE, 0, -1);
+	check(page.send(SCI_GETSTYLEAT, 0) == 4 && page.send(SCI_GETSTYLEAT, 12) == 4 && page.send(SCI_GETSTYLEAT, 18) != 4,
+		"theme lexer keywords persist after restart");
+	std::puts("PASS style configurator restart: persisted user XML theme reapplied to editor, document map and lexer keywords");
+}
+}

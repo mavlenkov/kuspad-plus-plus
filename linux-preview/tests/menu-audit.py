@@ -254,6 +254,7 @@ GROUP_EVIDENCE = [
     ("Переводы интерфейса", "ui-language.cpp, preferences-language.cpp, file-language.cpp — подписи против nativeLang"),
     ("Макросы", "macros.cpp — запись физических клавиш и команд Scintilla, воспроизведение на другой вкладке, одиночное Undo всего прохода, read-only без изменений, режим до конца файла с защитой от отсутствия продвижения, совместимость формата shortcuts.xml (Ctrl+Shift+F9, экранированный &, SCI_REPLACESEL/SCI_CHARLEFT, нормализация CR/LF в SCI_NEWLINE), сохранение нового макроса с чужими секциями"),
     ("Shortcut Mapper", "shortcut-mapper.cpp — 5 вкладок nativeLang EN/RU (Основные, Макросы, Команды Запуска, Плагины, Scintilla), фильтр и очистка, обнаружение конфликтов между вкладками, живое переназначение и очистка QAction/Scintilla/XML Tools, сохранение shortcuts.xml с чужими секциями и восстановление после перезапуска, отказ перезаписи битого shortcuts.xml"),
+    ("Style Configurator и темы", "style-configurator.cpp/.h + приёмка packaging.py — EN/RU меню и вложенные подписи, живой предпросмотр SCI_STYLEGETFORE/BACK/FONT в двух областях, отмена/Yes-No переключения тем, импорт XML из кириллического каталога с пробелами, отказ перезаписи при совпадении имени и неисправном каталоге, foreign XML, Document map и theme WordsStyle keywords после перезапуска"),
     ("Плагин XML Tools", "xmltools.py + приёмка packaging.py — Pretty print по эталону QuickXml"),
 ]
 
@@ -291,7 +292,7 @@ def build_report():
         if not logic[token]:
             del logic[token]
     test_files = [p for p in list((PREVIEW / "tests").glob("*.cpp")) + list((PREVIEW / "tests").glob("*.py"))
-                  + list((PREVIEW / "tests").glob("*.sh"))
+                  + list((PREVIEW / "tests").glob("*.h")) + list((PREVIEW / "tests").glob("*.sh"))
                   if p.name not in STRUCTURAL_TESTS and p.name != SELF_NAME]
     tests = scan_tokens(test_files, tests=True)
 

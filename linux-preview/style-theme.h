@@ -1,0 +1,533 @@
+#pragma once
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QFontDatabase>
+#include <QHash>
+#include <QSaveFile>
+#include <QSettings>
+#include <QStringList>
+#include <QtXml/QDomDocument>
+
+#include "ScintillaEditBase.h"
+#include "SciLexer.h"
+
+// Runtime representation of the Notepad++ stylers XML schema. The document is
+// kept whole in memory and is written back as XML, so unknown elements,
+// comments and attributes survive edits in the user file.
+namespace NppStyleTheme
+{
+inline constexpr int fontBold = 1, fontItalic = 2, fontUnderline = 4;
+inline constexpr auto settingsKey = "Style/ThemeFile";
+inline constexpr auto defaultThemeName = "Default (stylers.xml)";
+
+inline int xmlColour(const QString &text)
+{
+	// Parameters.cpp::strVal/hexStrVal: an empty attribute is numeric zero,
+	// while invalid text is the -1 sentinel. pugixml integer attributes share
+	// the same distinction for the numeric style fields below.
+	if (text.isEmpty())
+		return 0;
+	bool ok = false;
+	const long parsed = text.toLong(&ok, 16);
+	if (!ok)
+		return -1;
+	// Parameters.cpp keeps the high byte of the parsed value when converting
+	// RRGGBB to Windows BGR, so the invalid-value sentinel -1 survives as -1.
+	const unsigned long result = static_cast<unsigned long>(parsed);
+	return int(((result >> 16) & 0xff) | (((result >> 8) & 0xff) << 8) | ((result & 0xff) << 16) | (result & 0xff000000ul));
+}
+
+inline QByteArray scintillaFontName(const QString &fontName)
+{
+	// ScintillaEditView substitutes the upstream default when XML names a font
+	// absent from the host font list, rather than passing the unknown name down.
+	if (!QFontDatabase::families().contains(fontName, Qt::CaseInsensitive))
+		return QByteArrayLiteral("Courier New");
+	return fontName.toUtf8();
+}
+
+inline QString colourXml(int colour)
+{
+	return QStringLiteral("%1%2%3")
+		.arg((colour >> 0) & 0xff, 2, 16, QLatin1Char('0'))
+		.arg((colour >> 8) & 0xff, 2, 16, QLatin1Char('0'))
+		.arg((colour >> 16) & 0xff, 2, 16, QLatin1Char('0'))
+		.toUpper();
+}
+
+struct XmlStyle
+{
+	QString name;
+	int id = -1, foreground = -1, background = -1, fontStyle = -1, fontSize = -1, colorStyle = 3, keywordClass = -1;
+	QString fontName, keywords;
+	bool fontEnabled = false;
+};
+
+inline int keywordClassIndex(const QString &name)
+{
+	// getKwClassFromName of Parameters.cpp: named classes occupy the same
+	// indexes as LANG_INDEX_*; a one-digit numeric class is accepted as well.
+	static const QHash<QString, int> classes{
+		{QStringLiteral("instre1"), 0}, {QStringLiteral("instre2"), 1},
+		{QStringLiteral("type1"), 2}, {QStringLiteral("type2"), 3}, {QStringLiteral("type3"), 4},
+		{QStringLiteral("type4"), 5}, {QStringLiteral("type5"), 6}, {QStringLiteral("type6"), 7}, {QStringLiteral("type7"), 8},
+		{QStringLiteral("substyle1"), 9}, {QStringLiteral("substyle2"), 10}, {QStringLiteral("substyle3"), 11},
+		{QStringLiteral("substyle4"), 12}, {QStringLiteral("substyle5"), 13}, {QStringLiteral("substyle6"), 14},
+		{QStringLiteral("substyle7"), 15}, {QStringLiteral("substyle8"), 16}
+	};
+	if (name.size() == 1 && name.at(0) >= QLatin1Char('0') && name.at(0) <= QLatin1Char('8'))
+		return name.at(0).unicode() - QLatin1Char('0').unicode();
+	return classes.value(name, -1);
+}
+
+struct Theme
+{
+	QString name, path;
+	QDomDocument document;
+	QHash<QString, XmlStyle> globals;
+	QHash<QString, QHash<int, XmlStyle>> lexers;
+	bool valid = false;
+};
+
+inline QString normalized(const QString &name)
+{
+	return name.trimmed().toCaseFolded();
+}
+
+inline void readStyle(XmlStyle &style, const QDomElement &element)
+{
+	style.name = element.attribute(QStringLiteral("name"));
+	style.id = element.attribute(QStringLiteral("styleID"), QStringLiteral("-1")).toInt();
+	style.colorStyle = element.attribute(QStringLiteral("colorStyle"), QStringLiteral("3")).toInt();
+	// A present but empty numeric attribute parses as zero in the original;
+	// only a missing attribute is STYLE_NOT_USED (-1). Zero is meaningful for
+	// fontStyle: it explicitly clears bold/italic/underline after STYLE_CLEARALL.
+	style.fontStyle = element.hasAttribute(QStringLiteral("fontStyle")) ? element.attribute(QStringLiteral("fontStyle")).toInt() : -1;
+	style.fontSize = element.hasAttribute(QStringLiteral("fontSize")) ? element.attribute(QStringLiteral("fontSize")).toInt() : -1;
+	style.fontName = element.attribute(QStringLiteral("fontName"));
+	style.fontEnabled = element.hasAttribute(QStringLiteral("fontName"));
+	style.keywordClass = keywordClassIndex(element.attribute(QStringLiteral("keywordClass")));
+	// makeStyle consumes only non-empty WordsStyle text as the user-keyword
+	// prefix; the element itself is otherwise left untouched in the XML.
+	style.keywords = element.text();
+	// Keep the raw colour even when a colorStyle bit is off. Upstream uses the
+	// bit only at application time for lexer styles; most GlobalStyles widgets
+	// read the stored colour directly regardless of that bit.
+	style.foreground = element.hasAttribute(QStringLiteral("fgColor")) ? xmlColour(element.attribute(QStringLiteral("fgColor"))) : -1;
+	style.background = element.hasAttribute(QStringLiteral("bgColor")) ? xmlColour(element.attribute(QStringLiteral("bgColor"))) : -1;
+}
+
+inline bool parseDocument(const QDomDocument &document, Theme &theme)
+{
+	theme = Theme();
+	const auto root = document.documentElement();
+	if (root.tagName() != QLatin1String("NotepadPlus"))
+		return false;
+	const auto lexerStyles = root.firstChildElement(QStringLiteral("LexerStyles"));
+	const auto globalStyles = root.firstChildElement(QStringLiteral("GlobalStyles"));
+	if (lexerStyles.isNull() || globalStyles.isNull())
+		return false;
+	for (auto lexer = lexerStyles.firstChildElement(QStringLiteral("LexerType")); !lexer.isNull(); lexer = lexer.nextSiblingElement(QStringLiteral("LexerType")))
+	{
+		const auto lexerName = lexer.attribute(QStringLiteral("name"));
+		if (lexerName.isEmpty())
+			continue;
+		if (theme.lexers.contains(lexerName))
+			continue;
+		auto &styles = theme.lexers[lexerName];
+		for (auto element = lexer.firstChildElement(QStringLiteral("WordsStyle")); !element.isNull(); element = element.nextSiblingElement(QStringLiteral("WordsStyle")))
+		{
+			XmlStyle style;
+			readStyle(style, element);
+			if (style.id >= 0 && !styles.contains(style.id))
+				styles.insert(style.id, style);
+		}
+	}
+	for (auto element = globalStyles.firstChildElement(QStringLiteral("WidgetStyle")); !element.isNull(); element = element.nextSiblingElement(QStringLiteral("WidgetStyle")))
+	{
+		XmlStyle style;
+		readStyle(style, element);
+		if (!theme.globals.contains(style.name))
+			theme.globals.insert(style.name, style);
+	}
+	theme.document = document;
+	theme.valid = true;
+	return true;
+}
+
+inline bool loadFile(const QString &path, Theme &theme)
+{
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly))
+		return false;
+	QDomDocument document;
+	if (!document.setContent(&file))
+		return false;
+	if (!parseDocument(document, theme))
+		return false;
+	theme.path = path;
+	theme.name = QFileInfo(path).completeBaseName();
+	return true;
+}
+
+inline QDomElement firstElement(QDomDocument &document, const QString &rootName, const QString &elementName)
+{
+	auto root = document.documentElement();
+	if (root.isNull())
+		root = document.appendChild(document.createElement(QStringLiteral("NotepadPlus"))).toElement();
+	auto group = root.firstChildElement(rootName);
+	if (group.isNull())
+		group = root.appendChild(document.createElement(rootName)).toElement();
+	return group.firstChildElement(elementName);
+}
+
+struct Store
+{
+	QString profileDir, appDir;
+	Theme active;
+	bool darkDefault = false;
+
+	static Store &instance()
+	{
+		static Store store;
+		return store;
+	}
+
+	QString userThemeDir() const { return profileDir + QStringLiteral("/themes"); }
+	QString userStylersPath() const { return profileDir + QStringLiteral("/stylers.xml"); }
+	QString installedThemeDir() const { return appDir + QStringLiteral("/themes"); }
+	QString installedDefaultPath() const { return appDir + QStringLiteral("/stylers.xml"); }
+
+	void configure(const QString &profile, const QString &application, bool darkPalette)
+	{
+		if (!profileDir.isEmpty() && profileDir == profile)
+			return;
+		profileDir = profile;
+		appDir = application;
+		darkDefault = darkPalette;
+		QDir().mkpath(profileDir);
+		const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+		const QString saved = settings.value(QLatin1String(settingsKey)).toString();
+		if (!saved.isEmpty() && loadFile(saved, active))
+			return;
+		// A per-user stylers.xml always outranks the read-only installation bank.
+		if (loadFile(userStylersPath(), active))
+			return;
+		// The Linux preview historically follows a dark desktop palette even before
+		// the user opens the configurator; retain that as the implicit initial theme.
+		if (darkPalette && loadFile(installedThemeDir() + QStringLiteral("/DarkModeDefault.xml"), active))
+			return;
+		loadFile(installedDefaultPath(), active);
+	}
+
+	const XmlStyle *global(const QString &name) const
+	{
+		const auto found = active.globals.constFind(name);
+		return found == active.globals.constEnd() ? nullptr : &found.value();
+	}
+
+	const XmlStyle *lexer(const QString &language, int styleId) const
+	{
+		const auto group = active.lexers.constFind(language);
+		if (group == active.lexers.constEnd())
+			return nullptr;
+		const auto found = group.value().constFind(styleId);
+		return found == group.value().constEnd() ? nullptr : &found.value();
+	}
+
+	QString lexerKeywords(const QString &language, int keywordClass) const
+	{
+		const auto group = active.lexers.constFind(language);
+		if (group == active.lexers.constEnd())
+			return {};
+		QString result;
+		for (const auto &style : group.value())
+			if (style.keywordClass == keywordClass && !style.keywords.isEmpty())
+				result = style.keywords;
+		return result;
+	}
+
+	QList<QPair<QString, QString>> themes() const
+	{
+		QList<QPair<QString, QString>> out;
+		out.append({QString::fromLatin1(defaultThemeName), userStylersPath()});
+		QSet<QString> names{normalized(QString::fromLatin1(defaultThemeName))};
+		for (const auto &root : {userThemeDir(), installedThemeDir()})
+		{
+			const QDir dir(root);
+			for (const auto &info : dir.entryInfoList({QStringLiteral("*.xml")}, QDir::Files | QDir::Readable, QDir::Name))
+			{
+				const QString name = info.completeBaseName();
+				const QString key = normalized(name);
+				if (!key.isEmpty() && !names.contains(key))
+				{
+					names.insert(key);
+					out.append({name, info.absoluteFilePath()});
+				}
+			}
+		}
+		return out;
+	}
+
+	bool themeNameExists(const QString &name) const
+	{
+		const QString key = normalized(name);
+		for (const auto &entry : themes())
+			if (normalized(entry.first) == key)
+				return true;
+		return false;
+	}
+
+	QString saveTargetFor(const QString &themeName) const
+	{
+		if (normalized(themeName) == normalized(QString::fromLatin1(defaultThemeName)))
+			return userStylersPath();
+		QDir().mkpath(userThemeDir());
+		return userThemeDir() + QLatin1Char('/') + themeName + QStringLiteral(".xml");
+	}
+
+	bool saveActive(const QString &themeName, QString *error = nullptr)
+	{
+		const QString target = saveTargetFor(themeName);
+		QFileInfo targetInfo(target);
+		QDir().mkpath(targetInfo.absolutePath());
+		QSaveFile file(target);
+		if (!file.open(QIODevice::WriteOnly))
+		{
+			if (error)
+				*error = file.errorString();
+			return false;
+		}
+		file.write(active.document.toString(2).toUtf8());
+		if (!file.commit())
+		{
+			if (error)
+				*error = file.errorString();
+			return false;
+		}
+		active.path = target;
+		active.name = themeName;
+		QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+		settings.setValue(QLatin1String(settingsKey), target);
+		return true;
+	}
+
+	void replaceActive(const Theme &theme)
+	{
+		active = theme;
+	}
+};
+
+inline bool selectionTextSingleColor()
+{
+	// Same upstream configuration name. The Qt Preferences editing page is a
+	// separate stage, but a user-provided setting is honoured here already.
+	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+	return settings.value(QStringLiteral("Scintilla/selectedTextForegroundSingleColor"), false).toBool();
+}
+
+inline constexpr int rgb(int red, int green, int blue) { return red | (green << 8) | (blue << 16); }
+inline constexpr int findDlgHighlightIndicator = 30;
+inline constexpr int urlIndicator = 8;
+
+inline void applyGlobalFrame(ScintillaEditBase &editor, bool clearAll = true)
+{
+	const auto &store = Store::instance();
+	if (!store.active.valid)
+		return;
+	const auto applyStyle = [&](int style, const XmlStyle *value) {
+		if (!value)
+			return;
+		// ScintillaEditView::setSpecialStyle honours the colorStyle bitmask at
+		// this layer. The raw sentinel is still passed when the bit is enabled,
+		// matching the original malformed/incomplete-attribute behaviour.
+		if (value->colorStyle & 1)
+			editor.send(SCI_STYLESETFORE, style, value->foreground);
+		if (value->colorStyle & 2)
+			editor.send(SCI_STYLESETBACK, style, value->background);
+		if (!value->fontName.isEmpty())
+		{
+			const auto encoded = scintillaFontName(value->fontName);
+			editor.send(SCI_STYLESETFONT, style, reinterpret_cast<sptr_t>(encoded.constData()));
+		}
+		if (value->fontSize > 0)
+			editor.send(SCI_STYLESETSIZE, style, value->fontSize);
+		if (value->fontStyle >= 0)
+		{
+			editor.send(SCI_STYLESETBOLD, style, (value->fontStyle & fontBold) != 0);
+			editor.send(SCI_STYLESETITALIC, style, (value->fontStyle & fontItalic) != 0);
+			editor.send(SCI_STYLESETUNDERLINE, style, (value->fontStyle & fontUnderline) != 0);
+		}
+	};
+	if (const auto *defaultStyle = store.global(QStringLiteral("Default Style")))
+	{
+		// defineDocType deliberately overrides transparency of STYLE_DEFAULT:
+		// its colour channels are applied even if colorStyle says otherwise.
+		XmlStyle forced = *defaultStyle;
+		forced.colorStyle = 3;
+		applyStyle(STYLE_DEFAULT, &forced);
+	}
+	if (clearAll)
+		editor.send(SCI_STYLECLEARALL);
+	applyStyle(STYLE_LINENUMBER, store.global(QStringLiteral("Line number margin")));
+	applyStyle(STYLE_BRACELIGHT, store.global(QStringLiteral("Brace highlight style")));
+	applyStyle(STYLE_BRACEBAD, store.global(QStringLiteral("Bad brace colour")));
+	applyStyle(STYLE_INDENTGUIDE, store.global(QStringLiteral("Indent guideline style")));
+	// Scintilla global widgets with dedicated element/message channels rather
+	// than lexer style IDs. These direct reads intentionally ignore colorStyle,
+	// as ScintillaEditView::performGlobalStyles does; rows absent from an
+	// incomplete XML fall back to the same colours hard-coded upstream.
+	const auto element = [&](int elementId, int colour) {
+		editor.send(SCI_SETELEMENTCOLOUR, elementId, static_cast<sptr_t>(static_cast<unsigned>(colour) | 0xff000000u));
+	};
+	if (const auto *line = store.global(QStringLiteral("Current line background colour")); line)
+		element(SC_ELEMENT_CARET_LINE_BACK, line->background);
+	constexpr int black = 0, grey = rgb(128, 128, 128), liteGrey = rgb(192, 192, 192), veryLiteGrey = rgb(224, 224, 224);
+	const auto *selection = store.global(QStringLiteral("Selected text colour"));
+	const int selectionBack = selection ? selection->background : grey;
+	const int selectionFore = selection ? selection->foreground : black;
+	// Upstream applies the foreground only when the separate
+	// selectedTextForegroundSingleColor preference is enabled; disabling that
+	// preference resets the three selection-text elements.
+	if (selectionTextSingleColor())
+	{
+		element(SC_ELEMENT_SELECTION_TEXT, selectionFore);
+		element(SC_ELEMENT_SELECTION_INACTIVE_TEXT, selectionFore);
+		element(SC_ELEMENT_SELECTION_ADDITIONAL_TEXT, selectionFore);
+	}
+	else
+	{
+		editor.send(SCI_RESETELEMENTCOLOUR, SC_ELEMENT_SELECTION_TEXT);
+		editor.send(SCI_RESETELEMENTCOLOUR, SC_ELEMENT_SELECTION_INACTIVE_TEXT);
+		editor.send(SCI_RESETELEMENTCOLOUR, SC_ELEMENT_SELECTION_ADDITIONAL_TEXT);
+	}
+	element(SC_ELEMENT_SELECTION_BACK, selectionBack);
+	element(SC_ELEMENT_SELECTION_INACTIVE_BACK, selectionBack);
+	const auto *multi = store.global(QStringLiteral("Multi-selected text color"));
+	element(SC_ELEMENT_SELECTION_ADDITIONAL_BACK, multi ? multi->background : liteGrey);
+	const auto *caret = store.global(QStringLiteral("Caret colour"));
+	element(SC_ELEMENT_CARET, caret ? caret->foreground : black);
+	const auto *multiCaret = store.global(QStringLiteral("Multi-edit carets color"));
+	element(SC_ELEMENT_CARET_ADDITIONAL, multiCaret ? multiCaret->foreground : rgb(64, 64, 64));
+	const auto *edge = store.global(QStringLiteral("Edge colour"));
+	editor.send(SCI_SETEDGECOLOUR, edge ? edge->foreground : liteGrey);
+	// Margin numbers and marker numbers mirror ScintillaEditView and the port's
+	// bookmarks/change-history/folding modules: 1 symbols, 2 change history, 3 fold.
+	const auto *foldMargin = store.global(QStringLiteral("Fold margin"));
+	editor.send(SCI_SETFOLDMARGINCOLOUR, true, foldMargin ? foldMargin->background : grey);
+	editor.send(SCI_SETFOLDMARGINHICOLOUR, true, foldMargin ? foldMargin->foreground : rgb(255, 255, 255));
+	const auto *bookmark = store.global(QStringLiteral("Bookmark margin"));
+	const auto *lineNumber = store.global(QStringLiteral("Line number margin"));
+	editor.send(SCI_SETMARGINTYPEN, 1, SC_MARGIN_COLOUR);
+	editor.send(SCI_SETMARGINBACKN, 1, bookmark ? bookmark->background : lineNumber ? lineNumber->background : veryLiteGrey);
+	const auto *historyMargin = store.global(QStringLiteral("Change History margin"));
+	editor.send(SCI_SETMARGINTYPEN, 2, SC_MARGIN_COLOUR);
+	editor.send(SCI_SETMARGINBACKN, 2, historyMargin ? historyMargin->background : lineNumber ? lineNumber->background : veryLiteGrey);
+	const auto historyColour = [&](const QString &name, int marker, int insertionIndicator, int deletionIndicator, int fallback) {
+		const auto *value = store.global(name);
+		const int foreground = value ? value->foreground : fallback;
+		const int background = value ? value->background : fallback;
+		editor.send(SCI_MARKERSETFORE, marker, foreground);
+		editor.send(SCI_MARKERSETBACK, marker, background);
+		editor.send(SCI_INDICSETFORE, insertionIndicator, foreground);
+		editor.send(SCI_INDICSETFORE, deletionIndicator, foreground);
+	};
+	historyColour(QStringLiteral("Change History modified"), SC_MARKNUM_HISTORY_MODIFIED,
+		INDICATOR_HISTORY_MODIFIED_INSERTION, INDICATOR_HISTORY_MODIFIED_DELETION, rgb(0xff, 0x80, 0x00));
+	historyColour(QStringLiteral("Change History revert modified"), SC_MARKNUM_HISTORY_REVERTED_TO_MODIFIED,
+		INDICATOR_HISTORY_REVERTED_TO_MODIFIED_INSERTION, INDICATOR_HISTORY_REVERTED_TO_MODIFIED_DELETION, rgb(0xa0, 0xc0, 0x00));
+	historyColour(QStringLiteral("Change History revert origin"), SC_MARKNUM_HISTORY_REVERTED_TO_ORIGIN,
+		INDICATOR_HISTORY_REVERTED_TO_ORIGIN_INSERTION, INDICATOR_HISTORY_REVERTED_TO_ORIGIN_DELETION, rgb(0x40, 0xa0, 0xbf));
+	historyColour(QStringLiteral("Change History saved"), SC_MARKNUM_HISTORY_SAVED,
+		INDICATOR_HISTORY_SAVED_INSERTION, INDICATOR_HISTORY_SAVED_DELETION, rgb(0x00, 0xa0, 0x00));
+	const auto *url = store.global(QStringLiteral("URL hovered"));
+	editor.send(SCI_INDICSETHOVERFORE, urlIndicator, url ? url->foreground : grey);
+	// Upstream's getFoldColor swaps the two channels of the widget row: fgColor
+	// is the marker background and bgColor the marker foreground.
+	int foldForeground = rgb(255, 255, 255), foldBackground = grey, foldActive = rgb(255, 0, 0);
+	if (const auto *fold = store.global(QStringLiteral("Fold")); fold)
+	{
+		foldForeground = fold->background;
+		foldBackground = fold->foreground;
+	}
+	if (const auto *active = store.global(QStringLiteral("Fold active")); active)
+		foldActive = active->foreground;
+	for (const int marker : {SC_MARKNUM_FOLDEROPEN, SC_MARKNUM_FOLDER, SC_MARKNUM_FOLDERSUB, SC_MARKNUM_FOLDERTAIL,
+		SC_MARKNUM_FOLDEREND, SC_MARKNUM_FOLDEROPENMID, SC_MARKNUM_FOLDERMIDTAIL})
+	{
+		editor.send(SCI_MARKERSETFORE, marker, foldForeground);
+		editor.send(SCI_MARKERSETBACK, marker, foldBackground);
+		editor.send(SCI_MARKERSETBACKSELECTED, marker, foldActive);
+	}
+	editor.send(SCI_MARKERENABLEHIGHLIGHT, true);
+	const auto *whitespace = store.global(QStringLiteral("White space symbol"));
+	editor.send(SCI_SETWHITESPACEFORE, 1, whitespace ? whitespace->foreground : black);
+	// The universal indicator numbers are styleID values of GlobalStyles rows;
+	// setSpecialIndicator upstream reads bgColor directly and ignores colorStyle.
+	const auto indicator = [&](const QString &name, int indicatorId, int fallback) {
+		const auto *value = store.global(name);
+		const int colour = value ? value->background : fallback;
+		editor.send(SCI_INDICSETFORE, indicatorId, colour);
+		return colour;
+	};
+	indicator(QStringLiteral("Smart Highlighting"), SCE_UNIVERSAL_FOUND_STYLE_SMART, rgb(0, 0xff, 0));
+	indicator(QStringLiteral("Find Mark Style"), SCE_UNIVERSAL_FOUND_STYLE, rgb(0xff, 0, 0));
+	const int incremental = indicator(QStringLiteral("Find matches highlight all"), SCE_UNIVERSAL_FOUND_STYLE_INC, rgb(0, 0, 0xff));
+	editor.send(SCI_INDICSETFORE, findDlgHighlightIndicator, incremental);
+	indicator(QStringLiteral("Tags match highlighting"), SCE_UNIVERSAL_TAGMATCH, rgb(0x80, 0, 0xff));
+	indicator(QStringLiteral("Tags attribute"), SCE_UNIVERSAL_TAGATTR, rgb(0xff, 0xff, 0));
+	indicator(QStringLiteral("Mark Style 1"), SCE_UNIVERSAL_FOUND_STYLE_EXT1, rgb(0, 0xff, 0xff));
+	indicator(QStringLiteral("Mark Style 2"), SCE_UNIVERSAL_FOUND_STYLE_EXT2, rgb(0xff, 0x80, 0));
+	indicator(QStringLiteral("Mark Style 3"), SCE_UNIVERSAL_FOUND_STYLE_EXT3, rgb(0xff, 0xff, 0));
+	indicator(QStringLiteral("Mark Style 4"), SCE_UNIVERSAL_FOUND_STYLE_EXT4, rgb(0x80, 0, 0xff));
+	indicator(QStringLiteral("Mark Style 5"), SCE_UNIVERSAL_FOUND_STYLE_EXT5, rgb(0, 0x80, 0));
+	// Representation colour channels exist independently of whether the EOL
+	// representation is currently visible. The custom/plain appearance mode is a
+	// separate Preferences setting, but the theme channel itself is upstream data.
+	const auto *eol = store.global(QStringLiteral("EOL custom color"));
+	const int eolColour = (eol ? eol->foreground : liteGrey) | int(0xff000000u);
+	editor.send(SCI_SETREPRESENTATIONCOLOUR, reinterpret_cast<uptr_t>("\r"), eolColour);
+	editor.send(SCI_SETREPRESENTATIONCOLOUR, reinterpret_cast<uptr_t>("\n"), eolColour);
+}
+
+inline bool mergedLexerValue(const QStringList &languages, int id, const XmlStyle &fallback, XmlStyle &value)
+{
+	const auto &store = Store::instance();
+	if (!store.active.valid)
+	{
+		value = fallback;
+		return true;
+	}
+	// A theme is applied by itself, not merged with the compile-time model.
+	// Missing rows stay untouched after STYLE_CLEARALL and therefore inherit the
+	// theme's Default Style. Embedded markup languages are applied by upstream in
+	// html/javascript/php/asp order, so the later group wins a duplicate style ID.
+	for (auto it = languages.crbegin(); it != languages.crend(); ++it)
+		if (const auto *found = store.lexer(*it, id))
+		{
+			value = *found;
+			return true;
+		}
+	return false;
+}
+
+inline bool mergedLexerValue(const QString &language, int id, const XmlStyle &fallback, XmlStyle &value)
+{
+	return mergedLexerValue(QStringList{language}, id, fallback, value);
+}
+
+inline XmlStyle globalDefault(const XmlStyle &fallback)
+{
+	const auto &store = Store::instance();
+	if (!store.active.valid)
+		return fallback;
+	// Like the lexer rows, the active XML is authoritative rather than merged
+	// with the compile-time light/dark model.
+	if (const auto *found = store.global(QStringLiteral("Default Style")))
+		return *found;
+	return fallback;
+}
+}
