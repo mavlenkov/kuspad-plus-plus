@@ -9,8 +9,12 @@
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 #include <ctime>
 #include <dlfcn.h>
+#include <elf.h>
+#include <fcntl.h>
+#include <sys/mman.h>
 
 #include <QAction>
 #include <QActionGroup>
@@ -25,6 +29,7 @@
 #include <QCompleter>
 #include <QContextMenuEvent>
 #include <QCryptographicHash>
+#include <QByteArrayView>
 #include <QLibraryInfo>
 #include <QTranslator>
 
@@ -2219,98 +2224,340 @@ QString systemError(int error)
 	return QString::fromLocal8Bit(std::strerror(error));
 }
 
-// Import-time compatibility is established by inspection only. In particular this
-// never dlopens the candidate: even a valid shared object may run constructors in
-// dlopen, and the user has only chosen it in a file dialog at this point.
-bool compatibleNativePlugin(const QString &path, QString *reason)
+struct PluginCandidate
 {
-	const QFileInfo info(path);
-	if (!info.exists() || !info.isFile())
+	QString path, fileName, base;
+	int fd = -1;
+	int snapshotFd = -1;
+	uint64_t size = 0, device = 0, inode = 0;
+	mode_t mode = 0;
+	QByteArray digest;
+
+	PluginCandidate() = default;
+	~PluginCandidate()
 	{
-		if (reason)
-			*reason = path;
-		return false;
+		if (fd >= 0)
+			::close(fd);
+		if (snapshotFd >= 0)
+			::close(snapshotFd);
 	}
-	// The Linux host looks for <folder>/<folder>.so. A Windows DLL belongs to the
-	// incompatible Win32 ABI and is neither copied as a loadable plugin nor started.
-	if (info.completeBaseName().isEmpty() || info.suffix() != QStringLiteral("so"))
+	PluginCandidate(const PluginCandidate &) = delete;
+	PluginCandidate &operator=(const PluginCandidate &) = delete;
+	PluginCandidate(PluginCandidate &&other) noexcept
 	{
-		if (reason)
-			*reason = path;
-		return false;
+		*this = std::move(other);
 	}
-	QFile file(path);
-	if (!file.open(QIODevice::ReadOnly))
+	PluginCandidate &operator=(PluginCandidate &&other) noexcept
 	{
-		if (reason)
-			*reason = path;
-		return false;
+		if (this == &other)
+			return *this;
+		if (fd >= 0)
+			::close(fd);
+		if (snapshotFd >= 0)
+			::close(snapshotFd);
+		path = std::move(other.path);
+		fileName = std::move(other.fileName);
+		base = std::move(other.base);
+		fd = other.fd;
+		snapshotFd = other.snapshotFd;
+		size = other.size;
+		device = other.device;
+		inode = other.inode;
+		mode = other.mode;
+		digest = std::move(other.digest);
+		other.fd = -1;
+		other.snapshotFd = -1;
+		return *this;
 	}
-	const QByteArray head = file.read(20);
-	const auto *bytes = reinterpret_cast<const unsigned char *>(head.constData());
-	const bool elf64Linux = head.size() == 20 && bytes[0] == 0x7f && bytes[1] == 'E' && bytes[2] == 'L' && bytes[3] == 'F'
-		&& bytes[4] == 2 && bytes[5] == 1 && bytes[6] == 1 // ELF64, little-endian, current version
-		&& bytes[16] == 3 && bytes[17] == 0 // ET_DYN
-		&& bytes[18] == 62 && bytes[19] == 0; // EM_X86_64
-	if (!elf64Linux && reason)
-		*reason = path;
-	return elf64Linux;
+};
+
+bool acceptablePluginBaseName(const QString &base)
+{
+	if (base.isEmpty() || base.startsWith(u'.') || base.trimmed().isEmpty())
+		return false;
+	if (base.compare(QStringLiteral("Config"), Qt::CaseInsensitive) == 0
+		|| base.compare(QStringLiteral("disabled"), Qt::CaseInsensitive) == 0)
+		return false;
+	for (const QChar ch : base)
+		if (ch.unicode() < 32 || ch.unicode() == 127)
+			return false;
+	return true;
 }
 
-// Publish with link(2), which never replaces an existing name. A collision can
-// therefore lose the import, but can never overwrite or redirect a working module
-// through a symlink already occupying the destination.
-QString copyPluginModuleNoOverwrite(const QString &source, const QString &directory, const QString &fileName)
+QString streamPluginBytes(int input, uint64_t size, int output, QByteArray *digest)
 {
-	const QByteArray sourceNative = QFile::encodeName(source);
-	const int input = ::open(sourceNative.constData(), O_RDONLY | O_CLOEXEC);
-	if (input < 0)
-		return systemError(errno);
-	QScopeGuard closeInput([&] { ::close(input); });
-
-	struct stat sourceStat {};
-	if (::fstat(input, &sourceStat) != 0)
-		return systemError(errno);
-	if (!S_ISREG(sourceStat.st_mode))
-		return QStringLiteral("not a regular file");
-
-	QByteArray stageNative = QFile::encodeName(directory + QStringLiteral("/.plugin-import-XXXXXX"));
-	const int output = ::mkstemp(stageNative.data());
-	if (output < 0)
-		return systemError(errno);
-	QScopeGuard closeOutput([&] { ::close(output); });
-	QScopeGuard removeStage([&] { ::unlink(stageNative.constData()); });
-
+	if (size > static_cast<uint64_t>(std::numeric_limits<off_t>::max()))
+		return QStringLiteral("file is too large");
+	QCryptographicHash hash(QCryptographicHash::Sha256);
 	char buffer[65536];
-	for (;;)
+	uint64_t offset = 0;
+	while (offset < size)
 	{
-		const ssize_t amount = ::read(input, buffer, sizeof buffer);
+		const size_t wanted = static_cast<size_t>(std::min<uint64_t>(sizeof buffer, size - offset));
+		const ssize_t amount = ::pread(input, buffer, wanted, static_cast<off_t>(offset));
 		if (amount == 0)
-			break;
+			return QStringLiteral("unexpected end of file");
 		if (amount < 0)
 			return systemError(errno);
-		for (ssize_t written = 0; written < amount;)
+		hash.addData(QByteArrayView(buffer, static_cast<qsizetype>(amount)));
+		if (output >= 0)
 		{
-			const ssize_t step = ::write(output, buffer + written, static_cast<size_t>(amount - written));
-			if (step <= 0)
-				return systemError(errno);
-			written += step;
+			for (ssize_t written = 0; written < amount;)
+			{
+				const ssize_t step = ::write(output, buffer + written, static_cast<size_t>(amount - written));
+				if (step <= 0)
+					return systemError(step == 0 ? EIO : errno);
+				written += step;
+			}
 		}
+		offset += static_cast<uint64_t>(amount);
 	}
-	if (::fchmod(output, (sourceStat.st_mode & 0777) | S_IRUSR | S_IWUSR) != 0)
-		return systemError(errno);
-	if (::fsync(output) != 0)
-		return systemError(errno);
-	const QByteArray targetNative = QFile::encodeName(directory + QLatin1Char('/') + fileName);
-	if (::link(stageNative.constData(), targetNative.constData()) != 0)
-		return systemError(errno);
+	if (digest)
+		*digest = hash.result();
 	return {};
 }
 
-bool directoryEntryExists(const QString &path)
+bool elfRange(size_t size, uint64_t offset, uint64_t length)
+{
+	return offset <= static_cast<uint64_t>(size) && length <= static_cast<uint64_t>(size) - offset;
+}
+
+template <typename T>
+bool elfValue(const unsigned char *data, size_t size, uint64_t offset, T &value)
+{
+	if (!elfRange(size, offset, sizeof(T)))
+		return false;
+	std::memcpy(&value, data + offset, sizeof(T));
+	return true;
+}
+
+bool elf64ExportsPluginEntry(const unsigned char *data, size_t size)
+{
+	Elf64_Ehdr header {};
+	if (!elfValue(data, size, 0, header)
+		|| std::memcmp(header.e_ident, "\x7f" "ELF", 4) != 0
+		|| header.e_ident[EI_CLASS] != ELFCLASS64
+		|| header.e_ident[EI_DATA] != ELFDATA2LSB
+		|| header.e_ident[EI_VERSION] != EV_CURRENT
+		|| header.e_type != ET_DYN
+		|| header.e_machine != EM_X86_64
+		|| header.e_version != EV_CURRENT
+		|| header.e_shoff == 0
+		|| header.e_shentsize < sizeof(Elf64_Shdr)
+		|| header.e_shnum == 0
+		|| !elfRange(size, header.e_shoff, 0))
+		return false;
+	const uint64_t sectionCapacity = (static_cast<uint64_t>(size) - header.e_shoff) / header.e_shentsize;
+	if (header.e_shnum > sectionCapacity)
+		return false;
+
+	for (unsigned index = 0; index < header.e_shnum; ++index)
+	{
+		const uint64_t sectionPosition = header.e_shoff + static_cast<uint64_t>(index) * header.e_shentsize;
+		Elf64_Shdr symbols {};
+		if (!elfValue(data, size, sectionPosition, symbols) || symbols.sh_type != SHT_DYNSYM)
+			continue;
+		if (symbols.sh_entsize < sizeof(Elf64_Sym) || symbols.sh_size % symbols.sh_entsize != 0
+			|| !elfRange(size, symbols.sh_offset, symbols.sh_size) || symbols.sh_link >= header.e_shnum)
+			return false;
+		const uint64_t stringsPosition = header.e_shoff + static_cast<uint64_t>(symbols.sh_link) * header.e_shentsize;
+		Elf64_Shdr strings {};
+		if (!elfValue(data, size, stringsPosition, strings)
+			|| !elfRange(size, strings.sh_offset, strings.sh_size))
+			return false;
+		const uint64_t count = symbols.sh_size / symbols.sh_entsize;
+		for (uint64_t item = 0; item < count; ++item)
+		{
+			Elf64_Sym symbol {};
+			if (!elfValue(data, size, symbols.sh_offset + item * symbols.sh_entsize, symbol))
+				return false;
+			const unsigned binding = ELF64_ST_BIND(symbol.st_info);
+			const unsigned type = ELF64_ST_TYPE(symbol.st_info);
+			if (symbol.st_shndx == SHN_UNDEF || (binding != STB_GLOBAL && binding != STB_WEAK)
+				|| (type != STT_FUNC && type != STT_NOTYPE))
+				continue;
+			if (symbol.st_name >= strings.sh_size)
+				return false;
+			const char *name = reinterpret_cast<const char *>(data + strings.sh_offset + symbol.st_name);
+			const size_t remaining = static_cast<size_t>(strings.sh_size - symbol.st_name);
+			const void *end = std::memchr(name, 0, remaining);
+			if (!end)
+				return false;
+			static const char expected[] = "nppPluginEntry";
+			const size_t length = static_cast<const char *>(end) - name;
+			if (length == sizeof(expected) - 1 && std::memcmp(name, expected, length) == 0)
+				return true;
+		}
+	}
+	return false;
+}
+
+// Import-time compatibility is established by inspection only. In particular this
+// never dlopens the candidate: even a valid shared object may run constructors in
+// dlopen, and the user has only chosen it in a file dialog at this point.
+bool compatibleNativePlugin(const QString &path, PluginCandidate &candidate)
 {
 	const QFileInfo info(path);
-	return info.exists() || info.isSymLink();
+	candidate.path = path;
+	candidate.fileName = info.fileName();
+	candidate.base = info.completeBaseName();
+	if (!acceptablePluginBaseName(candidate.base) || info.suffix() != QStringLiteral("so"))
+		return false;
+	const int input = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_CLOEXEC);
+	if (input < 0)
+		return false;
+	candidate.fd = input;
+
+	struct stat sourceStat {};
+	if (::fstat(input, &sourceStat) != 0 || !S_ISREG(sourceStat.st_mode) || sourceStat.st_size <= 0)
+		return false;
+	const uint64_t size = static_cast<uint64_t>(sourceStat.st_size);
+	if (size > static_cast<uint64_t>(std::numeric_limits<size_t>::max()))
+		return false;
+	candidate.snapshotFd = ::memfd_create("npp-plugin-import", MFD_CLOEXEC);
+	if (candidate.snapshotFd < 0)
+		return false;
+	if (!streamPluginBytes(input, size, candidate.snapshotFd, &candidate.digest).isEmpty())
+		return false;
+	void *mapping = ::mmap(nullptr, static_cast<size_t>(size), PROT_READ, MAP_PRIVATE, candidate.snapshotFd, 0);
+	if (mapping == MAP_FAILED)
+		return false;
+	const bool exportsEntry = elf64ExportsPluginEntry(static_cast<const unsigned char *>(mapping), static_cast<size_t>(size));
+	::munmap(mapping, static_cast<size_t>(size));
+	if (!exportsEntry)
+		return false;
+	candidate.size = size;
+	candidate.device = static_cast<uint64_t>(sourceStat.st_dev);
+	candidate.inode = static_cast<uint64_t>(sourceStat.st_ino);
+	candidate.mode = sourceStat.st_mode & 0777;
+	return true;
+}
+
+QString pluginSnapshotError(const PluginCandidate &candidate)
+{
+	const auto changed = [] { return NppUiLanguage::port("plugin.import-changed-detail"); };
+	struct stat openStat {}, pathStat {};
+	if (::fstat(candidate.fd, &openStat) != 0
+		|| ::stat(QFile::encodeName(candidate.path).constData(), &pathStat) != 0
+		|| !S_ISREG(openStat.st_mode) || !S_ISREG(pathStat.st_mode)
+		|| static_cast<uint64_t>(openStat.st_dev) != candidate.device
+		|| static_cast<uint64_t>(openStat.st_ino) != candidate.inode
+		|| static_cast<uint64_t>(pathStat.st_dev) != candidate.device
+		|| static_cast<uint64_t>(pathStat.st_ino) != candidate.inode
+		|| static_cast<uint64_t>(openStat.st_size) != candidate.size
+		|| static_cast<uint64_t>(pathStat.st_size) != candidate.size)
+		return changed();
+	QByteArray digest;
+	const QString error = streamPluginBytes(candidate.fd, candidate.size, -1, &digest);
+	if (!error.isEmpty())
+		return error;
+	return digest == candidate.digest ? QString() : changed();
+}
+
+int openChildDirectoryNoFollow(int parent, const QString &name, QString *error)
+{
+	const QByteArray native = QFile::encodeName(name);
+	int directory = ::openat(parent, native.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (directory < 0 && errno == ENOENT)
+	{
+		if (::mkdirat(parent, native.constData(), 0700) != 0 && errno != EEXIST)
+		{
+			if (error)
+				*error = systemError(errno);
+			return -1;
+		}
+		directory = ::openat(parent, native.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	}
+	if (directory < 0 && error)
+		*error = systemError(errno);
+	return directory;
+}
+
+int openUserPluginsRoot(const QString &rootPath, QString *error)
+{
+	const QString root = QDir::cleanPath(rootPath);
+	const QString profile = QFileInfo(root).path();
+	const QString parentPath = QFileInfo(profile).path();
+	const QString profileName = QFileInfo(profile).fileName();
+	const QString rootName = QFileInfo(root).fileName();
+	if (rootPath.isEmpty() || profileName.isEmpty() || rootName.isEmpty()
+		|| profileName == QStringLiteral(".") || profileName == QStringLiteral("..")
+		|| rootName == QStringLiteral(".") || rootName == QStringLiteral(".."))
+	{
+		if (error)
+			*error = QStringLiteral("invalid plugin root");
+		return -1;
+	}
+
+	int parent = ::open(QFile::encodeName(parentPath).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (parent < 0 && errno == ENOENT && QDir().mkpath(parentPath))
+		parent = ::open(QFile::encodeName(parentPath).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (parent < 0)
+	{
+		if (error)
+			*error = systemError(errno);
+		return -1;
+	}
+	QScopeGuard closeParent([&] { ::close(parent); });
+	const int profileFd = openChildDirectoryNoFollow(parent, profileName, error);
+	if (profileFd < 0)
+		return -1;
+	QScopeGuard closeProfile([&] { ::close(profileFd); });
+	return openChildDirectoryNoFollow(profileFd, rootName, error);
+}
+
+// Publish only bytes whose identity and digest still match the confirmed snapshot.
+// The staging file and the final no-overwrite linkat are both made through the
+// already opened destination directory, so replacing a directory by a symlink
+// cannot redirect publication outside the user plugin root.
+QString copyPluginModuleNoOverwrite(PluginCandidate &candidate, int rootFd)
+{
+	QString error = pluginSnapshotError(candidate);
+	if (!error.isEmpty())
+		return error;
+
+	const QByteArray baseNative = QFile::encodeName(candidate.base);
+	int directory = ::openat(rootFd, baseNative.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (directory < 0 && errno == ENOENT)
+	{
+		if (::mkdirat(rootFd, baseNative.constData(), 0700) != 0 && errno != EEXIST)
+			return systemError(errno);
+		directory = ::openat(rootFd, baseNative.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	}
+	if (directory < 0)
+		return systemError(errno);
+	QScopeGuard closeDirectory([&] { ::close(directory); });
+
+	static unsigned sequence = 0;
+	QByteArray stageNative;
+	int output = -1;
+	for (unsigned attempt = 0; attempt < 100 && output < 0; ++attempt)
+	{
+		const QString name = QStringLiteral(".plugin-import-%1-%2").arg(static_cast<qlonglong>(::getpid())).arg(++sequence);
+		stageNative = QFile::encodeName(name);
+		output = ::openat(directory, stageNative.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+		if (output < 0 && errno != EEXIST)
+			return systemError(errno);
+	}
+	if (output < 0)
+		return systemError(EEXIST);
+	QScopeGuard closeOutput([&] { ::close(output); });
+	QScopeGuard removeStage([&] { ::unlinkat(directory, stageNative.constData(), 0); });
+
+	QByteArray copiedDigest;
+	error = streamPluginBytes(candidate.snapshotFd, candidate.size, output, &copiedDigest);
+	if (!error.isEmpty())
+		return error;
+	if (copiedDigest != candidate.digest)
+		return NppUiLanguage::port("plugin.import-changed-detail");
+	if (::fchmod(output, candidate.mode | S_IRUSR | S_IWUSR) != 0)
+		return systemError(errno);
+	if (::fsync(output) != 0)
+		return systemError(errno);
+	const QByteArray targetNative = QFile::encodeName(candidate.fileName);
+	if (::linkat(directory, stageNative.constData(), directory, targetNative.constData(), 0) != 0)
+		return systemError(errno);
+	return {};
 }
 
 } // namespace
@@ -2339,11 +2586,14 @@ void PreviewWindow::importPlugins()
 		return;
 
 	QStringList incompatible;
+	std::vector<PluginCandidate> candidates;
 	for (const QString &path : paths)
 	{
-		QString bad;
-		if (!compatibleNativePlugin(path, &bad))
-			incompatible.append(bad);
+		PluginCandidate candidate;
+		if (compatibleNativePlugin(path, candidate))
+			candidates.push_back(std::move(candidate));
+		else
+			incompatible.append(path);
 	}
 	if (!incompatible.isEmpty())
 	{
@@ -2366,31 +2616,23 @@ void PreviewWindow::importPlugins()
 
 	const QString root = userPluginsDirectory();
 	QStringList copied, problems;
-	if (root.isEmpty() || !QDir().mkpath(root))
-		problems.append(root);
+	QString rootError;
+	const int rootFd = openUserPluginsRoot(root, &rootError);
+	if (rootFd < 0)
+	{
+		problems.append(root + QStringLiteral(" — ") + NppUiLanguage::port("plugin.import-root-error-detail").arg(rootError));
+	}
 	else
 	{
-		for (const QString &path : paths)
+		QScopeGuard closeRoot([&] { ::close(rootFd); });
+		for (PluginCandidate &candidate : candidates)
 		{
-			const QFileInfo source(path);
-			const QString base = source.completeBaseName();
-			const QString folder = root + QLatin1Char('/') + base;
-			const QFileInfo folderInfo(folder);
-			if (directoryEntryExists(folder) && (!folderInfo.isDir() || folderInfo.isSymLink()))
-			{
-				problems.append(folder);
-				continue;
-			}
-			if (!directoryEntryExists(folder) && !QDir(root).mkdir(base))
-			{
-				problems.append(folder);
-				continue;
-			}
-			const QString error = copyPluginModuleNoOverwrite(path, folder, source.fileName());
+			const QString target = root + QLatin1Char('/') + candidate.base + QLatin1Char('/') + candidate.fileName;
+			const QString error = copyPluginModuleNoOverwrite(candidate, rootFd);
 			if (!error.isEmpty())
-				problems.append(folder + QLatin1Char('/') + source.fileName() + QStringLiteral(" — ") + error);
+				problems.append(target + QStringLiteral(" — ") + error);
 			else
-				copied.append(folder + QLatin1Char('/') + source.fileName());
+				copied.append(target);
 		}
 	}
 

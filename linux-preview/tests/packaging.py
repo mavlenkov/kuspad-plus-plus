@@ -464,7 +464,11 @@ def compile_plugin_import_probe(root, env):
     subprocess.run(["c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-fPIC", "-shared",
                     "-I" + str(preview), str(preview / "tests/plugin-import-fixture.cpp"),
                     "-o", fixture], env=compile_env, check=True)
-    return probe, fixture
+    plain = root / "plugin-import-plain.so"
+    subprocess.run(["c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-fPIC", "-shared",
+                    str(preview / "tests/plugin-import-plain.cpp"),
+                    "-o", plain], env=compile_env, check=True)
+    return probe, fixture, plain
 
 
 def run_plugin_import(binary, profile_env, cwd, phase, language):
@@ -479,23 +483,24 @@ def run_plugin_import(binary, profile_env, cwd, phase, language):
         raise RuntimeError(f"installed plugin import {language}/{phase} rc={proc.returncode}:\n{tail}")
 
 
-def plugin_import_scenarios(root, env, session_probe, binary):
+def plugin_import_scenarios(root, env, session_probe, binary, label="x11"):
     """Run the real QFileDialog import flow against the installed binary in a
     separate first/restart process pair. The module is copied only into the
     isolated user's plugin root; the read-only package plugins root is never
     writable or modified."""
     import shutil
-    plugin_probe, fixture = compile_plugin_import_probe(root, env)
+    plugin_probe, fixture, plain = compile_plugin_import_probe(root, env)
     base = dict(env, LD_PRELOAD=session_probe.name + " " + plugin_probe.name,
                 LD_LIBRARY_PATH=str(root))
     package_plugins = Path(binary).resolve().parent / "plugins"
     package_plugins.chmod(0o555)  # mimic a read-only system plugin root for the import process
     for language in ("russian", "english"):
-        p = profile(root / ("x11-plugin-import-" + language), base)
+        p = profile(root / (label + "-plugin-import-" + language), base)
         p.env["NPP_UI_LANGUAGE"] = language
         sources = p.directory / "исходники плагинов"
         sources.mkdir()
         shutil.copy2(fixture, sources / "импорт фикстура.so")
+        shutil.copy2(plain, sources / "plain library.so")
         (sources / "windows-plugin.dll").write_bytes(b"MZ not a linux shared object\n")
         (p.directory / "pretty.xml").write_bytes(
             '<root><child атрибут="значение">текст</child></root>\r\n'.encode())
@@ -505,9 +510,9 @@ def plugin_import_scenarios(root, env, session_probe, binary):
             run_plugin_import(binary, p.env, p.directory, phase, language)
         assert not (package_plugins / "импорт фикстура").exists(), (
             "import never writes into the read-only package plugin root")
-    print("PASS X11 installed plugin import: real QFileDialog, security confirmation, "
-          "no dlopen on cancel/copy, collisions/write errors, separate restart process, "
-          "single XML Tools and imported command/Undo in RU/EN", flush=True)
+    print("PASS " + label.upper() + " installed plugin import: real QFileDialog, security confirmation, "
+          "snapshot mutation/name/root-link refusals, no dlopen on cancel/copy, collisions/write errors, "
+          "separate restart process, single XML Tools and imported command/Undo in RU/EN", flush=True)
 
 
 def wayland_scenarios(root, env, probe, binary):
@@ -558,6 +563,7 @@ def wayland_scenarios(root, env, probe, binary):
             (p.directory / "sample.cpp").write_text("int answer = 42;\n// комментарий\n", encoding="utf-8")
             run_editor(binary, "packaging-style-setup", p.directory, "sample.cpp", p.env)
             run_editor(binary, "packaging-style-verify", p.directory, "sample.cpp", p.env)
+            plugin_import_scenarios(root, wl, probe, binary, label="wayland")
         finally:
             wm.terminate()
             try:

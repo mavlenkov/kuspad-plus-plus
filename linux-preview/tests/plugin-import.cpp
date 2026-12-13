@@ -19,6 +19,7 @@
 #include <QTabWidget>
 #include <QTimer>
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -98,6 +99,48 @@ Step messageStep(const char *objectName, bool accept, QString *capturedTitle, QS
 			QTimer::singleShot(0, next);
 		clickRole(*box, accept ? QMessageBox::AcceptRole : QMessageBox::RejectRole);
 	};
+}
+
+Step mutatingConfirmStep(std::function<void()> mutation, Step next)
+{
+	return [mutation, next] {
+		auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+		check(box && box->objectName() == QStringLiteral("pluginImportConfirm"), "expected plugin import confirmation");
+		mutation();
+		if (next)
+			QTimer::singleShot(0, next);
+		clickRole(*box, QMessageBox::AcceptRole);
+	};
+}
+
+void replaceAtomically(const QString &path, const QByteArray &bytes)
+{
+	const QString staging = path + QStringLiteral(".atomic");
+	const int output = ::open(QFile::encodeName(staging).constData(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	check(output >= 0, "create atomic replacement staging");
+	for (qsizetype written = 0; written < bytes.size();)
+	{
+		const ssize_t step = ::write(output, bytes.constData() + written, static_cast<size_t>(bytes.size() - written));
+		check(step > 0, "write atomic replacement staging");
+		written += step;
+	}
+	check(::fchmod(output, 0755) == 0, "preserve executable fixture mode in atomic replacement");
+	check(::close(output) == 0, "close atomic replacement staging");
+	check(::rename(QFile::encodeName(staging).constData(), QFile::encodeName(path).constData()) == 0,
+		"atomically replace the selected module");
+}
+
+void flipLastByte(const QString &path)
+{
+	const int fd = ::open(QFile::encodeName(path).constData(), O_RDWR | O_CLOEXEC);
+	check(fd >= 0, "open selected module for in-place mutation");
+	check(::lseek(fd, -1, SEEK_END) >= 0, "seek to the last selected byte");
+	char ch = 0;
+	check(::read(fd, &ch, 1) == 1, "read the last selected byte");
+	check(::lseek(fd, -1, SEEK_END) >= 0, "seek back for in-place mutation");
+	ch ^= 1;
+	check(::write(fd, &ch, 1) == 1, "flip the last selected byte in place");
+	check(::close(fd) == 0, "close in-place mutation");
 }
 
 void chooseFile(const QString &path, bool accept, Step next = {})
@@ -212,6 +255,32 @@ void firstRun(QMainWindow &window)
 	check(!QFileInfo::exists(root + QStringLiteral("/windows-plugin")) && !QFileInfo::exists(marker),
 		"incompatible DLL neither copied nor loaded");
 
+	// A valid Linux shared object without nppPluginEntry is not a compatible plugin.
+	errorText.clear();
+	const QString plain = sourcePath(QStringLiteral("plain library.so"));
+	chooseFile(plain, true, messageStep("pluginImportError", true, nullptr, &errorText));
+	triggerImport(window);
+	check(errorText.contains(QStringLiteral("nppPluginEntry")), "plain library rejection explains the missing plugin entry point");
+	check(!QFileInfo::exists(root + QStringLiteral("/plain library")) && !QFileInfo::exists(marker),
+		"plain Linux library neither copied nor loaded");
+
+	// Names which the loader never loads are refused before publication, case-insensitively.
+	for (const QString &name : {QStringLiteral("disabled.so"), QStringLiteral("CONFIG.so"), QStringLiteral(".hidden.so"), QStringLiteral(".so")})
+	{
+		const QString reserved = sourcePath(name);
+		QFile::remove(reserved);
+		check(QFile::copy(source, reserved), "copy fixture under reserved test name " + name);
+		const QString base = QFileInfo(reserved).completeBaseName();
+		const int entriesBefore = QDir(root).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).size();
+		errorText.clear();
+		chooseFile(reserved, true, messageStep("pluginImportError", true, nullptr, &errorText));
+		triggerImport(window);
+		const int entriesAfter = QDir(root).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).size();
+		check((base.isEmpty() ? entriesAfter == entriesBefore : !QFileInfo::exists(root + QLatin1Char('/') + base)),
+			"reserved or hidden plugin name is not published: " + name);
+	}
+	check(!QFileInfo::exists(marker), "no constructor ran for incompatible or reserved modules");
+
 	// Confirmed import copies bytes only. Loading is deferred to the next process.
 	QString restartTitle, restartText;
 	confirmTitle.clear(); confirmText.clear();
@@ -234,6 +303,33 @@ void firstRun(QMainWindow &window)
 	check(errorText.contains(QStringLiteral("импорт фикстура.so")), "repeat import reports the collision");
 	check(restartText.isEmpty() && readBytes(target) == sourceBytes,
 		"repeat import does not rewrite the working module or claim a new install");
+
+	// The confirmation is bound to the inspected bytes. Replacing, editing or removing
+	// the file while that dialog is open must refuse publication instead of copying new bytes.
+	const QString mutationSource = sourcePath(QStringLiteral("mutation fixture.so"));
+	const QString mutationTarget = root + QStringLiteral("/mutation fixture/mutation fixture.so");
+	const auto expectMutationRefusal = [&](const QString &label, const std::function<void()> &mutation) {
+		replaceAtomically(mutationSource, sourceBytes);
+		errorText.clear();
+		chooseFile(mutationSource, true, mutatingConfirmStep(mutation,
+			messageStep("pluginImportError", true, nullptr, &errorText)));
+		triggerImport(window);
+		check(!QFileInfo::exists(mutationTarget) && !QFileInfo::exists(marker), label + ": nothing is published or loaded");
+		check(errorText.contains(russian ? QStringLiteral("изменился или исчез") : QStringLiteral("changed or disappeared")),
+			label + ": refusal explicitly reports the changed snapshot");
+	};
+	expectMutationRefusal(QStringLiteral("atomic text replacement"), [&] {
+		replaceAtomically(mutationSource, "updated externally");
+	});
+	expectMutationRefusal(QStringLiteral("atomic valid-module replacement"), [&] {
+		replaceAtomically(mutationSource, sourceBytes + QByteArray(1, '\0'));
+	});
+	expectMutationRefusal(QStringLiteral("in-place byte mutation"), [&] {
+		flipLastByte(mutationSource);
+	});
+	expectMutationRefusal(QStringLiteral("selected file removal"), [&] {
+		check(QFile::remove(mutationSource), "remove the selected module while confirmation is open");
+	});
 
 	// A symlink already occupying another destination is a collision, never a redirect.
 	prepareCollision(window);
@@ -281,6 +377,33 @@ void firstRun(QMainWindow &window)
 	check(!QFileInfo::exists(writeFolder + QStringLiteral("/writeerror.so")) && readBytes(target) == sourceBytes,
 		"write error creates no partial module and preserves the working one");
 
+	// A plugins root which is itself a symlink is outside the target directory and is
+	// rejected without creating anything in the linked directory. The populated real
+	// root is moved aside and restored byte-for-byte around this check.
+	const QString rootBackup = root + QStringLiteral(".real");
+	const QString outsideRoot = absolute(QStringLiteral("outside-plugin-root"));
+	const QString rootlinkSource = sourcePath(QStringLiteral("rootlinkfixture.so"));
+	QFile::remove(rootlinkSource);
+	check(QFile::copy(source, rootlinkSource), "copy fixture under the root-link-test name");
+	check(!QFileInfo::exists(rootBackup), "root backup name is free");
+	check(::rename(QFile::encodeName(root).constData(), QFile::encodeName(rootBackup).constData()) == 0,
+		"move the populated real plugin root aside");
+	check(QDir().mkpath(outsideRoot), "create outside root-link target");
+	check(::symlink(QFile::encodeName(outsideRoot).constData(), QFile::encodeName(root).constData()) == 0,
+		"replace the user plugin root by a symlink");
+	errorText.clear();
+	chooseFile(rootlinkSource, true, messageStep("pluginImportConfirm", true, nullptr, nullptr,
+		messageStep("pluginImportError", true, nullptr, &errorText)));
+	triggerImport(window);
+	check(::unlink(QFile::encodeName(root).constData()) == 0, "remove the test plugin-root symlink");
+	check(::rename(QFile::encodeName(rootBackup).constData(), QFile::encodeName(root).constData()) == 0,
+		"restore the populated real plugin root");
+	check(QDir(outsideRoot).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).isEmpty(),
+		"root symlink import creates neither visible nor staging entries outside the root");
+	check(errorText.contains(russian ? QStringLiteral("символическ") : QStringLiteral("symbolic links")),
+		"root symlink refusal explicitly mentions symbolic links");
+	check(readBytes(target) == sourceBytes, "the working module survives the root symlink refusal");
+
 	// Same-inode duplicate for the restart pass: two directory entries, one physical module.
 	check(QDir().mkpath(root + QStringLiteral("/duplicatefixture")), "create duplicate fixture folder");
 	const QByteArray targetNative = QFile::encodeName(target);
@@ -292,7 +415,7 @@ void firstRun(QMainWindow &window)
 	check(QFile::copy(QCoreApplication::applicationDirPath() + QStringLiteral("/plugins/xmltools/xmltools.so"),
 		root + QStringLiteral("/xmltools/xmltools.so")), "copy xmltools into the user plugin root");
 	check(!QFileInfo::exists(marker), "no constructor ran during the whole first process");
-	std::printf("PASS plugin import first %s: real QFileDialog, cancel paths without dlopen/constructor, security warning, exact restart localization, DLL rejection, collision/symlink/write-error preservation\n",
+	std::printf("PASS plugin import first %s: real QFileDialog, cancel paths without dlopen/constructor, security warning, exact restart localization, DLL/plain/reserved rejection, snapshot mutation refusal, root/collision/symlink/write-error preservation\n",
 		russian ? "russian" : "english");
 }
 

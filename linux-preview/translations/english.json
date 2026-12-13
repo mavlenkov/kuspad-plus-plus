@@ -163,7 +163,9 @@
   "plugin.import-yes": "Import",
   "plugin.import-cancel": "Cancel",
   "plugin.import-incompatible-title": "Incompatible native plugin",
-  "plugin.import-incompatible-message": "The selected file is not a Linux x86-64 shared object for this preview. Windows .dll plugins use the Win32 ABI and are not supported. Nothing was copied or loaded.\n\n%1",
+  "plugin.import-incompatible-message": "The selected file cannot be imported as a native Notepad++ plugin for this preview. It must be a Linux x86-64 shared object exporting nppPluginEntry, and its base name must be loadable by the plugin host. Windows .dll plugins use the Win32 ABI and are not supported. Nothing was copied or loaded.\n\n%1",
   "plugin.import-copy-title": "Plugin import failed",
-  "plugin.import-copy-message": "Some plugin files were not imported. Existing files and working plugins were left unchanged.\n\n%1"
+  "plugin.import-copy-message": "Some plugin files were not imported. Existing files and working plugins were left unchanged.\n\n%1",
+  "plugin.import-changed-detail": "the selected file changed or disappeared before confirmation; nothing was imported for it",
+  "plugin.import-root-error-detail": "the user plugins directory cannot be opened as a real directory without following symbolic links (%1)"
 }

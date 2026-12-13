@@ -542,6 +542,8 @@ if [[ $probe == plugin-import ]]; then
     mkdir -p "исходники плагинов"
     c++ -std=c++17 -O2 -Wall -Wextra -fPIC -shared -I"$preview" \
         "$preview/tests/plugin-import-fixture.cpp" -o "исходники плагинов/импорт фикстура.so"
+    c++ -std=c++17 -O2 -Wall -Wextra -fPIC -shared \
+        "$preview/tests/plugin-import-plain.cpp" -o "исходники плагинов/plain library.so"
     printf 'MZ not a linux shared object\n' > "исходники плагинов/windows-plugin.dll"
     printf '<root><child атрибут="значение">текст</child></root>\r\n' > pretty.xml
     for run in "$NPP_UI_LANGUAGE" english; do
