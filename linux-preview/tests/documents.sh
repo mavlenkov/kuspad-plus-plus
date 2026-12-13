@@ -538,6 +538,24 @@ if [[ $probe == print ]]; then
         echo "FAIL private cups scheduler did not terminate cleanly" >&2; exit 1; }
     exit 0
 fi
+if [[ $probe == plugin-import ]]; then
+    mkdir -p "исходники плагинов"
+    c++ -std=c++17 -O2 -Wall -Wextra -fPIC -shared -I"$preview" \
+        "$preview/tests/plugin-import-fixture.cpp" -o "исходники плагинов/импорт фикстура.so"
+    printf 'MZ not a linux shared object\n' > "исходники плагинов/windows-plugin.dll"
+    printf '<root><child атрибут="значение">текст</child></root>\r\n' > pretty.xml
+    for run in "$NPP_UI_LANGUAGE" english; do
+        cfg="$case_dir/plugcfg-$run"
+        mkdir -p "$cfg"
+        for phase in first restart; do
+            rm -f "$case_dir/ctor-$run.log"
+            timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" NPP_UI_LANGUAGE="$run" \
+                PREVIEW_IMPORT_PHASE="$phase" NPP_IMPORT_FIXTURE_MARK="$case_dir/ctor-$run.log" \
+                "$preview/work/npp-linux-preview" -nosession pretty.xml
+        done
+    done
+    exit 0
+fi
 if [[ $probe == hash-tools ]]; then
     for run in "$NPP_UI_LANGUAGE" english; do
         python3 -c "

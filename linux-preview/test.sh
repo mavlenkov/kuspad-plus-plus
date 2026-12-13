@@ -86,6 +86,7 @@ python3 -B "$preview/tests/run-native-lifecycle.py"
 "$preview/tests/documents.sh" function-list
 "$preview/tests/documents.sh" user-defined-languages
 "$preview/tests/documents.sh" style-configurator
+"$preview/tests/documents.sh" plugin-import
 "$preview/tests/documents.sh" shortcut-mapper
 "$preview/tests/documents.sh" mimetools
 "$preview/tests/documents.sh" converter

@@ -8,7 +8,9 @@ prefix WITH A SPACE and an isolated profile, this driver verifies:
   * a user setting changed through the old build's menu survives;
   * the regular document, the session state (reopened tab) and the unsaved
     crash-draft written by the old build are exact in the new build;
-  * a foreign plugin file inside the package directory survives the upgrade.
+  * a foreign plugin file inside the package directory and a native user
+    plugin outside that prefix survive the upgrade; the user plugin is loaded
+    by the new installed binary.
 
 No network, no publication: the NEW package is the current HEAD artifact of
 the standard package build; the OLD one is a strictly earlier artifact of the
@@ -151,6 +153,16 @@ def install(inner, destdir):
     assert result.returncode == 0, f"install failed:\n{result.stdout}{result.stderr}"
 
 
+def compile_user_plugin(root):
+    """Harmless native fixture used only to prove that a plugin owned by the
+    user profile survives the package reinstall and is still loadable."""
+    output = root / "upgrade-user-fixture.so"
+    subprocess.run(["c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-fPIC", "-shared",
+                    "-I" + str(preview), str(preview / "tests/plugin-import-fixture.cpp"),
+                    "-o", output], check=True)
+    return output
+
+
 def unpack(tarball, where):
     where.mkdir(parents=True, exist_ok=True)
     with tarfile.open(tarball) as archive:
@@ -289,7 +301,14 @@ def exercise(root, env):
     manifest_before = {item.name: hashlib.sha256(item.read_bytes()).hexdigest()
                        for item in sorted(p.session.iterdir()) if item.is_file()}
 
-    # 4. Install the NEWER package over the same prefix.
+    # 4. Plant a native plugin in the USER plugin root (outside the package
+    # prefix), then install the NEWER package over the same prefix.
+    user_fixture = compile_user_plugin(root)
+    user_plugin = Path(p.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus/plugins/upgrade-fixture/upgrade-fixture.so"
+    user_plugin.parent.mkdir(parents=True)
+    user_plugin.write_bytes(user_fixture.read_bytes())
+    user_plugin.chmod(0o755)
+    constructor_marker = p.directory / "upgrade-plugin-constructor.log"
     install(unpack(new_tarball, root / "unpack-new"), destdir)
     new_binary = (target / "bin/notepad-plus-plus").resolve()
     new_version = version_of(new_binary)
@@ -298,6 +317,8 @@ def exercise(root, env):
     print(f"version: {old_version}  ->  {new_version}", flush=True)
     assert foreign.read_bytes() == "мои личные данные плагина\n".encode(), \
         "foreign plugin file intact across the upgrade"
+    assert user_plugin.read_bytes() == user_fixture.read_bytes(), \
+        "user native plugin bytes intact across the package upgrade"
     manifest_after = {item.name: hashlib.sha256(item.read_bytes()).hexdigest()
                       for item in sorted(p.session.iterdir()) if item.is_file()}
     assert manifest_after == manifest_before, \
@@ -310,10 +331,13 @@ def exercise(root, env):
     p.run(new_binary, "upgrade-verify", 60,
           extra_env={"NPP_VERIFY_LEN": str(editor_len + len(b"\r\n") + len(MARKER)),
                      "NPP_EXPECT_ZOOM": "2",
-                     "NPP_EXPECT_EDITOR": str(expectation)})
+                     "NPP_EXPECT_EDITOR": str(expectation),
+                     "NPP_IMPORT_FIXTURE_MARK": str(constructor_marker)})
+    assert constructor_marker.read_bytes() == b"constructor\n", \
+        "preserved user plugin is dlopened exactly once by the upgraded binary"
     print("PASS upgrade: same-prefix install changes --version; user setting, document, "
           "session state and the old build's crash-draft exact in the new build; "
-          "foreign plugin file intact", flush=True)
+          "foreign package plugin file intact; user native plugin preserved and loaded", flush=True)
 
 
 PAIR = None

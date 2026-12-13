@@ -446,6 +446,70 @@ def x11_scenarios(root, env, probe, binary):
           "Cyrillic import path, restart persistence and Document map colours", flush=True)
 
 
+def compile_plugin_import_probe(root, env):
+    """Build the same injected probe and harmless native fixture used by the
+    focused plugin-import suite. They are test-only payloads in the temporary
+    harness root, never part of the installed prefix."""
+    scintilla = preview.parent / "scintilla"
+    compile_env = dict(env)
+    compile_env.pop("LD_PRELOAD", None)
+    probe = root / "libplugin-import-probe.so"
+    subprocess.run(["c++", "-std=c++17", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
+                    "-I" + str(scintilla / "qt/ScintillaEditBase"), "-I" + str(scintilla / "include"),
+                    "-I" + str(scintilla / "src"), "-I" + str(preview.parent / "lexilla/include"),
+                    "-I" + str(preview.parent / "PowerEditor/src"),
+                    str(preview / "tests/plugin-import.cpp"), "@" + str(work / "qt-widgets.flags"),
+                    "-o", probe], env=compile_env, check=True)
+    fixture = root / "plugin-import-fixture.so"
+    subprocess.run(["c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-fPIC", "-shared",
+                    "-I" + str(preview), str(preview / "tests/plugin-import-fixture.cpp"),
+                    "-o", fixture], env=compile_env, check=True)
+    return probe, fixture
+
+
+def run_plugin_import(binary, profile_env, cwd, phase, language):
+    logfile = cwd / f"import-{language}-{phase}.log"
+    env = dict(profile_env, PREVIEW_IMPORT_PHASE=phase,
+               NPP_IMPORT_FIXTURE_MARK=str(cwd / "constructor-marker.log"))
+    with logfile.open("wb") as log:
+        proc = subprocess.run([binary, "-nosession", "pretty.xml"], cwd=cwd, env=env,
+                              stdout=log, stderr=subprocess.STDOUT, timeout=90)
+    if proc.returncode:
+        tail = logfile.read_bytes().decode(errors="replace")[-2000:]
+        raise RuntimeError(f"installed plugin import {language}/{phase} rc={proc.returncode}:\n{tail}")
+
+
+def plugin_import_scenarios(root, env, session_probe, binary):
+    """Run the real QFileDialog import flow against the installed binary in a
+    separate first/restart process pair. The module is copied only into the
+    isolated user's plugin root; the read-only package plugins root is never
+    writable or modified."""
+    import shutil
+    plugin_probe, fixture = compile_plugin_import_probe(root, env)
+    base = dict(env, LD_PRELOAD=session_probe.name + " " + plugin_probe.name,
+                LD_LIBRARY_PATH=str(root))
+    package_plugins = Path(binary).resolve().parent / "plugins"
+    package_plugins.chmod(0o555)  # mimic a read-only system plugin root for the import process
+    for language in ("russian", "english"):
+        p = profile(root / ("x11-plugin-import-" + language), base)
+        p.env["NPP_UI_LANGUAGE"] = language
+        sources = p.directory / "исходники плагинов"
+        sources.mkdir()
+        shutil.copy2(fixture, sources / "импорт фикстура.so")
+        (sources / "windows-plugin.dll").write_bytes(b"MZ not a linux shared object\n")
+        (p.directory / "pretty.xml").write_bytes(
+            '<root><child атрибут="значение">текст</child></root>\r\n'.encode())
+        for phase in ("first", "restart"):
+            marker = p.directory / "constructor-marker.log"
+            marker.unlink(missing_ok=True)
+            run_plugin_import(binary, p.env, p.directory, phase, language)
+        assert not (package_plugins / "импорт фикстура").exists(), (
+            "import never writes into the read-only package plugin root")
+    print("PASS X11 installed plugin import: real QFileDialog, security confirmation, "
+          "no dlopen on cancel/copy, collisions/write errors, separate restart process, "
+          "single XML Tools and imported command/Undo in RU/EN", flush=True)
+
+
 def wayland_scenarios(root, env, probe, binary):
     # Nested KWin uses the private outer Xvfb display as its output and input
     # seat. Only the compositor sees that X11 display; Wayland clients get the
@@ -511,6 +575,7 @@ def exercise(root, env):
     verify_uninstall(inner, target)
     probe = root / "libsession-probe.so"  # built by sessions.main from PROBE_SOURCE
     x11_scenarios(root, env, probe, binary)
+    plugin_import_scenarios(root, env, probe, binary)
     wayland_scenarios(root, env, probe, binary)
 
 

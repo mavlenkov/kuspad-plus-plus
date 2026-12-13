@@ -156,5 +156,14 @@
   "run.review-dirty": "The shown editor buffer also has unsaved changes of its own: what you see is not the disk content. Save or revert the buffer before validating, so that the reviewed and confirmed versions match.",
   "style.write-refusal-message": "The style theme XML \"%1\" changed on disk, was removed, or was replaced by a link after it was loaded here. The existing on-disk data was left untouched and your edits were not saved. You can press Cancel to discard the in-memory preview.",
   "style.write-locked-message": "The style theme XML \"%1\" is being written by another editor instance. The existing on-disk data was left untouched and your edits were not saved. You can press Cancel to discard the in-memory preview.",
-  "style.write-error-message": "The style theme XML \"%1\" could not be written or verified safely (%2). Your edits were not saved as the theme. You can press Cancel to discard the in-memory preview."
+  "style.write-error-message": "The style theme XML \"%1\" could not be written or verified safely (%2). Your edits were not saved as the theme. You can press Cancel to discard the in-memory preview.",
+  "plugin.import-filter": "Notepad++ native plugins (*.so)",
+  "plugin.import-confirm-title": "Import native plugin",
+  "plugin.import-confirm-message": "The selected native module is executable code. After Notepad++ restarts, it will run with your user privileges. Import only modules you trust.\n\nSelected file(s):\n%1",
+  "plugin.import-yes": "Import",
+  "plugin.import-cancel": "Cancel",
+  "plugin.import-incompatible-title": "Incompatible native plugin",
+  "plugin.import-incompatible-message": "The selected file is not a Linux x86-64 shared object for this preview. Windows .dll plugins use the Win32 ABI and are not supported. Nothing was copied or loaded.\n\n%1",
+  "plugin.import-copy-title": "Plugin import failed",
+  "plugin.import-copy-message": "Some plugin files were not imported. Existing files and working plugins were left unchanged.\n\n%1"
 }

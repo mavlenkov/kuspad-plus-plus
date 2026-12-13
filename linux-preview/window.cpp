@@ -1,6 +1,7 @@
 #define _GNU_SOURCE 1 // struct ucred of SO_PEERCRED
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -60,6 +61,7 @@
 #include <QMimeData>
 #include <QPointer>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <QToolBar>
@@ -826,6 +828,7 @@ public:
 	void loadPlugins();
 	QString userPluginsDirectory() const;
 	void openPluginsFolder();
+	void importPlugins();
 	QMenu *pluginsMenuFor(const QString &path);
 	intptr_t pluginScintilla(unsigned int message, uintptr_t wParam, intptr_t lParam);
 	intptr_t pluginDocumentText(char *buffer, intptr_t capacity);
@@ -2192,7 +2195,7 @@ void PreviewWindow::pluginReplaceDocument(const char *text, intptr_t length)
 
 QString PreviewWindow::userPluginsDirectory() const
 {
-	return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation) + QStringLiteral("/plugins");
+	return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + QStringLiteral("/notepad-plus-plus/plugins");
 }
 
 void PreviewWindow::openPluginsFolder()
@@ -2207,6 +2210,204 @@ void PreviewWindow::openPluginsFolder()
 		return;
 	}
 	NppDesktopFolders::openFolder(directory, this, failed);
+}
+
+namespace {
+
+QString systemError(int error)
+{
+	return QString::fromLocal8Bit(std::strerror(error));
+}
+
+// Import-time compatibility is established by inspection only. In particular this
+// never dlopens the candidate: even a valid shared object may run constructors in
+// dlopen, and the user has only chosen it in a file dialog at this point.
+bool compatibleNativePlugin(const QString &path, QString *reason)
+{
+	const QFileInfo info(path);
+	if (!info.exists() || !info.isFile())
+	{
+		if (reason)
+			*reason = path;
+		return false;
+	}
+	// The Linux host looks for <folder>/<folder>.so. A Windows DLL belongs to the
+	// incompatible Win32 ABI and is neither copied as a loadable plugin nor started.
+	if (info.completeBaseName().isEmpty() || info.suffix() != QStringLiteral("so"))
+	{
+		if (reason)
+			*reason = path;
+		return false;
+	}
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly))
+	{
+		if (reason)
+			*reason = path;
+		return false;
+	}
+	const QByteArray head = file.read(20);
+	const auto *bytes = reinterpret_cast<const unsigned char *>(head.constData());
+	const bool elf64Linux = head.size() == 20 && bytes[0] == 0x7f && bytes[1] == 'E' && bytes[2] == 'L' && bytes[3] == 'F'
+		&& bytes[4] == 2 && bytes[5] == 1 && bytes[6] == 1 // ELF64, little-endian, current version
+		&& bytes[16] == 3 && bytes[17] == 0 // ET_DYN
+		&& bytes[18] == 62 && bytes[19] == 0; // EM_X86_64
+	if (!elf64Linux && reason)
+		*reason = path;
+	return elf64Linux;
+}
+
+// Publish with link(2), which never replaces an existing name. A collision can
+// therefore lose the import, but can never overwrite or redirect a working module
+// through a symlink already occupying the destination.
+QString copyPluginModuleNoOverwrite(const QString &source, const QString &directory, const QString &fileName)
+{
+	const QByteArray sourceNative = QFile::encodeName(source);
+	const int input = ::open(sourceNative.constData(), O_RDONLY | O_CLOEXEC);
+	if (input < 0)
+		return systemError(errno);
+	QScopeGuard closeInput([&] { ::close(input); });
+
+	struct stat sourceStat {};
+	if (::fstat(input, &sourceStat) != 0)
+		return systemError(errno);
+	if (!S_ISREG(sourceStat.st_mode))
+		return QStringLiteral("not a regular file");
+
+	QByteArray stageNative = QFile::encodeName(directory + QStringLiteral("/.plugin-import-XXXXXX"));
+	const int output = ::mkstemp(stageNative.data());
+	if (output < 0)
+		return systemError(errno);
+	QScopeGuard closeOutput([&] { ::close(output); });
+	QScopeGuard removeStage([&] { ::unlink(stageNative.constData()); });
+
+	char buffer[65536];
+	for (;;)
+	{
+		const ssize_t amount = ::read(input, buffer, sizeof buffer);
+		if (amount == 0)
+			break;
+		if (amount < 0)
+			return systemError(errno);
+		for (ssize_t written = 0; written < amount;)
+		{
+			const ssize_t step = ::write(output, buffer + written, static_cast<size_t>(amount - written));
+			if (step <= 0)
+				return systemError(errno);
+			written += step;
+		}
+	}
+	if (::fchmod(output, (sourceStat.st_mode & 0777) | S_IRUSR | S_IWUSR) != 0)
+		return systemError(errno);
+	if (::fsync(output) != 0)
+		return systemError(errno);
+	const QByteArray targetNative = QFile::encodeName(directory + QLatin1Char('/') + fileName);
+	if (::link(stageNative.constData(), targetNative.constData()) != 0)
+		return systemError(errno);
+	return {};
+}
+
+bool directoryEntryExists(const QString &path)
+{
+	const QFileInfo info(path);
+	return info.exists() || info.isSymLink();
+}
+
+} // namespace
+
+void PreviewWindow::importPlugins()
+{
+	QFileDialog picker(this, NppUiLanguage::commandCaption(IDM_SETTING_IMPORTPLUGIN));
+	picker.setObjectName(QStringLiteral("pluginImportDialog"));
+	picker.setFileMode(QFileDialog::ExistingFiles);
+	picker.setNameFilters({NppUiLanguage::port("plugin.import-filter"), QCoreApplication::translate("QFileDialog", "All Files (*)")});
+	if (picker.exec() != QDialog::Accepted)
+		return;
+
+	QStringList paths;
+	QSet<QString> seen;
+	for (const QString &selected : picker.selectedFiles())
+	{
+		const QString path = QFileInfo(selected).absoluteFilePath();
+		if (!seen.contains(path))
+		{
+			seen.insert(path);
+			paths.append(path);
+		}
+	}
+	if (paths.isEmpty())
+		return;
+
+	QStringList incompatible;
+	for (const QString &path : paths)
+	{
+		QString bad;
+		if (!compatibleNativePlugin(path, &bad))
+			incompatible.append(bad);
+	}
+	if (!incompatible.isEmpty())
+	{
+		QMessageBox box(QMessageBox::Warning, NppUiLanguage::port("plugin.import-incompatible-title"),
+			NppUiLanguage::port("plugin.import-incompatible-message").arg(incompatible.join(u'\n')), QMessageBox::Ok, this);
+		box.setObjectName(QStringLiteral("pluginImportError"));
+		box.exec();
+		return;
+	}
+
+	QMessageBox confirm(QMessageBox::Warning, NppUiLanguage::port("plugin.import-confirm-title"),
+		NppUiLanguage::port("plugin.import-confirm-message").arg(paths.join(u'\n')), QMessageBox::NoButton, this);
+	confirm.setObjectName(QStringLiteral("pluginImportConfirm"));
+	auto *importButton = confirm.addButton(NppUiLanguage::port("plugin.import-yes"), QMessageBox::AcceptRole);
+	auto *cancelButton = confirm.addButton(NppUiLanguage::port("plugin.import-cancel"), QMessageBox::RejectRole);
+	confirm.setEscapeButton(cancelButton);
+	confirm.exec();
+	if (confirm.clickedButton() != importButton)
+		return;
+
+	const QString root = userPluginsDirectory();
+	QStringList copied, problems;
+	if (root.isEmpty() || !QDir().mkpath(root))
+		problems.append(root);
+	else
+	{
+		for (const QString &path : paths)
+		{
+			const QFileInfo source(path);
+			const QString base = source.completeBaseName();
+			const QString folder = root + QLatin1Char('/') + base;
+			const QFileInfo folderInfo(folder);
+			if (directoryEntryExists(folder) && (!folderInfo.isDir() || folderInfo.isSymLink()))
+			{
+				problems.append(folder);
+				continue;
+			}
+			if (!directoryEntryExists(folder) && !QDir(root).mkdir(base))
+			{
+				problems.append(folder);
+				continue;
+			}
+			const QString error = copyPluginModuleNoOverwrite(path, folder, source.fileName());
+			if (!error.isEmpty())
+				problems.append(folder + QLatin1Char('/') + source.fileName() + QStringLiteral(" — ") + error);
+			else
+				copied.append(folder + QLatin1Char('/') + source.fileName());
+		}
+	}
+
+	if (!problems.isEmpty())
+	{
+		QMessageBox box(QMessageBox::Warning, NppUiLanguage::port("plugin.import-copy-title"),
+			NppUiLanguage::port("plugin.import-copy-message").arg(problems.join(u'\n')), QMessageBox::Ok, this);
+		box.setObjectName(QStringLiteral("pluginImportError"));
+		box.exec();
+	}
+	if (!copied.isEmpty())
+	{
+		QMessageBox box(QMessageBox::Information, NppUiLanguage::message("NeedToRestartToLoadPlugins", "title"),
+			NppUiLanguage::message("NeedToRestartToLoadPlugins", "message"), QMessageBox::Ok, this);
+		box.setObjectName(QStringLiteral("pluginImportRestart"));
+		box.exec();
+	}
 }
 
 void PreviewWindow::loadPlugins()
@@ -2224,13 +2425,25 @@ void PreviewWindow::loadPlugins()
 	QStringList roots{userPluginsDirectory(),
 		QCoreApplication::applicationDirPath() + QStringLiteral("/plugins")};
 	QSet<QString> loaded;
+	QSet<QString> loadedInodes;
 	for (const QString &base : roots)
 	for (const QFileInfo &entry : QDir(base).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+		if (entry.fileName().compare(QStringLiteral("Config"), Qt::CaseInsensitive) == 0
+			|| entry.fileName().compare(QStringLiteral("disabled"), Qt::CaseInsensitive) == 0)
+			continue;
 		if (loaded.contains(entry.fileName()))
 			continue;
 		const QString module = entry.absoluteFilePath() + QLatin1Char('/') + entry.fileName() + QStringLiteral(".so");
 		if (!QFile::exists(module))
 			continue;
+		struct stat moduleStat {};
+		QString inodeKey;
+		if (::stat(QFile::encodeName(module).constData(), &moduleStat) == 0)
+		{
+			inodeKey = QString::number(static_cast<qulonglong>(moduleStat.st_dev)) + u':' + QString::number(static_cast<qulonglong>(moduleStat.st_ino));
+			if (loadedInodes.contains(inodeKey))
+				continue;
+		}
 		void *handle = dlopen(module.toUtf8().constData(), RTLD_NOW | RTLD_LOCAL);
 		if (!handle) {
 			statusBar()->showMessage(QStringLiteral("Plugin %1: %2").arg(entry.fileName(), QString::fromUtf8(dlerror())), 10000);
@@ -2248,6 +2461,8 @@ void PreviewWindow::loadPlugins()
 		}
 		_pluginModules.append({module, handle});
 		loaded.insert(entry.fileName());
+		if (!inodeKey.isEmpty())
+			loadedInodes.insert(inodeKey);
 	}
 }
 
@@ -3578,6 +3793,7 @@ void PreviewWindow::addPreferencesMenu()
 	});
 	onCommand(IDM_SETTING_SHORTCUT_MAPPER, [this] { showShortcutMapper(); });
 	onCommand(IDM_SETTING_OPENPLUGINSDIR, [this] { openPluginsFolder(); });
+	onCommand(IDM_SETTING_IMPORTPLUGIN, [this] { importPlugins(); });
 }
 
 bool PreviewWindow::confirmSaveAll()
