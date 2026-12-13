@@ -1,5 +1,6 @@
 // End-to-end probe for printing: real menu commands, the real system print
 // dialog automated into private pdf files, physical output validated with poppler.
+#include <algorithm>
 #include <cstdio>
 #include <cmath>
 
@@ -16,6 +17,7 @@
 #include <QProcess>
 #include <QSettings>
 #include <QSet>
+#include <QStringList>
 #include <QImage>
 #include <QPdfWriter>
 #include <QPainter>
@@ -87,10 +89,130 @@ void reset(ScintillaEditBase &page, const QByteArray &bytes)
 
 QString pdfText(const QString &path)
 {
+	// Textual content is extracted in content-stream order. In particular,
+	// -layout is geometrically justified output: poppler pads wide physical
+	// gaps with synthetic spaces, so a correctly printed single space can fail
+	// an exact string check (observed with Courier output after theme changes).
 	QProcess process;
-	process.start(QStringLiteral("pdftotext"), {QStringLiteral("-layout"), path, QStringLiteral("-")});
+	process.start(QStringLiteral("pdftotext"), {QStringLiteral("-raw"), path, QStringLiteral("-")});
 	check(process.waitForFinished(15000), "pdftotext runs");
 	return QString::fromUtf8(process.readAllStandardOutput());
+}
+
+struct PdfWord
+{
+	int page = 0;
+	double xMin = -1;
+	double yMin = -1;
+	double xMax = -1;
+	double yMax = -1;
+	QString text;
+};
+
+QString xmlUnescaped(QString text)
+{
+	text.replace(QStringLiteral("&lt;"), QStringLiteral("<"));
+	text.replace(QStringLiteral("&gt;"), QStringLiteral(">"));
+	text.replace(QStringLiteral("&quot;"), QStringLiteral("\""));
+	text.replace(QStringLiteral("&apos;"), QStringLiteral("'"));
+	text.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
+	return text;
+}
+
+// Physical words with page numbers and bounding boxes. Unlike flattened text,
+// these records cannot make words from different lines look adjacent.
+QList<PdfWord> pdfWords(const QString &path)
+{
+	QProcess process;
+	process.start(QStringLiteral("pdftotext"), {QStringLiteral("-bbox"), path, QStringLiteral("-")});
+	check(process.waitForFinished(15000), "pdftotext bbox words runs");
+	QList<PdfWord> words;
+	int page = 0;
+	for (const QString &line : QString::fromUtf8(process.readAllStandardOutput()).split(u'\n'))
+	{
+		if (line.contains(QStringLiteral("<page ")))
+		{
+			++page;
+			continue;
+		}
+		const int tag = line.indexOf(QStringLiteral("<word"));
+		if (tag < 0)
+			continue;
+		const auto attr = [&](const QString &name) {
+			const int pos = line.indexOf(name + QStringLiteral("=\""), tag);
+			return pos < 0 ? -1.0 : line.mid(pos + name.size() + 2).section(u'"', 0, 0).toDouble();
+		};
+		const int textStart = line.indexOf(u'>', tag) + 1;
+		const int textEnd = line.indexOf(QStringLiteral("</word>"), textStart);
+		if (textStart <= 0 || textEnd < textStart)
+			continue;
+		words.append({page, attr(QStringLiteral("xMin")), attr(QStringLiteral("yMin")),
+			attr(QStringLiteral("xMax")), attr(QStringLiteral("yMax")),
+			xmlUnescaped(line.mid(textStart, textEnd - textStart))});
+	}
+	return words;
+}
+
+// Finds expected words strictly in x order on one physical line of one page.
+// The scan never crosses a page or y boundary, preventing cross-line false
+// positives when several separately printed rows contain parts of a phrase.
+bool orderedWordsOnOneLine(const QList<PdfWord> &words, const QStringList &expected, QList<PdfWord> *found = nullptr)
+{
+	if (expected.isEmpty())
+		return false;
+	for (const PdfWord &anchor : words)
+	{
+		if (anchor.text != expected.first())
+			continue;
+		QList<PdfWord> line;
+		for (const PdfWord &word : words)
+			if (word.page == anchor.page && std::abs(word.yMin - anchor.yMin) < 1.0)
+				line.append(word);
+		std::sort(line.begin(), line.end(), [](const PdfWord &left, const PdfWord &right) { return left.xMin < right.xMin; });
+		for (int start = 0; start + expected.size() <= line.size(); ++start)
+		{
+			bool match = true;
+			for (int offset = 0; offset < expected.size(); ++offset)
+				if (line[start + offset].text != expected[offset])
+				{
+					match = false;
+					break;
+				}
+			if (match)
+			{
+				if (found)
+					*found = line.mid(start, expected.size());
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// Self-test of the geometric matcher: the same three words in the same visual
+// order are accepted only while they share one physical line. Splitting the
+// middle word onto another row (or reversing the x order) must not match —
+// otherwise textual checks could false-positive by gluing separate rows.
+void checkLineMatcherSelfTest()
+{
+	const QStringList target{QString::fromUtf8("ЦЕЛЕВАЯ"), QString::fromUtf8("ВЫДЕЛЕННАЯ"), QString::fromUtf8("СТРОКА")};
+	QList<PdfWord> control{
+		{1, 40, 20, 82, 32, target[0]},
+		{1, 88, 20, 148, 32, target[1]},
+		{1, 154, 20, 190, 32, target[2]},
+	};
+	check(orderedWordsOnOneLine(control, target), "line matcher accepts words in order on one physical line");
+	QList<PdfWord> splitRows = control;
+	splitRows[1].yMin += 18;
+	splitRows[1].yMax += 18;
+	check(!orderedWordsOnOneLine(splitRows, target), "line matcher rejects words split across physical rows");
+	QList<PdfWord> reversed = control;
+	reversed[0].text = target[2];
+	reversed[2].text = target[0];
+	check(!orderedWordsOnOneLine(reversed, target), "line matcher rejects reversed word order");
+	QList<PdfWord> splitPages = control;
+	splitPages[2].page = 2;
+	check(!orderedWordsOnOneLine(splitPages, target), "line matcher rejects words split across pages");
 }
 
 // Horizontal position in pdf points of the first occurrence of needle, via the
@@ -160,7 +282,7 @@ QList<QPair<double, double>> pdfWordPositions(const QString &path, const QString
 	return positions;
 }
 
-// Non-white pixel count of the first page rasterised at 100 dpi: physical ink
+// Dark pixel count of the first page rasterised at 100 dpi: physical black-ink
 // proof independent of text extraction and font encoding.
 long pdfInkPixels(const QString &path)
 {
@@ -179,6 +301,27 @@ long pdfInkPixels(const QString &path)
 	return dark;
 }
 
+
+// Non-white pixel count of the first page at the same resolution. Unlike the
+// dark-ink count above, this also sees a correctly printed yellow colour emoji;
+// requiring dark ink there would encode one fallback font implementation rather
+// than the printed result.
+long pdfNonWhitePixels(const QString &path)
+{
+	QProcess process;
+	process.start(QStringLiteral("pdftoppm"), {QStringLiteral("-r"), QStringLiteral("100"), QStringLiteral("-f"), QStringLiteral("1"),
+		QStringLiteral("-l"), QStringLiteral("1"), QStringLiteral("-png"), QStringLiteral("-singlefile"), path, path + QStringLiteral(".nw")});
+	check(process.waitForFinished(15000), "pdftoppm nonwhite run");
+	QImage image(path + QStringLiteral(".nw.png"));
+	check(!image.isNull(), "nonwhite raster readable");
+	long pixels = 0;
+	for (int yy = 0; yy < image.height(); ++yy)
+		for (int xx = 0; xx < image.width(); ++xx)
+			if (qGray(image.pixel(xx, yy)) < 250)
+				++pixels;
+	QFile::remove(path + QStringLiteral(".nw.png"));
+	return pixels;
+}
 
 // Saturated (clearly coloured, non-gray) pixel count of the first page: the
 // colour emoji face is saturated while black text and tofu outlines are not,
@@ -341,6 +484,7 @@ void verify()
 				break;
 	if (!window)
 		qFatal("Print: no main window");
+	checkLineMatcherSelfTest();
 	auto *page = editor(*window);
 	const QString dir = QDir::current().absolutePath();
 
@@ -368,6 +512,22 @@ void verify()
 	check(out.contains(QString::fromUtf8("строка номер 50")), "middle line physically in pdf");
 	check(out.contains(QString::fromUtf8("последняя строка")), "final unterminated line physically in pdf");
 	check(out.contains(QString::fromUtf8("сегмент")), "wrapped long line content physically in pdf");
+	int firstPage = -1, finalPage = -1;
+	double firstY = -1, latinY = -1;
+	for (const PdfWord &word : pdfWords(wholePdf))
+	{
+		if (word.text == QString::fromUtf8("Первая") && firstPage < 0)
+		{
+			firstPage = word.page;
+			firstY = word.yMin;
+		}
+		if (word.text == QStringLiteral("latin") && latinY < 0)
+			latinY = word.yMin;
+		if (word.text == QString::fromUtf8("последняя") && finalPage < 0)
+			finalPage = word.page;
+	}
+	check(firstPage == 1 && finalPage > firstPage, "physical pages keep first-to-final document order");
+	check(firstY >= 0 && latinY > firstY, "physical row order keeps the second document line below the first");
 	check(contents(*page).startsWith(QByteArray("Первая строка")), "document bytes untouched by printing");
 	check(page->send(SCI_GETMODIFY) == 0, "modified state untouched by printing");
 	check(page->send(SCI_CANUNDO) == 0, "undo buffer untouched by printing");
@@ -425,9 +585,18 @@ void verify()
 	else
 		check(waitFile(selPdf, 8000), "selection pdf created");
 	const QString selOut = pdfText(selPdf);
-	check(selOut.contains(QString::fromUtf8("ЦЕЛЕВАЯ ВЫДЕЛЕННАЯ СТРОКА")), "selected line physically printed");
+	const QStringList selectedLine{QString::fromUtf8("ЦЕЛЕВАЯ"), QString::fromUtf8("ВЫДЕЛЕННАЯ"), QString::fromUtf8("СТРОКА")};
+	check(selOut.contains(selectedLine.join(u' ')), "selected line physically printed");
 	check(!selOut.contains(QString::fromUtf8("верхняя непечатаемая")), "unselected line above not printed by default");
 	check(!selOut.contains(QString::fromUtf8("нижняя непечатаемая")), "unselected line below not printed by default");
+	QList<PdfWord> selectedWords;
+	check(orderedWordsOnOneLine(pdfWords(selPdf), selectedLine, &selectedWords),
+		"selected words are in order on one physical line");
+	const double firstGap = selectedWords[1].xMin - selectedWords[0].xMax;
+	const double secondGap = selectedWords[2].xMin - selectedWords[1].xMax;
+	check(firstGap > 4.0 && firstGap < 8.0 && std::abs(firstGap - secondGap) < 0.05,
+		"single spaces in the selected line keep the physical monospace gap geometry");
+	check(selectedWords[0].page == 1, "selection print starts on the first physical page");
 	check(page->send(SCI_GETSELECTIONSTART) == selStart && page->send(SCI_GETSELECTIONEND) == selEnd,
 		"selection untouched by printing");
 
@@ -452,6 +621,23 @@ void verify()
 	const QString allOut = pdfText(allPdf);
 	check(allOut.contains(QString::fromUtf8("верхняя непечатаемая")), "explicit all pages prints the whole document");
 	check(allOut.contains(QString::fromUtf8("нижняя непечатаемая")), "explicit all pages prints the tail");
+	{
+		const QList<PdfWord> allWords = pdfWords(allPdf);
+		QList<PdfWord> target;
+		check(orderedWordsOnOneLine(allWords, selectedLine, &target), "all-pages print keeps the selected phrase on one ordered row");
+		double aboveY = -1, belowY = -1;
+		for (const PdfWord &word : allWords)
+		{
+			if (word.text == QString::fromUtf8("верхняя") && aboveY < 0)
+				aboveY = word.yMin;
+			if (word.text == QString::fromUtf8("нижняя") && belowY < 0)
+				belowY = word.yMin;
+		}
+		check(aboveY >= 0 && target[0].yMin > aboveY && belowY > target[0].yMin,
+			"all-pages print preserves the physical top/middle/bottom row order");
+		check(!orderedWordsOnOneLine(allWords, {QString::fromUtf8("верхняя"), QString::fromUtf8("нижняя")}),
+			"geometric matching does not glue words from different printed rows");
+	}
 
 	// 6. Page range: print exactly page 2 of the long document.
 	page->send(SCI_SETSEL, 0, 0);
@@ -470,29 +656,37 @@ void verify()
 		acceptToPdf(dialog, rangePdf);
 	});
 	command(*window, IDM_FILE_PRINT);
-	bool rangeReady = false;
 	if (captureMode())
 	{
 		check(waitFile(capturePath(), 15000), "range job physically captured");
 		check(QFile::copy(capturePath(), rangePdf), "range job preserved");
-		rangeReady = true;
 	}
 	else
-		rangeReady = waitFile(rangePdf, 8000);
-	if (rangeReady)
-	{
-		check(pdfPages(rangePdf) == 1, "page range 2 yields exactly one physical page");
-		const QString rangeOut = pdfText(rangePdf);
-		check(!rangeOut.contains(QString::fromUtf8("Первая строка с кириллицей")), "page one content absent from range print");
-	}
+		check(waitFile(rangePdf, 8000), "page-range pdf physically created");
+	check(pdfPages(rangePdf) == 1, "page range 2 yields exactly one physical page");
+	const QString rangeOut = pdfText(rangePdf);
+	check(rangeOut.contains(QString::fromUtf8("строка номер")), "page range physically contains body text rather than a blank page");
+	check(!rangeOut.contains(QString::fromUtf8("Первая строка с кириллицей")), "page one content absent from range print");
+	check(!rangeOut.contains(QStringLiteral("latin second line")), "early page one latin line absent from range print");
 
 	// 7. Cancel: nothing is sent anywhere, no output file appears.
 	const QString cancelPdf = dir + QStringLiteral("/cancelled.pdf");
 	QFile::remove(cancelPdf);
-	automateDialog([](QPrintDialog &dialog) { dialog.reject(); });
+	if (captureMode())
+		QFile::remove(capturePath());
+	automateDialog([cancelPdf](QPrintDialog &dialog) {
+		if (auto *filename = dialog.findChild<QLineEdit *>(QStringLiteral("filename")))
+			filename->setText(cancelPdf);
+		dialog.reject();
+	});
 	command(*window, IDM_FILE_PRINT);
-	pumpEvents(200);
-	check(!QFile::exists(cancelPdf), "cancelled print creates no output file");
+	// A spuriously accepted job would reach the local capturing backend quickly;
+	// give that negative path a bounded settle window instead of checking early.
+	pumpEvents(1000);
+	if (captureMode())
+		check(!QFile::exists(capturePath()), "cancelled print sends nothing to the private spooler");
+	else
+		check(!QFile::exists(cancelPdf), "cancelled print creates no output file");
 
 	// 8. Print Now: never opens a dialog. With the private capturing scheduler the
 	// job physically reaches the spooler; without any printer nothing happens.
@@ -826,17 +1020,18 @@ void verify()
 		check(ratio > 0.3 && ratio < 3.0, "printed astral geometry matches the qt reference proportion");
 		// Raster ink proof: the emoji page carries clearly more ink than the same
 		// fixture without any astral glyph, of the reference order of magnitude.
-		const long inkEmoji = pdfInkPixels(astralPdf);
+		const long inkEmoji = pdfNonWhitePixels(astralPdf);
 		reset(*doc, QByteArray("AB\n"));
 		const QString plainPdf = dir + QStringLiteral("/astral-plain.pdf");
 		printCurrentToPdf(*window, plainPdf);
-		const long inkPlain = pdfInkPixels(plainPdf);
+		const long inkPlain = pdfNonWhitePixels(plainPdf);
+		const long darkInkPlain = pdfInkPixels(plainPdf);
 		check(inkEmoji > inkPlain + 20, "astral glyph leaves physical ink beyond the ascii baseline");
 		// The colour emoji face is saturated yellow: present in our print, absent
 		// from the plain ascii control — the physical colour-glyph proof.
 		check(pdfSaturatedPixels(astralPdf) > 50, "colour emoji physically prints as saturated colour ink");
 		check(pdfSaturatedPixels(plainPdf) < 20, "ascii control carries no saturated ink");
-		const long inkRef = pdfInkPixels(refPdf);
+		const long inkRef = pdfNonWhitePixels(refPdf);
 		check(inkRef > 50, "qt reference rendering of the same string carries ink");
 		// Surrogate pairs are never torn at a wrap boundary: a long run of pairs
 		// followed by an ascii sentinel must keep the sentinel extractable after
@@ -850,7 +1045,7 @@ void verify()
 		printCurrentToPdf(*window, tornPdf);
 		const QString tornOut = pdfText(tornPdf);
 		check(tornOut.contains(QStringLiteral("WRAPEND")), "ascii sentinel after wrapped astral pairs survives intact");
-		check(pdfInkPixels(tornPdf) > inkPlain, "wrapped astral pairs leave physical ink on the page");
+		check(pdfInkPixels(tornPdf) > darkInkPlain, "wrapped astral pairs leave physical ink on the page");
 	}
 
 	// 16. Page setup persistence: an accepted print stores the layout in the ini.
