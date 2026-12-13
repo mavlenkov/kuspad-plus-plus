@@ -29,12 +29,18 @@ public:
 		QList<QKeySequence> bindings;
 	};
 	QVector<CommandInfo> commandInfos() const;
+	int commandByMenuEntryItemName(const QString &menuEntryName, const QString &menuItemName) const;
+	QString englishCommandName(int id) const { return _englishLabels.value(id); }
 	QList<QKeySequence> defaultBindings(int id) const { return _bindings.value(id); }
 	bool hasShortcutOverride(int id) const { return _shortcutOverrides.contains(id); }
 	void setShortcutOverride(int id, const QList<QKeySequence> &bindings);
 	void clearShortcutOverride(int id);
 
 private:
+	static QString purge(QString text)
+	{
+		return NppUiLanguage::plainCaption(text.section(u'\t', 0, 0));
+	}
 	void applyShortcut(int id);
 	QMenuBar *_bar = nullptr;
 	QHash<int, QAction *> _commands;
@@ -43,6 +49,8 @@ private:
 	QHash<int, QString> _baseLabels;
 	QHash<int, QString> _defaultLegends;
 	QHash<int, QString> _categories;
+	QHash<int, QString> _englishLabels;
+	QHash<QString, int> _englishCommandIds;
 	QVector<int> _commandOrder;
 	QMenu *_windowMenu = nullptr;
 	QMenu *_pluginsMenu = nullptr;
@@ -72,12 +80,14 @@ inline UpstreamMenu::UpstreamMenu(QMenuBar *bar) : QObject(bar), _bar(bar)
 	right->setNativeMenuBar(false);
 	bar->setCornerWidget(right, Qt::TopRightCorner);
 	QList<QMenu *> parents;
-	QStringList menuLabels;
+	QStringList menuLabels, englishLabels;
 	for (const auto &entry : entries)
 	{
 		parents.resize(entry.depth);
 		menuLabels.resize(entry.depth);
-		auto label = QString::fromUtf8(entry.label);
+		englishLabels.resize(entry.depth);
+		const auto englishLabel = QString::fromUtf8(entry.label);
+		auto label = englishLabel;
 		if (entry.kind == Kind::Command || entry.kind == Kind::RecentCommand)
 			label = NppUiLanguage::menu("Commands", QString::number(entry.id), label);
 		else if (*entry.folderKey)
@@ -94,6 +104,7 @@ inline UpstreamMenu::UpstreamMenu(QMenuBar *bar) : QObject(bar), _bar(bar)
 				menu->setSeparatorsCollapsible(false);
 				parents.append(menu);
 				menuLabels.append(label);
+				englishLabels.append(englishLabel);
 				if (entry.kind == Kind::Window)
 					_windowMenu = menu;
 				if (entry.depth == 0 && std::string_view(entry.folderKey) == "Plugins")
@@ -119,7 +130,14 @@ inline UpstreamMenu::UpstreamMenu(QMenuBar *bar) : QObject(bar), _bar(bar)
 					_commandOrder.append(entry.id);
 				_commands.insert(entry.id, action);
 				_baseLabels.insert(entry.id, label);
+				_englishLabels.insert(entry.id, purge(englishLabel));
 				_categories.insert(entry.id, menuLabels.isEmpty() ? QString() : NppUiLanguage::plainCaption(menuLabels.first()));
+				if (!englishLabels.isEmpty())
+				{
+					const QString key = purge(englishLabels.first()).toCaseFolded() + u'\n' + purge(englishLabel).toCaseFolded();
+					if (!_englishCommandIds.contains(key))
+						_englishCommandIds.insert(key, entry.id);
+				}
 				if (*entry.keys)
 				{
 					// Show unavailable bindings in the menu without reserving them in the editor.
@@ -141,6 +159,11 @@ inline UpstreamMenu::UpstreamMenu(QMenuBar *bar) : QObject(bar), _bar(bar)
 			}
 		}
 	}
+}
+
+inline int UpstreamMenu::commandByMenuEntryItemName(const QString &menuEntryName, const QString &menuItemName) const
+{
+	return _englishCommandIds.value(purge(menuEntryName).toCaseFolded() + u'\n' + purge(menuItemName).toCaseFolded(), -1);
 }
 
 inline QVector<UpstreamMenu::CommandInfo> UpstreamMenu::commandInfos() const

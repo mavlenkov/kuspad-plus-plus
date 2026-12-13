@@ -11,9 +11,9 @@ Populations and what is measured:
     the default tab context menu (NppNotification.cpp) and the panel command
     sets — which live in WinControls/FileBrowser/fileBrowser_rc.h and
     WinControls/ProjectPanel/ProjectPanel_rc.h, NOT in menuCmdID.h;
-  * the editor context menu is compared separately: the original model in
-    CONTEXTMENU_XML_CONTENT (NppConstants.h) against the actions the port
-    actually creates in window.cpp editorContextMenu;
+  * the editor context menu is checked separately: the original model in
+    CONTEXTMENU_XML_CONTENT (NppConstants.h) against the dynamic XML loader,
+    resolution paths and behavioral regression evidence of editorContextMenu;
   * uniform families are grouped: lexer languages IDM_LANG_* count against the
     language-data registration, regional encodings IDM_FORMAT_* charset rows
     against encodings.h, while every member is still accounted inside.
@@ -128,14 +128,30 @@ def editor_context_reference():
     return {"ids": sorted(set(n for n in ids if n)), "named": named, "raw": block}
 
 
-def port_context_ids():
-    text = (PREVIEW / "window.cpp").read_text(encoding="utf-8")
-    section = text.split('setObjectName(QStringLiteral("editorContextMenu"))', 1)
-    require(len(section) == 2, "editorContextMenu construction not found in window.cpp")
-    body = section[1].split("menu->popup", 1)[0]
-    ids = re.findall(r'add\((IDM_\w+),', body)
-    require(len(ids) >= 5, f"port editor context menu extraction suspiciously small: {len(ids)}")
-    return ids
+def port_context_features():
+    """Structural proof that the port materializes the dynamic user XML rather than
+    the former fixed seven-action menu. Behavior itself is in editor-context.cpp."""
+    window = (PREVIEW / "window.cpp").read_text(encoding="utf-8")
+    loader = (PREVIEW / "context-menu.h").read_text(encoding="utf-8")
+    menu = (PREVIEW / "upstream-menu.h").read_text(encoding="utf-8")
+    test = (PREVIEW / "tests/editor-context.cpp").read_text(encoding="utf-8")
+    shell = (PREVIEW / "tests/documents.sh").read_text(encoding="utf-8")
+    required = {
+        "exact template generation": "standardTemplate()" in loader and "ensureUserFile" in loader,
+        "numeric ids including separators": 'attribute(QStringLiteral("id"))' in loader and "entry.id == 0" in window,
+        "recursive menu-name resolution": "commandByMenuEntryItemName" in menu and "commandByMenuEntryItemName" in window,
+        "plugin command resolution": "PluginEntryName" in loader and "PluginCommandItemName" in loader and "pluginAction" in window,
+        "folders and translation": "FolderName" in loader and "TranslateID" in loader and "editorContextSubMenu" in window,
+        "display aliases": "ItemNameAs" in loader and "displayAs" in window,
+        "malformed XML native fallback": "fallbackNativeMenu" in window and "ScintillaBase::ContextMenu" in window,
+        "edit command opens the user file": "IDM_SETTING_EDITCONTEXTMENU" in window and "ContextMenuXmlEditWarning" in window,
+        "RU/EN behavior regression": "PREVIEW_CONTEXT_STAGE" in test and "XML Tools" in shell and "Pretty print" in shell,
+        "restart/persistence regression": "restart" in shell and "NPP_CONTEXT_REORDERED_B64" in shell,
+        "second view/undo regression": "second editor area" in test and "IDM_EDIT_UNDO" in test,
+    }
+    missing = sorted(name for name, present in required.items() if not present)
+    require(not missing, "editor context feature extraction missing: " + ", ".join(missing))
+    return required
 
 
 def command_values():
@@ -376,9 +392,8 @@ def build_report():
     ref = editor_context_reference()
     inv = {v: k for k, v in values.items()}
     ref_ids = sorted(inv.get(n, str(n)) for n in ref["ids"])
-    port_ids = port_context_ids()
+    port_features = port_context_features()
     ref_named = ref["named"]
-    require(len(port_ids) >= 5, "port editor context menu extraction failed")
 
     out = []
     out.append("# Сверка меню с ресурсами Notepad++\n")
@@ -414,14 +429,17 @@ def build_report():
 
     out.append("\n## Контекстное меню редактора\n")
     out.append("Образец оригинала — CONTEXTMENU_XML_CONTENT (NppConstants.h): команды Edit по именам "
-               "(%s) и числовые id семейства стилей токенов Mark: %s. Порт создаёт editorContextMenu "
-               "(window.cpp) из %d команд: %s. Существенные пробелы против образца: Begin/End Select "
-               "обычный и колоночный, UPPERCASE/lowercase, Open File, Search on Internet; пункты стилей "
-               "токенов не вынесены (семейство Mark доступно из главного меню и проверено "
-               "mark-dialog.cpp/mark-styles.cpp). Undo/Redo в образце отсутствуют — расширение порта."
+               "(%s) и числовые id семейства стилей токенов Mark: %s. Порт больше не зашивает сокращённый "
+               "список: при первом запуске создаёт только отсутствующий contextMenu.xml с байт-точным шаблоном, "
+               "при каждом запуске читает пользовательский XML и разрешает numeric id (включая id=0 как разделитель), "
+               "MenuEntryName/MenuItemName рекурсивно в английском ресурсе, PluginEntryName/PluginCommandItemName "
+               "через подменю плагина, FolderName/TranslateID и ItemNameAs в исходном порядке. Неразрешённые строки "
+               "пропускаются; повреждённый XML не перезаписывается и, как в оригинале без пользовательского набора, "
+               "возвращает детерминированное родное меню Scintilla Undo/Redo/Cut/Copy/Paste/Delete/Select All. Структурно подтверждены все %d механизмов; поведение EN/RU доказывает "
+               "tests/editor-context.cpp: стандартный шаблон, XML Tools Pretty print, кириллическое подменю, "
+               "порядок/разделители/alias, вторая область, Undo, редактирование через обычную вкладку и restart."
                % (", ".join(ref_named) if ref_named else "—",
-                  ", ".join(ref_ids) if ref_ids else "—",
-                  len(port_ids), ", ".join(port_ids)))
+                  ", ".join(ref_ids) if ref_ids else "—", len(port_features)))
 
     gaps = [row for row in rows if row["status"] == "no-handler"]
     untested = [row for row in rows if row["status"] == "logic-only" and not row["family"]]

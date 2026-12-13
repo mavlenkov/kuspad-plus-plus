@@ -43,14 +43,20 @@ stop_scheduler() {
 trap 'npp_isolate_end; stop_scheduler || true; rm -rf -- "$case_dir"' EXIT
 . "$preview/tests/desktop-isolation.sh"
 # binary-clipboard proves the cross-process X11 clipboard on the private Xvfb
-# the supervisor then owns; every other probe is offscreen.
+# the supervisor then owns. editor-context can opt into the same desktop for
+# real XTest right-button input; every other probe is offscreen.
 isolation_mode=offscreen
-if [[ $probe == binary-clipboard ]] && command -v Xvfb >/dev/null; then
+if [[ ($probe == binary-clipboard || ($probe == editor-context && "${NPP_CONTEXT_DESKTOP:-}" == x11)) ]] && command -v Xvfb >/dev/null; then
     isolation_mode=x11
 fi
 npp_isolate_begin "$case_dir" "$isolation_mode"
 export TMPDIR="$case_dir"
-export QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=generic
+if [[ $probe == editor-context && $isolation_mode == x11 ]]; then
+    export QT_QPA_PLATFORM=xcb NPP_CONTEXT_XDOTOOL=1
+else
+    export QT_QPA_PLATFORM=offscreen
+fi
+export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
 if [[ $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper ]]; then
@@ -357,7 +363,29 @@ if [[ $probe == new-document ]]; then
     fi
     exit 0
 fi
-if [[ $probe == preferences-language || $probe == file-language || $probe == editor-context || $probe == document-list || $probe == windows-dialog || $probe == clipboard-history || $probe == encodings || $probe == file-status || $probe == monitoring ]]; then
+if [[ $probe == editor-context ]]; then
+    custom_xml='<NotepadPlus><ScintillaContextMenu><Item MenuEntryName="Edit" MenuItemName="Paste"/><Item MenuEntryName="Edit" MenuItemName="Cut"/><Item id="0"/><Item MenuEntryName="Edit" MenuItemName="Copy" ItemNameAs="Copy Alias"/><Item FolderName="Style all occurrences of token" TranslateID="contextMenu-styleAlloccurrencesOfToken" id="43022" ItemNameAs="Mark Alias"/><Item FolderName="Style all occurrences of token" TranslateID="contextMenu-styleAlloccurrencesOfToken" PluginEntryName="XML Tools" PluginCommandItemName="Pretty print" ItemNameAs="Pretty Alias"/><Item FolderName="Операции QA" MenuEntryName="Edit" MenuItemName="Delete" ItemNameAs="Delete Alias"/><Item id="0"/><Item MenuEntryName="Edit" MenuItemName="Undo"/><Item MenuEntryName="Edit" MenuItemName="Redo"/><Item MenuEntryName="Edit" MenuItemName="Select all"/></ScintillaContextMenu></NotepadPlus>'''
+    reordered_xml='<NotepadPlus><ScintillaContextMenu><Item MenuEntryName="Edit" MenuItemName="Undo"/><Item MenuEntryName="Edit" MenuItemName="Paste"/><Item MenuEntryName="Edit" MenuItemName="Cut"/><Item id="0"/><Item MenuEntryName="Edit" MenuItemName="Copy" ItemNameAs="Copy Alias"/><Item FolderName="Style all occurrences of token" TranslateID="contextMenu-styleAlloccurrencesOfToken" id="43022" ItemNameAs="Mark Alias"/><Item FolderName="Style all occurrences of token" TranslateID="contextMenu-styleAlloccurrencesOfToken" PluginEntryName="XML Tools" PluginCommandItemName="Pretty print" ItemNameAs="Pretty Alias"/><Item FolderName="Операции QA" MenuEntryName="Edit" MenuItemName="Delete" ItemNameAs="Delete Alias"/><Item id="0"/><Item MenuEntryName="Edit" MenuItemName="Redo"/><Item MenuEntryName="Edit" MenuItemName="Select all"/></ScintillaContextMenu></NotepadPlus>'''
+    reordered_b64=$(printf '%s' "$reordered_xml" | base64 -w0)
+    binary=${NPP_CONTEXT_BINARY:-$preview/work/npp-linux-preview}
+    for language in english russian; do
+        export XDG_CONFIG_HOME="$case_dir/$language/настройки с пробелами"
+        config="$XDG_CONFIG_HOME/notepad-plus-plus"
+        mkdir -p "$config"
+        timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="$language" PREVIEW_CONTEXT_STAGE=default             "$binary" -nosession second.txt unicode.txt
+        printf '%s' "$custom_xml" > "$config/contextMenu.xml"
+        timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="$language" PREVIEW_CONTEXT_STAGE=custom NPP_CONTEXT_REORDERED_B64="$reordered_b64"             "$binary" -nosession second.txt unicode.txt
+        timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="$language" PREVIEW_CONTEXT_STAGE=restart             "$binary" -nosession second.txt unicode.txt
+        broken_profile="$case_dir/$language/битый профиль"
+        export XDG_CONFIG_HOME="$broken_profile"
+        mkdir -p "$broken_profile/notepad-plus-plus"
+        printf '<NotepadPlus><ScintillaContextMenu>' > "$broken_profile/notepad-plus-plus/contextMenu.xml"
+        timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="$language" PREVIEW_CONTEXT_STAGE=broken             "$binary" -nosession second.txt unicode.txt
+    done
+    unset XDG_CONFIG_HOME
+    exit 0
+fi
+if [[ $probe == preferences-language || $probe == file-language || $probe == document-list || $probe == windows-dialog || $probe == clipboard-history || $probe == encodings || $probe == file-status || $probe == monitoring ]]; then
     languages=(english russian)
     if [[ $probe == preferences-language ]]; then
         languages+=(german welsh)

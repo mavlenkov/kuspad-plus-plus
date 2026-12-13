@@ -48,6 +48,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
     menu_data="$work/menu-data.inc"
     generate_table "$preview/menu-data.py" "$menu_data"
     generate_table "$preview/menu-data.py" "$work/tab-context.inc" --tab-context
+    generate_table "$preview/context-menu-data.py" "$work/context-menu.inc" "$repo/PowerEditor/src/MISC/Common/NppConstants.h"
     generate_table "$preview/language-data.py" "$work/language-data.inc"
     generate_table "$preview/view-data.py" "$work/view-data.inc"
     generate_table "$preview/view-data.py" "$work/tab-colours.inc" --tab-colours
@@ -102,7 +103,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
         "$preview/column-edit.h" -nt "$bridge" || "$preview/column-dialog.h" -nt "$bridge" || "$preview/mark.h" -nt "$bridge" ||
         "$preview/mark-styles.h" -nt "$bridge" || "$work/mark-colours.inc" -nt "$bridge" ||
         "$preview/languages.h" -nt "$bridge" || "$preview/style-theme.h" -nt "$bridge" || "$preview/style-configurator.h" -nt "$bridge" || "$preview/user-defined-languages.h" -nt "$bridge" || "$preview/user-defined-editor.h" -nt "$bridge" || "$preview/windows.h" -nt "$bridge" || "$repo/lexilla/lexers/LexUser.cxx" -nt "$bridge" || "$work/language-data.inc" -nt "$bridge" ||
-        "$preview/upstream-menu.h" -nt "$bridge" || "$preview/tab-context.h" -nt "$bridge" || "$work/tab-context.inc" -nt "$bridge" || "$menu_data" -nt "$bridge" || "$repo/PowerEditor/src/menuCmdID.h" -nt "$bridge" ||
+        "$preview/upstream-menu.h" -nt "$bridge" || "$preview/tab-context.h" -nt "$bridge" || "$work/tab-context.inc" -nt "$bridge" || "$preview/context-menu.h" -nt "$bridge" || "$work/context-menu.inc" -nt "$bridge" || "$menu_data" -nt "$bridge" || "$repo/PowerEditor/src/menuCmdID.h" -nt "$bridge" ||
         "$tab_icons" -nt "$bridge" || "$scih" -nt "$bridge" || "$boosth" -nt "$bridge" || "$lexh" -nt "$bridge" || "$0" -nt "$bridge" ]]; then
         # An edit during compilation must still be newer than the published output.
         touch -- "$started"

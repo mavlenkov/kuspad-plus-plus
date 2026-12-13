@@ -4,11 +4,11 @@
 
 | Счётчик | Единиц |
 | --- | ---: |
-| есть ссылка в тесте (не доказательство поведения) | 281 |
+| есть ссылка в тесте (не доказательство поведения) | 282 |
 | ссылка в логике порта, тест не именует | 84 |
 | динамическое семейство | 0 |
 | согласованное отложенное поведение первого выпуска | 2 |
-| пробел: нет обработчика | 2 |
+| пробел: нет обработчика | 1 |
 | **всего** | **369** |
 
 «Есть ссылка в тесте» — текстовое совпадение id в сценарном тесте: связь, а не доказательство поведения. Структурные проверки присутствия/порядка (toolbar.cpp), сама эта сверка и упоминания, служащие только позиционным ориентиром indexOf(...), из доказательств исключены. Настоящие пользовательские проверки по группам — в разделе «Поведенческие доказательства по группам» ниже.
@@ -22,7 +22,7 @@
 
 ## Контекстное меню редактора
 
-Образец оригинала — CONTEXTMENU_XML_CONTENT (NppConstants.h): команды Edit по именам (Cut, Copy, Paste, Delete, Select all, Begin/End Select, Begin/End Select in Column Mode, UPPERCASE, lowercase, Open File, Search on Internet, Toggle Single Line Comment, Block Comment, Block Uncomment, Hide lines) и числовые id семейства стилей токенов Mark: IDM_SEARCH_CLEARALLMARKS, IDM_SEARCH_MARKALLEXT1, IDM_SEARCH_MARKALLEXT2, IDM_SEARCH_MARKALLEXT3, IDM_SEARCH_MARKALLEXT4, IDM_SEARCH_MARKALLEXT5, IDM_SEARCH_MARKONEEXT1, IDM_SEARCH_MARKONEEXT2, IDM_SEARCH_MARKONEEXT3, IDM_SEARCH_MARKONEEXT4, IDM_SEARCH_MARKONEEXT5, IDM_SEARCH_UNMARKALLEXT1, IDM_SEARCH_UNMARKALLEXT2, IDM_SEARCH_UNMARKALLEXT3, IDM_SEARCH_UNMARKALLEXT4, IDM_SEARCH_UNMARKALLEXT5. Порт создаёт editorContextMenu (window.cpp) из 7 команд: IDM_EDIT_UNDO, IDM_EDIT_REDO, IDM_EDIT_CUT, IDM_EDIT_COPY, IDM_EDIT_PASTE, IDM_EDIT_DELETE, IDM_EDIT_SELECTALL. Существенные пробелы против образца: Begin/End Select обычный и колоночный, UPPERCASE/lowercase, Open File, Search on Internet; пункты стилей токенов не вынесены (семейство Mark доступно из главного меню и проверено mark-dialog.cpp/mark-styles.cpp). Undo/Redo в образце отсутствуют — расширение порта.
+Образец оригинала — CONTEXTMENU_XML_CONTENT (NppConstants.h): команды Edit по именам (Cut, Copy, Paste, Delete, Select all, Begin/End Select, Begin/End Select in Column Mode, UPPERCASE, lowercase, Open File, Search on Internet, Toggle Single Line Comment, Block Comment, Block Uncomment, Hide lines) и числовые id семейства стилей токенов Mark: IDM_SEARCH_CLEARALLMARKS, IDM_SEARCH_MARKALLEXT1, IDM_SEARCH_MARKALLEXT2, IDM_SEARCH_MARKALLEXT3, IDM_SEARCH_MARKALLEXT4, IDM_SEARCH_MARKALLEXT5, IDM_SEARCH_MARKONEEXT1, IDM_SEARCH_MARKONEEXT2, IDM_SEARCH_MARKONEEXT3, IDM_SEARCH_MARKONEEXT4, IDM_SEARCH_MARKONEEXT5, IDM_SEARCH_UNMARKALLEXT1, IDM_SEARCH_UNMARKALLEXT2, IDM_SEARCH_UNMARKALLEXT3, IDM_SEARCH_UNMARKALLEXT4, IDM_SEARCH_UNMARKALLEXT5. Порт больше не зашивает сокращённый список: при первом запуске создаёт только отсутствующий contextMenu.xml с байт-точным шаблоном, при каждом запуске читает пользовательский XML и разрешает numeric id (включая id=0 как разделитель), MenuEntryName/MenuItemName рекурсивно в английском ресурсе, PluginEntryName/PluginCommandItemName через подменю плагина, FolderName/TranslateID и ItemNameAs в исходном порядке. Неразрешённые строки пропускаются; повреждённый XML не перезаписывается и, как в оригинале без пользовательского набора, возвращает детерминированное родное меню Scintilla Undo/Redo/Cut/Copy/Paste/Delete/Select All. Структурно подтверждены все 11 механизмов; поведение EN/RU доказывает tests/editor-context.cpp: стандартный шаблон, XML Tools Pretty print, кириллическое подменю, порядок/разделители/alias, вторая область, Undo, редактирование через обычную вкладку и restart.
 
 ## Согласованное отложенное поведение первого выпуска (2)
 
@@ -33,11 +33,10 @@
 | IDM_CONFUPDATERPROXY | &? | Set Updater Proxy... | настройка proxy встроенного обновлятора — отложена вместе с WinGUp |
 | IDM_UPDATE_NPP | &? | Update Notepad++ | встроенная проверка обновлений WinGUp отложена решением пользователя; согласованный путь — установка нового пакета в тот же префикс (tests/upgrade.py) |
 
-## Открытые пробелы без обработчика (2 команд, семейства учтены выше)
+## Открытые пробелы без обработчика (1 команд, семейства учтены выше)
 
 | Команда | Меню | Строка ресурса | Сочетание по умолчанию |
 | --- | --- | --- | --- |
-| IDM_SETTING_EDITCONTEXTMENU | Se&ttings | Edit Popup ContextMenu |  |
 | IDM_SETTING_IMPORTPLUGIN | Se&ttings › Import | Import plugin(s)... |  |
 
 ## Ссылка в логике без именующего теста (83)

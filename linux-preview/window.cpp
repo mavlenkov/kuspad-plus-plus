@@ -100,6 +100,7 @@
 #include "bookmarks.h"
 #include "view-modes.h"
 #include "clipboard-history.h"
+#include "context-menu.h"
 #include "column-dialog.h"
 #include "default-viewer.h"
 #include <gio/gdesktopappinfo.h>
@@ -484,6 +485,7 @@ public:
 	NppAutoCompletion::CallTipState callTip;
 	QPointer<QAction> volatileFindNext;
 	std::function<void(const QStringList &)> filesDropped;
+	std::function<void(DocumentPage *, QMenu *)> fillContextMenu;
 	// An empty document cannot represent positions, folds or bookmarks from the session.
 	std::optional<NppSession::File> deferredView;
 
@@ -611,23 +613,8 @@ protected:
 		auto *menu = new QMenu(this);
 		menu->setObjectName(QStringLiteral("editorContextMenu"));
 		connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
-		auto add = [&](int id, unsigned message, bool enabled) {
-			auto *action = menu->addAction(NppUiLanguage::menu("Commands", QString::number(id)));
-			action->setEnabled(enabled);
-			action->setData(id);
-			connect(action, &QAction::triggered, this, [this, message] { send(message); });
-		};
-		const bool write = !send(SCI_GETREADONLY);
-		const bool selected = !send(SCI_GETSELECTIONEMPTY);
-		add(IDM_EDIT_UNDO, SCI_UNDO, write && send(SCI_CANUNDO));
-		add(IDM_EDIT_REDO, SCI_REDO, write && send(SCI_CANREDO));
-		menu->addSeparator();
-		add(IDM_EDIT_CUT, SCI_CUT, write && selected);
-		add(IDM_EDIT_COPY, SCI_COPY, selected);
-		add(IDM_EDIT_PASTE, SCI_PASTE, write && send(SCI_CANPASTE));
-		add(IDM_EDIT_DELETE, SCI_CLEAR, write && selected);
-		menu->addSeparator();
-		add(IDM_EDIT_SELECTALL, SCI_SELECTALL, true);
+		if (fillContextMenu)
+			fillContextMenu(this, menu);
 		menu->popup(position);
 	}
 
@@ -1114,6 +1101,12 @@ private:
 	UserDefineEditor *_userDefineEditor = nullptr;
 	QWidget *multiEditingPage(QWidget *parent);
 	void addPreferencesMenu();
+	QString contextMenuPath() const;
+	void loadEditorContextMenu();
+	void openEditorContextMenuForEditing();
+	void fillEditorContextMenu(DocumentPage *editor, QMenu *menu);
+	NppContextMenu::Model _editorContextMenu;
+	bool _editorContextMenuLoaded = false;
 	void applyStyleTheme();
 	void showStyleConfigurator();
 	template <class Handler> QAction *onCommand(int id, Handler handler)
@@ -2261,6 +2254,7 @@ void PreviewWindow::loadPlugins()
 void PreviewWindow::finishStartup()
 {
 	loadPlugins();
+	loadEditorContextMenu();
 	// Macros are startup data of the original (Parameters.cpp loads them with
 	// the profile): the menu entries and their shortcuts must work without
 	// touching the Run menu first.
@@ -2332,6 +2326,7 @@ void PreviewWindow::preparePage(DocumentPage &page)
 	styleEditor(page);
 	applyScintillaKeys(&page);
 	page.volatileFindNext = _menus.command(IDM_SEARCH_VOLATILE_FINDNEXT);
+	page.fillContextMenu = [this](DocumentPage *editor, QMenu *menu) { fillEditorContextMenu(editor, menu); };
 	page.setMultiEditing(_preferences.value(multiSelectionKey, true).toBool(), _preferences.value(columnToMultiEditKey, true).toBool());
 	page.send(SCI_SETADDITIONALSELECTIONTYPING, true);
 	page.send(SCI_SETVIRTUALSPACEOPTIONS, SCVS_RECTANGULARSELECTION);
@@ -3125,6 +3120,196 @@ void PreviewWindow::applyStyleTheme()
 		_documentMap->refreshTheme();
 }
 
+QString PreviewWindow::contextMenuPath() const
+{
+	return QFileInfo(_preferences.fileName()).absolutePath() + QStringLiteral("/contextMenu.xml");
+}
+
+void PreviewWindow::loadEditorContextMenu()
+{
+	const QString path = contextMenuPath();
+	NppContextMenu::ensureUserFile(path);
+	_editorContextMenu = NppContextMenu::load(path);
+	_editorContextMenuLoaded = true;
+}
+
+void PreviewWindow::openEditorContextMenuForEditing()
+{
+	QMessageBox::information(this, NppUiLanguage::message("ContextMenuXmlEditWarning", "title"),
+		NppUiLanguage::message("ContextMenuXmlEditWarning", "message"));
+	const QString path = contextMenuPath();
+	if (!NppContextMenu::ensureUserFile(path))
+		return;
+	openPaths({path});
+	if (auto *page = findFile(QFileInfo(path).absoluteFilePath()))
+		activatePage(page);
+}
+
+void PreviewWindow::fillEditorContextMenu(DocumentPage *editor, QMenu *menu)
+{
+	if (!_editorContextMenuLoaded)
+		loadEditorContextMenu();
+	if (currentDocument() == editor)
+	{
+		updateReadOnlyActions(editor);
+		updateEditActions();
+	}
+	const auto plainActionText = [](QAction *action) {
+		return NppUiLanguage::plainCaption(action->text().section(u'\t', 0, 0));
+	};
+	const auto pluginAction = [&](const QString &entry, const QString &command) -> QAction * {
+		for (const auto &plugin : std::as_const(_pluginCommands))
+		{
+			auto *action = plugin.action;
+			auto *parentMenu = action ? qobject_cast<QMenu *>(action->parent()) : nullptr;
+			if (parentMenu && parentMenu->title().compare(entry, Qt::CaseInsensitive) == 0
+				&& plainActionText(action).compare(command, Qt::CaseInsensitive) == 0)
+				return action;
+		}
+		return nullptr;
+	};
+	const auto enabledFor = [&](int id, QAction *source) {
+		if (!source || !source->isEnabled())
+			return false;
+		const bool writable = !editor->send(SCI_GETREADONLY);
+		const bool selected = !editor->send(SCI_GETSELECTIONEMPTY);
+		switch (id)
+		{
+			case IDM_EDIT_UNDO: return writable && editor->send(SCI_CANUNDO);
+			case IDM_EDIT_REDO: return writable && editor->send(SCI_CANREDO);
+			case IDM_EDIT_CUT:
+			case IDM_EDIT_DELETE: return writable && selected;
+			case IDM_EDIT_COPY: return selected;
+			case IDM_EDIT_PASTE: return writable && editor->send(SCI_CANPASTE);
+		}
+		return true;
+	};
+
+	const auto fallbackNativeMenu = [&] {
+		// ScintillaBase::ContextMenu — the menu the original keeps when there is
+		// no usable custom model (including a malformed contextMenu.xml).
+		// Scintilla hardcodes these popup captions in English rather than using the
+		// application menu catalog (ScintillaBase::ContextMenu).
+		const struct { int id; unsigned message; const char *label; bool separator; } entries[] = {
+			{IDM_EDIT_UNDO, SCI_UNDO, "Undo", false}, {IDM_EDIT_REDO, SCI_REDO, "Redo", false}, {0, 0, "", true},
+			{IDM_EDIT_CUT, SCI_CUT, "Cut", false}, {IDM_EDIT_COPY, SCI_COPY, "Copy", false}, {IDM_EDIT_PASTE, SCI_PASTE, "Paste", false},
+			{IDM_EDIT_DELETE, SCI_CLEAR, "Delete", false}, {0, 0, "", true}, {IDM_EDIT_SELECTALL, SCI_SELECTALL, "Select All", false},
+		};
+		const bool writable = !editor->send(SCI_GETREADONLY);
+		const bool selected = !editor->send(SCI_GETSELECTIONEMPTY);
+		for (const auto &entry : entries)
+		{
+			if (entry.separator)
+			{
+				menu->addSeparator();
+				continue;
+			}
+			bool enabled = true;
+			switch (entry.id)
+			{
+				case IDM_EDIT_UNDO: enabled = writable && editor->send(SCI_CANUNDO); break;
+				case IDM_EDIT_REDO: enabled = writable && editor->send(SCI_CANREDO); break;
+				case IDM_EDIT_CUT:
+				case IDM_EDIT_DELETE: enabled = writable && selected; break;
+				case IDM_EDIT_COPY: enabled = selected; break;
+				case IDM_EDIT_PASTE: enabled = writable && editor->send(SCI_CANPASTE); break;
+			}
+			if (auto *source = _menus.command(entry.id))
+			{
+				auto *action = menu->addAction(QString::fromLatin1(entry.label));
+				action->setData(entry.id);
+				action->setEnabled(enabled);
+				connect(action, &QAction::triggered, menu, [editor, message = entry.message] { editor->send(message); });
+			}
+		}
+	};
+	if (!_editorContextMenu.valid)
+	{
+		fallbackNativeMenu();
+		return;
+	}
+
+	struct ResolvedItem
+	{
+		const NppContextMenu::Item *item = nullptr;
+		int id = -1;
+		QAction *source = nullptr;
+	};
+	QVector<ResolvedItem> resolved;
+	for (const auto &item : std::as_const(_editorContextMenu.items))
+	{
+		ResolvedItem entry{&item, item.id, nullptr};
+		if (entry.id > 0)
+			entry.source = _menus.command(entry.id);
+		else if (!item.menuEntry.isEmpty())
+		{
+			entry.id = _menus.commandByMenuEntryItemName(item.menuEntry, item.menuItem);
+			entry.source = entry.id > 0 ? _menus.command(entry.id) : nullptr;
+		}
+		else if (!item.pluginEntry.isEmpty())
+			entry.source = pluginAction(item.pluginEntry, item.pluginCommand);
+		if (entry.id == 0 || entry.source)
+			resolved.append(entry);
+	}
+	if (resolved.isEmpty())
+	{
+		fallbackNativeMenu();
+		return;
+	}
+
+	QMenu *folderMenu = nullptr;
+	QString currentFolder;
+	bool lastSeparator = false;
+	for (int position = 0; position < resolved.size(); ++position)
+	{
+		const auto &entry = resolved[position];
+		const auto &item = *entry.item;
+		QMenu *parent = menu;
+		if (item.folder.isEmpty())
+		{
+			currentFolder.clear();
+			folderMenu = nullptr;
+		}
+		else if (item.folder != currentFolder)
+		{
+			currentFolder = item.folder;
+			folderMenu = new QMenu(item.folder, menu);
+			folderMenu->setObjectName(QStringLiteral("editorContextSubMenu"));
+			menu->addMenu(folderMenu);
+		}
+		if (folderMenu)
+			parent = folderMenu;
+
+		if (entry.id == 0)
+		{
+			if (folderMenu)
+			{
+				parent->addSeparator();
+				lastSeparator = false;
+			}
+			else if (position != 0 && position != resolved.size() - 1 && !lastSeparator)
+			{
+				menu->addSeparator();
+				lastSeparator = true;
+			}
+			continue;
+		}
+
+		const QString label = item.displayAs.isEmpty() ? plainActionText(entry.source) : item.displayAs;
+		auto *action = parent->addAction(label);
+		action->setData(entry.id);
+		action->setCheckable(entry.source->isCheckable());
+		action->setChecked(entry.source->isChecked());
+		action->setEnabled(enabledFor(entry.id, entry.source));
+		connect(action, &QAction::triggered, menu, [source = entry.source] {
+			if (source->isEnabled())
+				source->trigger();
+		});
+		lastSeparator = false;
+	}
+
+}
+
 void PreviewWindow::showStyleConfigurator()
 {
 	NppStyleConfigurator::Dialog dialog(this, [this] { applyStyleTheme(); });
@@ -3135,6 +3320,7 @@ void PreviewWindow::addPreferencesMenu()
 {
 	onCommand(IDM_LANGSTYLE_CONFIG_DLG, [this] { showStyleConfigurator(); });
 	onCommand(IDM_SETTING_IMPORTSTYLETHEMES, [this] { NppStyleConfigurator::importThemes(this); });
+	onCommand(IDM_SETTING_EDITCONTEXTMENU, [this] { openEditorContextMenuForEditing(); });
 	onCommand(IDM_SETTING_PREFERENCE, [this] {
 		QDialog dialog(this);
 		dialog.setWindowTitle(NppUiLanguage::attribute("Preference", "title", "Preferences"));
