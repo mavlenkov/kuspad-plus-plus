@@ -1183,6 +1183,18 @@ Path("expected-victim.bin").write_bytes(victim)
 Path("linkdoc.txt").write_bytes(cp)
 Path("expected-linkdoc.bin").write_bytes(cp)
 Path("restart.txt").write_bytes(cp)
+Path("fifodoc.txt").write_bytes(cp)
+Path("dirlinkdoc.txt").write_bytes(cp)
+alpha = "АЛЬФА проект\r\n".encode("cp1251")
+beta = "БЕТА проект\r\n".encode("cp1251")
+Path("Папка с пробелами").mkdir(exist_ok=True)
+Path("Другой проект").mkdir(exist_ok=True)
+Path("Папка с пробелами/файл QA.txt").write_bytes(alpha)
+Path("Другой проект/файл QA.txt").write_bytes(beta)
+Path("expected-dup-alpha.bin").write_bytes(b"Z" + alpha)
+Path("expected-dup-beta.bin").write_bytes(b"Z" + beta)
+Path("vblinktest").mkdir(exist_ok=True)
+Path("vblinktest/vbdoc.txt").write_bytes(cp)
 FIXTURE
     chmod 0640 simple.txt
     mkdir -p custompool
@@ -1230,7 +1242,7 @@ FIXTURE
     slcfg="$case_dir/slcfg"
     ini_env "$slcfg"
     printf '[Backup]\nOnSave=1\n' > "$slcfg/notepad-plus-plus/linux-preview.ini"
-    run_probe "$slcfg" symlink english linkdoc.txt
+    PREVIEW_BACKUP_NEEDLE=linkdoc.txt.bak run_probe "$slcfg" symlink english linkdoc.txt
     # Save As of a different path must not back anything up even in simple mode.
     sacfg="$case_dir/sacfg"
     ini_env "$sacfg"
@@ -1248,6 +1260,58 @@ FIXTURE
     run_probe "$failcfg" fail-no russian fragile.txt
     cmp -s fragile.txt fragile-keep.bin || { echo "FAIL: No answer must keep the file bytes" >&2; exit 1; }
     run_probe "$failcfg" fail-yes english fragile.txt
+    # A fifo occupying the backup slot is a foreign object too: it survives,
+    # and an explicit Yes saves without a copy.
+    mkfifo fifodoc.txt.bak
+    fifocfg="$case_dir/fifocfg"
+    ini_env "$fifocfg"
+    printf '[Backup]\nOnSave=1\n' > "$fifocfg/notepad-plus-plus/linux-preview.ini"
+    PREVIEW_BACKUP_NEEDLE=fifodoc.txt.bak PREVIEW_BACKUP_ANSWER=yes run_probe "$fifocfg" fifo english fifodoc.txt
+    # Symlinked custom backup directory: nothing is written through it.
+    mkdir -p elsewhere-pool
+    ln -s elsewhere-pool poollink
+    dlinkcfg="$case_dir/dlinkcfg"
+    ini_env "$dlinkcfg"
+    printf '[Backup]\nOnSave=1\nUseCustomDir=true\nCustomDir=%s\n' "$case_dir/poollink" > "$dlinkcfg/notepad-plus-plus/linux-preview.ini"
+    PREVIEW_BACKUP_NEEDLE=poollink PREVIEW_BACKUP_ANSWER=no run_probe "$dlinkcfg" dirlink english dirlinkdoc.txt
+    PREVIEW_BACKUP_NEEDLE=poollink PREVIEW_BACKUP_ANSWER=yes run_probe "$dlinkcfg" dirlink english dirlinkdoc.txt
+    # Symlinked nppBackup subfolder in verbose mode: same refusal.
+    mkdir -p elsewhere-vb
+    ln -s ../elsewhere-vb vblinktest/nppBackup
+    vlinkcfg="$case_dir/vlinkcfg"
+    ini_env "$vlinkcfg"
+    printf '[Backup]\nOnSave=2\n' > "$vlinkcfg/notepad-plus-plus/linux-preview.ini"
+    PREVIEW_BACKUP_NEEDLE=nppBackup PREVIEW_BACKUP_DOC=vblinktest/vbdoc.txt PREVIEW_BACKUP_FOREIGN=elsewhere-vb PREVIEW_BACKUP_ANSWER=no run_probe "$vlinkcfg" dirlink english vblinktest/vbdoc.txt
+    # Two same-named documents sharing one custom pool across separate
+    # processes: each keeps its own slot, stable across restarts.
+    mkdir -p custompool2
+    dupcfg="$case_dir/dupcfg"
+    ini_env "$dupcfg"
+    printf '[Backup]\nOnSave=1\nUseCustomDir=true\nCustomDir=%s\n' "$case_dir/custompool2" > "$dupcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$dupcfg" customdup english "Папка с пробелами/файл QA.txt"
+    run_probe "$dupcfg" customdup english "Папка с пробелами/файл QA.txt"
+    run_probe "$dupcfg" customdup english "Другой проект/файл QA.txt"
+    run_probe "$dupcfg" customdup english "Другой проект/файл QA.txt"
+    python3 - <<'DUPCHECK'
+import sys
+from pathlib import Path
+pool = Path("custompool2")
+files = sorted(p.name for p in pool.iterdir() if p.is_file())
+print("FACT pool-slots=%s" % ",".join(files))
+if len(files) != 2:
+    sys.exit("FAIL: exactly two backup slots expected in the shared pool, got %r" % files)
+if "файл QA.txt.bak" not in files:
+    sys.exit("FAIL: the first free slot must keep the upstream <name>.bak shape")
+alpha = Path("expected-dup-alpha.bin").read_bytes()
+beta = Path("expected-dup-beta.bin").read_bytes()
+bodies = {p.name: p.read_bytes() for p in pool.iterdir() if p.is_file()}
+if bodies.get("файл QA.txt.bak") != alpha:
+    sys.exit("FAIL: the first-document slot must carry the first document previous bytes")
+other = [n for n in files if n != "файл QA.txt.bak"][0]
+if bodies[other] != beta:
+    sys.exit("FAIL: the second document must keep its own slot with its own previous bytes")
+print("PASS custom pool: two same-named sources keep separate slots across processes and restarts")
+DUPCHECK
     exit 0
 fi
 probe_timeout=30s

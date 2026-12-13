@@ -23,6 +23,7 @@
 #include <QTimer>
 #include <cstdio>
 #include <cstdlib>
+#include <sys/stat.h>
 #include <functional>
 
 namespace {
@@ -238,7 +239,8 @@ void answerBackupFailure(bool yes)
 					const QString wantTitle = russian ? QStringLiteral("Ошибка файла Резервного Копирования") : QStringLiteral("File Backup Failed");
 					std::printf("FACT failure-title='%s' text='%s'\n", qPrintable(box->windowTitle()), qPrintable(box->text()));
 					check(box->windowTitle() == wantTitle, "exact localized FileBackupFailed title");
-					check(box->text().contains(QStringLiteral("broken-target")), "message names the backup directory");
+					const QString needle = qEnvironmentVariable("PREVIEW_BACKUP_NEEDLE", QStringLiteral("broken-target"));
+					check(box->text().contains(needle), "message names the backup directory");
 					box->done(yes ? QMessageBox::Yes : QMessageBox::No);
 					return;
 				}
@@ -284,14 +286,84 @@ void stageFailYes(QMainWindow &window)
 void stageSymlink(QMainWindow &window)
 {
 	// linkdoc.txt.bak is a symlink to the innocent victim.txt, seeded by the
-	// harness. Publishing the backup must replace the symlink itself, never
-	// follow it into the victim.
-	typeAndSave(window);
+	// harness. The slot is a foreign object: the backup must fail with the
+	// upstream question, and both the symlink and its target survive.
+	auto &page = editor(window);
+	window.activateWindow();
+	page.setFocus();
+	QApplication::processEvents();
+	QTest::keyClick(&page, 'Z');
+	QApplication::processEvents();
+	QTimer::singleShot(0, [] { answerBackupFailure(false); });
+	const QByteArray before = bytes(QStringLiteral("linkdoc.txt"));
+	command(window, IDM_FILE_SAVE);
+	for (int i = 0; i < 10; ++i) { QApplication::processEvents(); QTest::qWait(20); }
 	check(bytes(QStringLiteral("victim.txt")) == bytes(QStringLiteral("expected-victim.bin")), "symlink victim file untouched");
-	QFileInfo info(QStringLiteral("linkdoc.txt.bak"));
-	check(!info.isSymLink(), "the symlink itself was replaced, not followed");
-	check(bytes(QStringLiteral("linkdoc.txt.bak")) == bytes(QStringLiteral("expected-linkdoc.bin")), "backup has the previous bytes as a regular file");
-	std::puts("PASS symlinked backup destination never followed, victim bytes intact");
+	check(QFileInfo(QStringLiteral("linkdoc.txt.bak")).isSymLink(), "the symlink itself survives, not deleted or replaced");
+	check(bytes(QStringLiteral("linkdoc.txt")) == before, "No aborts the save: original file untouched");
+	check(page.send(SCI_GETMODIFY), "No keeps the dirty tab and undo history");
+	std::puts("PASS symlinked backup slot: link and victim preserved, FileBackupFailed No keeps everything");
+}
+
+void stageFifo(QMainWindow &window)
+{
+	// fifodoc.txt.bak is a fifo seeded by the harness: another foreign type
+	// that must survive, with an explicit Yes saving without a copy.
+	auto &page = editor(window);
+	window.activateWindow();
+	page.setFocus();
+	QApplication::processEvents();
+	QTest::keyClick(&page, 'Z');
+	QApplication::processEvents();
+	QTimer::singleShot(0, [] { answerBackupFailure(true); });
+	command(window, IDM_FILE_SAVE);
+	for (int i = 0; i < 10; ++i) { QApplication::processEvents(); QTest::qWait(20); }
+	struct stat st {};
+	check(::stat("fifodoc.txt.bak", &st) == 0 && S_ISFIFO(st.st_mode), "fifo backup slot survives as a fifo");
+	check(bytes(QStringLiteral("fifodoc.txt")).startsWith('Z'), "explicit Yes saves without the backup");
+	std::puts("PASS fifo backup slot preserved, FileBackupFailed Yes saves without a copy");
+}
+
+void stageCustomDup(QMainWindow &window)
+{
+	// One typed save of whichever same-named document the harness opened in
+	// this process; the cross-process slot assertions live in the harness.
+	typeAndSave(window);
+	check(!editor(window).send(SCI_GETMODIFY), "document saved");
+	std::puts("PASS custom-pool save completed");
+}
+
+void stageDirLink(QMainWindow &window)
+{
+	// The custom backup directory is a symlink into an innocent folder. The
+	// destination must never be written through it: the backup fails, No
+	// keeps everything, Yes saves without writing a byte there.
+	const bool yes = qEnvironmentVariable("PREVIEW_BACKUP_ANSWER") == "yes";
+	auto &page = editor(window);
+	window.activateWindow();
+	page.setFocus();
+	QApplication::processEvents();
+	QTest::keyClick(&page, 'Z');
+	QApplication::processEvents();
+	QTimer::singleShot(0, [yes] { answerBackupFailure(yes); });
+	const QString doc = qEnvironmentVariable("PREVIEW_BACKUP_DOC", QStringLiteral("dirlinkdoc.txt"));
+	const QByteArray before = bytes(doc);
+	command(window, IDM_FILE_SAVE);
+	for (int i = 0; i < 10; ++i) { QApplication::processEvents(); QTest::qWait(20); }
+	const QString foreign = qEnvironmentVariable("PREVIEW_BACKUP_FOREIGN", QStringLiteral("elsewhere-pool"));
+	check(QDir(foreign).entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot).isEmpty(),
+		"nothing was written through the symlinked destination");
+	if (yes)
+	{
+		check(bytes(doc).startsWith('Z'), "explicit Yes saves without writing into the foreign folder");
+		std::puts("PASS symlinked custom directory: Yes saves without touching the foreign folder");
+	}
+	else
+	{
+		check(bytes(doc) == before, "No keeps the original bytes");
+		check(page.send(SCI_GETMODIFY), "No keeps the dirty tab");
+		std::puts("PASS symlinked custom directory: backup refused, No keeps everything");
+	}
 }
 
 void stageRestart(QMainWindow &window)
@@ -319,6 +391,9 @@ void verify(QMainWindow &window)
 	else if (stage == "fail-no") stageFailNo(window);
 	else if (stage == "fail-yes") stageFailYes(window);
 	else if (stage == "symlink") stageSymlink(window);
+	else if (stage == "fifo") stageFifo(window);
+	else if (stage == "customdup") stageCustomDup(window);
+	else if (stage == "dirlink") stageDirLink(window);
 	else if (stage == "restart") stageRestart(window);
 	else qFatal("BackupOnSave: unknown stage");
 	std::fflush(stdout);
