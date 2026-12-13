@@ -493,6 +493,22 @@ inline bool selectionTextSingleColor()
 	return settings.value(QStringLiteral("Scintilla/selectedTextForegroundSingleColor"), false).toBool();
 }
 
+// ScintillaViewParams::_currentLineHiliteMode / _currentLineFrameWidth of the
+// original, read from the same Qt keys the Editing 1 page persists. The theme
+// pass needs them because performGlobalStyles gates the caret-line element on
+// the indicator mode instead of applying the theme colour unconditionally.
+inline int currentLineHiliteMode()
+{
+	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+	return qBound(0, settings.value(QStringLiteral("Editing/currentLineHiliteMode"), 1).toInt(), 2);
+}
+
+inline int currentLineFrameWidth()
+{
+	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+	return qBound(1, settings.value(QStringLiteral("Editing/currentLineFrameWidth"), 1).toInt(), 6);
+}
+
 inline constexpr int rgb(int red, int green, int blue) { return red | (green << 8) | (blue << 16); }
 inline constexpr int findDlgHighlightIndicator = 30;
 inline constexpr int urlIndicator = 8;
@@ -547,8 +563,18 @@ inline void applyGlobalFrame(ScintillaEditBase &editor, bool clearAll = true)
 	const auto element = [&](int elementId, int colour) {
 		editor.send(SCI_SETELEMENTCOLOUR, elementId, static_cast<sptr_t>(static_cast<unsigned>(colour) | 0xff000000u));
 	};
-	if (const auto *line = store.global(QStringLiteral("Current line background colour")); line)
-		element(SC_ELEMENT_CARET_LINE_BACK, line->background);
+	// performGlobalStyles of ScintillaEditView.cpp: the theme colour reaches
+	// the caret-line element only outside the None mode, and the frame width
+	// is rewritten from the editing settings on every pass. An explicit reset
+	// in None keeps the element unset even if it was coloured before.
+	if (currentLineHiliteMode() != 0)
+	{
+		if (const auto *line = store.global(QStringLiteral("Current line background colour")); line)
+			element(SC_ELEMENT_CARET_LINE_BACK, line->background);
+	}
+	else
+		editor.send(SCI_RESETELEMENTCOLOUR, SC_ELEMENT_CARET_LINE_BACK);
+	editor.send(SCI_SETCARETLINEFRAME, currentLineHiliteMode() == 2 ? currentLineFrameWidth() : 0);
 	constexpr int black = 0, grey = rgb(128, 128, 128), liteGrey = rgb(192, 192, 192), veryLiteGrey = rgb(224, 224, 224);
 	const auto *selection = store.global(QStringLiteral("Selected text colour"));
 	const int selectionBack = selection ? selection->background : grey;

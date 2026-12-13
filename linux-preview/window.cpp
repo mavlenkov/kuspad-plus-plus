@@ -552,6 +552,7 @@ public:
 	// reaches Scintilla, so the caret and the selection survive — the context
 	// menu itself is a separate event and still opens.
 	std::function<bool()> keepSelectionOnRightClick;
+	std::function<bool(QKeyEvent *)> editShortcutFallback;
 	std::function<void(int)> autoIndentInput;
 	std::function<void()> applyIndentation;
 	std::function<void(qint64)> delimiterInput;
@@ -805,6 +806,17 @@ protected:
 
 	void keyPressEvent(QKeyEvent *key) override
 	{
+		// QAction shortcuts die with the enabled state, but enableCommand of
+		// the original is only the visual menu state: the accelerator reaches
+		// the command regardless. Qt delivers the key here exactly when no
+		// enabled shortcut consumed it, so a matching Cut/Copy keypress is
+		// run directly — the selection update behind it is idle-queued in
+		// Scintilla and the menu state may lag a keystroke behind.
+		if (editShortcutFallback && editShortcutFallback(key))
+		{
+			key->accept();
+			return;
+		}
 		if ((key->key() == Qt::Key_Menu && key->modifiers() == Qt::NoModifier) ||
 			(key->key() == Qt::Key_F10 && key->modifiers() == Qt::ShiftModifier))
 		{
@@ -1353,6 +1365,7 @@ private:
 	void setDiskReadOnly(DocumentPage *page, bool enabled);
 	void toggleSystemReadOnly();
 	void updateEditActions();
+	void performEditCommand(unsigned command);
 	void updateUndoActions(const DocumentPage *page);
 	void addViewMenu();
 	void showSummary();
@@ -2990,6 +3003,26 @@ void PreviewWindow::preparePage(DocumentPage &page)
 	// theme pass there rewrites the caret-line element colour.
 	NppEditing::applyToPage(page, _preferences);
 	page.keepSelectionOnRightClick = [this] { return NppEditing::rightClickKeepsSelection(_preferences); };
+	page.editShortcutFallback = [this](QKeyEvent *key) {
+		if (key->modifiers() & ~(Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier | Qt::KeypadModifier))
+			return false;
+		const QKeySequence pressed(static_cast<int>(key->modifiers() & ~Qt::KeypadModifier) + key->key());
+		for (int id : {IDM_EDIT_CUT, IDM_EDIT_COPY})
+		{
+			auto *item = _menus.command(id);
+			if (!item || item->isEnabled())
+				continue;
+			for (const auto &sequence : item->shortcuts())
+				if (!sequence.isEmpty() && sequence == pressed)
+				{
+					// QAction::trigger() is a no-op on a disabled action, so the
+					// command body runs directly — same code path as the menu.
+					performEditCommand(id == IDM_EDIT_CUT ? SCI_CUT : SCI_COPY);
+					return true;
+				}
+		}
+		return false;
+	};
 }
 
 DocumentPage *PreviewWindow::clonePage(DocumentPage *source, DocumentTabs *target)
@@ -7947,21 +7980,26 @@ void PreviewWindow::closeEvent(QCloseEvent *event)
 	event->accept();
 }
 
+void PreviewWindow::performEditCommand(unsigned command)
+{
+	auto *editor = currentDocument();
+	if (!editor)
+		return;
+	if ((command == SCI_CUT || command == SCI_COPY) && editor->send(SCI_GETSELECTIONEMPTY)
+		&& NppEditing::lineCopyCutWithoutSelection(_preferences))
+	{
+		editor->send(SCI_COPYALLOWLINE);
+		if (command == SCI_CUT)
+			editor->send(SCI_LINEDELETE);
+	}
+	else
+		editor->send(command);
+}
+
 void PreviewWindow::addEditMenu()
 {
 	auto action = [this](int id, unsigned command) {
-		return onCommand(id, [this, command] {
-			auto *editor = currentDocument();
-			if ((command == SCI_CUT || command == SCI_COPY) && editor->send(SCI_GETSELECTIONEMPTY)
-				&& NppEditing::lineCopyCutWithoutSelection(_preferences))
-			{
-				editor->send(SCI_COPYALLOWLINE);
-				if (command == SCI_CUT)
-					editor->send(SCI_LINEDELETE);
-			}
-			else
-				editor->send(command);
-		});
+		return onCommand(id, [this, command] { performEditCommand(command); });
 	};
 	action(IDM_EDIT_UNDO, SCI_UNDO);
 	action(IDM_EDIT_REDO, SCI_REDO);

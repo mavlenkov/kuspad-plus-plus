@@ -1885,6 +1885,19 @@ FIXGEN
     ini_env "$rstcfg"
     printf '[Editing]\ncaretWidth=3\ncaretBlinkRate=120\nlineWrapMethod=2\nsmoothFont=true\nvirtualSpace=true\nscrollBeyondLastLine=false\ndisableSelectedTextDragDrop=true\ncurrentLineHiliteMode=2\ncurrentLineFrameWidth=4\n' > "$rstcfg/notepad-plus-plus/linux-preview.ini"
     run_probe "$rstcfg" restart english "$fixdir/copy.txt"
+    # Clone/language/regression stages of stage 48a: current-line None must
+    # survive cloning, language switches and restarts; Ctrl+X/C must not wait
+    # for the idle-queued menu update.
+    run_probe "$basecfg" clone-none english "$fixdir/copy.txt"
+    nonecfg="$case_dir/edit1-nonecfg"
+    ini_env "$nonecfg"
+    printf '[Editing]\ncurrentLineHiliteMode=0\n' > "$nonecfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$nonecfg" language-none english "$fixdir/copy.txt"
+    framecfg="$case_dir/edit1-framecfg"
+    ini_env "$framecfg"
+    printf '[Editing]\ncurrentLineHiliteMode=2\ncurrentLineFrameWidth=5\n' > "$framecfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$framecfg" language-frame english "$fixdir/copy.txt"
+    run_probe "$basecfg" cutrace english "$fixdir/copy.txt"
     echo "PASS driver: editing1 scenarios complete"
     exit 0
 fi

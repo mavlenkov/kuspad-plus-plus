@@ -423,6 +423,129 @@ void stageRightClick(QMainWindow &window)
 	std::puts("PASS keep selection when right-click outside of selection");
 }
 
+void stageCloneNone(QMainWindow &window)
+{
+	// Exact acceptance of the stage: Editing 1 > currentLineNone + Block After
+	// + blink 300, then a clone must keep the element unset and colourless.
+	auto &page = pageAt(window, 0);
+	page.send(SCI_APPENDTEXT, 4, reinterpret_cast<sptr_t>("undo"));
+	preferences(window, [&](QWidget &dialog) {
+		control<QRadioButton>(dialog, "currentLineNone").setChecked(true);
+		QApplication::processEvents();
+		control<QComboBox>(dialog, "caretWidthCombo").setCurrentIndex(5);
+		QApplication::processEvents();
+		control<QSlider>(dialog, "caretBlinkRateSlider").setValue(300);
+		QApplication::processEvents();
+	});
+	check(page.send(SCI_GETELEMENTISSET, SC_ELEMENT_CARET_LINE_BACK) == 0, "original element unset in None mode");
+	check(page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_CARET_LINE_BACK) == 0, "original element colourless in None mode");
+	check(page.send(SCI_GETCARETSTYLE) == (CARETSTYLE_BLOCK | CARETSTYLE_BLOCK_AFTER), "block-after caret on the original");
+	check(page.send(SCI_GETCARETPERIOD) == 300, "blink 300 on the original");
+	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	settle(300);
+	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
+	check(sub && sub->currentWidget(), "clone view exists");
+	auto &clone = *static_cast<ScintillaEditBase *>(sub->currentWidget());
+	check(clone.send(SCI_GETELEMENTISSET, SC_ELEMENT_CARET_LINE_BACK) == 0, "clone keeps the element unset in None mode");
+	check(clone.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_CARET_LINE_BACK) == 0, "clone keeps the element colourless");
+	check(clone.send(SCI_GETCARETSTYLE) == (CARETSTYLE_BLOCK | CARETSTYLE_BLOCK_AFTER), "clone caret style correct");
+	check(clone.send(SCI_GETCARETPERIOD) == 300, "clone blink rate correct");
+	check(clone.send(SCI_GETCARETLINEFRAME) == 0, "clone has no frame in None mode");
+	check(clone.send(SCI_CANUNDO) != 0, "undo survives the clone");
+	check(clone.send(SCI_GETLENGTH) == page.send(SCI_GETLENGTH), "text length shared");
+	// Frame mode is unaffected: width survives the clone too.
+	preferences(window, [&](QWidget &dialog) {
+		control<QRadioButton>(dialog, "currentLineFrame").setChecked(true);
+		QApplication::processEvents();
+		control<QSlider>(dialog, "frameWidthSlider").setValue(5);
+		QApplication::processEvents();
+	});
+	check(clone.send(SCI_GETCARETLINEFRAME) == 5, "frame width 5 reaches the existing clone");
+	// Back to None: the clone drops the colour again live.
+	preferences(window, [&](QWidget &dialog) {
+		control<QRadioButton>(dialog, "currentLineNone").setChecked(true);
+		QApplication::processEvents();
+	});
+	check(clone.send(SCI_GETELEMENTISSET, SC_ELEMENT_CARET_LINE_BACK) == 0, "clone drops the colour live when None returns");
+	check(clone.send(SCI_GETCARETLINEFRAME) == 0, "frame dropped in None mode");
+	std::puts("PASS clone keeps current-line None: element unset and colourless, undo intact");
+}
+
+void stageLanguageNone(QMainWindow &window)
+{
+	// The fixture ini seeds None mode before the restart; switching the
+	// document language runs the theme pass, which must not resurrect colour.
+	auto &page = pageAt(window, 0);
+	check(page.send(SCI_GETELEMENTISSET, SC_ELEMENT_CARET_LINE_BACK) == 0, "seeded None survives startup");
+	check(page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_CARET_LINE_BACK) == 0, "seeded None colourless at startup");
+	command(window, IDM_LANG_CPP);
+	settle(300);
+	check(page.send(SCI_GETELEMENTISSET, SC_ELEMENT_CARET_LINE_BACK) == 0, "language switch keeps the element unset");
+	check(page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_CARET_LINE_BACK) == 0, "language switch keeps the element colourless");
+	check(page.send(SCI_GETCARETLINEFRAME) == 0, "no frame after the language switch");
+	// A seeded frame width survives the theme pass as well.
+	std::puts("PASS language/theme pass preserves current-line None");
+}
+
+void stageLanguageFrame(QMainWindow &window)
+{
+	// Seeded frame mode width 5: the theme pass rewrites the frame correctly.
+	auto &page = pageAt(window, 0);
+	check(page.send(SCI_GETCARETLINEFRAME) == 5, "seeded frame width at startup");
+	command(window, IDM_LANG_CPP);
+	settle(300);
+	check(page.send(SCI_GETCARETLINEFRAME) == 5, "frame width survives the language switch");
+	check(page.send(SCI_GETELEMENTISSET, SC_ELEMENT_CARET_LINE_BACK) != 0, "frame mode keeps the theme element set");
+	std::puts("PASS language/theme pass preserves the frame width");
+}
+
+void stageCutRace(QMainWindow &window)
+{
+	auto &page = pageAt(window, 0);
+	// Feature disabled: with an empty selection Cut/Copy are menu-disabled.
+	preferences(window, [&](QWidget &dialog) {
+		control<QCheckBox>(dialog, "lineCopyCutWithoutSelection").setChecked(false);
+		QApplication::processEvents();
+	});
+	page.setFocus();
+	QApplication::processEvents();
+	page.send(SCI_SETEMPTYSELECTION, 0);
+	QApplication::processEvents();
+	settle(100);
+	// Mouse-select the first three characters and press Ctrl+X immediately,
+	// before the idle-queued updateUI has had any chance to flip the menu.
+	const auto pointAt = [&](sptr_t pos) {
+		const int x = page.send(SCI_POINTXFROMPOSITION, 0, pos);
+		const int y = page.send(SCI_POINTYFROMPOSITION, 0, pos) + 4;
+		return QPoint(x, y);
+	};
+	QTest::mousePress(page.viewport(), Qt::LeftButton, Qt::NoModifier, pointAt(0), 0);
+	QTest::mouseMove(page.viewport(), pointAt(3), 0);
+	QTest::mouseRelease(page.viewport(), Qt::LeftButton, Qt::NoModifier, pointAt(3), 0);
+	check(page.send(SCI_GETSELECTIONEMPTY) == 0, "mouse selection of three characters");
+	// No settle() here — this is the whole point of the regression: the menu
+	// state still lags in the idle queue when the keypress arrives.
+	QTest::keyClick(&page, Qt::Key_X, Qt::ControlModifier, 0);
+	QApplication::processEvents();
+	check(QApplication::clipboard()->text() == QStringLiteral("alp"), qPrintable("immediate Ctrl+X cuts the selection, got '" + QApplication::clipboard()->text() + "'"));
+	check(QString::fromUtf8(QByteArray(reinterpret_cast<const char *>(page.send(SCI_GETRANGEPOINTER, 0, 5)), 5)).startsWith(QStringLiteral("ha")), "document lost exactly the selected bytes");
+	// Ctrl+C immediately after a fresh selection must not be lost either.
+	page.send(SCI_SETSEL, 0, 3);
+	QTest::keyClick(&page, Qt::Key_C, Qt::ControlModifier, 0);
+	QApplication::processEvents();
+	check(QApplication::clipboard()->text().startsWith(QStringLiteral("ha")), "immediate Ctrl+C copies the selection");
+	// And the menu-disabled path stays honest: with an empty selection and
+	// the feature off, Ctrl+X still changes nothing.
+	page.send(SCI_SETEMPTYSELECTION, 0);
+	QApplication::processEvents();
+	settle(400);
+	const auto lengthBefore = page.send(SCI_GETLENGTH);
+	QTest::keyClick(&page, Qt::Key_X, Qt::ControlModifier, 0);
+	QApplication::processEvents();
+	check(page.send(SCI_GETLENGTH) == lengthBefore, "no-selection Ctrl+X with the feature off is a no-op");
+	std::puts("PASS immediate Ctrl+X/Ctrl+C after mouse selection, empty-selection no-op intact");
+}
+
 void stageWrapDefault(QMainWindow &window)
 {
 	// The fixture profile enables wrap-by-default: the freshly opened file starts wrapped.
@@ -482,6 +605,10 @@ void verify(QMainWindow &window)
 	else if (stage == "copycut") stageCopyCut(window);
 	else if (stage == "fold") stageFoldToggle(window);
 	else if (stage == "rightclick") stageRightClick(window);
+	else if (stage == "clone-none") stageCloneNone(window);
+	else if (stage == "language-none") stageLanguageNone(window);
+	else if (stage == "language-frame") stageLanguageFrame(window);
+	else if (stage == "cutrace") stageCutRace(window);
 	else if (stage == "wrapdefault") stageWrapDefault(window);
 	else if (stage == "wrap-large") stageWrapLarge(window);
 	else if (stage == "nowrap-default") stageNoWrapDefault(window);
