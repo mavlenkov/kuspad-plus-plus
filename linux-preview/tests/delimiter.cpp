@@ -332,6 +332,16 @@ void stageQuotes(QMainWindow &window)
 	ctrlDoubleClick(page, 4);
 	std::printf("FACT escaped='%s'\n", selection(page).constData());
 	check(selection(page) == "x\\\"y", "the escaped quote is skipped and the outer pair matches");
+	// Identical delimiters without a pair collapse to the click word too.
+	resetEditor(page, "aa bb cc");
+	page.send(SCI_SETSEL, 0, 0);
+	QApplication::processEvents();
+	ctrlDoubleClick(page, 4);
+	for (const auto ch : QStringLiteral("z"))
+		QTest::keyClick(&page, ch.toLatin1());
+	settle();
+	std::printf("FACT quotes-nopair='%s' sels=%d\n", contents(page).constData(), (int)page.send(SCI_GETSELECTIONS));
+	check(contents(page) == "aa z cc", "identical delimiters without a pair collapse to single typing");
 	std::puts("PASS identical delimiters and escaped quotes");
 }
 
@@ -431,6 +441,131 @@ void stageMisc(QMainWindow &window)
 	std::puts("PASS document/undo preservation, NUL tail, empty line and unicode");
 }
 
+void stageCollapse(QMainWindow &window)
+{
+	auto &page = editor(window);
+	// The agreed deviation from Windows 8.9.9.1: Ctrl+double-click without a
+	// matching pair collapses to exactly the one new selection, so typing
+	// lands exactly once — never at the gesture's additional ctrl+click
+	// caret nor at a caret left on another line.
+
+	// Caret at the start of the line, no closing delimiter: beta is replaced
+	// exactly once and the line start stays clean — x(ab z + c, not the
+	// upstream zx(ab z + c.
+	resetEditor(page, "x(ab beta + c");
+	page.send(SCI_SETSEL, 0, 0);
+	QApplication::processEvents();
+	ctrlDoubleClick(page, 6);
+	std::printf("FACT nopair-sel='%s' sels=%d\n", selection(page).constData(), (int)page.send(SCI_GETSELECTIONS));
+	check(page.send(SCI_GETSELECTIONS) == 1, "exactly one selection after an unmatched ctrl+double-click");
+	for (const auto ch : QStringLiteral("z"))
+		QTest::keyClick(&page, ch.toLatin1());
+	settle();
+	std::printf("FACT nopair-typed='%s'\n", contents(page).constData());
+	check(contents(page) == "x(ab z + c", "typing replaces the word exactly once, nothing at the line start");
+
+	// Undo restores the typed replacement completely and once.
+	page.send(SCI_UNDO);
+	QApplication::processEvents();
+	std::printf("FACT nopair-undo='%s'\n", contents(page).constData());
+	check(contents(page) == "x(ab beta + c", "undo restores the unmatched typing fully");
+
+	// The caret sat on another line before the gesture: same single landing.
+	resetEditor(page, "first line\nx(ab beta + c\nthird\n");
+	page.send(SCI_SETSEL, 0, 0); // caret inside the first line
+	QApplication::processEvents();
+	ctrlDoubleClick(page, 17); // inside beta of the second line
+	for (const auto ch : QStringLiteral("z"))
+		QTest::keyClick(&page, ch.toLatin1());
+	settle();
+	std::printf("FACT otherline='%s'\n", contents(page).constData());
+	check(contents(page) == "first line\nx(ab z + c\nthird\n", "no insertion on the previous caret line");
+
+	// The closing delimiter sits on another line with the single-line scope:
+	// no pair can match within the line, the collapse still applies.
+	resetEditor(page, "(ab beta\ncd)");
+	ctrlDoubleClick(page, 5);
+	for (const auto ch : QStringLiteral("z"))
+		QTest::keyClick(&page, ch.toLatin1());
+	settle();
+	std::printf("FACT crossline='%s'\n", contents(page).constData());
+	check(contents(page).indexOf('z') == contents(page).lastIndexOf('z'), "exactly one typed character anywhere");
+	check(contents(page).startsWith("(ab z"), "the unmatched cross-line pair collapses to the click word");
+
+	// Pre-existing multiple carets do not survive the gesture either.
+	resetEditor(page, "x(ab beta + c");
+	page.send(SCI_SETSEL, 0, 0);
+	page.send(SCI_ADDSELECTION, 2, 2);
+	QApplication::processEvents();
+	check(page.send(SCI_GETSELECTIONS) >= 1, "seeded state");
+	ctrlDoubleClick(page, 6);
+	std::printf("FACT preexist-sels=%d\n", (int)page.send(SCI_GETSELECTIONS));
+	check(page.send(SCI_GETSELECTIONS) == 1, "previous extra carets collapse too");
+	for (const auto ch : QStringLiteral("z"))
+		QTest::keyClick(&page, ch.toLatin1());
+	settle();
+	check(contents(page) == "x(ab z + c", "single landing with pre-existing carets");
+
+	// The matched case keeps its exact interior replacement — x(z) once.
+	resetEditor(page, "x(ab beta + c)");
+	page.send(SCI_SETSEL, 0, 0);
+	QApplication::processEvents();
+	ctrlDoubleClick(page, 6);
+	check(selection(page) == "ab beta + c", "matched pair still selects the interior");
+	for (const auto ch : QStringLiteral("z"))
+		QTest::keyClick(&page, ch.toLatin1());
+	settle();
+	std::printf("FACT matched-typed='%s'\n", contents(page).constData());
+	check(contents(page) == "x(z)", "matched typing replaces the interior exactly once");
+
+	// Cyrillic word at the click: the single replacement keeps the bytes.
+	resetEditor(page, QByteArray("x(ab бета + c"));
+	page.send(SCI_SETSEL, 0, 0);
+	QApplication::processEvents();
+	// beta in cyrillic starts at byte 5 (x,(,a,b,space are single bytes).
+	ctrlDoubleClick(page, 7);
+	for (const auto ch : QStringLiteral("z"))
+		QTest::keyClick(&page, ch.toLatin1());
+	settle();
+	std::printf("FACT cyrillic='%s'\n", contents(page).constData());
+	check(contents(page) == "x(ab z + c", "cyrillic word replaced exactly once");
+
+	// Positive control: the ordinary Ctrl+single-click still builds
+	// multi-caret input — two single clicks, typing lands at both places.
+	resetEditor(page, "one two");
+	page.send(SCI_SETSEL, 0, 0);
+	QApplication::processEvents();
+	click(page, 1, Qt::ControlModifier);
+	click(page, 5, Qt::ControlModifier);
+	std::printf("FACT ctrl-single-sels=%d\n", (int)page.send(SCI_GETSELECTIONS));
+	check(page.send(SCI_GETSELECTIONS) > 1 || page.send(SCI_GETCURRENTPOS) != 0, "ctrl+single-click keeps building multiple carets");
+	for (const auto ch : QStringLiteral("z"))
+		QTest::keyClick(&page, ch.toLatin1());
+	settle();
+	std::printf("FACT ctrl-single-typed='%s'\n", contents(page).constData());
+	check(contents(page).count('z') == 3, "ctrl+single-click multi-caret typing intact: the initial caret plus both ctrl+clicks");
+	std::puts("PASS collapse on unmatched ctrl+double-click, matched typing, undo, cyrillic and ctrl+click control");
+}
+
+void stageCollapseDisabled(QMainWindow &window)
+{
+	auto &page = editor(window);
+	// Seeded profile: both delimiter characters are NUL (the empty fields of
+	// the original), so nothing ever matches. The very text that selects the
+	// interior with factory parentheses collapses to the click word instead.
+	resetEditor(page, "x(ab beta + c)");
+	page.send(SCI_SETSEL, 0, 0);
+	QApplication::processEvents();
+	ctrlDoubleClick(page, 6);
+	check(selection(page) != "ab beta + c", "disabled delimiters never select the interior");
+	for (const auto ch : QStringLiteral("z"))
+		QTest::keyClick(&page, ch.toLatin1());
+	settle();
+	std::printf("FACT disabled='%s'\n", contents(page).constData());
+	check(contents(page) == "x(ab z + c)", "disabled delimiters collapse to exactly one typing");
+	std::puts("PASS disabled delimiter characters collapse");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -443,6 +578,8 @@ void verify(QMainWindow &window)
 	else if (stage == "wordchars") stageWordChars(window);
 	else if (stage == "live-apply") stageLiveApply(window);
 	else if (stage == "misc") stageMisc(window);
+	else if (stage == "collapse") stageCollapse(window);
+	else if (stage == "collapse-disabled") stageCollapseDisabled(window);
 	else qFatal("Delimiter: unknown stage");
 	std::fflush(stdout);
 	std::exit(0);

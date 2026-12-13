@@ -506,6 +506,11 @@ if [[ $probe == delimiter ]]; then
     ini_env "$defcfg"
     run_probe "$defcfg" factory english sample.txt
     run_probe "$defcfg" single-line english sample.txt
+    run_probe "$defcfg" collapse english sample.txt
+    offd="$case_dir/delim-offd"
+    ini_env "$offd"
+    printf '[Delimiter]\nleftmost=0\nrightmost=0\n' > "$offd/notepad-plus-plus/linux-preview.ini"
+    run_probe "$offd" collapse-disabled english sample.txt
     # Custom angle delimiters on several lines; then again after a restart.
     anglecfg="$case_dir/delim-anglecfg"
     ini_env "$anglecfg"

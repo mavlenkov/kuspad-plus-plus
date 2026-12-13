@@ -128,6 +128,26 @@ inline bool selectInsideDelimiters(ScintillaEditBase &editor, qint64 clickPos, c
 
 	qint64 leftmostPos = -1;
 	qint64 rightmostPos = -1;
+	// The agreed deviation from Windows 8.9.9.1: Ctrl+double-click always
+	// collapses to exactly one selection — the interior when a pair matches,
+	// otherwise the single word selection or caret the gesture itself
+	// produced — even on every early exit below. Upstream keeps the
+	// additional ctrl+click caret alive on an unmatched scan and the next
+	// typing lands at both places (zx(z) / zx(ab z + c instead of
+	// x(z) / x(ab z + c); the port never does.
+	const auto collapse = [&editor, lineStart, position_of_click] {
+		// Scintilla's ctrl+click sequence only adds empty carets, so the one
+		// new selection of the gesture is made explicit: the word at the
+		// click when there is one, the caret at the click otherwise.
+		const qint64 at = lineStart + position_of_click;
+		const auto wordStart = editor.send(SCI_WORDSTARTPOSITION, at, true);
+		const auto wordEnd = editor.send(SCI_WORDENDPOSITION, at, true);
+		editor.send(SCI_CLEARSELECTIONS);
+		if (wordEnd > wordStart)
+			editor.send(SCI_SETSEL, wordStart, wordEnd);
+		else
+			editor.send(SCI_SETSEL, at, at);
+	};
 	if (closeChar == openChar)
 	{
 		// Same delimiter on both ends (e.g. quotation marks): the closest
@@ -135,7 +155,10 @@ inline bool selectInsideDelimiters(ScintillaEditBase &editor, qint64 clickPos, c
 		for (qint64 i = position_of_click; i >= 0; --i)
 		{
 			if (i >= static_cast<qint64>(bufstring.size()))
-				return false;
+			{
+				collapse();
+				return true;
+			}
 			if (bufstring.at(size_t(i)) == openChar)
 			{
 				if (openChar == '"')
@@ -154,7 +177,10 @@ inline bool selectInsideDelimiters(ScintillaEditBase &editor, qint64 clickPos, c
 			}
 		}
 		if (leftmostPos == -1)
+		{
+			collapse();
 			return true; // consumed: upstream breaks out of the handler, no selection
+		}
 		for (size_t i = size_t(position_of_click); i < bufstring.length(); ++i)
 		{
 			if (bufstring.at(i) == closeChar)
@@ -197,7 +223,10 @@ inline bool selectInsideDelimiters(ScintillaEditBase &editor, qint64 clickPos, c
 		}
 	}
 	if (rightmostPos == -1 || leftmostPos == -1)
+	{
+		collapse();
 		return true; // consumed without a selection, exactly like the upstream break
+	}
 	// The port can carry extra carets from the first Ctrl+click when
 	// multi-selection is enabled upstream collapses to exactly the one
 	// interior selection, so the additional selections are dropped first.
