@@ -59,7 +59,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter ]]; then
+if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -532,6 +532,60 @@ if [[ $probe == delimiter ]]; then
     misccfg="$case_dir/delim-misccfg"
     ini_env "$misccfg"
     run_probe "$misccfg" misc english sample.txt
+    exit 0
+fi
+if [[ $probe == searching ]]; then
+    printf 'plain text\n' > sample.txt
+    printf 'second tab\n' > tabtwo.txt
+    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    run_probe() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_SEARCHING_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+    }
+    # Page composition, exact EN/RU labels, clamps, gating and persistence.
+    for language in english russian; do
+        uicfg="$case_dir/search-uicfg-$language"
+        ini_env "$uicfg"
+        run_probe "$uicfg" ui "$language" sample.txt
+    done
+    # Fill behaviour with a seeded threshold of 3 characters.
+    fillcfg="$case_dir/search-fillcfg"
+    ini_env "$fillcfg"
+    printf '[Search]\nfillFindWhatThreshold=3\n' > "$fillcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$fillcfg" fill english sample.txt
+    # The select-caret gate off; then the master fill checkbox off.
+    gatecfg="$case_dir/search-gatecfg"
+    ini_env "$gatecfg"
+    printf '[Search]\nfillFindWhatThreshold=12\nfillFindFieldSelectCaret=false\n' > "$gatecfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$gatecfg" fill-gates english sample.txt
+    offcfg="$case_dir/search-offcfg"
+    ini_env "$offcfg"
+    printf '[Search]\nfillFindFieldWithSelected=false\n' > "$offcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$offcfg" fill-disabled english sample.txt
+    # In-selection auto-checking with a seeded threshold of 3, then disabled.
+    selcfg="$case_dir/search-selcfg"
+    ini_env "$selcfg"
+    printf '[Search]\ninSelectionAutocheckThreshold=3\n' > "$selcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$selcfg" insel english sample.txt
+    zerocfg="$case_dir/search-zerocfg"
+    ini_env "$zerocfg"
+    printf '[Search]\ninSelectionAutocheckThreshold=0\n' > "$zerocfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$zerocfg" insel-zero english sample.txt
+    # Monospaced find field on the seeded profile.
+    monocfg="$case_dir/search-monocfg"
+    ini_env "$monocfg"
+    printf '[Search]\nmonospacedFontFindDlg=true\n' > "$monocfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$monocfg" mono english sample.txt
+    # Result merging on (factory) and off, each on its own profile.
+    mergecfg="$case_dir/search-mergecfg"
+    ini_env "$mergecfg"
+    run_probe "$mergecfg" results-merge english sample.txt
+    splitcfg="$case_dir/search-splitcfg"
+    ini_env "$splitcfg"
+    printf '[Search]\nfinderShowOnlyOneEntryPerFoundLine=false\n' > "$splitcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$splitcfg" results-split english sample.txt
     exit 0
 fi
 export NPP_UI_LANGUAGE=${NPP_UI_LANGUAGE:-russian}

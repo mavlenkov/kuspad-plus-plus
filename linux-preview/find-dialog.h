@@ -106,7 +106,6 @@ private:
 	std::function<qsizetype()> _selectedCharacters;
 	std::optional<qsizetype> _openingSelection;
 	bool _pendingOpeningActivation = false;
-	int _selectionThreshold = 1024;
 	bool _scopeLost = false;
 	QTabBar *_tabs;
 	QGridLayout *_body;
@@ -176,6 +175,7 @@ private:
 	void updateMode();
 	void updateSelection(bool activated = false);
 	void setStatus(const QString &message = {}, const QString &hint = {}, std::optional<bool> markSucceeded = {});
+	void applyMonospacedFont();
 	void updateOpacity();
 	void findByDirection();
 	unsigned literalFlags() const;
@@ -801,7 +801,6 @@ inline void FindDialog::runProjectSearch(bool replace)
 
 inline void FindDialog::bindPreferences(QSettings &prefs, QRadioButton *normal)
 {
-	_selectionThreshold = qBound(0, prefs.value("Search/inSelectionAutocheckThreshold", 1024).toInt(), 1024);
 	auto bindCheck = [this, &prefs](QAbstractButton *button, const char *key) {
 		button->setChecked(prefs.value(key, button->isChecked()).toBool());
 		connect(button, &QAbstractButton::toggled, this, [&prefs, key](bool checked) { prefs.setValue(key, checked); });
@@ -923,10 +922,11 @@ inline void FindDialog::setTab(int index)
 
 inline void FindDialog::showPage(int index, const QString &selectedText, std::optional<qsizetype> initialSelection)
 {
+	applyMonospacedFont();
 	_openingSelection = initialSelection ? *initialSelection : _selectedCharacters();
 	_pendingOpeningActivation = !isActiveWindow();
 	_tabs->setCurrentIndex(index);
-	if (!selectedText.isEmpty() && selectedText.size() <= 2048 && selectedText.toUcs4().size() <= 1024)
+	if (!selectedText.isEmpty() && selectedText.toUcs4().size() <= 16383)
 		_find->setEditText(selectedText);
 	updateSelection(true);
 	if (!isVisible())
@@ -983,8 +983,9 @@ inline void FindDialog::updateSelection(bool activated)
 	const auto current = _selectedCharacters();
 	const auto length = _openingSelection ? qMin(*_openingSelection, current) : current;
 	const bool wasChecked = _inSelection->isChecked();
-	if (_selectionThreshold && (activated || !length))
-		_inSelection->setChecked(length >= _selectionThreshold);
+	const int threshold = _prefs ? qBound(0, _prefs->value("Search/inSelectionAutocheckThreshold", 1024).toInt(), 1024) : 1024;
+	if (threshold && (activated || !length))
+		_inSelection->setChecked(length >= threshold);
 	_inSelection->setEnabled(length > 0);
 	if (wasChecked && (!length || !_inSelection->isChecked()))
 		_scopeLost = true;
@@ -1002,6 +1003,17 @@ inline void FindDialog::setStatus(const QString &message, const QString &hint, s
 	_status->setPalette(colors);
 	_status->setText(message);
 	_status->setToolTip(hint);
+}
+
+inline void FindDialog::applyMonospacedFont()
+{
+	// IDC_CHECK_MONOSPACEDFONT_FINDDLG / setMonospaceFont of the original:
+	// only the Find what combo switches to the monospaced font.
+	const bool mono = _prefs && _prefs->value("Search/monospacedFontFindDlg", false).toBool();
+	const QFont font = mono ? QFont(QStringLiteral("Courier New")) : QFont();
+	_find->setFont(font);
+	if (_find->lineEdit())
+		_find->lineEdit()->setFont(font);
 }
 
 inline void FindDialog::updateOpacity()

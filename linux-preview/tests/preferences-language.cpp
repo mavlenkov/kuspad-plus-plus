@@ -239,7 +239,7 @@ void verify(QDialog &dialog)
 		{"NewDoc", {6419, 6401, 6402, 6403, 6404, 6405, 6406, 6407, 6420, 6408, 6409, 6410, 6411, 6432, 6433}},
 		{"DefaultDir", {6431}},
 		{"Highlighting", {6351, 6352, 6353}},
-		{"Searching", {6903, 6913, 6917}},
+		{"Searching", {6907, 6910, 6913, 6908, 6916, 6909, 6902, 6903, 6906, 6917}},
 		{"Backup", {6817, 6309, 6818, 6819, 6821, 6822, 6825, 6801, 6315, 6316, 6317, 6804, 6803}},
 		{"MultiInstance", {6171, 6172, 6175, 6181, 6182, 6183, 6184, 6185, 6186, 6187, 6188, 6189}},
 		{"AutoCompletion", {6807, 6808, 6809, 6810, 6816, 6869, 6870, 6871, 6824, 6811, 6813, 6872, 6815, 6851, 6857, 6858, 6859, 6860, 6863, 6866}},
@@ -316,6 +316,13 @@ void verify(QDialog &dialog)
 			const char *fallback2 = "bla bla bla bla bla bla bla bla bla bla bla bla";
 			captions.append(NppUiLanguage::dialog("Preference/Delimiter", 6257, QString::fromUtf8(fallback1)));
 			captions.append(NppUiLanguage::dialog("Preference/Delimiter", 6258, QString::fromUtf8(fallback2)));
+			captions.append(QStringLiteral("(?)"));
+		}
+		if (QLatin1String(section) == QLatin1String("Searching"))
+		{
+			// The two (?) pseudo-links of the threshold rows are fixed rc
+			// strings, exactly like the Delimiter word-chars one.
+			captions.append(QStringLiteral("(?)"));
 			captions.append(QStringLiteral("(?)"));
 		}
 		if (QLatin1String(section) == QLatin1String("MISC"))

@@ -145,6 +145,7 @@
 #include "autocompletion.h"
 #include "auto-insert.h"
 #include "delimiter-preferences.h"
+#include "searching-preferences.h"
 #include "autocompletion-preferences.h"
 #include "comments.h"
 #include "hash-tools.h"
@@ -831,7 +832,8 @@ bool confirmFileChange(QMessageBox &dialog, QMessageBox::StandardButton defaultB
 	return dialog.result() == QMessageBox::Yes || dialog.result() == QMessageBox::Ok;
 }
 
-QString textForFind(ScintillaEditBase &editor, bool limitToFindField = true);
+QString textForFind(ScintillaEditBase &editor, bool limitToFindField = true, bool expand = true, sptr_t maxCharacters = 1024);
+QString textForFindWithSettings(ScintillaEditBase &editor, const QSettings &prefs);
 
 // One saved user command of shortcuts.xml <UserDefinedCommands>: the exact
 // attribute format of the original (name, Ctrl/Alt/Shift yes|no, Key as the
@@ -4067,19 +4069,7 @@ void PreviewWindow::addPreferencesMenu()
 		pages->addWidget(indentPage);
 		pages->addWidget(NppMarkStyles::preferencesPage(pages, _preferences));
 		const auto backupLabel = [](int id) { return NppUiLanguage::dialog("Preference/Backup", id); };
-		auto *searching = new QWidget(pages);
-		auto *searchOptions = new QVBoxLayout(searching);
-		for (const auto &[id, key] : {std::pair{IDC_CHECK_FINDDLG_ALWAYS_VISIBLE, keepFindDialog},
-			std::pair{IDC_CHECK_FILL_DIR_FIELD_FROM_ACTIVE_DOC, "Search/fillDirFieldFromActiveDoc"},
-			std::pair{IDC_CHECK_FIF_IGNOREOPENEDFILES, preferSearchDisk}})
-		{
-			auto *choice = new QCheckBox(NppUiLanguage::dialog("Preference/Searching", id), searching);
-			choice->setChecked(_preferences.value(key, false).toBool());
-			searchOptions->addWidget(choice);
-			connect(choice, &QCheckBox::toggled, this, [this, key](bool enabled) { _preferences.setValue(key, enabled); });
-		}
-		searchOptions->addStretch();
-		pages->addWidget(searching);
+		pages->addWidget(NppSearching::page(pages, _preferences));
 		auto *backupPage = new QWidget(pages);
 		auto *backupPageLayout = new QVBoxLayout(backupPage);
 		auto *backup = new QGroupBox(backupLabel(IDC_BACKUPDIR_RESTORESESSION_GRP_STATIC), backupPage);
@@ -8515,7 +8505,7 @@ void PreviewWindow::addProjectPanels()
 	{
 		auto *panel = new ProjectPanel(this, i, [this](const QString &path) { openPaths({path}); }, [this](unsigned panels) {
 			if (_findDialog && currentDocument())
-				_findDialog->showProjects(panels, textForFind(*currentDocument()));
+				_findDialog->showProjects(panels, textForFindWithSettings(*currentDocument(), _preferences));
 		}, [this] { return _preferences.value(workspaceFileExtension).toString(); });
 		_projects[i] = panel;
 		addDockWidget(Qt::LeftDockWidgetArea, panel);
@@ -9556,11 +9546,12 @@ void PreviewWindow::showSummary()
 	dialog.exec();
 }
 
-QString textForFind(ScintillaEditBase &editor, bool limitToFindField)
+QString textForFind(ScintillaEditBase &editor, bool limitToFindField, bool expand, sptr_t maxCharacters)
 {
-	const auto [start, end] = NppEdit::selectionOrWord(editor, true);
-	// The Find field limits the main selection to 1024 characters. A temporary search takes any length.
-	constexpr sptr_t maxCharacters = 1024;
+	const auto [start, end] = NppEdit::selectionOrWord(editor, expand);
+	// The Find field fill applies the configured threshold of characters,
+	// compared like selStrCharNum <= _fillFindWhatThreshold upstream; a
+	// temporary search takes any length.
 	if (end == start || (limitToFindField && (end - start > 4 * maxCharacters
 		|| editor.send(SCI_COUNTCHARACTERS, start, end) > maxCharacters)))
 		return {};
@@ -9568,6 +9559,19 @@ QString textForFind(ScintillaEditBase &editor, bool limitToFindField)
 	QByteArray text(size + 1, Qt::Uninitialized);
 	editor.send(SCI_GETSELTEXT, 0, reinterpret_cast<sptr_t>(text.data()));
 	return QString::fromUtf8(text.constData(), size);
+}
+
+// setSearchTextWithSettings of the original: the fill only happens while
+// Fill Find Field with Selected Text is enabled, the word under the caret
+// expands only while Select Word Under Caret when Nothing Selected is on,
+// and the selection is capped by the configured threshold of characters.
+QString textForFindWithSettings(ScintillaEditBase &editor, const QSettings &prefs)
+{
+	if (!prefs.value(QLatin1String(NppSearching::fillFindFieldKey), true).toBool())
+		return {};
+	return textForFind(editor, true,
+		prefs.value(QLatin1String(NppSearching::fillSelectCaretKey), true).toBool(),
+		NppSearching::fillFindWhatThreshold(prefs));
 }
 
 QString PreviewWindow::replaceAllInOpenedDocs(const QByteArray &needle, const QByteArray &insert, unsigned mode, unsigned flags, intptr_t *countOut)
@@ -9629,7 +9633,7 @@ void PreviewWindow::showFindFiles(const QString &directory)
 {
 	_menus.command(IDM_SEARCH_FINDNEXT)->setEnabled(true);
 	_menus.command(IDM_SEARCH_FINDPREV)->setEnabled(true);
-	_findDialog->showFiles(directory, textForFind(*currentDocument()));
+	_findDialog->showFiles(directory, textForFindWithSettings(*currentDocument(), _preferences));
 }
 
 // Closing the progress window must also work while a network mount is still
@@ -10065,6 +10069,9 @@ void PreviewWindow::addSearchMenu()
 		page->setFocus();
 	});
 	addDockWidget(Qt::BottomDockWidgetArea, _results);
+	_results->setOneEntryPerLineProbe([this] {
+		return _preferences.value(QLatin1String(NppSearching::oneEntryPerLineKey), true).toBool();
+	});
 	_results->hide();
 	onCommand(IDM_FOCUS_ON_FOUND_RESULTS, [this] { _results->focusResults(); })->setEnabled(false);
 	onCommand(IDM_SEARCH_GOTONEXTFOUND, [this] { _results->nextHit(false); })->setEnabled(false);
@@ -10245,7 +10252,7 @@ void PreviewWindow::addSearchMenu()
 				previous->setEnabled(true);
 			}
 			const bool backwards = id == IDM_SEARCH_SETANDFINDPREV || id == IDM_SEARCH_VOLATILE_FINDPREV;
-			dialog->findSelection(textForFind(*currentDocument(), setFindText), backwards, setFindText);
+			dialog->findSelection(textForFind(*currentDocument(), setFindText, true, NppSearching::fillFindWhatThreshold(_preferences)), backwards, setFindText);
 		});
 	}
 	auto show = [this, dialog, next, previous, selectedCharacters](int id) {
@@ -10253,7 +10260,7 @@ void PreviewWindow::addSearchMenu()
 		previous->setEnabled(true);
 		auto &editor = *currentDocument();
 		const auto selection = selectedCharacters();
-		const auto text = textForFind(editor);
+		const auto text = textForFindWithSettings(editor, _preferences);
 		if (id == IDM_SEARCH_MARK)
 			dialog->showMark(text, selection);
 		else

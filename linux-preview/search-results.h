@@ -38,9 +38,13 @@ namespace SearchResultData
 {
 struct Hit
 {
-	qintptr start, end, line;
+	qintptr line;
 	QString snippet;
-	qsizetype markStart, markLength;
+	// Every occurrence merged into this row: the document byte offsets and
+	// the matching snippet highlights, like the appended _ranges of the
+	// original one-entry-per-found-line mode.
+	std::vector<std::pair<qintptr, qintptr>> ranges;
+	std::vector<std::pair<qsizetype, qsizetype>> marks;
 };
 
 struct Group;
@@ -59,6 +63,7 @@ struct File : Node
 	QPointer<QWidget> document;
 	QString name, path;
 	std::vector<Hit> hits;
+	qsizetype occurrences = 0;
 };
 
 struct Group : Node
@@ -152,7 +157,7 @@ public:
 			const auto &file = *static_cast<const Group *>(owner)->files[index.row()];
 			if (role == Qt::ToolTipRole && !file.path.isEmpty())
 				return file.path;
-			return file.name + u' ' + NppUiLanguage::misc("find-result-hits").replace("$INT_REPLACE$", QString::number(file.hits.size()));
+			return file.name + u' ' + NppUiLanguage::misc("find-result-hits").replace("$INT_REPLACE$", QString::number(file.occurrences));
 		}
 		const auto &hit = static_cast<const File *>(owner)->hits[index.row()];
 		return prefix(hit) + hit.snippet;
@@ -254,8 +259,10 @@ public:
 		QTextCharFormat highlight;
 		highlight.setBackground(paper);
 		highlight.setForeground(option.palette.color(selected ? QPalette::Text : QPalette::HighlightedText));
-		const int start = static_cast<int>(prefix.size() + hit.markStart);
-		layout.setFormats({{start, static_cast<int>(hit.markLength), highlight}});
+		QList<QTextLayout::FormatRange> formats;
+		for (const auto &[markStart, markLength] : hit.marks)
+			formats.append({static_cast<int>(prefix.size() + markStart), static_cast<int>(markLength), highlight});
+		layout.setFormats(formats);
 		layout.beginLayout();
 		const auto line = layout.createLine();
 		layout.endLayout();
@@ -266,8 +273,8 @@ public:
 		painter->setClipRect(area);
 		painter->setPen(ink);
 		layout.draw(painter, pos);
-		if (!hit.markLength)
-			painter->fillRect(QRectF(pos.x() + line.cursorToX(start), pos.y(), 2, line.height()), paper);
+		if (hit.marks.size() == 1 && !hit.marks.front().second)
+			painter->fillRect(QRectF(pos.x() + line.cursorToX(static_cast<int>(prefix.size() + hit.marks.front().first)), pos.y(), 2, line.height()), paper);
 		painter->restore();
 	}
 };
@@ -277,6 +284,7 @@ class SearchResults final : public QDockWidget
 {
 public:
 	void rebindDocument(QWidget *previous, QWidget *next) { _model.rebindDocument(previous, next); }
+	void setOneEntryPerLineProbe(std::function<bool()> probe) { _oneEntryPerLine = std::move(probe); }
 	using Navigate = std::function<void(QWidget *, const QString &, qintptr, qintptr)>;
 
 	SearchResults(QWidget *parent, Navigate navigate) :
@@ -352,11 +360,47 @@ public:
 
 	bool nextHit(bool backwards)
 	{
-		const auto row = _model.adjacent(_tree->currentIndex(), backwards);
+		const auto current = _tree->currentIndex();
+		// Within a merged row the occurrences are stepped one by one before
+		// the next entry, like gotoNextFoundResult walking the segments of a
+		// multiplied found line of the original.
+		if (const auto *file = _model.fileForHit(current))
+		{
+			const auto &hit = file->hits[current.row()];
+			const auto count = static_cast<qsizetype>(hit.ranges.size());
+			const qsizetype at = (_lastHitRow == current) ? _lastOccurrence : -1;
+			if (!backwards && at >= 0 && at + 1 < count)
+			{
+				++_lastOccurrence;
+				const auto [start, end] = hit.ranges[_lastOccurrence];
+				_navigate(file->document.data(), file->path, start, end);
+				return true;
+			}
+			if (backwards && at > 0)
+			{
+				--_lastOccurrence;
+				const auto [start, end] = hit.ranges[_lastOccurrence];
+				_navigate(file->document.data(), file->path, start, end);
+				return true;
+			}
+		}
+		const auto row = _model.adjacent(current, backwards);
 		if (!row.isValid())
 			return false;
 		_tree->setCurrentIndex(row);
 		_tree->scrollTo(row);
+		if (const auto *file = _model.fileForHit(row))
+		{
+			const auto &hit = file->hits[row.row()];
+			if (!hit.ranges.empty())
+			{
+				_lastHitRow = row;
+				_lastOccurrence = backwards ? static_cast<qsizetype>(hit.ranges.size()) - 1 : 0;
+				const auto [start, end] = hit.ranges[_lastOccurrence];
+				_navigate(file->document.data(), file->path, start, end);
+				return true;
+			}
+		}
 		visit(row);
 		return true;
 	}
@@ -369,6 +413,9 @@ private:
 	SearchResultData::File *_file = nullptr;
 	QPointer<QWidget> _document;
 	QString _name, _path;
+	std::function<bool()> _oneEntryPerLine;
+	QPersistentModelIndex _lastHitRow;
+	qsizetype _lastOccurrence = 0;
 
 	void append(const SearchHit &data)
 	{
@@ -395,7 +442,24 @@ private:
 			snippet = hits.back().snippet;
 		const auto start = QString::fromUtf8(data.text, static_cast<qsizetype>(data.markStart)).size() + left;
 		const auto markLength = QString::fromUtf8(data.text + data.markStart, static_cast<qsizetype>(data.markEnd - data.markStart)).size();
-		hits.push_back({data.start, data.end, data.line, std::move(snippet), start, markLength});
+		// Finder::foundLine of the original: with the one-entry-per-found-line
+		// setting a repeated hit of the same displayed line merges into the
+		// previous entry and only appends its range and marking there. The
+		// excerpt rows of the port can only merge hits that share the exact
+		// excerpt — the "if possible" of the checkbox text.
+		if (_oneEntryPerLine && _oneEntryPerLine() && !hits.empty() && hits.back().line == data.line && hits.back().snippet == snippet)
+		{
+			hits.back().ranges.emplace_back(data.start, data.end);
+			hits.back().marks.emplace_back(start, markLength);
+		}
+		else
+		{
+			Hit hit{data.line, std::move(snippet), {}, {}};
+			hit.ranges.emplace_back(data.start, data.end);
+			hit.marks.emplace_back(start, markLength);
+			hits.push_back(std::move(hit));
+		}
+		++_file->occurrences;
 		++_group->matches;
 	}
 
@@ -404,7 +468,18 @@ private:
 		if (const auto *file = _model.fileForHit(row))
 		{
 			const auto &hit = file->hits[row.row()];
-			_navigate(file->document.data(), file->path, hit.start, hit.end);
+			if (hit.ranges.empty())
+				return;
+			// A merged row leads to each of its occurrences: activating the
+			// row again advances to the next one, like the occurrence lookup
+			// of the original double-click inside a multiplied line entry.
+			qsizetype occurrence = 0;
+			if (_lastHitRow == row && _lastOccurrence + 1 < static_cast<qsizetype>(hit.ranges.size()))
+				occurrence = _lastOccurrence + 1;
+			_lastHitRow = row;
+			_lastOccurrence = occurrence;
+			const auto [start, end] = hit.ranges[occurrence];
+			_navigate(file->document.data(), file->path, start, end);
 		}
 	}
 };
