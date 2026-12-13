@@ -153,5 +153,8 @@
   "run.command-gone": "The command \"%1\" is no longer present in the confirmed shortcuts.xml. The menu will be refreshed.",
   "run.command-gone-title": "Run",
   "run.validate-dirty": "The open shortcuts.xml buffer has unsaved changes, but \"Validate shortcuts.xml\" confirms the file content on disk — a different version would be confirmed silently. Save the buffer or revert it with File → Reload first, then validate again.",
-  "run.review-dirty": "The shown editor buffer also has unsaved changes of its own: what you see is not the disk content. Save or revert the buffer before validating, so that the reviewed and confirmed versions match."
+  "run.review-dirty": "The shown editor buffer also has unsaved changes of its own: what you see is not the disk content. Save or revert the buffer before validating, so that the reviewed and confirmed versions match.",
+  "style.write-refusal-message": "The style theme XML \"%1\" changed on disk, was removed, or was replaced by a link after it was loaded here. The existing on-disk data was left untouched and your edits were not saved. You can press Cancel to discard the in-memory preview.",
+  "style.write-locked-message": "The style theme XML \"%1\" is being written by another editor instance. The existing on-disk data was left untouched and your edits were not saved. You can press Cancel to discard the in-memory preview.",
+  "style.write-error-message": "The style theme XML \"%1\" could not be written or verified safely (%2). Your edits were not saved as the theme. You can press Cancel to discard the in-memory preview."
 }

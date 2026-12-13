@@ -13,6 +13,12 @@ void schedule()
 					StyleProbe::verify(*window);
 				else if (stage == "broken")
 					StyleProbe::brokenDirectory(*window);
+				else if (stage == "race-first")
+					StyleProbe::raceFirst(*window);
+				else if (stage == "race-second")
+					StyleProbe::raceSecond(*window);
+				else if (stage == "builtin-clean")
+					StyleProbe::builtinClean(*window);
 				else
 					StyleProbe::setup(*window);
 				QApplication::processEvents();

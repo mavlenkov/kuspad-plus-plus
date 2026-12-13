@@ -25,6 +25,8 @@
 #include <QThread>
 #include <QTimer>
 
+#include <cstdio>
+
 namespace StyleProbe
 {
 inline void check(bool condition, const QString &reason)
@@ -274,6 +276,51 @@ inline void prepareSemanticFixture(const QString &source, const QString &target)
 		}
 	check(file.open(QIODevice::WriteOnly | QIODevice::Truncate), "write semantic theme fixture");
 	check(file.write(document.toString(2).toUtf8()) > 0, "serialize semantic theme fixture");
+}
+
+inline void atomicWrite(const QString &path, const QByteArray &bytes)
+{
+	const QString temporary = path + QStringLiteral(".incoming");
+	writeFile(temporary, bytes);
+	check(std::rename(QFile::encodeName(temporary).constData(), QFile::encodeName(path).constData()) == 0,
+		"atomically replace the external theme fixture");
+}
+
+inline void chooseFontSize(QDialog &dialog, const QString &size)
+{
+	auto *sizes = dialog.findChild<QComboBox *>(QStringLiteral("fontSize"));
+	check(sizes, "font size combo exists");
+	sizes->setCurrentText(size);
+	QApplication::processEvents();
+}
+
+inline void closeRefusalBox(bool russian, const QString &target)
+{
+	auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+	check(box, "stale theme save shows an explicit refusal");
+	check(box->windowTitle() == (russian ? QStringLiteral("Сохранение не удалось") : QStringLiteral("Save failed")),
+		"localized stale-save refusal title: " + box->windowTitle());
+	check(box->text().contains(target), "stale-save refusal names the protected XML path");
+	check(box->text().contains(russian ? QStringLiteral("не сохранены") : QStringLiteral("were not saved")),
+		"localized stale-save refusal explains that edits were not saved: " + box->text());
+	auto *ok = box->button(QMessageBox::Ok);
+	check(ok, "stale-save refusal has OK");
+	ok->click();
+}
+
+inline void clickSaveExpectingRefusal(QDialog &dialog, bool russian, const QString &target)
+{
+	bool answered = false;
+	QTimer::singleShot(100, [&] {
+		closeRefusalBox(russian, target);
+		answered = true;
+	});
+	auto *save = dialog.findChild<QPushButton *>(QStringLiteral("saveClose"));
+	check(save, "Save && Close button exists");
+	save->click();
+	QApplication::processEvents();
+	check(answered, "Save && Close stale-write refusal was answered");
+	check(dialog.isVisible(), "refused Save && Close leaves the configurator open for Cancel");
 }
 
 inline void prepareObsidianOverride(const QString &target)
@@ -619,6 +666,140 @@ inline void setup(QMainWindow &window)
 	check(QFileInfo(profileDir() + QStringLiteral("/linux-preview.ini")).exists(), "user selection is persisted in profile settings");
 	check(contents(page).endsWith("//x") && contents(page).startsWith(originalBytes), "save never rewrites document bytes");
 	check(page.send(SCI_GETCURRENTPOS) == originalPos && page.send(SCI_CANUNDO), "save preserves caret position and undo history");
+
+	// Stale-write protection is byte/existence based. Each external mutation
+	// below is answered by the real Save & Close button, must leave that exact
+	// external state untouched, and Cancel still rolls back the in-memory
+	// preview without touching the document draft or Undo history.
+	const QByteArray importedBaseline = fileBytes(imported);
+	const QString settingsPath = profileDir() + QStringLiteral("/linux-preview.ini");
+	const QByteArray settingsBeforeConflicts = fileBytes(settingsPath);
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Тема Импорт"));
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+		chooseFontSize(dialog, QStringLiteral("22"));
+
+		const QString externalValidSource = QCoreApplication::applicationDirPath() + QStringLiteral("/themes/Obsidian.xml");
+		atomicWrite(imported, fileBytes(externalValidSource));
+		clickSaveExpectingRefusal(dialog, russian, imported);
+		check(fileBytes(imported) == fileBytes(externalValidSource), "changed external XML remains byte-for-byte untouched after refusal");
+
+		const QByteArray broken = "<NotepadPlus><LexerStyles>";
+		atomicWrite(imported, broken);
+		clickSaveExpectingRefusal(dialog, russian, imported);
+		check(fileBytes(imported) == broken, "broken external XML remains byte-for-byte untouched after refusal");
+
+		check(QFile::remove(imported), "delete the theme externally for the stale-save fixture");
+		clickSaveExpectingRefusal(dialog, russian, imported);
+		check(!QFileInfo::exists(imported), "deleted theme XML is not resurrected by a stale save");
+
+		writeFile(imported, importedBaseline);
+		const QString linkSource = userThemes + QStringLiteral("/внешняя-cсылка.xml");
+		writeFile(linkSource, fileBytes(externalValidSource));
+		check(QFile::remove(imported), "remove the regular theme before the symlink fixture");
+		check(QFile::link(linkSource, imported), "replace the theme path with a symlink externally");
+		clickSaveExpectingRefusal(dialog, russian, imported);
+		check(QFileInfo(imported).isSymLink(), "stale save neither follows nor replaces the externally installed symlink");
+		check(fileBytes(linkSource) == fileBytes(externalValidSource), "symlink target bytes remain untouched");
+		check(QFile::remove(imported), "remove the symlink fixture");
+		writeFile(imported, importedBaseline);
+
+		check(QFile::setPermissions(userThemes, QFileDevice::ReadOwner | QFileDevice::ExeOwner),
+			"make the user theme directory unwritable for the save fixture");
+		clickSaveExpectingRefusal(dialog, russian, imported);
+		check(fileBytes(imported) == importedBaseline, "unwritable theme directory leaves the existing XML byte-exact");
+		check(QFile::setPermissions(userThemes, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner),
+			"restore user theme directory permissions");
+
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	check(fileBytes(imported) == importedBaseline, "Cancel after stale-save refusals leaves the restored external XML exact");
+	check(contents(page).endsWith("//x") && contents(page).startsWith(originalBytes), "Cancel after stale-save refusal preserves document bytes");
+	check(page.send(SCI_GETCURRENTPOS) == originalPos && page.send(SCI_CANUNDO), "Cancel after stale-save refusal preserves caret and Undo");
+	check(fileBytes(settingsPath) == settingsBeforeConflicts, "stale-save refusals do not rewrite the persisted theme selection");
+
+	// A bank theme initially has no writable profile copy. If that copy appears
+	// externally after the configurator captured "absent", Save & Close must
+	// not overwrite it and must not adopt it as the persisted selection.
+	const QString monokaiTarget = userThemes + QStringLiteral("/Monokai.xml");
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Monokai"));
+		atomicWrite(monokaiTarget, fileBytes(QCoreApplication::applicationDirPath() + QStringLiteral("/themes/Obsidian.xml")));
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+		chooseFontSize(dialog, QStringLiteral("22"));
+		clickSaveExpectingRefusal(dialog, russian, monokaiTarget);
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	check(fileBytes(monokaiTarget) == fileBytes(QCoreApplication::applicationDirPath() + QStringLiteral("/themes/Obsidian.xml")),
+		"externally appeared profile copy of a bank theme remains byte-exact");
+	{
+		const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+		check(settings.value(QStringLiteral("Style/ThemeFile")).toString() != monokaiTarget,
+			"refused save of an externally appeared bank-theme copy does not change the selected theme setting");
+	}
+
+	// The Yes answer on theme switching is another write path and gets the same
+	// freshness refusal; the switch is reverted and the external bytes survive.
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Тема Импорт"));
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+		chooseFontSize(dialog, QStringLiteral("22"));
+		atomicWrite(imported, fileBytes(QCoreApplication::applicationDirPath() + QStringLiteral("/themes/Obsidian.xml")));
+		bool questionSeen = false, refusalSeen = false;
+		QTimer::singleShot(100, [&] {
+			auto *question = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			check(question, "Yes/No unsaved-switch question appears before the stale write");
+			auto *yes = question->button(QMessageBox::Yes);
+			check(yes, "unsaved-switch question has Yes");
+			questionSeen = true;
+			yes->click();
+			QTimer::singleShot(100, [&] {
+				closeRefusalBox(russian, imported);
+				refusalSeen = true;
+			});
+		});
+		chooseTheme(dialog, QStringLiteral("Monokai"));
+		QApplication::processEvents();
+		check(questionSeen && refusalSeen, "Yes-save during theme switching reaches the stale-write refusal");
+		auto *themes = dialog.findChild<QComboBox *>(QStringLiteral("themeSelect"));
+		check(themes && themes->currentText() == QStringLiteral("Тема Импорт"), "failed Yes-save reverts the theme selector to the unsaved theme");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	check(fileBytes(imported) == fileBytes(QCoreApplication::applicationDirPath() + QStringLiteral("/themes/Obsidian.xml")),
+		"Yes-switch refusal leaves the externally replaced XML byte-exact");
+	writeFile(imported, importedBaseline);
+
+	// Normal first save of a read-only bank theme still creates the profile copy
+	// when the captured state is truly absent and unchanged.
+	check(QFile::remove(monokaiTarget), "remove the external bank-copy fixture before the normal first save");
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Monokai"));
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+		chooseFontSize(dialog, QStringLiteral("22"));
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+	});
+	{
+		const QByteArray savedMonokai = fileBytes(monokaiTarget);
+		QDomDocument monokaiDocument;
+		check(static_cast<bool>(monokaiDocument.setContent(savedMonokai)), "normal bank-theme copy is well-formed XML");
+		const auto row = NppStyleConfigurator::findStyleElement(monokaiDocument, false, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+		check(!row.isNull() && row.attribute(QStringLiteral("fontSize")) == QStringLiteral("22"),
+			"normal bank-theme copy receives the edited cpp NUMBER size");
+	}
+
+	// Return the persisted selection to the imported fixture through the public
+	// dialog so the restart verification below exercises the pre-existing path.
+	check(QFile::setPermissions(imported, QFileDevice::ReadOwner | QFileDevice::WriteOwner),
+		"make the existing user theme owner-only before the repeat save");
+	const auto importedPermissions = QFileInfo(imported).permissions();
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Тема Импорт"));
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+	});
+	check(fileBytes(imported).contains("ForeignThemeNode"), "repeat normal save keeps foreign nodes after snapshot refresh");
+	check(QFileInfo(imported).permissions() == importedPermissions,
+		"atomic theme publication preserves the existing user XML permissions");
+
 	// Documents created after the save use the persisted working theme immediately.
 	command(window, IDM_FILE_NEW)->trigger();
 	QApplication::processEvents();
@@ -662,6 +843,80 @@ inline void brokenDirectory(QMainWindow &window)
 	check(fileBytes(foreign) == "foreign-user-data", "pre-existing foreign user file survived the broken directory");
 	check(QFile::setPermissions(userThemes, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner), "restore fixture permissions");
 	std::puts("PASS style theme import refuses an unwritable user directory without destroying foreign files");
+}
+
+inline QString raceFile(const QString &name)
+{
+	const QString dir = QString::fromUtf8(qgetenv("NPP_STYLE_RACE_DIR"));
+	check(!dir.isEmpty(), "two-instance race directory is configured");
+	return dir + QLatin1Char('/') + name;
+}
+
+inline QByteArray fontSizeAttribute(const QString &path)
+{
+	QDomDocument document;
+	check(static_cast<bool>(document.setContent(fileBytes(path))), "race winner theme remains well-formed XML");
+	const auto row = NppStyleConfigurator::findStyleElement(document, false, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+	check(!row.isNull(), "race winner cpp NUMBER row exists");
+	return row.attribute(QStringLiteral("fontSize")).toUtf8();
+}
+
+inline void raceSecond(QMainWindow &window)
+{
+	const QString target = profileDir() + QStringLiteral("/themes/Океан QA.xml");
+	waitUntil([&] { return QFileInfo::exists(raceFile(QStringLiteral("first-ready"))); },
+		"first instance captured the shared theme baseline");
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Океан QA"));
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+		chooseFontSize(dialog, QStringLiteral("18"));
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+	});
+	check(fontSizeAttribute(target) == "18", "second instance publishes its newer theme write");
+	check(fileBytes(target).contains("ThirdParty") && fileBytes(target).contains("retain-me"),
+		"second instance write preserves foreign XML nodes");
+	writeFile(raceFile(QStringLiteral("second-done")), "done");
+	std::puts("PASS style theme two-instance race: second instance saved first");
+}
+
+inline void raceFirst(QMainWindow &window)
+{
+	const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";
+	const QString target = profileDir() + QStringLiteral("/themes/Океан QA.xml");
+	const QByteArray baseline = fileBytes(target);
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Океан QA"));
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+		chooseFontSize(dialog, QStringLiteral("22"));
+		writeFile(raceFile(QStringLiteral("first-ready")), "ready");
+		waitUntil([&] { return QFileInfo::exists(raceFile(QStringLiteral("second-done"))); },
+			"second instance completed its winning theme write");
+		const QByteArray winner = fileBytes(target);
+		clickSaveExpectingRefusal(dialog, russian, target);
+		check(fileBytes(target) == winner, "first instance stale save leaves the second instance XML byte-for-byte untouched");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	check(fileBytes(target) != baseline, "the two-instance fixture really changed underneath the first instance");
+	check(fontSizeAttribute(target) == "18", "first instance did not overwrite the second instance font size");
+	check(fileBytes(target).contains("ThirdParty") && fileBytes(target).contains("retain-me"),
+		"foreign XML nodes survive the two-instance refusal");
+	std::puts("PASS style theme two-instance race: stale first instance refused, Cancel remains available");
+}
+
+inline void builtinClean(QMainWindow &window)
+{
+	const QString userThemes = profileDir() + QStringLiteral("/themes");
+	check(!QFileInfo::exists(userThemes), "clean built-in-save profile starts without a user themes directory");
+	const QString target = userThemes + QStringLiteral("/Obsidian.xml");
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+		chooseFontSize(dialog, QStringLiteral("22"));
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+	});
+	check(fontSizeAttribute(target) == "22", "first bank-theme save creates the user copy even when themes/ was absent");
+	check(!QFileInfo::exists(profileDir() + QStringLiteral("/style-themes-write.lock")), "theme write lock is removed after publication");
+	std::puts("PASS style theme first bank save creates a missing user themes directory");
 }
 
 inline void verify(QMainWindow &window)

@@ -739,6 +739,42 @@ STYLECPP
         rm -rf -- "каталог с пробелами"
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$broken" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=broken \
             "$preview/work/npp-linux-preview" -nosession sample.cpp
+
+        racecfg="$case_dir/stylecfg-race-$language"
+        racedir="$case_dir/style-race-$language"
+        mkdir -p "$racecfg/notepad-plus-plus/themes" "$racedir"
+        cp -- "$preview/work/themes/Black board.xml" "$racecfg/notepad-plus-plus/themes/Океан QA.xml"
+        python3 - "$racecfg/notepad-plus-plus/themes/Океан QA.xml" <<'PYRACE'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+data = path.read_bytes()
+data = data.replace(b"</NotepadPlus>", b'<ThirdParty owner="retain-me"/></NotepadPlus>', 1)
+path.write_bytes(data)
+PYRACE
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$racecfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=race-first \
+            NPP_STYLE_RACE_DIR="$racedir" "$preview/work/npp-linux-preview" -nosession sample.cpp >"$racedir/first.log" 2>&1 &
+        first_pid=$!
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$racecfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=race-second \
+            NPP_STYLE_RACE_DIR="$racedir" "$preview/work/npp-linux-preview" -nosession sample.cpp >"$racedir/second.log" 2>&1 &
+        second_pid=$!
+        set +e
+        wait "$second_pid"
+        second_rc=$?
+        wait "$first_pid"
+        first_rc=$?
+        set -e
+        if [[ $first_rc != 0 || $second_rc != 0 ]]; then
+            echo "style two-instance race failed first=$first_rc second=$second_rc" >&2
+            cat -- "$racedir/first.log" "$racedir/second.log" >&2
+            exit 1
+        fi
+        cat -- "$racedir/first.log" "$racedir/second.log"
+
+        cleancfg="$case_dir/stylecfg-clean-$language"
+        mkdir -p "$cleancfg"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$cleancfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=builtin-clean \
+            "$preview/work/npp-linux-preview" -nosession sample.cpp
     done
     exit 0
 fi

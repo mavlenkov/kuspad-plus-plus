@@ -1,15 +1,23 @@
 #pragma once
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QHash>
+#include <QLockFile>
 #include <QSaveFile>
 #include <QSettings>
 #include <QStringList>
+#include <QUuid>
 #include <QtXml/QDomDocument>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <unistd.h>
 
 #include "ScintillaEditBase.h"
 #include "SciLexer.h"
@@ -91,6 +99,55 @@ struct Theme
 	QHash<QString, QHash<int, XmlStyle>> lexers;
 	bool valid = false;
 };
+
+// Byte-exact state of the user-writable target at the moment this instance
+// loaded the theme. Existence and link-ness are part of the state: recreating
+// a deleted file or replacing an externally installed symlink is as much a
+// stale write as overwriting different XML bytes.
+struct TargetRevision
+{
+	bool exists = false, symlink = false, regular = false, readable = false;
+	bool parentExists = false, parentSymlink = false;
+	QByteArray hash;
+	QString parentCanonical;
+};
+
+inline QByteArray revisionDigest(const QByteArray &bytes)
+{
+	return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+}
+
+inline TargetRevision readTargetRevision(const QString &path)
+{
+	TargetRevision revision;
+	const QFileInfo info(path);
+	revision.symlink = info.isSymLink();
+	// QFileInfo::exists follows a link and therefore reports false for a
+	// broken one. A dangling link is still an existing directory entry and
+	// must never be silently replaced by a stale configurator write.
+	revision.exists = revision.symlink || info.exists();
+	revision.regular = !revision.symlink && info.isFile();
+	const QFileInfo parent(info.absolutePath());
+	revision.parentExists = parent.exists();
+	revision.parentSymlink = parent.isSymLink();
+	revision.parentCanonical = parent.canonicalFilePath();
+	if (!revision.exists || revision.symlink || !revision.regular)
+		return revision;
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly))
+		return revision;
+	const QByteArray bytes = file.readAll();
+	revision.readable = file.error() == QFileDevice::NoError;
+	revision.hash = revisionDigest(bytes);
+	return revision;
+}
+
+inline bool sameTargetRevision(const TargetRevision &a, const TargetRevision &b)
+{
+	return a.exists == b.exists && a.symlink == b.symlink && a.regular == b.regular &&
+		a.readable == b.readable && a.parentExists == b.parentExists &&
+		a.parentSymlink == b.parentSymlink && a.parentCanonical == b.parentCanonical && a.hash == b.hash;
+}
 
 inline QString normalized(const QString &name)
 {
@@ -285,35 +342,142 @@ struct Store
 	{
 		if (normalized(themeName) == normalized(QString::fromLatin1(defaultThemeName)))
 			return userStylersPath();
-		QDir().mkpath(userThemeDir());
+		// Deliberately no mkpath here: creating the directory before the
+		// freshness check would itself hide an externally removed/appeared
+		// parent. saveActive creates it only after proving the captured state.
 		return userThemeDir() + QLatin1Char('/') + themeName + QStringLiteral(".xml");
 	}
 
-	bool saveActive(const QString &themeName, QString *error = nullptr)
+	void captureSaveTarget(const QString &themeName)
 	{
 		const QString target = saveTargetFor(themeName);
-		QFileInfo targetInfo(target);
-		QDir().mkpath(targetInfo.absolutePath());
-		QSaveFile file(target);
+		_saveRevisions.insert(target, readTargetRevision(target));
+	}
+
+	enum class SaveFailure { none, conflict, locked, write };
+
+	bool saveActive(const QString &themeName, QString *error = nullptr, SaveFailure *failure = nullptr)
+	{
+		const auto fail = [&](SaveFailure kind, const QString &reason) {
+			if (failure)
+				*failure = kind;
+			if (error)
+				*error = reason;
+			return false;
+		};
+		if (failure)
+			*failure = SaveFailure::none;
+		const QString target = saveTargetFor(themeName);
+
+		// Coordinating instances serialize the small compare/write/publish
+		// critical section. An instance whose baseline was written by another
+		// instance then fails the byte comparison instead of overwriting it.
+		// The lock lives in the always-created profile root rather than beside
+		// the target: themes/ may legitimately be absent before the first save
+		// of an installed bank theme, and creating it must remain part of the
+		// protected critical section.
+		QLockFile lock(profileDir + QStringLiteral("/style-themes-write.lock"));
+		if (!lock.tryLock(500))
+		{
+			const bool permission = lock.error() == QLockFile::PermissionError;
+			return fail(permission ? SaveFailure::write : SaveFailure::locked, permission
+				? QStringLiteral("theme profile is not writable")
+				: QStringLiteral("another style theme writer is active"));
+		}
+
+		const TargetRevision current = readTargetRevision(target);
+		auto baseline = _saveRevisions.constFind(target);
+		if (baseline == _saveRevisions.constEnd())
+			return fail(SaveFailure::conflict, QStringLiteral("no trusted style theme baseline was captured"));
+		if (!sameTargetRevision(current, baseline.value()) || current.symlink ||
+			(current.exists && (!current.regular || !current.readable)))
+			return fail(SaveFailure::conflict, QStringLiteral("style theme XML changed externally; it was left unchanged"));
+
+		const QByteArray output = active.document.toString(2).toUtf8();
+		const QFileInfo targetInfo(target);
+		if (!QDir().mkpath(targetInfo.absolutePath()))
+			return fail(SaveFailure::write, QStringLiteral("cannot create the user theme directory"));
+
+		// Creating a missing themes/ directory is our own expected transition for
+		// the first save of a bank theme. Re-read after mkpath and accept only that
+		// narrow transition: the target itself must still be absent and the new
+		// parent must be a real directory. Anything else is external interference.
+		TargetRevision publishBaseline = baseline.value();
+		const TargetRevision prepared = readTargetRevision(target);
+		if (!sameTargetRevision(prepared, baseline.value()))
+		{
+			const bool onlyOurParentCreation = !baseline->exists && !prepared.exists &&
+				!baseline->parentExists && prepared.parentExists && !prepared.parentSymlink &&
+				!prepared.parentCanonical.isEmpty();
+			if (!onlyOurParentCreation)
+				return fail(SaveFailure::conflict, QStringLiteral("style theme XML changed externally while its directory was prepared"));
+			publishBaseline = prepared;
+		}
+		// QSaveFile itself follows an existing destination symlink. Therefore it
+		// is used only for a unique same-directory staging file; publication is a
+		// separate rename(2) of that regular file over the final directory entry.
+		// Even a symlink installed in the check/publish gap is replaced as a name,
+		// never followed into the third-party target it points at.
+		const QString stage = targetInfo.absolutePath() + QLatin1Char('/') + QStringLiteral(".theme-write-%1")
+			.arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+		const auto failStage = [&](const QString &reason) {
+			QFile::remove(stage);
+			return fail(SaveFailure::write, reason);
+		};
+		QSaveFile file(stage);
+		file.setDirectWriteFallback(false);
 		if (!file.open(QIODevice::WriteOnly))
-		{
-			if (error)
-				*error = file.errorString();
-			return false;
-		}
-		file.write(active.document.toString(2).toUtf8());
+			return failStage(file.errorString());
+		if (file.write(output) != output.size())
+			return failStage(file.errorString());
+		if (!file.flush())
+			return failStage(file.errorString());
+		if (::fsync(file.handle()) != 0)
+			return failStage(QString::fromLocal8Bit(std::strerror(errno)));
 		if (!file.commit())
+			return failStage(file.errorString());
+		// QSaveFile derives the mode from its own nonexistent staging destination,
+		// so copying the real target's permissions has to happen after that commit
+		// and before the final rename publishes the staged regular file.
+		if (prepared.exists && prepared.regular && !QFile::setPermissions(stage, QFileInfo(target).permissions()))
+			return failStage(QStringLiteral("cannot preserve the existing theme file permissions"));
+
+		// Narrow the unavoidable check/publish race as far as userspace can:
+		// re-check the exact target state after the bytes are fully staged and
+		// immediately before the atomic rename, then re-read the final entry.
+		const TargetRevision beforePublish = readTargetRevision(target);
+		if (!sameTargetRevision(beforePublish, publishBaseline) || beforePublish.symlink ||
+			(beforePublish.exists && (!beforePublish.regular || !beforePublish.readable)))
 		{
-			if (error)
-				*error = file.errorString();
-			return false;
+			QFile::remove(stage);
+			return fail(SaveFailure::conflict, QStringLiteral("style theme XML changed externally before publication; it was left unchanged"));
 		}
+		if (std::rename(QFile::encodeName(stage).constData(), QFile::encodeName(target).constData()) != 0)
+		{
+			const QString reason = QString::fromLocal8Bit(std::strerror(errno));
+			QFile::remove(stage);
+			return fail(SaveFailure::write, reason);
+		}
+
+		// Re-read the published entry before accepting it: a racing replacement,
+		// a link or a short/unreadable result is a failed write, not a new
+		// trusted baseline and not a persisted theme choice.
+		const TargetRevision written = readTargetRevision(target);
+		if (!written.exists || written.symlink || !written.regular || !written.readable || written.hash != revisionDigest(output))
+			return fail(SaveFailure::write, QStringLiteral("published style theme XML could not be verified"));
+		_saveRevisions.insert(target, written);
+
 		active.path = target;
 		active.name = themeName;
 		QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
 		settings.setValue(QLatin1String(settingsKey), target);
 		return true;
 	}
+
+private:
+	QHash<QString, TargetRevision> _saveRevisions;
+
+public:
 
 	void replaceActive(const Theme &theme)
 	{

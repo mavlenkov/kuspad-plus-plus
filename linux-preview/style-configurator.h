@@ -222,6 +222,22 @@ private:
 		return theme;
 	}
 
+	static void showSaveFailure(QWidget *parent, const QString &themeName, const QString &error, NppStyleTheme::Store::SaveFailure failure)
+	{
+		const auto &store = NppStyleTheme::Store::instance();
+		const QString target = store.saveTargetFor(themeName);
+		QString text;
+		if (failure == NppStyleTheme::Store::SaveFailure::conflict)
+			text = NppUiLanguage::port("style.write-refusal-message").arg(target);
+		else if (failure == NppStyleTheme::Store::SaveFailure::locked)
+			text = NppUiLanguage::port("style.write-locked-message").arg(target);
+		else
+			text = NppUiLanguage::port("style.write-error-message").arg(target, error.isEmpty() ? QStringLiteral("unknown error") : error);
+		if (text.isEmpty())
+			text = error.isEmpty() ? QStringLiteral("Cannot write the user theme XML.") : error;
+		QMessageBox::warning(parent, NppUiLanguage::message("FileLockedWarning", "title", QStringLiteral("Save failed")), text);
+	}
+
 	void liveApply()
 	{
 		auto &store = NppStyleTheme::Store::instance();
@@ -250,9 +266,10 @@ private:
 			{
 				liveApply();
 				QString error;
-				if (!NppStyleTheme::Store::instance().saveActive(_currentThemeName, &error))
+				NppStyleTheme::Store::SaveFailure failure = NppStyleTheme::Store::SaveFailure::none;
+				if (!NppStyleTheme::Store::instance().saveActive(_currentThemeName, &error, &failure))
 				{
-					QMessageBox::warning(this, windowTitle(), error.isEmpty() ? QStringLiteral("Cannot write the user theme XML.") : error);
+					showSaveFailure(this, _currentThemeName, error, failure);
 					{
 						const QSignalBlocker block(_theme);
 						_theme->setCurrentIndex(_currentThemeIndex);
@@ -265,6 +282,10 @@ private:
 		QString actual = path;
 		if (name == QString::fromLatin1(NppStyleTheme::defaultThemeName) && !QFileInfo::exists(path))
 			actual = NppStyleTheme::Store::instance().installedDefaultPath();
+		// Capture before opening the source. The baseline is then the exact
+		// user-visible state this instance started from; a replacement racing even
+		// the load itself remains a later conflict instead of becoming trusted.
+		NppStyleTheme::Store::instance().captureSaveTarget(name);
 		if (!NppStyleTheme::loadFile(actual, loaded))
 		{
 			if (!first)
@@ -277,6 +298,10 @@ private:
 			}
 			return;
 		}
+		// The trusted baseline belongs to the user-writable target, not to a
+		// read-only installed source. For a bank theme this may be "absent";
+		// an externally appearing profile file is then a conflict rather than
+		// an overwrite victim.
 		QDomDocument copy;
 		copy.setContent(loaded.document.toString(2).toUtf8());
 		_working = copy;
@@ -461,9 +486,10 @@ private:
 		liveApply();
 		QString error;
 		auto &store = NppStyleTheme::Store::instance();
-		if (!store.saveActive(_theme->currentText(), &error))
+		NppStyleTheme::Store::SaveFailure failure = NppStyleTheme::Store::SaveFailure::none;
+		if (!store.saveActive(_theme->currentText(), &error, &failure))
 		{
-			QMessageBox::warning(this, windowTitle(), error.isEmpty() ? QStringLiteral("Cannot write the user theme XML.") : error);
+			showSaveFailure(this, _theme->currentText(), error, failure);
 			return;
 		}
 		_dirty = false;
@@ -519,9 +545,11 @@ inline int importThemes(QWidget *parent)
 	for (const auto &source : dialog.selectedFiles())
 	{
 		// addNppComponents upstream performs no XML validation: every selected
-		// .xml file is copied with CopyFile(..., FALSE), while existing targets
-		// are silently refused. Malformed content is therefore preserved as a
-		// file and only fails if the user later tries to load that theme.
+		// .xml file is copied with CopyFile(..., FALSE), which permits overwriting
+		// an existing target on Windows. This port deliberately refuses existing
+		// user targets instead: import must not destroy user-owned theme files.
+		// Malformed content is still copied byte-for-byte and only fails if the
+		// user later tries to load that theme.
 		const QString name = QFileInfo(source).completeBaseName();
 		if (name.isEmpty() || store.themeNameExists(name))
 			continue;
