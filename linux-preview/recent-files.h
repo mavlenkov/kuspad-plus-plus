@@ -51,7 +51,10 @@ public:
 		// the File menu carrying the entries and the three commands inside.
 		_submenu = new QMenu(NppUiLanguage::plainCaption(NppUiLanguage::menu("SubEntries", QStringLiteral("file-recentFiles"), QStringLiteral("&Recent Files"))), _menu);
 		_submenu->setObjectName(QStringLiteral("recentFilesSubmenu"));
-		_submenuAction = _menu->insertMenu(_beforeCommands, _submenu);
+		// The static menu template of the original has no Recent Files popup:
+		// the action stays out of the File menu until the submenu mode is on,
+		// so the menu tree matches the resource row for row.
+		_submenuAction = _submenu->menuAction();
 		_submenuAction->setObjectName(QStringLiteral("recentFilesSubmenuAction"));
 		_subSeparator = new QAction(_submenu);
 		_subSeparator->setSeparator(true);
@@ -183,23 +186,48 @@ private:
 	// the full path for a negative custom length, only the file name for zero
 	// and the middle-compacted path for a positive maximum length. The two
 	// ends survive names of at least MAX_PATH UTF-16 units in every mode.
+	// QString is UTF-16: an astral character is two code units and a plain
+	// left/right cut can land inside a surrogate pair. Pull the cut off the
+	// lead/trail half so no broken character ever reaches the menu.
+	static QString safeLeft(const QString &text, int count)
+	{
+		auto cut = text.left(count);
+		if (!cut.isEmpty() && cut.back().isHighSurrogate())
+			cut.chop(1);
+		return cut;
+	}
+
+	static QString safeRight(const QString &text, int count)
+	{
+		auto cut = text.right(count);
+		if (!cut.isEmpty() && cut.front().isLowSurrogate())
+			cut.remove(0, 1);
+		return cut;
+	}
+
 	static QString compacted(QString path, int length)
 	{
 		if (length > 0)
 		{
 			if (path.size() <= length)
 				return path;
+			if (length <= 3)
+			{
+				// No room for a meaningful ellipsis inside the budget:
+				// PathCompactPathEx truncates rather than overflow.
+				return safeLeft(path, length);
+			}
 			// PathCompactPathEx keeps the head and the tail around an
 			// ellipsis inside the length budget; the port splits the budget
 			// in halves because it cannot split on Windows path components.
 			const int keep = length - 3;
 			const int head = keep / 2;
-			return path.left(head) + QStringLiteral("...") + path.right(keep - head);
+			return safeLeft(path, head) + QStringLiteral("...") + safeRight(path, keep - head);
 		}
 		if (length == 0)
 			path = path.section(u'/', -1);
 		if (path.size() >= 260)
-			path = path.left(127) + QStringLiteral("...") + path.right(130);
+			path = safeLeft(path, 127) + QStringLiteral("...") + safeRight(path, 130);
 		return path;
 	}
 
@@ -261,6 +289,10 @@ private:
 	// in the submenu mode.
 	void placeRow(QAction *item)
 	{
+		// QAction can belong to several widgets at once: inserting into the
+		// other menu never detaches it, so the move is explicit.
+		_menu->removeAction(item);
+		_submenu->removeAction(item);
 		if (_inSubMenu)
 			_submenu->insertAction(_subSeparator, item);
 		else
@@ -273,16 +305,28 @@ private:
 			placeRow(row);
 		if (_inSubMenu)
 		{
-			// The commands keep their order below the entries inside the
-			// submenu; insertMenu/insertAction already detached them from the
-			// File menu.
+			// The popup takes the place of the direct entries, ahead of the
+			// command separator; the commands keep their order below the
+			// entries inside it.
+			_menu->insertAction(_beforeCommands, _submenuAction);
+			for (auto *action : {_restore, _openAll, _clear})
+			{
+				_menu->removeAction(action);
+				_submenu->removeAction(action);
+			}
 			for (auto *action : {_subSeparator, _restore, _openAll, _clear})
 				_submenu->addAction(action);
 		}
 		else
 		{
+			// Switching off removes the dynamic popup row entirely.
+			_menu->removeAction(_submenuAction);
 			for (auto *action : {_restore, _openAll, _clear})
+			{
+				_menu->removeAction(action);
+				_submenu->removeAction(action);
 				_menu->insertAction(_afterCommands, action);
+			}
 		}
 	}
 };

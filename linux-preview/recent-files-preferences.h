@@ -10,7 +10,7 @@
 // BuildMenuFileName. Defaults of Parameters.h/NppConstants.h: nbMaxFile 10
 // (clamped 0..NB_MAX_LRF_FILE 30), inSubMenu false, customLength
 // RECENTFILES_SHOWFULLPATH -1 (0 is RECENTFILES_SHOWONLYFILENAME),
-// checkHistoryFiles true. The custom length edit accepts
+// checkHistoryFiles false (Parameters.h:750). The custom length edit accepts
 // 1..NB_MAX_LRF_CUSTOMLENGTH 259 with NB_DEFAULT_LRF_CUSTOMLENGTH 100 at a
 // zero input, exactly the EN_KILLFOCUS handling of
 // RecentFilesHistorySubDlg::run_dlgProc.
@@ -73,7 +73,10 @@ inline int customLength(const QSettings &prefs)
 
 inline bool checkAtLaunch(const QSettings &prefs)
 {
-	return prefs.value(QLatin1String(checkHistoryKey), true).toBool();
+	// NppGUI of Parameters.h:750: _checkHistoryFiles defaults to false —
+	// a launch never drops entries of temporarily unavailable files unless
+	// the user explicitly turned the check on.
+	return prefs.value(QLatin1String(checkHistoryKey), false).toBool();
 }
 
 // IDD_PREFERENCE_SUB_RECENTFILESHISTORY: the centered Recent Files History

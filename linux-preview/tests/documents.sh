@@ -567,12 +567,13 @@ if [[ $probe == recent-history ]]; then
         run_probe "$uicfg" ui "$language" neutral.txt
     done
     # The launch-time existence check, default vs disabled.
-    for variant in default dontcheck; do
+    for variant in default check dontcheck; do
         scfg="$case_dir/recent-scfg-$variant"
         ini_env "$scfg"
         {
             printf '[History]\n'
             printf 'Files=%s, %s\n' "$(abs exists.txt)" "$case_dir/missing.txt"
+            [[ $variant == check ]] && printf 'checkHistoryFiles=true\n'
             [[ $variant == dontcheck ]] && printf 'checkHistoryFiles=false\n'
         } > "$scfg/notepad-plus-plus/linux-preview.ini"
         PREVIEW_RECENT_VARIANT=$variant run_probe "$scfg" startup-check english neutral.txt

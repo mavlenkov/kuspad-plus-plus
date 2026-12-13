@@ -140,7 +140,9 @@ void stageUi(QMainWindow &window)
 	auto &lengthEdit = control<QLineEdit>(*page, "customLengthEdit");
 
 	// Factory defaults of NppGUI/Parameters.h.
-	check(!dontCheck.isChecked(), "factory checks the history files at launch");
+	// Parameters.h:750: _checkHistoryFiles is false out of the box — a launch
+	// never drops entries of temporarily missing files unless asked to.
+	check(dontCheck.isChecked(), "factory does not check the history files at launch");
 	check(entriesEdit.text() == QStringLiteral("10"), "factory keeps 10 entries");
 	check(!inSub.isChecked(), "factory shows the entries directly");
 	check(fullPath.isChecked() && !onlyName.isChecked() && !customize.isChecked(), "factory displays full paths");
@@ -188,7 +190,7 @@ void stageUi(QMainWindow &window)
 	check(settings.value("History/customLength").toInt() == -1, "full path persisted as -1");
 	// The checkboxes persist immediately.
 	dontCheck.click();
-	check(settings.value("History/checkHistoryFiles").toBool() == false, "dont-check persisted inverted");
+	check(settings.value("History/checkHistoryFiles").toBool() == true, "unchecking dont-check enables the launch check");
 	inSub.click();
 	check(settings.value("History/inSubMenu").toBool() == true, "submenu persisted");
 	inSub.click();
@@ -202,19 +204,21 @@ void stageStartupCheck(QMainWindow &window)
 	// documents.sh seeds the history with one existing and one missing file.
 	// Default: the missing entry never enters the list; with checkHistoryFiles
 	// off it survives the launch.
-	const bool dontCheck = qEnvironmentVariable("PREVIEW_RECENT_VARIANT") == "dontcheck";
+	const auto variant = qEnvironmentVariable("PREVIEW_RECENT_VARIANT");
 	const auto labels = visibleLabels(window, false);
-	if (dontCheck)
+	if (variant == "check")
 	{
-		check(labels.size() == 2, "dont-check keeps the missing file at launch");
-		check(labels.first().contains(QStringLiteral("missing")) || labels.last().contains(QStringLiteral("missing")), "missing entry present");
+		// Only the explicit opt-in drops entries of missing files.
+		check(labels.size() == 1, "explicit launch check drops the missing file");
+		check(labels.first().contains(QStringLiteral("exists")), "surviving entry is the existing file");
+		std::puts("PASS explicit launch check drops missing entries");
 	}
 	else
 	{
-		check(labels.size() == 1, "missing file dropped at launch by default");
-		check(labels.first().contains(QStringLiteral("exists")), "surviving entry is the existing file");
+		check(labels.size() == 2, "missing file survives the launch without the opt-in");
+		check(labels.first().contains(QStringLiteral("missing")) || labels.last().contains(QStringLiteral("missing")), "missing entry present");
+		std::puts(variant == "dontcheck" ? "PASS explicit dont-check keeps missing entries" : "PASS factory default keeps missing entries");
 	}
-	std::puts(dontCheck ? "PASS launch check disabled keeps missing entries" : "PASS launch check drops missing entries");
 }
 
 void stageDisplay(QMainWindow &window)
@@ -277,6 +281,31 @@ void stageDisplay(QMainWindow &window)
 	check(body.size() <= 20, "custom length compacts the path inside the budget");
 	check(body.contains(QStringLiteral("...")), "compaction carries the ellipsis");
 	check(body.endsWith(QStringLiteral(".txt")), "compaction keeps the tail");
+	// The boundary lengths 1/2/3/4: the output never overflows the budget
+	// (negative left/right counts of QString returned the whole string).
+	for (int tiny = 1; tiny <= 4; ++tiny)
+	{
+		preferences(window, [&](QWidget &dialog) {
+			auto &lengthEdit = control<QLineEdit>(recentPage(dialog), "customLengthEdit");
+			lengthEdit.setText(QString::number(tiny));
+			emit lengthEdit.editingFinished();
+			QApplication::processEvents();
+		});
+		for (const auto &label : visibleLabels(window, false))
+		{
+			auto body = label.mid(4);
+			body.replace(QStringLiteral("&&"), QStringLiteral("&"));
+			check(body.size() <= tiny, "tiny length stays inside the budget");
+			check(!body.isEmpty(), "tiny length never empties the entry");
+		}
+	}
+	openAndCheck(QStringLiteral("beta/одинаково.txt"), "tiny-length entry opens its exact file");
+	preferences(window, [&](QWidget &dialog) {
+		auto &lengthEdit = control<QLineEdit>(recentPage(dialog), "customLengthEdit");
+		lengthEdit.setText(QStringLiteral("20"));
+		emit lengthEdit.editingFinished();
+		QApplication::processEvents();
+	});
 	// The very long path keeps its ends in every mode and still opens.
 	auto *longRow = rowWithTooltip(window, QStringLiteral("leaf.txt"));
 	check(longRow, "very long path entry present");
