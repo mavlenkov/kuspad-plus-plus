@@ -556,6 +556,159 @@ void stageClone(QMainWindow &window)
 	std::puts("PASS per-document indentation state across languages, tab switches and the cloned view");
 }
 
+
+void stageLiveApply(QMainWindow &window)
+{
+	// The acceptance scenario: a.cpp and a.py are both open, Python active.
+	// Editing the [Default] row and the Python row in Preferences must reach
+	// every already-open tab immediately — the upstream shared-view behavior
+	// — without a restart, and persist across one.
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->count() == 2, "both files are open in two tabs");
+	auto *cppPage = static_cast<ScintillaEditBase *>(tabs->widget(0));
+	auto *pyPage = static_cast<ScintillaEditBase *>(tabs->widget(1));
+	check(cppPage && pyPage, "both editor pages accessible");
+	tabs->setCurrentIndex(1);
+	QApplication::processEvents();
+	check(tabs->currentWidget() == pyPage, "python tab active like the acceptance profile");
+	const auto state = [](ScintillaEditBase *page, int &width, int &useTabs, int &bu) {
+		width = page->send(SCI_GETTABWIDTH);
+		useTabs = page->send(SCI_GETUSETABS);
+		bu = page->send(SCI_GETBACKSPACEUNINDENTS);
+	};
+	int w = 0, t = 0, b = 0;
+	state(cppPage, w, t, b);
+	check(w == 4 && t == 1 && b == 0, "cpp starts at the factory hard tabs");
+	state(pyPage, w, t, b);
+	check(w == 4 && t == 0 && b == 0, "python starts at the model 4 spaces");
+	const bool inherit = qEnvironmentVariable("PREVIEW_INDENT_VARIANT") == "inherit";
+	// Clone the cpp document into the second view before the edits: the
+	// settings must reach the clone too, not just the primary tabs.
+	tabs->setCurrentIndex(0);
+	QApplication::processEvents();
+	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	QApplication::processEvents();
+	ScintillaEditBase *cppClone = nullptr;
+	for (auto *widget : window.findChildren<ScintillaEditBase *>())
+		if (widget != cppPage && widget != pyPage && widget->isVisible())
+			cppClone = widget;
+	check(cppClone, "cpp cloned into the second view");
+	tabs->setCurrentIndex(1);
+	QApplication::processEvents();
+	preferences(window, [&](QWidget &dialog) {
+		auto &langs = control<QListWidget>(dialog, "indentLangList");
+		auto &useDefault = control<QCheckBox>(dialog, "indentUseDefault");
+		auto &size = control<QSpinBox>(dialog, "indentSizeEdit");
+		auto &usingSpace = control<QRadioButton>(dialog, "indentUsingSpace");
+		auto &unindent = control<QCheckBox>(dialog, "indentBackspaceUnindent");
+		auto &autoAdvanced = control<QRadioButton>(dialog, "autoIndentAdvanced");
+		langs.setCurrentRow(0);
+		QApplication::processEvents();
+		size.setValue(3);
+		QApplication::processEvents();
+		usingSpace.click();
+		QApplication::processEvents();
+		unindent.click();
+		QApplication::processEvents();
+		autoAdvanced.click();
+		QApplication::processEvents();
+		for (int i = 0; i < langs.count(); ++i)
+			if (langs.item(i)->text() == QStringLiteral("Python"))
+			{
+				langs.setCurrentRow(i);
+				break;
+			}
+		QApplication::processEvents();
+		if (inherit)
+		{
+			// The model pin means the row starts customized; opting back into
+			// the default must make python follow the global layer at once.
+			check(!useDefault.isChecked(), "python row starts customized from the model pin");
+			useDefault.click();
+			QApplication::processEvents();
+			check(useDefault.isChecked(), "use default engaged for python");
+		}
+		else
+		{
+			check(!useDefault.isChecked(), "python row is already customized through the model, no toggle needed");
+			size.setValue(2);
+			QApplication::processEvents();
+			if (!unindent.isChecked())
+				unindent.click();
+			QApplication::processEvents();
+		}
+	});
+	QApplication::processEvents();
+	// Without any restart: the cpp tab must already carry the new global
+	// settings even though it never had the focus during the edits.
+	state(cppPage, w, t, b);
+	std::printf("FACT cpp-live=%d/%d/%d\n", w, t, b);
+	check(w == 3 && t == 0 && b == 1, "cpp tab updated live: width 3 spaces backspace-unindent");
+	state(cppClone, w, t, b);
+	std::printf("FACT cppclone-live=%d/%d/%d\n", w, t, b);
+	check(w == 3 && t == 0 && b == 1, "the cloned view in the second area updated live too");
+	state(pyPage, w, t, b);
+	std::printf("FACT py-live=%d/%d/%d\n", w, t, b);
+	if (inherit)
+		check(w == 3 && t == 0 && b == 1, "python with use-default inherits the new global 3 spaces live");
+	else
+		check(w == 2 && t == 0 && b == 1, "python keeps its own 2 spaces live");
+	// Bytes, caret, selection and undo of both documents untouched.
+	for (auto *page : {cppPage, pyPage})
+	{
+		check(!page->send(SCI_GETMODIFY), "document not marked modified by the settings application");
+		check(!page->send(SCI_CANUNDO), "no undo steps added by the settings application");
+	}
+	// Real input on the cpp tab after switching to it: Tab inserts spaces,
+	// Enter auto-indents, Backspace unindents a whole level.
+	tabs->setCurrentIndex(0);
+	QApplication::processEvents();
+	check(tabs->currentWidget() == cppPage, "cpp tab active after switching");
+	resetEditor(*cppPage, {});
+	key(*cppPage, Qt::Key_Tab);
+	std::printf("FACT cpp-tab-key='%s'\n", contents(*cppPage).constData());
+	check(contents(*cppPage) == "   ", "Tab inserts three spaces under the live 3-space settings");
+	resetEditor(*cppPage, "if (x) {");
+	cppPage->send(SCI_GOTOPOS, cppPage->send(SCI_GETLENGTH));
+	enter(*cppPage);
+	std::printf("FACT cpp-enter='%s'\n", contents(*cppPage).constData());
+	check(contents(*cppPage) == "if (x) {\n   ", "Enter after a brace auto-indents three spaces live");
+	key(*cppPage, Qt::Key_Backspace);
+	std::printf("FACT cpp-backspace='%s'\n", contents(*cppPage).constData());
+	check(contents(*cppPage) == "if (x) {\n", "Backspace unindents the whole level at once");
+	// The python tab keeps its own rules for real input too.
+	tabs->setCurrentIndex(1);
+	QApplication::processEvents();
+	resetEditor(*pyPage, {});
+	type(*pyPage, "if x:");
+	enter(*pyPage);
+	std::printf("FACT py-enter='%s'\n", contents(*pyPage).constData());
+	if (inherit)
+		check(contents(*pyPage) == "if x:\n   ", "python with use-default indents by the global width");
+	else
+		check(contents(*pyPage) == "if x:\n  ", "python indents by its own width of two spaces");
+	std::puts(inherit ? "PASS live application to all open tabs, inherit variant" : "PASS live application to all open tabs, customized variant");
+}
+
+void stageLiveApplyRestart(QMainWindow &window)
+{
+	// Same profile after a full restart: the persisted layering holds.
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->count() == 2, "both files restored or reopened");
+	auto *cppPage = static_cast<ScintillaEditBase *>(tabs->widget(0));
+	auto *pyPage = static_cast<ScintillaEditBase *>(tabs->widget(1));
+	const bool inherit = qEnvironmentVariable("PREVIEW_INDENT_VARIANT") == "inherit";
+	const int wc = cppPage->send(SCI_GETTABWIDTH), tc = cppPage->send(SCI_GETUSETABS), bc = cppPage->send(SCI_GETBACKSPACEUNINDENTS);
+	const int wp = pyPage->send(SCI_GETTABWIDTH), tp = pyPage->send(SCI_GETUSETABS), bp = pyPage->send(SCI_GETBACKSPACEUNINDENTS);
+	std::printf("FACT cpp-restart=%d/%d/%d py-restart=%d/%d/%d\n", wc, tc, bc, wp, tp, bp);
+	check(wc == 3 && tc == 0 && bc == 1, "cpp keeps the global settings across the restart");
+	if (inherit)
+		check(wp == 3 && tp == 0 && bp == 1, "python inherits across the restart");
+	else
+		check(wp == 2 && tp == 0 && bp == 1, "python keeps its override across the restart");
+	std::puts("PASS indentation layering stable across the restart");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -570,6 +723,8 @@ void verify(QMainWindow &window)
 	else if (stage == "unindent") stageUnindent(window);
 	else if (stage == "misc") stageMisc(window);
 	else if (stage == "clone") stageClone(window);
+	else if (stage == "live-apply") stageLiveApply(window);
+	else if (stage == "live-apply-restart") stageLiveApplyRestart(window);
 	else qFatal("Indentation: unknown stage");
 	std::fflush(stdout);
 	std::exit(0);

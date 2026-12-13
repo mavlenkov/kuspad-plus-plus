@@ -1240,6 +1240,16 @@ PYEOF
     ini_env "$clonecfg"
     printf "$noauto" > "$clonecfg/notepad-plus-plus/linux-preview.ini"
     run_probe "$clonecfg" clone english sample.cpp
+    # The acceptance scenario: two already-open tabs, python active, edits
+    # through the real Preferences controls must reach both tabs without a
+    # restart and persist across one — customized and inherit variants.
+    for variant in customized inherit; do
+        lacfg="$case_dir/indent-live-$variant"
+        ini_env "$lacfg"
+        printf "$noauto" > "$lacfg/notepad-plus-plus/linux-preview.ini"
+        PREVIEW_INDENT_VARIANT="$variant" run_probe "$lacfg" live-apply english sample.cpp sample.py
+        PREVIEW_INDENT_VARIANT="$variant" run_probe "$lacfg" live-apply-restart english sample.cpp sample.py
+    done
     exit 0
 fi
 

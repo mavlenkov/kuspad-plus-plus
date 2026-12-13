@@ -3941,8 +3941,15 @@ void PreviewWindow::addPreferencesMenu()
 			sizeLabel->setEnabled(editable);
 			usingLabel->setEnabled(editable);
 		};
+		// The original applies the new tab settings to its active view — but
+		// upstream shares one Scintilla view per panel across all tabs and
+		// reconfigures it at every buffer activation, so every tab picks the
+		// new values on focus. Here each tab is its own Scintilla widget, so
+		// the equivalent user-visible result is applying to every open page
+		// in both views at once, clones included. The three SCI_SET* calls
+		// never touch the bytes, caret, selection or undo history.
 		const auto applyCurrentTabSettings = [this] {
-			if (auto *page = currentDocument())
+			for (auto *page : allPages())
 				NppIndentation::apply(*page, page->doc->language, _preferences);
 		};
 		connect(indentLangs, &QListWidget::currentRowChanged, &dialog, [refreshIndentControls](int) { refreshIndentControls(); });
