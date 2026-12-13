@@ -95,7 +95,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
         "$preview/default-viewer.h" -nt "$bridge" || "$preview/find-file-paths.h" -nt "$bridge" ||
         "$preview/log-monitor.h" -nt "$bridge" || "$preview/encodings.h" -nt "$bridge" ||
         "$preview/encoding-detect.cpp" -nt "$bridge" || "$detector" -nt "$bridge" ||
-        "$preview/session-store.h" -nt "$bridge" || "$preview/session-file.h" -nt "$bridge" || "$preview/session-view.h" -nt "$bridge" || "$preview/backup-on-save.h" -nt "$bridge" ||
+        "$preview/session-store.h" -nt "$bridge" || "$preview/session-file.h" -nt "$bridge" || "$preview/session-view.h" -nt "$bridge" || "$preview/backup-on-save.h" -nt "$bridge" || "$preview/indentation-preferences.h" -nt "$bridge" ||
         "$preview/search-results.h" -nt "$bridge" || "$preview/view-options.h" -nt "$bridge" || "$work/view-data.inc" -nt "$bridge" ||
         "$preview/bookmarks.h" -nt "$bridge" || "$preview/editor-status.h" -nt "$bridge" || "$preview/folding.h" -nt "$bridge" || "$preview/recent-files.h" -nt "$bridge" || "$repo/PowerEditor/src/rgba_icons.h" -nt "$bridge" ||
         "$preview/navigation.h" -nt "$bridge" || "$preview/editor-toolbar.h" -nt "$bridge" || "$work/toolbar-data.inc" -nt "$bridge" || "$preview/edit-commands.h" -nt "$bridge" ||

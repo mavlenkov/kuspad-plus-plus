@@ -136,6 +136,7 @@
 #include "file-status-preferences.h"
 #include "absent-files.h"
 #include "backup-on-save.h"
+#include "indentation-preferences.h"
 #include "folding.h"
 #include "languages.h"
 #include "user-defined-editor.h"
@@ -485,6 +486,12 @@ public:
 		send(SCI_USEPOPUP, SC_POPUP_NEVER);
 		// The automatic completion/calltip trigger of the original SCN_CHARADDED handler.
 		connect(this, &ScintillaEditBase::charAdded, this, [this](int ch) {
+			// The maintainIndentation trigger of the original SCN_CHARADDED
+			// handler runs before the auto-completion update; it is wired by
+			// the window so macro recording/playback can suppress it exactly
+			// like NppNotification.cpp does.
+			if (autoIndentInput)
+				autoIndentInput(ch);
 			const auto &dict = NppAutoCompletion::dictionary(doc->language);
 			NppAutoCompletion::charAdded(*this, dict, callTip, ch, NppAutoCompletion::Settings::load());
 		});
@@ -494,6 +501,8 @@ public:
 	QPointer<QAction> volatileFindNext;
 	std::function<void(const QStringList &)> filesDropped;
 	std::function<void(DocumentPage *, QMenu *)> fillContextMenu;
+	std::function<void(int)> autoIndentInput;
+	std::function<void()> applyIndentation;
 	// An empty document cannot represent positions, folds or bookmarks from the session.
 	std::optional<NppSession::File> deferredView;
 
@@ -578,6 +587,11 @@ public:
 		ViewOptions::languageChanged(*this, id);
 		NppFolding::languageChanged(*this, id);
 		doc->language = id;
+		// Scintilla keeps tab settings per document, and a language switch is
+		// exactly the setTabSettings moment of the original — including the
+		// reinstall case, where a fresh document starts at Scintilla defaults.
+		if (applyIndentation)
+			applyIndentation();
 		return true;
 	}
 
@@ -2791,6 +2805,15 @@ void PreviewWindow::preparePage(DocumentPage &page)
 	page.send(SCI_SETMULTIPASTE, SC_MULTIPASTE_EACH);
 	page.send(SCI_SETMOUSESELECTIONRECTANGULARSWITCH, true);
 	page.send(SCI_SETUNDOSELECTIONHISTORY, SC_UNDO_SELECTION_HISTORY_ENABLED | SC_UNDO_SELECTION_HISTORY_SCROLL);
+	NppIndentation::apply(page, page.doc->language, _preferences);
+	page.applyIndentation = [this, &page] { NppIndentation::apply(page, page.doc->language, _preferences); };
+	page.autoIndentInput = [this, &page](int ch) {
+		// No macro recording or playing back, like the original guard: the
+		// recorded indentation steps must not be duplicated by live triggers.
+		if (_recordingMacro || _playingBackMacro)
+			return;
+		NppIndentation::maintainIndentation(page, NppIndentation::indentClass(page.doc->language), NppIndentation::autoIndent(_preferences), static_cast<wchar_t>(ch));
+	};
 	NppBookmarks::install(page, qobject_cast<QMenu *>(_menus.command(IDM_SEARCH_TOGGLE_BOOKMARK)->parent()));
 	NppHiddenLines::install(page);
 	NppMark::configure(page);
@@ -3784,7 +3807,7 @@ void PreviewWindow::addPreferencesMenu()
 		dialog.setWindowTitle(NppUiLanguage::attribute("Preference", "title", "Preferences"));
 		auto *layout = new QGridLayout(&dialog);
 		auto *categories = new QListWidget(&dialog);
-		for (const char *section : {"Preference/Global", "Preference/Tabbar", "Preference/Scintillas2", "Preference/NewDoc", "Preference/DefaultDir", "Preference/Highlighting",
+		for (const char *section : {"Preference/Global", "Preference/Tabbar", "Preference/Scintillas2", "Preference/NewDoc", "Preference/DefaultDir", "Preference/Indentation", "Preference/Highlighting",
 			"Preference/Searching", "Preference/Backup", "Preference/MultiInstance", "Preference/Print", "Preference/AutoCompletion", "Preference/SearchEngine", "Preference/MISC"})
 			categories->addItem(NppUiLanguage::attribute(section, "title"));
 		categories->setMaximumWidth(190);
@@ -3825,6 +3848,180 @@ void PreviewWindow::addPreferencesMenu()
 		directoryLayout->addWidget(openDropped);
 		directoryLayout->addStretch();
 		pages->addWidget(directory);
+		// IDD_PREFERENCE_SUB_INDENTATION: the language list with a [Default]
+		// row, per-language Use default/size/Tab-vs-space/Backspace-unindent
+		// (enabled exactly by the upstream useDefaultTab rule) and the global
+		// Auto-indent radio group. Every change applies immediately, like the
+		// NPPM_INTERNAL_SET_TAB_SETTINGS broadcast of the original.
+		const auto indentLabel = [](int id) { return NppUiLanguage::dialog("Preference/Indentation", id); };
+		auto *indentPage = new QWidget(pages);
+		auto *indentLayout = new QHBoxLayout(indentPage);
+		auto *indentSettings = new QGroupBox(indentLabel(IDC_TABSETTING_GB_STATIC), indentPage);
+		auto *indentForm = new QVBoxLayout(indentSettings);
+		auto *indentLangs = new QListWidget(indentSettings);
+		indentLangs->setObjectName(QStringLiteral("indentLangList"));
+		indentLangs->setMaximumHeight(150);
+		indentForm->addWidget(indentLangs);
+		auto *useDefault = new QCheckBox(indentLabel(IDC_CHECK_DEFAULTTABVALUE), indentSettings);
+		useDefault->setObjectName(QStringLiteral("indentUseDefault"));
+		indentForm->addWidget(useDefault);
+		auto *sizeRow = new QHBoxLayout;
+		auto *sizeLabel = new QLabel(indentLabel(IDC_TABSIZE_STATIC), indentSettings);
+		sizeRow->addWidget(sizeLabel);
+		auto *sizeEdit = new QSpinBox(indentSettings);
+		sizeEdit->setObjectName(QStringLiteral("indentSizeEdit"));
+		sizeEdit->setRange(1, 127); // the 7-bit size field of the upstream tabSettings bitmask
+		sizeEdit->setAlignment(Qt::AlignCenter);
+		sizeLabel->setBuddy(sizeEdit);
+		sizeRow->addWidget(sizeEdit);
+		sizeRow->addStretch();
+		indentForm->addLayout(sizeRow);
+		auto *usingLabel = new QLabel(indentLabel(IDC_INDENTUSING_STATIC), indentSettings);
+		indentForm->addWidget(usingLabel);
+		auto *usingTab = new QRadioButton(indentLabel(IDC_RADIO_USINGTAB), indentSettings);
+		usingTab->setObjectName(QStringLiteral("indentUsingTab"));
+		auto *usingSpace = new QRadioButton(indentLabel(IDC_RADIO_REPLACEBYSPACE), indentSettings);
+		usingSpace->setObjectName(QStringLiteral("indentUsingSpace"));
+		indentForm->addWidget(usingTab);
+		indentForm->addWidget(usingSpace);
+		auto *backspaceUnindent = new QCheckBox(indentLabel(IDC_CHECK_BACKSPACEUNINDENT), indentSettings);
+		backspaceUnindent->setObjectName(QStringLiteral("indentBackspaceUnindent"));
+		indentForm->addWidget(backspaceUnindent);
+		indentLayout->addWidget(indentSettings, 1);
+		auto *autoIndentBox = new QGroupBox(indentLabel(IDC_GROUPSTATIC_AUTOINDENT), indentPage);
+		auto *autoIndentLayout = new QVBoxLayout(autoIndentBox);
+		auto *autoNone = new QRadioButton(indentLabel(IDC_RADIO_AUTOINDENT_NONE), autoIndentBox);
+		autoNone->setObjectName(QStringLiteral("autoIndentNone"));
+		auto *autoBasic = new QRadioButton(indentLabel(IDC_RADIO_AUTOINDENT_BASIC), autoIndentBox);
+		autoBasic->setObjectName(QStringLiteral("autoIndentBasic"));
+		auto *autoAdvanced = new QRadioButton(indentLabel(IDC_RADIO_AUTOINDENT_ADVANCED), autoIndentBox);
+		autoAdvanced->setObjectName(QStringLiteral("autoIndentAdvanced"));
+		autoIndentLayout->addWidget(autoNone);
+		autoIndentLayout->addWidget(autoBasic);
+		autoIndentLayout->addWidget(autoAdvanced);
+		autoIndentLayout->addStretch();
+		indentLayout->addWidget(autoIndentBox);
+		indentLayout->addStretch();
+		// The [Default] row caption is a hardcoded wide string upstream — not
+		// part of the localized items.
+		indentLangs->addItem(QStringLiteral("[Default]"));
+		for (const int command : Languages::commands())
+			if (const auto *def = Languages::Detail::definition(command); def && def->label && *def->label)
+			{
+				auto *item = new QListWidgetItem(QString::fromUtf8(def->label), indentLangs);
+				item->setData(Qt::UserRole, command);
+			}
+		const auto refreshIndentControls = [this, indentLangs, useDefault, sizeEdit, usingTab, usingSpace, backspaceUnindent, sizeLabel, usingLabel] {
+			const int row = indentLangs->currentRow();
+			const bool lang = row > 0;
+			useDefault->setVisible(lang);
+			const int command = lang ? indentLangs->currentItem()->data(Qt::UserRole).toInt() : 0;
+			bool useGlobal = true;
+			NppIndentation::Effective shown = NppIndentation::global(_preferences);
+			if (lang)
+			{
+				if (NppIndentation::hasUserLayer(_preferences, command))
+					useGlobal = _preferences.value(NppIndentation::langLeaf(command, NppIndentation::leafUseDefault), true).toBool();
+				else
+				{
+					int encoded = 0;
+					useGlobal = !NppIndentation::modelSettings(command, encoded);
+				}
+				shown = useGlobal ? NppIndentation::global(_preferences) : NppIndentation::resolve(_preferences, command);
+			}
+			useDefault->setChecked(useGlobal);
+			sizeEdit->setValue(shown.tabSize);
+			(shown.useTabs ? usingTab : usingSpace)->setChecked(true);
+			backspaceUnindent->setChecked(shown.backspaceUnindent);
+			const bool editable = !lang || !useGlobal;
+			sizeEdit->setEnabled(editable);
+			usingTab->setEnabled(editable);
+			usingSpace->setEnabled(editable);
+			backspaceUnindent->setEnabled(editable);
+			sizeLabel->setEnabled(editable);
+			usingLabel->setEnabled(editable);
+		};
+		const auto applyCurrentTabSettings = [this] {
+			if (auto *page = currentDocument())
+				NppIndentation::apply(*page, page->doc->language, _preferences);
+		};
+		connect(indentLangs, &QListWidget::currentRowChanged, &dialog, [refreshIndentControls](int) { refreshIndentControls(); });
+		connect(useDefault, &QCheckBox::toggled, &dialog, [this, indentLangs, refreshIndentControls, applyCurrentTabSettings](bool checked) {
+			const int row = indentLangs->currentRow();
+			if (row < 1)
+				return;
+			const int command = indentLangs->currentItem()->data(Qt::UserRole).toInt();
+			_preferences.setValue(NppIndentation::langLeaf(command, NppIndentation::leafUseDefault), checked);
+			if (!checked)
+			{
+				// The original copies the global values into the freshly
+				// customized language row.
+				const auto base = NppIndentation::global(_preferences);
+				_preferences.setValue(NppIndentation::langLeaf(command, NppIndentation::leafSize), base.tabSize);
+				_preferences.setValue(NppIndentation::langLeaf(command, NppIndentation::leafReplaceBySpace), !base.useTabs);
+				_preferences.setValue(NppIndentation::langLeaf(command, NppIndentation::leafBackspaceUnindent), base.backspaceUnindent);
+			}
+			refreshIndentControls();
+			applyCurrentTabSettings();
+		});
+		connect(sizeEdit, qOverload<int>(&QSpinBox::valueChanged), &dialog, [this, indentLangs, useDefault, applyCurrentTabSettings](int value) {
+			if (value < 1)
+				return;
+			const int row = indentLangs->currentRow();
+			if (row > 0 && !useDefault->isChecked())
+				_preferences.setValue(NppIndentation::langLeaf(indentLangs->currentItem()->data(Qt::UserRole).toInt(), NppIndentation::leafSize), value);
+			else if (row == 0)
+				_preferences.setValue(QLatin1String(NppIndentation::tabSizeKey), value);
+			else
+				return;
+			applyCurrentTabSettings();
+		});
+		connect(usingSpace, &QRadioButton::toggled, &dialog, [this, indentLangs, useDefault, applyCurrentTabSettings](bool spaces) {
+			if (!spaces)
+				return; // the paired radio handles the Tab side, one write per change
+			const int row = indentLangs->currentRow();
+			if (row > 0 && !useDefault->isChecked())
+				_preferences.setValue(NppIndentation::langLeaf(indentLangs->currentItem()->data(Qt::UserRole).toInt(), NppIndentation::leafReplaceBySpace), true);
+			else if (row == 0)
+				_preferences.setValue(QLatin1String(NppIndentation::replaceBySpaceKey), true);
+			else
+				return;
+			applyCurrentTabSettings();
+		});
+		connect(usingTab, &QRadioButton::toggled, &dialog, [this, indentLangs, useDefault, applyCurrentTabSettings](bool tabs) {
+			if (!tabs)
+				return;
+			const int row = indentLangs->currentRow();
+			if (row > 0 && !useDefault->isChecked())
+				_preferences.setValue(NppIndentation::langLeaf(indentLangs->currentItem()->data(Qt::UserRole).toInt(), NppIndentation::leafReplaceBySpace), false);
+			else if (row == 0)
+				_preferences.setValue(QLatin1String(NppIndentation::replaceBySpaceKey), false);
+			else
+				return;
+			applyCurrentTabSettings();
+		});
+		connect(backspaceUnindent, &QCheckBox::toggled, &dialog, [this, indentLangs, useDefault, applyCurrentTabSettings](bool checked) {
+			const int row = indentLangs->currentRow();
+			if (row > 0 && !useDefault->isChecked())
+				_preferences.setValue(NppIndentation::langLeaf(indentLangs->currentItem()->data(Qt::UserRole).toInt(), NppIndentation::leafBackspaceUnindent), checked);
+			else if (row == 0)
+				_preferences.setValue(QLatin1String(NppIndentation::backspaceUnindentKey), checked);
+			else
+				return;
+			applyCurrentTabSettings();
+		});
+		const auto savedAutoIndent = NppIndentation::autoIndent(_preferences);
+		(savedAutoIndent == NppIndentation::AutoIndent::None ? autoNone : savedAutoIndent == NppIndentation::AutoIndent::Basic ? autoBasic : autoAdvanced)->setChecked(true);
+		const auto storeAutoIndent = [this](NppIndentation::AutoIndent mode, bool checked) {
+			if (checked)
+				_preferences.setValue(QLatin1String(NppIndentation::autoIndentKey), static_cast<int>(mode));
+		};
+		connect(autoNone, &QRadioButton::toggled, &dialog, [this, storeAutoIndent](bool c) { storeAutoIndent(NppIndentation::AutoIndent::None, c); });
+		connect(autoBasic, &QRadioButton::toggled, &dialog, [this, storeAutoIndent](bool c) { storeAutoIndent(NppIndentation::AutoIndent::Basic, c); });
+		connect(autoAdvanced, &QRadioButton::toggled, &dialog, [this, storeAutoIndent](bool c) { storeAutoIndent(NppIndentation::AutoIndent::Advanced, c); });
+		indentLangs->setCurrentRow(0);
+		refreshIndentControls();
+		pages->addWidget(indentPage);
 		pages->addWidget(NppMarkStyles::preferencesPage(pages, _preferences));
 		const auto backupLabel = [](int id) { return NppUiLanguage::dialog("Preference/Backup", id); };
 		auto *searching = new QWidget(pages);

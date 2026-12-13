@@ -59,6 +59,7 @@ python3 -B "$preview/tests/run-native-lifecycle.py"
 "$preview/tests/documents.sh" ui-language
 "$preview/tests/documents.sh" preferences-language
 "$preview/tests/documents.sh" backup-on-save
+"$preview/tests/documents.sh" indentation
 "$preview/tests/documents.sh" new-document
 "$preview/tests/documents.sh" file-language
 "$preview/tests/documents.sh" encodings

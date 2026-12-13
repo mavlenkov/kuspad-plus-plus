@@ -53,6 +53,10 @@ struct Definition
 	int command, langType;
 	const char *label, *name, *description, *lexer, *extensions, *wordChars;
 	const char *commentLine, *commentStart, *commentEnd;
+	// langs.model.xml tabSettings bitmask (0x80 replace-by-space, 0x7F size,
+	// negative when the model leaves the language on the global default) and
+	// the maintainIndentation language class: 0 basic fallback, 1 C-like, 2 Python, 3 C-like without braceless control structures.
+	int modelTabSettings, indentClass;
 	Range lightStyles, darkStyles, keywords, substyles, settings, eol;
 };
 

@@ -265,9 +265,17 @@ def generate():
                 base, extra = get_word_parts(source, f"substyle{first+offset}")
                 if base or extra:
                     words.append((first_style+offset, base or "nullptr", literal(source), literal(f"substyle{first+offset}"), extra or "nullptr"))
+        # Auto-indent language class of the upstream maintainIndentation switch,
+        # plus the model tabSettings bitmask (0x80 replace-by-space, 0x7F size).
+        c_like = {"c","cpp","java","cs","objc","php","javascript.js","jsp","css","perl",
+                  "rust","powershell","json","json5","typescript","go","swift"}
+        brace_mandatory = {"perl","rust","powershell","json","json5"}  # no single-line control structures
+        indent_class = 2 if key == "python" else 3 if key in brace_mandatory else 1 if key in c_like else 0
+        tab_settings = int(language.get("tabSettings", "-1"))
         definitions.append((command, lang_types[lang], literal(canonical[command]), literal(key), literal(description), literal(lexer),
                             literal(language.get("ext","")), literal(chars),
                             literal(language.get("commentLine","")), literal(language.get("commentStart","")), literal(language.get("commentEnd","")),
+                            tab_settings, indent_class,
                             styles.add(merge_styles(light,names)), styles.add(merge_styles(dark,names)),
                             keywords.add(words), substyles.add(alloc),
                             properties.add((literal(k),literal(v)) for k,v in props.items()), fills.add((style,) for style in eol)))

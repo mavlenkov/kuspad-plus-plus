@@ -59,7 +59,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper ]]; then
+if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -1160,6 +1160,89 @@ if [[ $probe == system-readonly ]]; then
         "$preview/work/npp-linux-preview" -nosession "${fixture_args[@]}"
     exit 0
 fi
+
+if [[ $probe == indentation ]]; then
+    cat > sample.cpp <<'CPP'
+int main()
+{
+	return 0;
+}
+CPP
+    cat > sample.py <<'PYEOF'
+def main():
+    pass
+PYEOF
+    printf 'key: value\n' > sample.yaml
+    ini_env() {
+        local cfg="$1"
+        mkdir -m 700 -p "$cfg/notepad-plus-plus"
+    }
+    run_probe() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_INDENT_STAGE="$stage" NPP_UI_LANGUAGE="$language"             "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+    }
+    # Page composition and exact EN/RU labels on a factory profile.
+    for language in english russian; do
+        uicfg="$case_dir/indent-uicfg-$language"
+        ini_env "$uicfg"
+        run_probe "$uicfg" ui "$language"
+    done
+    # Driving the real controls: live application and persisted layering.
+    editcfg="$case_dir/indent-editcfg"
+    ini_env "$editcfg"
+    run_probe "$editcfg" ui-edit english
+    # Factory document state and the .232 indent regression.
+    defcfg="$case_dir/indent-defcfg"
+    ini_env "$defcfg"
+    run_probe "$defcfg" defaults english
+    # Language layering on fresh profiles.
+    for variant in py cpp yaml; do
+        lcfg="$case_dir/indent-lang-$variant"
+        ini_env "$lcfg"
+        PREVIEW_INDENT_FILE="$variant" run_probe "$lcfg" perlang english "sample.$variant"
+    done
+    ovcfg="$case_dir/indent-lang-override"
+    ini_env "$ovcfg"
+    printf "[Indentation/lang/cpp]\nuseDefault=false\nsize=2\nreplaceBySpace=true\nbackspaceUnindent=false\n" > "$ovcfg/notepad-plus-plus/linux-preview.ini"
+    PREVIEW_INDENT_FILE=cpp-override run_probe "$ovcfg" perlang english sample.cpp
+    # Behavioural typing probes: autocompletion off, so the completion list
+    # never steals Return mid-scenario.
+    noauto='[AutoCompletion]\nenabled=false\n'
+    typecfg="$case_dir/indent-typecpp"
+    ini_env "$typecfg"
+    printf "$noauto" > "$typecfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$typecfg" typing-cpp english sample.cpp
+    pycfg="$case_dir/indent-typepy"
+    ini_env "$pycfg"
+    printf "$noauto" > "$pycfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$pycfg" typing-python english sample.py
+    for mode in none basic; do
+        mcfg="$case_dir/indent-mode-$mode"
+        ini_env "$mcfg"
+        if [[ $mode == none ]]; then value=0; else value=1; fi
+        printf "[Indentation]\nautoIndent=$value\n$noauto" > "$mcfg/notepad-plus-plus/linux-preview.ini"
+        PREVIEW_INDENT_MODE="$mode" run_probe "$mcfg" modes english sample.cpp
+    done
+    offcfg="$case_dir/indent-unindent-off"
+    ini_env "$offcfg"
+    printf "$noauto" > "$offcfg/notepad-plus-plus/linux-preview.ini"
+    PREVIEW_INDENT_VARIANT=off run_probe "$offcfg" unindent english sample.cpp
+    oncfg="$case_dir/indent-unindent-on"
+    ini_env "$oncfg"
+    printf "[Indentation]\nbackspaceUnindent=true\n$noauto" > "$oncfg/notepad-plus-plus/linux-preview.ini"
+    PREVIEW_INDENT_VARIANT=on run_probe "$oncfg" unindent english sample.cpp
+    misccfg="$case_dir/indent-misc"
+    ini_env "$misccfg"
+    printf "$noauto" > "$misccfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$misccfg" misc english sample.cpp
+    clonecfg="$case_dir/indent-clone"
+    ini_env "$clonecfg"
+    printf "$noauto" > "$clonecfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$clonecfg" clone english sample.cpp
+    exit 0
+fi
+
 if [[ $probe == backup-on-save ]]; then
     # Fixtures: cp1251 Cyrillic with CRLF and a UTF-16LE BOM document prove the
     # backup copies the previous on-disk bytes verbatim, not a re-encoded
