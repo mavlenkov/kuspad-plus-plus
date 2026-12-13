@@ -1850,6 +1850,13 @@ FIXGEN
     run_probe "$basecfg" noinputc0 english "$fixdir/plain.txt"
     # The style-configurator launch buttons with upstream preselection.
     run_probe "$basecfg" launch english "$fixdir/plain.txt"
+    # Refused IME commits: no deletion/selection/undo/dirty damage, intentional
+    # empty commits and preedit composition intact, atomic replacement undo.
+    run_probe "$basecfg" ime-reject english "$fixdir/plain.txt"
+    imecfg="$case_dir/edit2-imecfg"
+    ini_env "$imecfg"
+    printf '[Editing]\nnpcNoInputC0=false\n' > "$imecfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$imecfg" ime-atomic english "$fixdir/plain.txt"
     # Restart persistence: non-default values seeded into the ini.
     rstcfg="$case_dir/edit2-rstcfg"
     ini_env "$rstcfg"

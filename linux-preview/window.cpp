@@ -811,11 +811,12 @@ protected:
 		// the document while the Editing 2 preference says so. Qt's own key
 		// path already drops non-printable key text, so an IME commit string
 		// (Ctrl+Shift+U input and friends) is the only way they can arrive.
-		if (blockInputC0 && !event->commitString().isEmpty())
+		QString commit = event->commitString();
+		bool dropped = false;
+		if (blockInputC0 && !commit.isEmpty())
 		{
-			QString commit;
-			bool dropped = false;
-			for (const QChar ch : event->commitString())
+			QString allowed;
+			for (const QChar ch : commit)
 			{
 				const ushort code = ch.unicode();
 				if (code <= 31 || code == 127)
@@ -823,18 +824,54 @@ protected:
 					dropped = true;
 					continue;
 				}
-				commit.append(ch);
+				allowed.append(ch);
 			}
 			if (dropped)
+				commit = allowed;
+		}
+		if (dropped && commit.isEmpty())
+		{
+			// A fully refused commit must not become a deletion: the base
+			// implementation always applies replacementStart/Length with
+			// DeleteChars before looking at the commit text, so swallowing
+			// "" would otherwise eat the replaced range, the selection,
+			// undo history and the clean state. Only the preedit composition
+			// (if any) is forwarded, with the replacement stripped — an
+			// intentionally empty commit of the IME (no characters dropped)
+			// never takes this branch and keeps its deleting replacement.
+			if (event->preeditString().isEmpty())
 			{
-				QInputMethodEvent filtered(event->preeditString(), event->attributes());
-				filtered.setCommitString(commit, event->replacementStart(), event->replacementLength());
-				ScintillaEditBase::inputMethodEvent(&filtered);
 				event->accept();
 				return;
 			}
+			QInputMethodEvent preeditOnly(event->preeditString(), event->attributes());
+			ScintillaEditBase::inputMethodEvent(&preeditOnly);
+			event->accept();
+			return;
 		}
+		// Qt's replacement delete-then-insert is two undo actions upstream of
+		// this port cannot change in scintilla/, so every replacing commit is
+		// wrapped into a single undo group here: Undo restores the replaced
+		// range together with the inserted text, for plain and mixed commits
+		// alike, whether or not the C0 filter dropped anything.
+		const bool replacing = event->replacementLength() != 0;
+		if (dropped)
+		{
+			QInputMethodEvent filtered(event->preeditString(), event->attributes());
+			filtered.setCommitString(commit, event->replacementStart(), event->replacementLength());
+			if (replacing)
+				send(SCI_BEGINUNDOACTION);
+			ScintillaEditBase::inputMethodEvent(&filtered);
+			if (replacing)
+				send(SCI_ENDUNDOACTION);
+			event->accept();
+			return;
+		}
+		if (replacing)
+			send(SCI_BEGINUNDOACTION);
 		ScintillaEditBase::inputMethodEvent(event);
+		if (replacing)
+			send(SCI_ENDUNDOACTION);
 	}
 
 	void keyPressEvent(QKeyEvent *key) override

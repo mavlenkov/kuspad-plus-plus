@@ -109,12 +109,21 @@ QByteArray representation(ScintillaEditBase &editor, const char *bytes)
 	return value;
 }
 
-void commitText(ScintillaEditBase &editor, const QString &text)
+void commitText(ScintillaEditBase &editor, const QString &text, int replacementStart = 0, int replacementLength = 0)
 {
 	QInputMethodEvent event(QString(), {});
-	event.setCommitString(text);
+	event.setCommitString(text, replacementStart, replacementLength);
 	QApplication::sendEvent(&editor, &event);
 	QApplication::processEvents();
+}
+
+QByteArray documentBytes(ScintillaEditBase &editor)
+{
+	const auto length = editor.send(SCI_GETTEXTLENGTH);
+	QByteArray value(length + 1, 0);
+	editor.send(SCI_GETTEXT, length + 1, reinterpret_cast<sptr_t>(value.data()));
+	value.truncate(length);
+	return value;
 }
 
 // npc colour rows of the active theme — stylers.model.xml ships
@@ -400,6 +409,142 @@ void stageRestart(QMainWindow &window)
 	std::puts("PASS editing2 restart");
 }
 
+void stageImeReject(QMainWindow &window)
+{
+	// The acceptance scenario: UTF-8 text with a surrogate pair and a Unicode
+	// EOL, caret inside, a fully-control commit carrying a replacement range.
+	auto &page = pageAt(window, 0);
+	page.send(SCI_SETTEXT, 0, reinterpret_cast<sptr_t>(""));
+	page.send(SCI_SETUNDOCOLLECTION, 1);
+	const QByteArray original = QByteArray::fromHex("616263c2a0f09f998220d0bcd0b8d180e280a8656e640d0ad0bcd0b8d180");
+	page.send(SCI_ADDTEXT, original.size(), reinterpret_cast<sptr_t>(original.constData()));
+	page.send(SCI_SETSAVEPOINT);
+	check(!page.send(SCI_GETMODIFY), "fixture starts clean");
+	page.send(SCI_GOTOPOS, 3);
+	// default npcNoInputC0=true: the refused commit must be a true no-op.
+	commitText(page, QString(QChar(1)), -2, 2);
+	check(documentBytes(page) == original, "fully refused commit leaves the bytes untouched");
+	check(page.send(SCI_GETCURRENTPOS) == 3, "caret untouched by refused commit");
+	check(!page.send(SCI_GETMODIFY), "clean state untouched by refused commit");
+	// the refusal itself added nothing: a single undo reverts the fixture
+	// insert straight back to the empty document.
+	page.send(SCI_UNDO);
+	check(documentBytes(page).isEmpty(), "no undo action created by refused commit");
+	page.send(SCI_REDO);
+	check(documentBytes(page) == original, "redo restores the fixture");
+	page.send(SCI_SETSAVEPOINT);
+	page.send(SCI_GOTOPOS, 3);
+	// selection survives the refusal too.
+	page.send(SCI_SETSEL, 1, 5);
+	commitText(page, QString(QChar(2)), -2, 2);
+	check(documentBytes(page) == original && page.send(SCI_GETSELECTIONSTART) == 1 && page.send(SCI_GETSELECTIONEND) == 5,
+		"selection and bytes survive the refusal");
+	page.send(SCI_SETEMPTYSELECTION, 3);
+	// an intentionally empty commit keeps its deleting replacement.
+	commitText(page, QString(), -2, 2);
+	QByteArray afterDelete = original;
+	afterDelete.remove(1, 2);
+	check(documentBytes(page) == afterDelete, "intentional empty commit still deletes the replacement range");
+	check(page.send(SCI_CANUNDO), "intentional delete is undoable");
+	page.send(SCI_UNDO);
+	check(documentBytes(page) == original, "undo restores the intentionally deleted range");
+	page.send(SCI_REDO);
+	check(documentBytes(page) == afterDelete, "redo reapplies the intentional delete");
+	page.send(SCI_UNDO);
+	// mixed commit: the control character drops, the rest replaces atomically.
+	page.send(SCI_GOTOPOS, 3);
+	commitText(page, QStringLiteral("X") + QChar(2) + QStringLiteral("Y"), -2, 2);
+	QByteArray afterMixed = original;
+	afterMixed.remove(1, 2);
+	afterMixed.insert(1, "XY");
+	check(documentBytes(page) == afterMixed, "mixed commit inserts allowed characters only");
+	page.send(SCI_UNDO);
+	check(documentBytes(page) == original, "single undo reverts the mixed replacement completely");
+	page.send(SCI_REDO);
+	check(documentBytes(page) == afterMixed, "single redo reapplies the mixed replacement completely");
+	page.send(SCI_UNDO);
+	// preedit composition still reaches the document while the commit is refused.
+	{
+		page.send(SCI_GOTOPOS, 3);
+		QInputMethodEvent composing(QString::fromUtf8("\xD0\xB6"), {});
+		QApplication::sendEvent(&page, &composing);
+		QApplication::processEvents();
+		QByteArray withPreedit = original;
+		withPreedit.insert(3, "\xD0\xB6");
+		check(documentBytes(page) == withPreedit, "preedit composition shows tentatively");
+		QInputMethodEvent finish(QString(), {});
+		finish.setCommitString(QString::fromUtf8("\xD0\xB6"));
+		QApplication::sendEvent(&page, &finish);
+		QApplication::processEvents();
+		check(documentBytes(page) == withPreedit, "committed preedit text lands once");
+		page.send(SCI_UNDO);
+		check(documentBytes(page) == original, "undo after committed preedit restores");
+	}
+	// read-only documents reject the commit entirely, replacement included.
+	page.send(SCI_SETREADONLY, 1);
+	page.send(SCI_GOTOPOS, 3);
+	commitText(page, QStringLiteral("Q"), -2, 2);
+	check(documentBytes(page) == original, "read-only document untouched by replacing commit");
+	page.send(SCI_SETREADONLY, 0);
+	// clones share the document and its filtered input path.
+	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	settle(200);
+	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
+	check(sub && sub->count() == 1, "clone exists");
+	auto &clone = *static_cast<ScintillaEditBase *>(sub->currentWidget());
+	clone.send(SCI_GOTOPOS, 3);
+	const auto beforeClone = documentBytes(clone);
+	commitText(clone, QString(QChar(1)), -2, 2);
+	check(documentBytes(clone) == beforeClone, "clone refuses the control commit without damage");
+	check(documentBytes(page) == beforeClone, "shared document untouched from the main view too");
+	std::puts("PASS editing2 ime-reject");
+}
+
+void stageImeAtomic(QMainWindow &window)
+{
+	// npcNoInputC0=false seeded: even the control character commits, and the
+	// replacement is a single undo/redo action.
+	auto &page = pageAt(window, 0);
+	page.send(SCI_SETTEXT, 0, reinterpret_cast<sptr_t>(""));
+	page.send(SCI_EMPTYUNDOBUFFER);
+	const QByteArray original = QByteArray::fromHex("616263c2a0f09f998220d0bcd0b8d180e280a8656e640d0ad0bcd0b8d180");
+	page.send(SCI_ADDTEXT, original.size(), reinterpret_cast<sptr_t>(original.constData()));
+	page.send(SCI_GOTOPOS, 3);
+	commitText(page, QString(QChar(1)), -2, 2);
+	QByteArray after = original;
+	after.remove(1, 2);
+	after.insert(1, '\x01');
+	check(documentBytes(page) == after, "allowed C0 commit replaces the range");
+	check(page.send(SCI_GETCURRENTPOS) == 2, "caret after the inserted control character");
+	const int undoSteps = [&] {
+		int steps = 0;
+		while (page.send(SCI_CANUNDO))
+		{
+			page.send(SCI_UNDO);
+			++steps;
+		}
+		return steps;
+	}();
+	check(documentBytes(page).isEmpty(), "undo chain reaches the empty fixture start");
+	check(undoSteps == 2, "replacement is a single undo action after the fixture insert");
+	while (page.send(SCI_CANREDO))
+		page.send(SCI_REDO);
+	check(documentBytes(page) == after, "redo chain restores the replaced state");
+	// surrogate pair input with replacement: the pair survives as one unit.
+	page.send(SCI_GOTOPOS, 2);
+	commitText(page, QString::fromUtf8("\xf0\x9f\x99\x82"), -1, 1);
+	QByteArray withEmoji = after;
+	withEmoji.remove(1, 1);
+	withEmoji.insert(1, "\xf0\x9f\x99\x82");
+	check(documentBytes(page) == withEmoji, "surrogate pair commit replaces atomically");
+	page.send(SCI_UNDO);
+	check(documentBytes(page) == after, "single undo reverts the surrogate replacement");
+	// ordinary typing path untouched: key input still inserts.
+	QTest::keyClick(&page, Qt::Key_Z);
+	check(documentBytes(page) != after, "normal key input still works");
+	std::puts("PASS editing2 ime-atomic");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -410,6 +555,8 @@ void verify(QMainWindow &window)
 	else if (stage == "npc-live") stageNpcLive(window);
 	else if (stage == "noinputc0") stageNoInputC0(window);
 	else if (stage == "launch") stageLaunch(window);
+	else if (stage == "ime-reject") stageImeReject(window);
+	else if (stage == "ime-atomic") stageImeAtomic(window);
 	else if (stage == "restart") stageRestart(window);
 	else qFatal("Editing2: unknown stage %s", stage.toUtf8().constData());
 	std::fflush(stdout);
