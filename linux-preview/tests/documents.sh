@@ -59,7 +59,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert ]]; then
+if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -483,6 +483,55 @@ INI
         seed_all "$scfg"
         run_probe "$scfg" "$stage" english sample.cpp
     done
+    exit 0
+fi
+if [[ $probe == delimiter ]]; then
+    printf 'plain text\n' > sample.txt
+    printf 'second tab\n' > tabtwo.txt
+    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    run_probe() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_DELIM_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+    }
+    # Page composition, exact EN/RU labels, warning, live persistence.
+    for language in english russian; do
+        uicfg="$case_dir/delim-uicfg-$language"
+        ini_env "$uicfg"
+        run_probe "$uicfg" ui "$language" sample.txt
+    done
+    # Factory behaviour: the acceptance case and the preserved click paths.
+    defcfg="$case_dir/delim-defcfg"
+    ini_env "$defcfg"
+    run_probe "$defcfg" factory english sample.txt
+    run_probe "$defcfg" single-line english sample.txt
+    # Custom angle delimiters on several lines; then again after a restart.
+    anglecfg="$case_dir/delim-anglecfg"
+    ini_env "$anglecfg"
+    printf '[Delimiter]\nleftmost=60\nrightmost=62\nonEntireDocument=true\n' > "$anglecfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$anglecfg" custom english sample.txt
+    run_probe "$anglecfg" custom english sample.txt
+    # Identical quote delimiters with the escape rule.
+    quotecfg="$case_dir/delim-quotecfg"
+    ini_env "$quotecfg"
+    printf '[Delimiter]\nleftmost=34\nrightmost=34\n' > "$quotecfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$quotecfg" quotes english sample.txt
+    # Word characters: default list vs the custom addition.
+    wordcfg="$case_dir/delim-wordcfg"
+    ini_env "$wordcfg"
+    run_probe "$wordcfg" wordchars english sample.txt
+    customcfg="$case_dir/delim-customcfg"
+    ini_env "$customcfg"
+    printf '[WordChars]\nuseDefault=false\ncharsAdded=-\n' > "$customcfg/notepad-plus-plus/linux-preview.ini"
+    PREVIEW_DELIM_VARIANT=custom run_probe "$customcfg" wordchars english sample.txt
+    # Live broadcast across two open tabs and the misc preservation contracts.
+    livecfg="$case_dir/delim-livecfg"
+    ini_env "$livecfg"
+    run_probe "$livecfg" live-apply english sample.txt tabtwo.txt
+    misccfg="$case_dir/delim-misccfg"
+    ini_env "$misccfg"
+    run_probe "$misccfg" misc english sample.txt
     exit 0
 fi
 export NPP_UI_LANGUAGE=${NPP_UI_LANGUAGE:-russian}

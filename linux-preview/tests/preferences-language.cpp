@@ -1,4 +1,5 @@
 #include "menuCmdID.h"
+#include "ui-language.h"
 
 #include <QAction>
 #include <QApplication>
@@ -136,9 +137,18 @@ QStringList visibleCaptions(QWidget *page)
 			// not a localized caption; it is proven strictly per page instead.
 			if (label->objectName() == QLatin1String("dateTimePreview"))
 				continue;
-			captions.append(label->text());
+			// Empty labels carry no caption: the word character warning of
+			// the Delimiter page is an empty static until whitespace typed,
+			// exactly like IDD_STATIC_WORDCHAR_WARNING of the original.
+			if (!label->text().isEmpty())
+				captions.append(label->text());
 		}
 	}
+	// Captions with embedded newlines (the multiline radio of the Delimiter
+	// page) compare by their XML-normalized form, exactly how the original
+	// catalogs carry them in attribute text.
+	for (auto &caption : captions)
+		caption.replace(QLatin1Char('\n'), QLatin1Char(' '));
 	captions.sort();
 	return captions;
 }
@@ -233,6 +243,7 @@ void verify(QDialog &dialog)
 		{"Backup", {6817, 6309, 6818, 6819, 6821, 6822, 6825, 6801, 6315, 6316, 6317, 6804, 6803}},
 		{"MultiInstance", {6171, 6172, 6175, 6181, 6182, 6183, 6184, 6185, 6186, 6187, 6188, 6189}},
 		{"AutoCompletion", {6807, 6808, 6809, 6810, 6816, 6869, 6870, 6871, 6824, 6811, 6813, 6872, 6815, 6851, 6857, 6858, 6859, 6860, 6863, 6866}},
+		{"Delimiter", {6251, 6252, 6255, 6256, 6161, 6162, 6163}},
 		{"MISC", {6312, 6313, 6325, 6337, 6361, 6366}},
 	};
 	auto *list = dialog.findChild<QListWidget *>();
@@ -255,7 +266,10 @@ void verify(QDialog &dialog)
 		{
 			if (!expected.items.contains(id))
 				qFatal("Missing reference item %s/%d", section, id);
-			captions.append(expected.items.value(id));
+			// Same newline normalization as the live captions: XML attribute
+			// text carries the Delimiter multiline radio normalized to a
+			// space, while entity-encoded newlines survive on both sides.
+			captions.append(QString(expected.items.value(id)).replace(QLatin1Char('\n'), QLatin1Char(' ')));
 		}
 		if (QLatin1String(section) == QLatin1String("Global"))
 		{
@@ -266,8 +280,8 @@ void verify(QDialog &dialog)
 		}
 		if (QLatin1String(section) == QLatin1String("MultiInstance"))
 		{
-			captions.append(QStringLiteral("yyyy-MM-dd HH:mm:ss\nH:m d/M/yyyy\nMMM d, yyyy  tt h:m"));
-			captions.append(QStringLiteral("1985-10-26 16:24:42\n16:24 26/10/1985\nOct 26, 1985  PM 4:24"));
+			captions.append(QStringLiteral("yyyy-MM-dd HH:mm:ss H:m d/M/yyyy MMM d, yyyy  tt h:m"));
+			captions.append(QStringLiteral("1985-10-26 16:24:42 16:24 26/10/1985 Oct 26, 1985  PM 4:24"));
 			auto *edit = stack->currentWidget()->findChild<QLineEdit *>("dateTimeFormat");
 			auto *preview = stack->currentWidget()->findChild<QLabel *>("dateTimePreview");
 			auto *reverse = stack->currentWidget()->findChild<QCheckBox *>("dateTimeReverse");
@@ -291,6 +305,18 @@ void verify(QDialog &dialog)
 			// every language — they are not part of the XML catalogs.
 			for (const QString &opener : {QStringLiteral(" \x22"), QStringLiteral(" '"), QStringLiteral(" ("), QStringLiteral(" ["), QStringLiteral(" {")})
 				captions.append(opener);
+		}
+		if (QLatin1String(section) == QLatin1String("Delimiter"))
+		{
+			// The blabla illustration captions are the rc texts of the
+			// original where the catalogs have no entry (english) and the
+			// translated items where they do (russian) — resolved exactly like
+			// the page itself; the (?) pseudo-link is a fixed string.
+			const char *fallback1 = "bla bla bla bla bla bla";
+			const char *fallback2 = "bla bla bla bla bla bla bla bla bla bla bla bla";
+			captions.append(NppUiLanguage::dialog("Preference/Delimiter", 6257, QString::fromUtf8(fallback1)));
+			captions.append(NppUiLanguage::dialog("Preference/Delimiter", 6258, QString::fromUtf8(fallback2)));
+			captions.append(QStringLiteral("(?)"));
 		}
 		if (QLatin1String(section) == QLatin1String("MISC"))
 			checkDetection(stack->currentWidget(), expected);

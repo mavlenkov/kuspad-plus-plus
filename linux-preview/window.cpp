@@ -144,6 +144,7 @@
 #include "blank-operations.h"
 #include "autocompletion.h"
 #include "auto-insert.h"
+#include "delimiter-preferences.h"
 #include "autocompletion-preferences.h"
 #include "comments.h"
 #include "hash-tools.h"
@@ -486,6 +487,20 @@ public:
 	{
 		send(SCI_USEPOPUP, SC_POPUP_NEVER);
 		// The automatic completion/calltip trigger of the original SCN_CHARADDED handler.
+		// The SCN_DOUBLECLICK branch of NppNotification.cpp: with exactly Ctrl
+		// held the click position is handed to the delimiter selection wired
+		// by the window; every other modifier combination keeps Scintilla's
+		// own word selection untouched.
+		connect(this, &ScintillaEditBase::notify, this, [this](Scintilla::NotificationData *pscn) {
+			if (int(pscn->nmhdr.code) == SCN_DOUBLECLICK && int(pscn->modifiers) == SCMOD_CTRL && delimiterInput)
+			{
+				// For some reason Ctrl+DoubleClick on an empty line means that
+				// notification->position == -1; the caret position is the
+				// fallback of the original.
+				const qint64 at = pscn->position != -1 ? pscn->position : send(SCI_GETCURRENTPOS);
+				delimiterInput(at);
+			}
+		});
 		connect(this, &ScintillaEditBase::charAdded, this, [this](int ch) {
 			// The maintainIndentation trigger of the original SCN_CHARADDED
 			// handler runs before the auto-completion update; it is wired by
@@ -505,6 +520,8 @@ public:
 	std::function<void(DocumentPage *, QMenu *)> fillContextMenu;
 	std::function<void(int)> autoIndentInput;
 	std::function<void()> applyIndentation;
+	std::function<void(qint64)> delimiterInput;
+	std::function<void()> applyWordChars;
 	// An empty document cannot represent positions, folds or bookmarks from the session.
 	std::optional<NppSession::File> deferredView;
 
@@ -594,6 +611,10 @@ public:
 		// reinstall case, where a fresh document starts at Scintilla defaults.
 		if (applyIndentation)
 			applyIndentation();
+		// activateBuffer of the original calls setWordChars after the language
+		// setup on every buffer switch.
+		if (applyWordChars)
+			applyWordChars();
 		return true;
 	}
 
@@ -2809,6 +2830,12 @@ void PreviewWindow::preparePage(DocumentPage &page)
 	page.send(SCI_SETUNDOSELECTIONHISTORY, SC_UNDO_SELECTION_HISTORY_ENABLED | SC_UNDO_SELECTION_HISTORY_SCROLL);
 	NppIndentation::apply(page, page.doc->language, _preferences);
 	page.applyIndentation = [this, &page] { NppIndentation::apply(page, page.doc->language, _preferences); };
+	page.applyWordChars = [this, &page] { NppDelimiter::applyWordChars(page, _preferences); };
+	page.applyWordChars();
+	page.delimiterInput = [this, &page](qint64 at) {
+		NppDelimiter::selectInsideDelimiters(page, at, NppDelimiter::leftmost(_preferences), NppDelimiter::rightmost(_preferences),
+			_preferences.value(QLatin1String(NppDelimiter::severalLinesKey), false).toBool());
+	};
 	page.autoIndentInput = [this, &page](int ch) {
 		// No macro recording or playing back, like the original guard: the
 		// recorded indentation steps must not be duplicated by live triggers.
@@ -3817,7 +3844,7 @@ void PreviewWindow::addPreferencesMenu()
 		auto *layout = new QGridLayout(&dialog);
 		auto *categories = new QListWidget(&dialog);
 		for (const char *section : {"Preference/Global", "Preference/Tabbar", "Preference/Scintillas2", "Preference/NewDoc", "Preference/DefaultDir", "Preference/Indentation", "Preference/Highlighting",
-			"Preference/Searching", "Preference/Backup", "Preference/MultiInstance", "Preference/Print", "Preference/AutoCompletion", "Preference/SearchEngine", "Preference/MISC"})
+			"Preference/Searching", "Preference/Backup", "Preference/MultiInstance", "Preference/Print", "Preference/AutoCompletion", "Preference/Delimiter", "Preference/SearchEngine", "Preference/MISC"})
 			categories->addItem(NppUiLanguage::attribute(section, "title"));
 		categories->setMaximumWidth(190);
 		layout->addWidget(categories, 0, 0);
@@ -4236,6 +4263,13 @@ void PreviewWindow::addPreferencesMenu()
 		pages->addWidget(instances);
 		pages->addWidget(NppPrintPreferences::page(pages, _preferences));
 		pages->addWidget(NppAutoCompletionPreferences::page(pages, _preferences));
+		// IDD_PREFERENCE_SUB_DELIMITER: every word character list edit broadcasts
+		// to all open editors of both views and their clones immediately, like
+		// the NPPM_INTERNAL_SETWORDCHARS message of the original.
+		pages->addWidget(NppDelimiter::page(pages, _preferences, [this] {
+			for (auto *openPage : allPages())
+				NppDelimiter::applyWordChars(*openPage, _preferences);
+		}));
 		const auto engineLabel = [](int id) { return NppUiLanguage::dialog("Preference/SearchEngine", id); };
 		auto *engines = new QWidget(pages);
 		auto *engineLayout = new QVBoxLayout(engines);
