@@ -156,7 +156,7 @@ inline void setLevel(ScintillaEditBase &editor, int depth, bool expand)
 	}
 }
 
-inline void execute(ScintillaEditBase &editor, int id)
+inline void execute(ScintillaEditBase &editor, int id, bool toggleable = false)
 {
 	if (editor.send(SCI_GETENDSTYLED) < editor.send(SCI_GETLENGTH))
 		editor.send(SCI_COLOURISE, 0, -1);
@@ -175,7 +175,12 @@ inline void execute(ScintillaEditBase &editor, int id)
 			const auto line = editor.send(SCI_LINEFROMPOSITION, editor.send(SCI_GETCURRENTPOS));
 			const auto header = editor.send(SCI_GETFOLDLEVEL, line) & SC_FOLDLEVELHEADERFLAG
 				? line : editor.send(SCI_GETFOLDPARENT, line);
-			setHeader(editor, header, id == IDM_VIEW_UNFOLD_CURRENT);
+			// _enableFoldCmdToggable of the original: both commands then toggle
+			// the current block instead of forcing one direction.
+			bool expand = id == IDM_VIEW_UNFOLD_CURRENT;
+			if (toggleable && header >= 0)
+				expand = !editor.send(SCI_GETFOLDEXPANDED, header);
+			setHeader(editor, header, expand);
 			return;
 		}
 	}

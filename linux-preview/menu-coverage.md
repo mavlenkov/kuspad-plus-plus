@@ -4,8 +4,8 @@
 
 | Счётчик | Единиц |
 | --- | ---: |
-| есть ссылка в тесте (не доказательство поведения) | 287 |
-| ссылка в логике порта, тест не именует | 80 |
+| есть ссылка в тесте (не доказательство поведения) | 289 |
+| ссылка в логике порта, тест не именует | 78 |
 | динамическое семейство | 0 |
 | согласованное отложенное поведение первого выпуска | 2 |
 | пробел: нет обработчика | 0 |
@@ -38,7 +38,7 @@
 | Команда | Меню | Строка ресурса | Сочетание по умолчанию |
 | --- | --- | --- | --- |
 
-## Ссылка в логике без именующего теста (79)
+## Ссылка в логике без именующего теста (77)
 
 | Команда | Меню | Строка ресурса | Связь |
 | --- | --- | --- | --- |
@@ -55,10 +55,8 @@
 | IDM_FOCUS_ON_FOUND_RESULTS | &Search | Search Results &Window | window.cpp |
 | IDM_SEARCH_NEXT_BOOKMARK | &Search › &Bookmark | Next Bookmark | bookmarks.h |
 | IDM_SEARCH_PREV_BOOKMARK | &Search › &Bookmark | Previous Bookmark | bookmarks.h |
-| IDM_VIEW_FOLD_CURRENT | &View | Fold Current Level | folding.h |
 | IDM_VIEW_SYNSCROLLV | &View | Sy&nchronize Vertical Scrolling | window.cpp |
 | IDM_VIEW_SYNSCROLLH | &View | Syn&chronize Horizontal Scrolling | window.cpp |
-| IDM_VIEW_UNFOLD_CURRENT | &View | Unfold Current Level | folding.h |
 | IDM_VIEW_ZOOMOUT | &View › &Zoom | Zoom &Out (Ctrl+Mouse Wheel Down) | shortcut-mapper.h, window.cpp |
 | IDM_VIEW_FOLD_1 | &View › Fold Level | 1 | folding.h |
 | IDM_VIEW_FOLD_2 | &View › Fold Level | 2 | folding.h |

@@ -178,6 +178,27 @@ void ScintillaEditBase::paintEvent(QPaintEvent *event)
 	Scintilla::Internal::NppRtlPaintSession(false, 0.0);
 }""", 1)
 
+    # 4b. The win32 frontend drops the selection on a right-click outside it
+    # (WM_RBUTTONDOWN of ScintillaWin.cxx: CancelModes + SetEmptySelection at
+    # the clicked position) before the core handler runs. The upstream Qt
+    # frontend never ported that part, so RightButtonDownWithModifiers alone
+    # does nothing — mirror the exact Windows sequence here. Notepad++'s
+    # "keep selection when right-click outside of selection" preference
+    # suppresses the press in the subclass before it ever reaches this code,
+    # exactly like the Windows subclassing interception.
+    eb_anchor = """	if (event->button() == Qt::RightButton) {
+		sqt->RightButtonDownWithModifiers(pos, TimeOfEvent(time), ModifiersOfKeyboard());
+	}"""
+    assert eb.count(eb_anchor) == 1
+    eb = eb.replace(eb_anchor, """	if (event->button() == Qt::RightButton) {
+		// linux-preview: WM_RBUTTONDOWN of win32/ScintillaWin.cxx.
+		if (!sqt->PointInSelection(pos)) {
+			sqt->CancelModes();
+			sqt->SetEmptySelection(sqt->PositionFromLocation(pos));
+		}
+		sqt->RightButtonDownWithModifiers(pos, TimeOfEvent(time), ModifiersOfKeyboard());
+	}""", 1)
+
     # 5. Pixel-aligned final blit must not re-mirror already mirrored raster.
     sq = (src_dir / "ScintillaQt.cpp").read_text(encoding="utf-8")
     anchor = """		Paint(surfPix.get(), rcScaled);

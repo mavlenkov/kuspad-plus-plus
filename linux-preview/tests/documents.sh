@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance ]]; then
+if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -1810,6 +1810,82 @@ SMARTB
     ini_env "$restcfg"
     run_probe "$restcfg" seed-case english smart-alpha.txt
     run_probe "$restcfg" restart english smart-alpha.txt
+    exit 0
+fi
+
+if [[ $probe == editing1 ]]; then
+    fixdir="$case_dir/editfix"
+    mkdir -m 700 -p "$fixdir"
+    python3 - "$fixdir" <<'FIXGEN'
+import sys, os
+d = sys.argv[1]
+cpp = b"int main()\n{\n\tint line1 = 1;\n\tint line2 = 2;\n\tint line3 = 3;\n\treturn line1 + line2 + line3;\n}\nvoid tail() {}\n"
+with open(os.path.join(d, "fold.cpp"), "wb") as fh:
+    fh.write(cpp)
+txt = b"alpha beta gamma\n" + b"second line words here\n" * 8
+with open(os.path.join(d, "copy.txt"), "wb") as fh:
+    fh.write(txt)
+large = b"large head words\n" + b"fill words here\n" * (1024 * 1024 // 16 + 40)
+with open(os.path.join(d, "large.txt"), "wb") as fh:
+    fh.write(large)
+FIXGEN
+    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    run_probe() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_EDITING1_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+    }
+    basecfg="$case_dir/edit1-basecfg"
+    ini_env "$basecfg"
+    # Page composition, exact EN/RU captions (including the upstream russian.xml
+    # fallback for 6280), factory defaults and the frame-width gating.
+    for language in english russian; do
+        uicfg="$case_dir/edit1-uicfg-$language"
+        ini_env "$uicfg"
+        run_probe "$uicfg" ui "$language" "$fixdir/copy.txt"
+    done
+    # Factory observable state on an untouched profile.
+    freshcfg="$case_dir/edit1-freshcfg"
+    ini_env "$freshcfg"
+    run_probe "$freshcfg" defaults english "$fixdir/copy.txt"
+    # Live application through the real dialog: caret, blink, frame, wrap method,
+    # smooth font, virtual space, scroll-beyond, drag/drop.
+    run_probe "$basecfg" live english "$fixdir/copy.txt"
+    livecfg="$case_dir/edit1-livecfg"
+    ini_env "$livecfg"
+    run_probe "$livecfg" clone-live english "$fixdir/copy.txt"
+    # Copy/Cut line without selection: behavior, menu gating, live toggle.
+    cccfg="$case_dir/edit1-cccfg"
+    ini_env "$cccfg"
+    run_probe "$cccfg" copycut english "$fixdir/copy.txt"
+    # Toggleable current-level folding.
+    foldcfg="$case_dir/edit1-foldcfg"
+    ini_env "$foldcfg"
+    run_probe "$foldcfg" fold english "$fixdir/fold.cpp"
+    # Right-click keeping the selection.
+    rccfg="$case_dir/edit1-rccfg"
+    ini_env "$rccfg"
+    run_probe "$rccfg" rightclick english "$fixdir/copy.txt"
+    # Word wrap by default: fresh documents wrapped, manual toggle unaffected;
+    # the large-file deactivate-wrap restriction still wins.
+    wrapcfg="$case_dir/edit1-wrapcfg"
+    ini_env "$wrapcfg"
+    printf '[Editing]\nwordWrapByDefault=true\n' > "$wrapcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$wrapcfg" wrapdefault english "$fixdir/copy.txt"
+    wlcfg="$case_dir/edit1-wlcfg"
+    ini_env "$wlcfg"
+    printf '[Editing]\nwordWrapByDefault=true\n[Performance]\nFileSizeMB=1\n' > "$wlcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$wlcfg" wrap-large english "$fixdir/large.txt"
+    nowrapcfg="$case_dir/edit1-nowrapcfg"
+    ini_env "$nowrapcfg"
+    run_probe "$nowrapcfg" nowrap-default english "$fixdir/copy.txt"
+    # Restart persistence: non-default values seeded into the ini.
+    rstcfg="$case_dir/edit1-rstcfg"
+    ini_env "$rstcfg"
+    printf '[Editing]\ncaretWidth=3\ncaretBlinkRate=120\nlineWrapMethod=2\nsmoothFont=true\nvirtualSpace=true\nscrollBeyondLastLine=false\ndisableSelectedTextDragDrop=true\ncurrentLineHiliteMode=2\ncurrentLineFrameWidth=4\n' > "$rstcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$rstcfg" restart english "$fixdir/copy.txt"
+    echo "PASS driver: editing1 scenarios complete"
     exit 0
 fi
 

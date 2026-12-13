@@ -232,9 +232,14 @@ void verifyDefault(QMainWindow &window, bool ru)
 	check(findText(menu, NppUiLanguage::misc("contextMenu-styleOneToken")), "translated Style one token submenu exists");
 	check(findText(menu, NppUiLanguage::misc("contextMenu-clearStyle")), "translated Clear style submenu exists");
 	check(findText(menu, NppUiLanguage::misc("contextMenu-PluginCommands")), "translated Plugin commands submenu exists");
-	check(!action(menu, IDM_EDIT_CUT)->isEnabled() && !action(menu, IDM_EDIT_COPY)->isEnabled()
+	// enableCommand of the original: with the factory default of Editing 1
+	// "Enable Copy/Cut Line without selection" (NppGUI
+	// _lineCopyCutWithoutSelection=true) Cut and Copy are enabled even on an
+	// empty selection — they then work on the whole line. Delete and the
+	// other selection commands still follow the selection.
+	check(action(menu, IDM_EDIT_CUT)->isEnabled() && action(menu, IDM_EDIT_COPY)->isEnabled()
 		&& !action(menu, IDM_EDIT_DELETE)->isEnabled() && action(menu, IDM_EDIT_SELECTALL)->isEnabled(),
-		"selection-sensitive standard commands start disabled on an empty selection");
+		"copy/cut enabled on an empty selection by the factory editing preference, delete is not");
 	for (auto *item : menu.findChildren<QAction *>())
 		check(item->shortcuts().isEmpty(), "context actions do not register duplicate shortcuts");
 	key(menu, Qt::Key_Escape);

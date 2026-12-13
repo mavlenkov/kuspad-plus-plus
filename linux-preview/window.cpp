@@ -147,6 +147,7 @@
 #include "auto-insert.h"
 #include "delimiter-preferences.h"
 #include "performance-preferences.h"
+#include "editing-preferences.h"
 #include "searching-preferences.h"
 #include "autocompletion-preferences.h"
 #include "comments.h"
@@ -546,6 +547,11 @@ public:
 	QPointer<QAction> volatileFindNext;
 	std::function<void(const QStringList &)> filesDropped;
 	std::function<void(DocumentPage *, QMenu *)> fillContextMenu;
+	// Editing 1 "Keep selection when right-click outside of selection": when
+	// the predicate holds, a right button press inside the editing area never
+	// reaches Scintilla, so the caret and the selection survive — the context
+	// menu itself is a separate event and still opens.
+	std::function<bool()> keepSelectionOnRightClick;
 	std::function<void(int)> autoIndentInput;
 	std::function<void()> applyIndentation;
 	std::function<void(qint64)> delimiterInput;
@@ -752,9 +758,24 @@ protected:
 
 	void mousePressEvent(QMouseEvent *event) override
 	{
-		if (!rtlSurface())
-			return ScintillaEditBase::mousePressEvent(event);
 		auto mirrored = mirroredMouseEvent(event);
+		const bool rtl = rtlSurface();
+		if (event->button() == Qt::RightButton && keepSelectionOnRightClick && keepSelectionOnRightClick())
+		{
+			// WM_RBUTTONDOWN of ScintillaEditView.cpp: only clicks in the
+			// editing area are swallowed; the margins keep the default press.
+			const auto &hit = rtl ? mirrored : *event;
+			const qreal scale = NppBookmarks::coordinateScale(*this);
+			const auto clickX = static_cast<long>(hit.position().x() * scale);
+			const auto marginX = static_cast<long>(send(SCI_POINTXFROMPOSITION, 0, 0) + send(SCI_GETXOFFSET, 0, 0));
+			if (clickX >= marginX)
+			{
+				event->accept();
+				return;
+			}
+		}
+		if (!rtl)
+			return ScintillaEditBase::mousePressEvent(event);
 		ScintillaEditBase::mousePressEvent(&mirrored);
 	}
 
@@ -1478,6 +1499,11 @@ bool PreviewWindow::setDocumentLanguage(DocumentPage *page, int id, bool force)
 		return false;
 	if (auto *peer = peerIn(page, otherView(tabsFor(page))))
 		peer->setLanguage(id, true, true);
+	// The theme pass of setLanguage rewrites the caret-line element colour;
+	// the Editing 1 indicator mode must win over it again.
+	for (auto *view : _views)
+		if (auto *peer = peerIn(page, view))
+			NppEditing::applyToPage(*peer, _preferences);
 	if (page == currentDocument())
 	{
 		queueMapReload();
@@ -2912,7 +2938,6 @@ void PreviewWindow::preparePage(DocumentPage &page)
 	page.fillContextMenu = [this](DocumentPage *editor, QMenu *menu) { fillEditorContextMenu(editor, menu); };
 	page.setMultiEditing(_preferences.value(multiSelectionKey, true).toBool(), _preferences.value(columnToMultiEditKey, true).toBool());
 	page.send(SCI_SETADDITIONALSELECTIONTYPING, true);
-	page.send(SCI_SETVIRTUALSPACEOPTIONS, SCVS_RECTANGULARSELECTION);
 	page.send(SCI_SETMULTIPASTE, SC_MULTIPASTE_EACH);
 	page.send(SCI_SETMOUSESELECTIONRECTANGULARSWITCH, true);
 	page.send(SCI_SETUNDOSELECTIONHISTORY, SC_UNDO_SELECTION_HISTORY_ENABLED | SC_UNDO_SELECTION_HISTORY_SCROLL);
@@ -2959,6 +2984,12 @@ void PreviewWindow::preparePage(DocumentPage &page)
 	NppTagMatch::configure(page);
 	NppFolding::install(page);
 	NppIncrementalFind::configureIndicator(page);
+	// The Editing 1 page state: caret, blink rate, current line indicator,
+	// wrap indent mode, smooth font, virtual space, scrolling and drag&drop.
+	// Reapplied after the initial language set in addDocument, because the
+	// theme pass there rewrites the caret-line element colour.
+	NppEditing::applyToPage(page, _preferences);
+	page.keepSelectionOnRightClick = [this] { return NppEditing::rightClickKeepsSelection(_preferences); };
 }
 
 DocumentPage *PreviewWindow::clonePage(DocumentPage *source, DocumentTabs *target)
@@ -3069,6 +3100,13 @@ bool PreviewWindow::addDocument(Source source, const QString &path, DocumentPage
 		: source == Source::Example ? IDM_LANG_RUST : page->detectLanguage(path);
 	if (!page->setLanguage(language))
 		page->setLanguage(IDM_LANG_TEXT);
+	NppEditing::applyToPage(*page, _preferences);
+	// Buffer::Buffer of the original: word wrap starts enabled for a fresh
+	// document when the preference says so — unless the large-file restriction
+	// deactivates it. Session entries override through applySessionFile.
+	if (!entry && NppEditing::wrapByDefault(_preferences)
+		&& !(page->doc->largeFile && _preferences.value(NppPerformance::deactivateWordWrapKey, true).toBool()))
+		page->send(SCI_SETWRAPMODE, SC_WRAP_WORD);
 	page->doc->savedEncoding = recovered ? static_cast<Encoding>(entry->savedEncoding) : page->doc->info.encoding;
 	if (entry)
 	{
@@ -3166,6 +3204,7 @@ DocumentPage *PreviewWindow::attachPage(std::unique_ptr<DocumentPage> page, Docu
 		{
 			updatePosition(editor);
 			updateUndoActions(editor);
+			updateEditActions();
 			queueMapSync();
 			if (_functionList && !_functionList->isHidden())
 				_functionList->markEntry();
@@ -3920,8 +3959,8 @@ void PreviewWindow::fillEditorContextMenu(DocumentPage *editor, QMenu *menu)
 			case IDM_EDIT_UNDO: return writable && editor->send(SCI_CANUNDO);
 			case IDM_EDIT_REDO: return writable && editor->send(SCI_CANREDO);
 			case IDM_EDIT_CUT:
-			case IDM_EDIT_DELETE: return writable && selected;
-			case IDM_EDIT_COPY: return selected;
+			case IDM_EDIT_DELETE: return writable && (selected || (id == IDM_EDIT_CUT && NppEditing::lineCopyCutWithoutSelection(_preferences)));
+			case IDM_EDIT_COPY: return selected || NppEditing::lineCopyCutWithoutSelection(_preferences);
 			case IDM_EDIT_PASTE: return writable && editor->send(SCI_CANPASTE);
 		}
 		return true;
@@ -3952,8 +3991,8 @@ void PreviewWindow::fillEditorContextMenu(DocumentPage *editor, QMenu *menu)
 				case IDM_EDIT_UNDO: enabled = writable && editor->send(SCI_CANUNDO); break;
 				case IDM_EDIT_REDO: enabled = writable && editor->send(SCI_CANREDO); break;
 				case IDM_EDIT_CUT:
-				case IDM_EDIT_DELETE: enabled = writable && selected; break;
-				case IDM_EDIT_COPY: enabled = selected; break;
+				case IDM_EDIT_DELETE: enabled = writable && (selected || (entry.id == IDM_EDIT_CUT && NppEditing::lineCopyCutWithoutSelection(_preferences))); break;
+				case IDM_EDIT_COPY: enabled = selected || NppEditing::lineCopyCutWithoutSelection(_preferences); break;
 				case IDM_EDIT_PASTE: enabled = writable && editor->send(SCI_CANPASTE); break;
 			}
 			if (auto *source = _menus.command(entry.id))
@@ -4068,7 +4107,7 @@ void PreviewWindow::addPreferencesMenu()
 		dialog.setWindowTitle(NppUiLanguage::attribute("Preference", "title", "Preferences"));
 		auto *layout = new QGridLayout(&dialog);
 		auto *categories = new QListWidget(&dialog);
-		for (const char *section : {"Preference/Global", "Preference/Tabbar", "Preference/Scintillas2", "Preference/NewDoc", "Preference/DefaultDir", "Preference/RecentFilesHistory", "Preference/Indentation", "Preference/Highlighting",
+		for (const char *section : {"Preference/Global", "Preference/Tabbar", "Preference/Scintillas", "Preference/Scintillas2", "Preference/NewDoc", "Preference/DefaultDir", "Preference/RecentFilesHistory", "Preference/Indentation", "Preference/Highlighting",
 			"Preference/Searching", "Preference/Backup", "Preference/MultiInstance", "Preference/Print", "Preference/AutoCompletion", "Preference/Delimiter", "Preference/Performance", "Preference/Cloud", "Preference/SearchEngine", "Preference/MISC"})
 			categories->addItem(NppUiLanguage::attribute(section, "title"));
 		categories->setMaximumWidth(190);
@@ -4099,6 +4138,14 @@ void PreviewWindow::addPreferencesMenu()
 		});
 		pages->addWidget(general);
 		pages->addWidget(_tabPreferences->page(pages));
+		// IDD_PREFERENCE_SUB_EDITING: every control applies live to both views
+		// and their clones like the NPPM_INTERNAL_* broadcasts of the original.
+		pages->addWidget(NppEditing::page(pages, _preferences, [this] {
+			for (auto *openPage : allPages())
+				NppEditing::applyToPage(*openPage, _preferences);
+			if (auto *current = currentDocument())
+				updateEditActions();
+		}));
 		pages->addWidget(multiEditingPage(pages));
 		pages->addWidget(NppNewDocument::page(pages, _preferences));
 		pages->addWidget(NppDefaultDir::page(pages, _preferences));
@@ -7905,7 +7952,8 @@ void PreviewWindow::addEditMenu()
 	auto action = [this](int id, unsigned command) {
 		return onCommand(id, [this, command] {
 			auto *editor = currentDocument();
-			if ((command == SCI_CUT || command == SCI_COPY) && editor->send(SCI_GETSELECTIONEMPTY))
+			if ((command == SCI_CUT || command == SCI_COPY) && editor->send(SCI_GETSELECTIONEMPTY)
+				&& NppEditing::lineCopyCutWithoutSelection(_preferences))
 			{
 				editor->send(SCI_COPYALLOWLINE);
 				if (command == SCI_CUT)
@@ -8714,6 +8762,12 @@ void PreviewWindow::updateEditActions()
 		item->setEnabled(!pending || pending == id);
 	}
 	updateUndoActions(page);
+	// enableCommand of the original: without the Copy/Cut Line preference the
+	// commands follow the selection; with it they are unconditionally usable.
+	const bool lineCopyCut = NppEditing::lineCopyCutWithoutSelection(_preferences);
+	const bool selected = !page->send(SCI_GETSELECTIONEMPTY);
+	_menus.command(IDM_EDIT_CUT)->setEnabled(lineCopyCut || selected);
+	_menus.command(IDM_EDIT_COPY)->setEnabled(lineCopyCut || selected);
 	_menus.command(IDM_EDIT_PASTE)->setEnabled(page->send(SCI_CANPASTE));
 	_menus.command(IDM_EDIT_CURRENTDIRTOCLIP)->setEnabled(!page->doc->path.isEmpty());
 }
@@ -9111,7 +9165,7 @@ void PreviewWindow::addViewMenu()
 {
 	for (int id : NppFolding::commandIds)
 		onCommand(id, [this, id] {
-		NppFolding::execute(*currentDocument(), id);
+		NppFolding::execute(*currentDocument(), id, NppEditing::foldToggleable(_preferences));
 		queueMapReload();
 	});
 	onCommand(IDM_VIEW_SUMMARY, &PreviewWindow::showSummary);
