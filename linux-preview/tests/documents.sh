@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory ]]; then
+if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -1728,6 +1728,88 @@ if bodies[other] != beta:
     sys.exit("FAIL: the second document must keep its own slot with its own previous bytes")
 print("PASS custom pool: two same-named sources keep separate slots across processes and restarts")
 DUPCHECK
+    exit 0
+fi
+if [[ $probe == smart-highlight ]]; then
+    cat > smart-alpha.txt <<'SMARTA'
+alpha beta alpha
+ALPHA gamma alpha
+betaalpha alpha beta
+SMARTA
+    cat > smart-other.txt <<'SMARTB'
+alpha in another view
+more alpha here
+SMARTB
+    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    run_probe() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_SMART_STAGE="$stage" NPP_UI_LANGUAGE="$language"             "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+    }
+    # Page composition, exact EN/RU labels, factory defaults, dependencies.
+    for language in english russian; do
+        uicfg="$case_dir/smart-uicfg-$language"
+        ini_env "$uicfg"
+        run_probe "$uicfg" ui "$language" smart-alpha.txt
+    done
+    # Behavioural stages, each on its own profile.
+    basecfg="$case_dir/smart-basecfg"
+    ini_env "$basecfg"
+    run_probe "$basecfg" basic english smart-alpha.txt
+    casecfg="$case_dir/smart-casecfg"
+    ini_env "$casecfg"
+    printf '[SmartHighlight]\nMatchCase=true\n' > "$casecfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$casecfg" case english smart-alpha.txt
+    nonwordcfg="$case_dir/smart-nonwordcfg"
+    ini_env "$nonwordcfg"
+    printf '[SmartHighlight]\nWholeWordOnly=false\n' > "$nonwordcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$nonwordcfg" nonword english smart-alpha.txt
+    findcfg="$case_dir/smart-findcfg"
+    ini_env "$findcfg"
+    printf '[SmartHighlight]\nUseFindSettings=true\n[Search]\nMatchCase=true\nMatchWord=false\n' > "$findcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$findcfg" findsettings english smart-alpha.txt
+    unicfg="$case_dir/smart-unicfg"
+    ini_env "$unicfg"
+    run_probe "$unicfg" unicode english smart-alpha.txt
+    scrollcfg="$case_dir/smart-scrollcfg"
+    ini_env "$scrollcfg"
+    run_probe "$scrollcfg" scroll english smart-alpha.txt
+    # Two views: clone with the option on, different documents off and on.
+    clonecfg="$case_dir/smart-clonecfg"
+    ini_env "$clonecfg"
+    printf '[SmartHighlight]\nAnotherView=true\n' > "$clonecfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$clonecfg" views-clone english smart-alpha.txt
+    offcfg="$case_dir/smart-offcfg"
+    ini_env "$offcfg"
+    run_probe "$offcfg" views-off english smart-alpha.txt smart-other.txt
+    mirrorcfg="$case_dir/smart-mirrorcfg"
+    ini_env "$mirrorcfg"
+    printf '[SmartHighlight]\nAnotherView=true\n' > "$mirrorcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$mirrorcfg" views-mirror english smart-alpha.txt smart-other.txt
+    # Independence of the other indicators and the one-shot jump suppression.
+    indcfg="$case_dir/smart-indcfg"
+    ini_env "$indcfg"
+    run_probe "$indcfg" independence english smart-alpha.txt
+    supcfg="$case_dir/smart-supcfg"
+    ini_env "$supcfg"
+    run_probe "$supcfg" suppress english smart-alpha.txt
+    # Disabled master switch.
+    discfg="$case_dir/smart-discfg"
+    ini_env "$discfg"
+    printf '[SmartHighlight]\nEnable=false\n' > "$discfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$discfg" disable english smart-alpha.txt
+    # Theme colour of the indicator from a seeded user stylers.xml.
+    themecfg="$case_dir/smart-themecfg"
+    ini_env "$themecfg"
+    sed 's/<WidgetStyle name="Smart Highlighting" styleID="29" bgColor="00FF00" \/>/<WidgetStyle name="Smart Highlighting" styleID="29" bgColor="A1B2C3" \/>/' \
+        "$preview/work/stylers.xml" > "$themecfg/notepad-plus-plus/stylers.xml"
+    run_probe "$themecfg" theme english smart-alpha.txt
+    # Persistence across a restart: the first run flips match case in the UI,
+    # the second verifies behaviour and checkboxes.
+    restcfg="$case_dir/smart-restcfg"
+    ini_env "$restcfg"
+    run_probe "$restcfg" seed-case english smart-alpha.txt
+    run_probe "$restcfg" restart english smart-alpha.txt
     exit 0
 fi
 probe_timeout=30s

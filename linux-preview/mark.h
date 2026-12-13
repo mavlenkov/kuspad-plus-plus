@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "bookmarks.h"
+#include "smart-highlight.h"
 #include "SciLexer.h"
 
 namespace NppMark
@@ -69,6 +70,10 @@ inline void goTo(ScintillaEditBase &editor, bool forward, int style = indicator)
 	}
 	if (marked(start))
 	{
+		// goToNextIndicator/goToPrevIndicator of the original set
+		// _disableSmartHiliteTmp: the landing selection sits on a highlighted
+		// token and must not recompute the smart highlight once.
+		NppSmartHighlight::suppressOnce() = true;
 		editor.send(SCI_ENSUREVISIBLE, editor.send(SCI_LINEFROMPOSITION, end));
 		editor.send(SCI_SETSEL, forward ? start : end, forward ? end : start);
 		editor.send(SCI_SCROLLCARET);

@@ -155,6 +155,7 @@
 #include "locale-sort.h"
 #include "log-monitor.h"
 #include "mark-styles.h"
+#include "smart-highlight.h"
 #include "navigation.h"
 #include "recent-files.h"
 #include "default-directory-preferences.h"
@@ -2870,6 +2871,7 @@ void PreviewWindow::preparePage(DocumentPage &page)
 	NppHiddenLines::install(page);
 	NppMark::configure(page);
 	NppMarkStyles::configure(page);
+	NppSmartHighlight::configure(page);
 	NppFolding::install(page);
 	NppIncrementalFind::configureIndicator(page);
 }
@@ -3060,6 +3062,23 @@ DocumentPage *PreviewWindow::attachPage(std::unique_ptr<DocumentPage> page, Docu
 			if (_functionList && !_functionList->isHidden())
 				_functionList->markEntry();
 		}
+		// SCN_UPDATEUI of the original: smart highlighting follows the visible
+		// lines. Updates from the unfocused view only repaint its own share of
+		// the focused selection; the focused view recomputes from scratch.
+		if (auto *focused = currentDocument())
+		{
+			auto *own = tabsFor(editor);
+			auto *other = otherView(own);
+			auto *otherPage = other->count() ? static_cast<DocumentPage *>(other->currentWidget()) : nullptr;
+			if (editor == focused)
+			{
+				const bool sameDocument = otherPage
+					&& otherPage->send(SCI_GETDOCPOINTER, 0, 0) == focused->send(SCI_GETDOCPOINTER, 0, 0);
+				NppSmartHighlight::update(*focused, otherPage, otherPage && other->isVisible(), sameDocument, _preferences);
+			}
+			else if (otherPage == editor)
+				NppSmartHighlight::updateUnfocused(*focused, *editor, _preferences);
+		}
 	});
 	// SCN_MACRORECORD of the original: the notification is only emitted while
 	// Scintilla records, and the string payload is copied here — the pointer is
@@ -3080,6 +3099,13 @@ DocumentPage *PreviewWindow::attachPage(std::unique_ptr<DocumentPage> page, Docu
 			setViewZoom(_tabs, zoom);
 			if (_syncZoom && otherView(_tabs)->count())
 				setViewZoom(otherView(_tabs), zoom);
+			// SCN_ZOOM of the original: the visible-line window moved, so the
+			// smart highlight scan range is recomputed even if nothing else changed.
+			auto *other = otherView(tabsFor(editor));
+			auto *otherPage = other->count() ? static_cast<DocumentPage *>(other->currentWidget()) : nullptr;
+			const bool sameDocument = otherPage
+				&& otherPage->send(SCI_GETDOCPOINTER, 0, 0) == editor->send(SCI_GETDOCPOINTER, 0, 0);
+			NppSmartHighlight::update(*editor, otherPage, otherPage && other->isVisible(), sameDocument, _preferences);
 		}
 	});
 	editor->filesDropped = [this, editor](const QStringList &paths) {
@@ -4139,7 +4165,14 @@ void PreviewWindow::addPreferencesMenu()
 		indentLangs->setCurrentRow(0);
 		refreshIndentControls();
 		pages->addWidget(indentPage);
-		pages->addWidget(NppMarkStyles::preferencesPage(pages, _preferences));
+		pages->addWidget(NppMarkStyles::preferencesPage(pages, _preferences, [this] {
+			// NPPM_INTERNAL_CLEARINDICATOR of the original: any toggle of the
+			// highlighting options drops the current smart highlight in both
+			// views; the next editor update repaints it if still applicable.
+			for (auto *view : _views)
+				if (auto *page = static_cast<DocumentPage *>(view->currentWidget()))
+					NppSmartHighlight::clear(*page);
+		}));
 		const auto backupLabel = [](int id) { return NppUiLanguage::dialog("Preference/Backup", id); };
 		pages->addWidget(NppSearching::page(pages, _preferences));
 		auto *backupPage = new QWidget(pages);
@@ -7554,6 +7587,7 @@ void PreviewWindow::changeEvent(QEvent *event)
 			{
 				NppMark::configure(*editor);
 				NppMarkStyles::configure(*editor);
+				NppSmartHighlight::configure(*editor);
 			}
 			NppMarkStyles::menuColours(_menus, palette());
 			for (auto *page : uniqueDocuments())

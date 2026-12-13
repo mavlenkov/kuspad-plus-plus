@@ -63,6 +63,7 @@ python3 -B "$preview/tests/run-native-lifecycle.py"
 "$preview/tests/documents.sh" auto-insert
 "$preview/tests/documents.sh" delimiter
 "$preview/tests/documents.sh" searching
+"$preview/tests/documents.sh" smart-highlight
 "$preview/tests/documents.sh" new-document
 "$preview/tests/documents.sh" file-language
 "$preview/tests/documents.sh" encodings

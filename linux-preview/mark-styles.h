@@ -16,6 +16,7 @@
 #include "find-dialog.h"
 #include "mark.h"
 #include "search-results.h"
+#include "smart-highlight.h"
 #include "ui-language.h"
 #include "upstream-menu.h"
 
@@ -51,7 +52,7 @@ inline void configure(ScintillaEditBase &editor)
 		NppMark::configureStyle(editor, style.indicator, NppMark::colour(editor.palette(), style.number));
 }
 
-inline QWidget *preferencesPage(QWidget *parent, QSettings &settings)
+inline QWidget *preferencesPage(QWidget *parent, QSettings &settings, const std::function<void()> &highlightingCleared = {})
 {
 	auto *page = new QWidget(parent);
 	auto *layout = new QVBoxLayout(page);
@@ -66,6 +67,9 @@ inline QWidget *preferencesPage(QWidget *parent, QSettings &settings)
 	};
 	checkbox(IDC_CHECK_MARKALLCASESENSITIVE, "markAllMatchCase", matchCaseKey, false);
 	checkbox(IDC_CHECK_MARKALLWHOLEWORDONLY, "markAllWholeWordOnly", wholeWordKey, true);
+	// The original dialog order puts Smart Highlighting above the token styles.
+	auto *smart = NppSmartHighlight::preferencesGroup(page, settings, highlightingCleared ? highlightingCleared : [] {});
+	layout->insertWidget(0, smart);
 	layout->addWidget(group);
 	layout->addStretch();
 	return page;
