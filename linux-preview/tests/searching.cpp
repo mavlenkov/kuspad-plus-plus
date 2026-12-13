@@ -650,6 +650,128 @@ void stageResultsClick(QMainWindow &window, bool merged)
 	std::puts("PASS merged row coordinate picking, repeatability, keyboard and scrolling");
 }
 
+
+// The acceptance scrolling scenario: the fourth occurrence starts beyond the
+// right edge; after scrolling to it and activating it twice with a real
+// pause the scroll position must survive the focus transfer, so the repeated
+// click in the same spot selects the same occurrence again.
+void stageResultsScroll(QMainWindow &window)
+{
+	auto &page = editor(window);
+	resetEditor(page, "needle needle needle " + QByteArray(74, 'W') + "needle." + QByteArray(240, 'W') + "\nsecond needle line\n");
+	openFind(window);
+	auto &dialog = findDialog(window);
+	auto *find = dialog.findChild<QComboBox *>("findWhat");
+	find->setEditText(QStringLiteral("needle"));
+	QApplication::processEvents();
+	auto *all = dialog.findChild<QPushButton *>("findAllCurrent");
+	check(all && all->isEnabled(), "find all in current document enabled");
+	all->click();
+	settle(400);
+	closeFind(window);
+
+	auto *dock = window.findChild<QDockWidget *>("searchResults");
+	check(dock && dock->isVisible(), "results dock visible");
+	auto *tree = dock->findChild<QTreeView *>();
+	check(tree, "results tree present");
+	tree->expandAll();
+	const auto model = tree->model();
+	const auto file = model->index(0, 0, model->index(0, 0));
+	check(model->rowCount(file) == 2, "merged rows for the two lines");
+	const auto row = model->index(0, 0, file);
+	tree->scrollTo(row);
+	settle();
+
+	const QByteArray text = contents(page);
+	QList<qintptr> needles;
+	for (int at = 0; (at = text.indexOf("needle", at)) >= 0; at += 1)
+		needles << at;
+	check(needles.size() == 5, "five needle positions in the document");
+	std::printf("FACT needles=%lld,%lld,%lld,%lld,%lld\n", qlonglong(needles[0]), qlonglong(needles[1]), qlonglong(needles[2]), qlonglong(needles[3]), qlonglong(needles[4]));
+
+	auto *scroll = tree->horizontalScrollBar();
+	check(scroll, "horizontal scroll bar object present");
+	std::printf("FACT scrollmax=%d viewport=%d\n", int(scroll->maximum()), tree->viewport()->width());
+	check(scroll->maximum() > 0, "natural horizontal scroll of the long line");
+
+	const auto clickAt = [&](int x) {
+		const QRect rect = tree->visualRect(row);
+		QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(x, rect.center().y()));
+		QCoreApplication::processEvents();
+		return static_cast<qintptr>(page.send(SCI_GETSELECTIONSTART));
+	};
+	const auto scanRow = [&]() {
+		QVector<QPair<int, qintptr>> out;
+		const QRect rect = tree->visualRect(row);
+		const int right = std::min(rect.right(), tree->viewport()->width() - 2);
+		for (int x = rect.left() + 1; x <= right; x += 2)
+			out.append({x, clickAt(x)});
+		return out;
+	};
+	const auto island = [](const QVector<QPair<int, qintptr>> &scan, qintptr target) {
+		QList<int> xs;
+		for (const auto &[x, sel] : scan)
+			if (sel == target)
+				xs << x;
+		return xs;
+	};
+
+	// Scanning activates every row hit it passes and would disturb the scroll
+	// position under test, so the beyond-the-edge check comes first, before
+	// any activation: the fourth needle must not be reachable at scroll zero.
+	check(scroll->value() == 0, "scroll starts at the left edge");
+	{
+		const auto scan = scanRow();
+		check(island(scan, needles[3]).isEmpty(), "fourth occurrence starts beyond the right edge");
+		check(!island(scan, needles[0]).isEmpty(), "first occurrences reachable at the left edge");
+	}
+
+	// Scroll forward until the fourth occurrence becomes clickable.
+	QList<int> xs4;
+	int at = 0;
+	for (at = scroll->maximum() / 4; at <= scroll->maximum(); at += scroll->maximum() / 4 + 1)
+	{
+		scroll->setValue(at);
+		settle();
+		xs4 = island(scanRow(), needles[3]);
+		if (!xs4.isEmpty())
+			break;
+	}
+	check(!xs4.isEmpty(), "fourth occurrence reachable after scrolling");
+	const int x4 = xs4[xs4.size() / 2];
+	const int position = scroll->value();
+	std::printf("FACT scrollto=%d x4=%d\n", position, x4);
+
+	// First activation picks the occurrence under the cursor — with the exact
+	// press/release sequence of the acceptance probe, logging the scroll
+	// position across every step.
+	{
+		const QRect rect = tree->visualRect(row);
+		const QPoint point(x4, rect.center().y());
+		QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+		std::printf("FACT after-click scroll=%d\n", int(scroll->value()));
+		QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+		QCoreApplication::processEvents();
+		std::printf("FACT after-dclick scroll=%d sel=%lld\n", int(scroll->value()), qlonglong(page.send(SCI_GETSELECTIONSTART)));
+		QTest::mouseRelease(tree->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+		QCoreApplication::processEvents();
+		std::printf("FACT after-release scroll=%d\n", int(scroll->value()));
+	}
+	check(page.send(SCI_GETSELECTIONSTART) == needles[3], "fourth occurrence selected under the cursor");
+	// …and the scroll position survives the focus transfer of the activation.
+	QTest::qWait(500);
+	QCoreApplication::processEvents();
+	std::printf("FACT after-wait scroll=%d\n", int(scroll->value()));
+	check(scroll->value() == position, "horizontal scroll survives the activation");
+	check(tree->visualRect(row).isValid(), "row still visible after the pause");
+	// The repeated click in the very same spot selects the same occurrence.
+	check(clickAt(x4) == needles[3], "repeated click in the same spot reselects the fourth occurrence");
+	QTest::qWait(500);
+	QCoreApplication::processEvents();
+	check(scroll->value() == position, "horizontal scroll survives repeated activation");
+	std::puts("PASS scroll persistence across mouse activations");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -665,6 +787,7 @@ void verify(QMainWindow &window)
 	else if (stage == "results-split") stageResults(window, false);
 	else if (stage == "results-click") stageResultsClick(window, true);
 	else if (stage == "results-click-split") stageResultsClick(window, false);
+	else if (stage == "results-scroll") stageResultsScroll(window);
 	else qFatal("Searching: unknown stage");
 	std::fflush(stdout);
 	std::exit(0);

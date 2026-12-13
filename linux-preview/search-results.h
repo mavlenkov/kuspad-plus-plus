@@ -341,6 +341,20 @@ protected:
 		if (resized)
 			resized();
 	}
+	// Activating a hit row moves the focus into the editor, and the selection
+	// scrollTo of the row — sometimes deferred past the activation — would
+	// otherwise align the oversized row back to its left edge, throwing the
+	// user-adjusted horizontal position away. Rows are always activated from
+	// what is already on the screen, so no horizontal correction is ever
+	// needed here: vertical scrolling keeps working exactly as before, the
+	// horizontal position belongs to the user's scrollbar and wheel alone.
+	void scrollTo(const QModelIndex &index, ScrollHint hint) override
+	{
+		const int horizontal = horizontalScrollBar()->value();
+		QTreeView::scrollTo(index, hint);
+		if (horizontalScrollBar()->value() != horizontal)
+			horizontalScrollBar()->setValue(horizontal);
+	}
 };
 }
 

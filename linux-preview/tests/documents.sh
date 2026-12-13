@@ -46,13 +46,14 @@ trap 'npp_isolate_end; stop_scheduler || true; rm -rf -- "$case_dir"' EXIT
 # the supervisor then owns. editor-context can opt into the same desktop for
 # real XTest right-button input; every other probe is offscreen.
 isolation_mode=offscreen
-if [[ ($probe == binary-clipboard || ($probe == editor-context && "${NPP_CONTEXT_DESKTOP:-}" == x11)) ]] && command -v Xvfb >/dev/null; then
+if [[ ($probe == binary-clipboard || ($probe == editor-context && "${NPP_CONTEXT_DESKTOP:-}" == x11) || ($probe == searching && "${NPP_SEARCHING_DESKTOP:-}" == x11)) ]] && command -v Xvfb >/dev/null; then
     isolation_mode=x11
 fi
 npp_isolate_begin "$case_dir" "$isolation_mode"
 export TMPDIR="$case_dir"
-if [[ $probe == editor-context && $isolation_mode == x11 ]]; then
-    export QT_QPA_PLATFORM=xcb NPP_CONTEXT_XDOTOOL=1
+if [[ ($probe == editor-context || $probe == searching) && $isolation_mode == x11 ]]; then
+    export QT_QPA_PLATFORM=xcb
+    [[ $probe == editor-context ]] && export NPP_CONTEXT_XDOTOOL=1
 else
     export QT_QPA_PLATFORM=offscreen
 fi
@@ -601,6 +602,12 @@ if [[ $probe == searching ]]; then
     ini_env "$splitclick"
     printf '[Search]\nfinderShowOnlyOneEntryPerFoundLine=false\n' > "$splitclick/notepad-plus-plus/linux-preview.ini"
     run_probe "$splitclick" results-click-split english sample.txt
+    # Scroll persistence across activations, EN and RU.
+    for language in english russian; do
+        scrollcfg="$case_dir/search-scrollcfg-$language"
+        ini_env "$scrollcfg"
+        run_probe "$scrollcfg" results-scroll "$language" sample.txt
+    done
     exit 0
 fi
 export NPP_UI_LANGUAGE=${NPP_UI_LANGUAGE:-russian}
