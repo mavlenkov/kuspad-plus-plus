@@ -51,6 +51,73 @@ Settings › Import plugin(s)... и Plugins › Open Plugins Folder... пере�
 
 1. Отдельный самостоятельный объём Style Configurator — Global override/transparency, пользовательские расширения языков, редактирование keyword lists внутри диалога и theme-цвета остальных Qt GUI-компонентов.
 
+## Инвентаризация настроек и поведения редактора (проверяемая карта первого выпуска)
+
+Сопоставление выполнено на `f0c17e16e` по фактическому списку `_wVector` из [preferenceDlg.cpp](../PowerEditor/src/WinControls/Preference/preferenceDlg.cpp) (24 страницы оригинала) и идентификаторам полей из [preference_rc.h](../PowerEditor/src/WinControls/Preference/preference_rc.h). Сторона порта — реально создаваемые страницы в [window.cpp](window.cpp) (`showPreferences`, 13 страниц). Без правок продукта; факты поведения подтверждены зондом внутри настоящего бинарника (offscreen, изолированный XDG, журнал `work/sainv/case.*/out.log`) и штатными группами test.sh, указанными по ссылкам.
+
+### Состав Preferences: оригинал против порта
+
+| Страница оригинала | Статус в порту | Что реально работает / чего нет |
+| --- | --- | --- |
+| General/Global | есть (только язык интерфейса) | Localization перенесена и проверена preferences-language; нет: панель инструментов hide/size/colorization, уменьшенные/скрытые элементы интерфейса |
+| Toolbar | нет страницы | Панель фиксированная 16px (editor-toolbar.h); IDM_VIEW_TOOLBAR_* закомментированы в menuCmdID.h — функция отсутствует, а не только переключатель |
+| Tabbar | есть | 7 чекбоксов оригинала с зависимостями enabled, проверено documents.sh tab-preferences, персистентность через перезапуск |
+| Editing 1 | нет страницы | Нет: caret blink rate/width, line wrap, smooth font, virtual space (часть жёстко задана: SCVS_RECTANGULARSELECTION), current-line frame, scroll beyond last line, advanced scroll disable. Факты зонда чистого профиля: caretwidth=1, wrap=0, scrollbeyond=off — совпадают с умолчаниями оригинала, но не настраиваются |
+| Editing 2 (multi-editing) | частично | multi-selection и column-to-multi-edit перенесены с персистентностью (multiEditingPage); нет: представление CRLF/NPC custom colors и custom representation characters |
+| DarkMode | нет страницы | На Linux тема отдана рабочему столу/палитре Qt и Style Configurator; Windows-механизм DarkMode неприменим — решение осознанное, функция покрыта темами |
+| Margins/Border/Edge | нет страницы | Нет: переключатели полей номеров строк/закладок, ширина и цвет edge line, border width. Зонд: line-number margin есть, edge=0. Функция полей реализована в коде (change-history, bookmarks), но не настраивается |
+| NewDoc | есть | Формат/EOL/кодировка/язык нового документа, apply-to-open-ANSI, add-on-startup, content-as-tab-name; проверено documents.sh new-document в EN/RU с перезапуском и точными байтами Save As |
+| DefaultDir | есть (только drop-folder) | Нет радио-группы каталога открытия/сохранения по умолчанию и follow-active-doc — на Linux отдано файловому диалогу рабочего стола; сознательное решение, но поведение remember-last-dir частично функция, а не переключатель |
+| RecentFilesHistory | нет страницы | История файлов работает (file-history проверено), но размер списка и очистка при выходе не настраиваются |
+| FileAssoc | нет страницы | Windows-реестровый механизм; на Linux ассоциации отданы desktop-файлу/MIME — осознанно вне объёма |
+| Language | нет страницы | Нет списка доступных/отключённых языков меню и per-language tab settings — функция языков реализована иначе, настройка отсутствует |
+| Indentation | нет страницы | Ключевой пробел набора текста, см. таблицу фактов ниже: ни размер табуляции, ни замена пробелами, ни backspace-unindent, ни auto-indent не настраиваются и частично не реализованы |
+| Highlighting | есть (частично) | match case/whole word для Smart Highlighting настраиваются (mark-styles); нет: enable Smart Highlighting, highlight another view, Highlight Matching Tags enable/attrs/non-html-zone — сама подсветка тегов в коде есть, но не отключается |
+| Print | есть (частично) | Нет: printLineNumber, printFormFeed, радио print option (WYSIWYG/Invert/BW/NoBG) — `print-support.h` читает `printOption` из ini (default 3), но UI отсутствует; печать проверена documents.sh print |
+| Searching | есть (частично) | keepFindDialog/fillDirFieldFromActiveDoc/preferSearchDisk перенесены; нет UI: fillFindFieldWithSelected+threshold+selectCaret (часть логики читается из ini `Search/inSelectionAutocheckThreshold` и работает), monospacedFontFindDlg, confirmReplaceInAllOpenDocs, replaceStopsWithoutFindingNext, showOnlyOneEntryPerFoundLine |
+| Backup | есть | Простое/verbose резервное копирование, каталог, snapshot сессии; проверено sessions.py (выход/авария/конфликт записи) в чистых XDG-профилях |
+| AutoCompletion | есть (частично) | enable/ignore-numbers/brief и число символов; нет группы Auto-Insert matched pairs `( ) [ ] { } " '` — зонд: ввод `(` после `x` даёт `x(` без автозакрытия, caret=2 (функции нет вовсе, PORTING items) |
+| MultiInstance | есть (частично) | Порт всегда multi-instance (`-multiInst` встроено); панель выбора mono/multi/session и ignore-session/datetime-формат оригинала неприменимы/отсутствуют — осознанное решение |
+| Delimiter | нет страницы | word chars custom и open/close delimiter отсутствуют; зонд: Ctrl+double-click на `( `в `a(b)` выделения не создаёт (anchor=caret, sel=0) — функция delimiter selection оригинала (NppNotification `_leftmostDelimiter`/`_rightmostDelimiter`) не реализована вовсе |
+| Performance | нет страницы | largeFileRestriction: большие файлы открываются без диалога ограничений оригинала; поведение больших файлов проверено large-files, но настраиваемого порога нет |
+| Cloud | нет страницы | Windows cloud path; на Linux отдано пользователю/симлинкам — осознанно вне объёма |
+| SearchEngine | есть | Перенесено, проверено вместе с поиском в интернете |
+| MISC | есть (частично) | saveAllConfirm, symlinks, workspace ext, file-detection (scope/silent/goToEOF, полная логика file-status-preferences с инкарнацией `Update2End`/`Old` оригинала); нет: auto-update detection (Windows updater — решение ранее принято), detect encoding UI, doc peeker/switcher, session file ext (есть только workspaceFileExt), mute sounds, short title, MRU style, systray |
+
+### Факты поведения редактора (зонд в настоящем бинарнике, чистый профиль, EN)
+
+- `usetabs=1 tabwidth=8` — свежий документ: жёсткая табуляция шириной 8. Оригинал по умолчанию: ширина 4, жёсткая табуляция, настраивается per-language. В порту `styleEditor` задаёт 4/пробелы, но загрузчик документа переустанавливает Scintilla-документ и сбрасывает per-document настройки — фактически ни умолчание оригинала, ни какая-либо настройка не действуют. Воспроизведение: чистый XDG, Ctrl+N, SCI_GETTABWIDTH=8.
+- Enter после строки с отступом: `line2` пустая — maintainIndentation оригинала (basic/advanced/C-like, Notepad_plus.cpp) отсутствует вовсе, это потерянная функция набора текста, а не отсутствующий переключатель.
+- Автовставка парных скобок/кавычек: не срабатывает (см. AutoCompletion выше).
+- Ctrl+double-click на скобке: выделения нет — delimiter selection не реализован.
+- Multi-selection/column editing, undo-selection-history, rectangular virtual space включены жёстко и работают (multiselect проверен documents.sh multiselect).
+- Положительное: выбор шрифта/размера/темы (включая user-переопределение тем банка, цвета полей номеров строк, закладок и change-history из темы) и персистентность через перезапуск доказаны documents.sh style-configurator; масштаб (Zoom=2 в ini) переживает upgrade — upgrade.py; внешняя правка файла — file-status/monitoring с scope/silent/goToEOF; резервные копии и сессии — sessions.py на чистых профилях.
+
+### Недоступные команды обычного документа (panelaudit-all-english-xcb-1625338ee.log) — точечная сверка
+
+Журнал снят на старой сборке 1625338ee; часть строк там отражала тогда ещё неперенесённые функции. Текущее состояние на f0c17e16e сверено с условиями enableCommand оригинала (Notepad_plus.cpp):
+
+| Команда | Оценка |
+| --- | --- |
+| Save/Save All, Undo/Redo | корректная динамика оригинала: чистый документ без истории — disabled как и в Notepad++ |
+| Find Next/Previous, Search Results Window/Next/Previous | корректно: оригинал отключает до первого поиска (Notepad_plus.cpp ~698–705) |
+| Go to Matching Brace, Select In-between | корректно для позиции вне скобок; логика SCI_CHOOSECARETX порта повторяет оригинал (navigation, проверено navigation tests) |
+| Read-Only Attribute in Windows | перенесено как POSIX write bits (system-readonly), disabled-состояние соответствует недоступному файлу |
+| Synchronize Across Views/Vertical/Horizontal, Zoom Sync | корректно: требуют вторую область — split-views.py доказывает работу при двух панелях |
+| ANSI / Convert to ANSI | корректно: в UTF-8 локали Linux нет системной ANSI-кодовой страницы, оригинал в той же ситуации отключает (проверка NppEncodings::systemAnsi) |
+| Character Panel, Function List, User-Defined/UDL dialog/Open UDL folder/Collection, Style Configurator, Shortcut Mapper, Import plugin(s)/style theme(s), Edit Popup ContextMenu, Open Plugins Folder, Macro Stop/Playback/Save/Run-multiple | на 1625338ee были неперенесены; на f0c17e16e все перенесены и исполняются штатными группами test.sh (character-panel, function-list, user-defined-languages, style-configurator, shortcut-mapper, plugin-import, editor-context, macros) — строки журнала устарели |
+| Update Notepad++, Set Updater Proxy | Windows wingup — решение принято ранее: updater не переносится, команды осознанно остаются без реализации |
+
+### Полнота плагинов и UDL/стили
+
+- Каталог плагинов соответствует схеме .220 `<имя>/<имя>.dll` в plugins (в порту — `.so` в `$XDG_CONFIG_HOME/notepad-plus-plus/plugins`); переход завершён, importer hardened в f0c17e16e. Остаются вне выпуска: Plugins Admin/network store и Win32 ABI.
+- UDL: перенесены keywords 8 групп, comments/delimiters с indexed parts, extensions (ext-ассоциации работают), operators/folder, стилизация. Не перенесено/недочёты: вкладка Transparent/override-режимы окраски фона у individual styles частично, импорт/экспорт кнопки в самой панели, применение `ext` при открытии без повторного ручного выбора в части сценариев — требует отдельной сверки перед реализацией.
+- Style Configurator: цвета/шрифты/темы/переопределение user-копий, foreign XML preservation, race-защита записи — перенесены. Отсутствует: Global override группа (default foreground/background/font override всего документа), transparency, редактирование keyword lists внутри диалога (keywords приходят только из XML темы), user extensions языков, слияние `n`-атрибута model XML (langs.model.xml/stylers.model.xml) — обновления модельных файлов не попадают в пользовательские копии.
+
+### Границы приёмки
+
+Размеры групп для решений владельца: Indentation+auto-indent+auto-insert — средняя (обработчик maintainIndentation + страница настроек); Delimiter selection — малая; Margins/edge UI — малая; Editing1 caret/wrap toggles — малая; Print options UI — малая; Print/Searching misc checkboxes — малая; Global override+keywords editor — средняя; per-language tab settings — средняя. Updater/Plugins Admin/FileAssoc/Cloud — вне Linux-выпуска по принятым решениям.
+
 ## Что требуется для выпуска
 
 - При переносе окон и сообщений связывать их подписи с идентификаторами из `PowerEditor/installer/nativeLang/`. [Проверка настроек](tests/preferences-language.cpp) сверяет подписи открытого окна с исходным XML строго по идентификаторам элементов в EN/RU/DE/cy (в частично переведённых каталогах вроде Welsh отсутствующие элементы ожидаются по английскому fallback — как в механизме оригинала и порта). Страница Multi-Instance &amp; Date включает штатную группу даты/времени оригинала (6171/6172/6175): локализованные подписи сверяются по nativeLang, а изменяющееся значение живого предпросмотра отделено от подписей и проверяется строго — литерал в кавычках даёт предпросмотр буквально, формат yyyy — точный текущий год, пустой предпросмотр — сбой; фиксированные пары примеров формат/результат воспроизведены из ресурса preference.rc дословно (у оригинала они не локализуются) и сверяются во всех языках. Отдельные тесты проверяют [поиск и смену языка](tests/ui-language.cpp) и [подтверждения файловых операций](tests/file-language.cpp).
