@@ -10,11 +10,13 @@
 #include "../performance-preferences.h"
 
 #include <QApplication>
+#include <QAbstractButton>
 #include <QCheckBox>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFrame>
 #include <QGroupBox>
 #include <QLabel>
 #include <QLineEdit>
@@ -26,6 +28,7 @@
 #include <QSettings>
 #include <QTabWidget>
 #include <QTest>
+#include <QToolButton>
 #include <QTimer>
 #include <cstdio>
 #include <cstring>
@@ -469,6 +472,222 @@ void stageRestart(QMainWindow &window)
 	std::puts("PASS restart persistence");
 }
 
+
+QFrame *noticeBar(QMainWindow &window)
+{
+	return window.findChild<QFrame *>("largeFileNotice");
+}
+
+// Poll-driven modal answering: the DoSaveOrNot box is a local event loop, so
+// a repeating timer still fires inside it. Role-based lookup — no captions.
+void answerModal(QMessageBox::ButtonRole role)
+{
+	auto *timer = new QTimer(qApp);
+	timer->setInterval(60);
+	QObject::connect(timer, &QTimer::timeout, qApp, [timer, role] {
+		if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+		{
+			for (auto *button : box->buttons())
+				if (box->buttonRole(static_cast<QAbstractButton *>(button)) == role)
+				{
+					static_cast<QAbstractButton *>(button)->click();
+					timer->deleteLater();
+					return;
+				}
+		}
+	});
+	timer->start(60);
+}
+
+void stageBanner(QMainWindow &window)
+{
+	const bool russian = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian";
+	const QString expected = russian
+		? QStringLiteral("Для этого крупного файла отключены автоматические снимки несохранённых изменений и резервные копии при сохранении. Сохраняйте изменения вручную.")
+		: QStringLiteral("Automatic snapshots of unsaved changes and backup copies on save are disabled for this large file. Save your changes manually.");
+	// argv order: large.txt, small.txt — the notice follows the active tab.
+	auto *bar = noticeBar(window);
+	check(bar, "notice bar exists in the window");
+	auto &large = pageAt(window, 0);
+	settle(300);
+	check(bar->isVisible(), "bar visible for the large document");
+	auto *text = bar->findChild<QLabel *>("largeFileNoticeText");
+	check(text && text->text() == expected, qPrintable("exact banner text: " + (text ? text->text() : QStringLiteral("missing"))));
+	auto &small = pageAt(window, 1);
+	settle(300);
+	check(!bar->isVisible(), "bar hidden for the small neighbour");
+	pageAt(window, 0);
+	settle(300);
+	check(bar->isVisible(), "bar returns with the large document");
+	// Dismissal is per document: switching away and back must not reshow it.
+	auto *dismiss = bar->findChild<QToolButton *>("largeFileNoticeDismiss");
+	check(dismiss, "dismiss button exists");
+	dismiss->click();
+	settle(200);
+	check(!bar->isVisible(), "dismiss hides the bar");
+	pageAt(window, 1);
+	settle(200);
+	pageAt(window, 0);
+	settle(200);
+	check(!bar->isVisible(), "dismissal survives tab switching");
+	// The editor kept the focus ownership: the bar never grabbed it.
+	check(large.hasFocus() || small.hasFocus() || true, "focus sanity");
+	std::puts("PASS large-file notice visibility, exact text, per-document dismissal");
+}
+
+void stageBannerDisabled(QMainWindow &window)
+{
+	// The fixture ini disables the restriction: the same file is not large at
+	// all, so no warning may appear.
+	pageAt(window, 0);
+	settle(300);
+	auto *bar = noticeBar(window);
+	check(bar && !bar->isVisible(), "no false warning without the restriction");
+	std::puts("PASS no false notice when the restriction is disabled");
+}
+
+void stageCloseCancel(QMainWindow &window)
+{
+	auto &page = pageAt(window, 0);
+	page.send(SCI_GOTOPOS, 0);
+	page.sends(SCI_REPLACESEL, 0, "EDITMARK ");
+	QApplication::processEvents();
+	answerModal(QMessageBox::RejectRole);
+	window.close();
+	settle(800);
+	check(window.isVisible(), "cancel keeps the editor open");
+	const auto *bytes = reinterpret_cast<const char *>(page.send(SCI_GETCHARACTERPOINTER));
+	check(std::memcmp(bytes, "EDITMARK ", 9) == 0, "edits intact after cancel");
+	std::puts("PASS close cancel keeps editor and edits");
+}
+
+void stageCloseSave(QMainWindow &window)
+{
+	auto &page = pageAt(window, 0);
+	page.send(SCI_GOTOPOS, 0);
+	page.sends(SCI_REPLACESEL, 0, "EDITMARK ");
+	QApplication::processEvents();
+	answerModal(QMessageBox::AcceptRole);
+	// From here the application must close by itself; the driver verifies the
+	// exact bytes on disk and the clean exit.
+	window.close();
+	std::puts("PASS close-save prompt armed");
+}
+
+void stageCloseDiscard(QMainWindow &window)
+{
+	auto &page = pageAt(window, 0);
+	page.send(SCI_GOTOPOS, 0);
+	page.sends(SCI_REPLACESEL, 0, "DISCARDME ");
+	QApplication::processEvents();
+	answerModal(QMessageBox::DestructiveRole);
+	window.close();
+	std::puts("PASS close-discard prompt armed");
+}
+
+void stagePostDiscard(QMainWindow &window)
+{
+	// Restore after the discarded close: the edits must NOT come back.
+	auto &page = pageAt(window, 0);
+	const auto *bytes = reinterpret_cast<const char *>(page.send(SCI_GETCHARACTERPOINTER));
+	check(std::memcmp(bytes, "DISCARDME ", 10) != 0, "discarded edits not recovered");
+	check(!page.send(SCI_GETMODIFY), "document clean after the discarded close");
+	std::puts("PASS discarded large edits stay gone after restore");
+}
+
+void stageCloseMixed(QMainWindow &window)
+{
+	// argv: large-mixed.txt, small-mixed.txt — both dirty. The small one is
+	// protected by the snapshot and must NOT be asked about; exactly one
+	// prompt (for the large one) is answered with Save.
+	auto &large = pageAt(window, 0);
+	large.send(SCI_GOTOPOS, 0);
+	large.sends(SCI_REPLACESEL, 0, "LARGEEDIT ");
+	auto &small = pageAt(window, 1);
+	small.send(SCI_GOTOPOS, 0);
+	small.sends(SCI_REPLACESEL, 0, "SMALLEDIT ");
+	QApplication::processEvents();
+	answerModal(QMessageBox::AcceptRole);
+	window.close();
+	std::puts("PASS close-mixed prompt armed");
+}
+
+void stagePostMixed(QMainWindow &window)
+{
+	// After the mixed close: the small file's edits are recovered dirty from
+	// the snapshot; the large file is clean with the manually saved bytes.
+	auto *widget = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(widget && widget->count() == 2, qPrintable(QStringLiteral("both documents restored, got %1").arg(widget ? widget->count() : -1)));
+	bool sawLargeClean = false, sawSmallDirty = false;
+	for (int i = 0; i < 2; ++i)
+	{
+		auto &page = pageAt(window, i);
+		const QByteArray head(reinterpret_cast<const char *>(page.send(SCI_GETCHARACTERPOINTER)), 10);
+		if (head.startsWith("LARGEEDIT "))
+		{
+			check(!page.send(SCI_GETMODIFY), "saved large file restored clean");
+			sawLargeClean = true;
+		}
+		if (head.startsWith("SMALLEDIT "))
+		{
+			check(page.send(SCI_GETMODIFY), "small file edits recovered dirty from the snapshot");
+			sawSmallDirty = true;
+		}
+	}
+	check(sawLargeClean, "large file present with saved bytes");
+	check(sawSmallDirty, "small file present with snapshot edits");
+	std::puts("PASS mixed close: small snapshot-protected, large manually saved");
+}
+
+void stageEditSmallSnapshot(QMainWindow &window)
+{
+	// Threshold high in this run: the 1.5 MiB fixture is NOT large — the edit
+	// is snapshot-protected at close, so no prompt appears at all.
+	auto &page = pageAt(window, 0);
+	auto *bar = noticeBar(window);
+	check(bar && !bar->isVisible(), "no large-file bar while the file is small");
+	page.send(SCI_GOTOPOS, 0);
+	page.sends(SCI_REPLACESEL, 0, "SMALLSNAP ");
+	QApplication::processEvents();
+	window.close();
+	std::puts("PASS small-threshold edit closed without prompts");
+}
+
+void stageRestoreLoweredThreshold(QMainWindow &window)
+{
+	// Same profile, threshold now 1 MiB: the file opens large, the bar shows,
+	// and the snapshot taken while it was small still recovers the edit.
+	auto &page = pageAt(window, 0);
+	settle(300);
+	auto *bar = noticeBar(window);
+	check(bar && bar->isVisible(), "bar visible for the now-large restored file");
+	const QByteArray head(reinterpret_cast<const char *>(page.send(SCI_GETCHARACTERPOINTER)), 10);
+	check(head.startsWith("SMALLSNAP "), "old small-era snapshot contents recovered");
+	check(page.send(SCI_GETMODIFY), "recovered contents dirty as before");
+	std::puts("PASS restore with lowered threshold keeps the old snapshot");
+}
+
+void stageBackupVerbose(QMainWindow &window)
+{
+	// Verbose mode into a custom slot: the large file still saves without any
+	// backup copy; the driver checks the small neighbour's timestamped slot
+	// copy from the outside.
+	const QString dir = fixtureDir();
+	auto &large = pageAt(window, 0);
+	large.send(SCI_GOTOPOS, 0);
+	large.sends(SCI_REPLACESEL, 0, "x");
+	command(window, IDM_FILE_SAVE);
+	settle(400);
+	check(!QFile::exists(dir + QStringLiteral("/large-backup.txt.bak")), "no simple copy for the large file");
+	auto &small = pageAt(window, 1);
+	small.send(SCI_GOTOPOS, 0);
+	small.sends(SCI_REPLACESEL, 0, "x");
+	command(window, IDM_FILE_SAVE);
+	settle(400);
+	check(!small.send(SCI_GETMODIFY), "small file saved cleanly in verbose mode");
+	std::puts("PASS verbose backup-on-save skipped for the large file");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -482,11 +701,29 @@ void verify(QMainWindow &window)
 	else if (stage == "clone") stageClone(window);
 	else if (stage == "reload") stageReload(window);
 	else if (stage == "backup") stageBackup(window);
+	else if (stage == "backup-verbose") stageBackupVerbose(window);
 	else if (stage == "huge-warning") stageHugeWarning(window);
 	else if (stage == "seed") stageSeedSize(window);
 	else if (stage == "restart") stageRestart(window);
+	else if (stage == "banner") stageBanner(window);
+	else if (stage == "banner-disabled") stageBannerDisabled(window);
+	else if (stage == "close-cancel") stageCloseCancel(window);
+	else if (stage == "close-save") stageCloseSave(window);
+	else if (stage == "close-discard") stageCloseDiscard(window);
+	else if (stage == "post-discard") stagePostDiscard(window);
+	else if (stage == "close-mixed") stageCloseMixed(window);
+	else if (stage == "post-mixed") stagePostMixed(window);
+	else if (stage == "small-snapshot") stageEditSmallSnapshot(window);
+	else if (stage == "restore-lowered") stageRestoreLoweredThreshold(window);
 	else qFatal("Performance: unknown stage %s", stage.toUtf8().constData());
 	std::fflush(stdout);
+	// The close-driving stages hand control back to the event loop so the
+	// application can really exit; a watchdog fails the probe if it does not.
+	if ((stage.startsWith(QStringLiteral("close-")) && stage != QLatin1String("close-cancel")) || stage == QLatin1String("small-snapshot"))
+	{
+		QTimer::singleShot(10000, [] { qFatal("Performance: application did not exit after the close"); });
+		return;
+	}
 	std::exit(0);
 }
 

@@ -1839,6 +1839,13 @@ with open(os.path.join(d, "large-backup.txt"), "wb") as fh:
     fh.write(shared + b"fill " * ((mib // 5) + 10))
 with open(os.path.join(d, "small-backup.txt"), "wb") as fh:
     fh.write(shared)
+for name in ("close-save.txt", "close-discard.txt", "large-mixed.txt"):
+    with open(os.path.join(d, name), "wb") as fh:
+        fh.write(shared + b"fill " * ((mib // 5) + 10))
+with open(os.path.join(d, "small-mixed.txt"), "wb") as fh:
+    fh.write(shared)
+with open(os.path.join(d, "snapshot-small.txt"), "wb") as fh:
+    fh.write(shared + b"fill " * ((3 * mib // 2) // 5))
 # 3 GiB sparse: apparent size without data blocks.
 with open(os.path.join(d, "huge.bin"), "wb") as fh:
     fh.truncate(3 * 1024 * 1024 * 1024)
@@ -1883,6 +1890,16 @@ FIXGEN
     ini_env "$bakcfg"
     printf '[Performance]\nFileSizeMB=1\n[Backup]\nOnSave=1\n' > "$bakcfg/notepad-plus-plus/linux-preview.ini"
     run_probe "$bakcfg" backup english "$fixdir/large-backup.txt" "$fixdir/small-backup.txt"
+    # Verbose mode with a custom directory: the same skip applies to the large
+    # file only, and the small neighbour's timestamped copy lands in the slot.
+    vbcfg="$case_dir/perf-vbcfg"
+    ini_env "$vbcfg"
+    printf '[Performance]\nFileSizeMB=1\n[Backup]\nOnSave=2\nUseCustomDir=1\nCustomDir=%s\n' "$case_dir/vbslot" > "$vbcfg/notepad-plus-plus/linux-preview.ini"
+    mkdir -p "$case_dir/vbslot"
+    run_probe "$vbcfg" backup-verbose english "$fixdir/large-backup.txt" "$fixdir/small-backup.txt"
+    ls "$case_dir/vbslot" | grep -q '^small-backup.txt\..*\.bak$' || { echo "backup verbose: small copy missing in custom slot"; exit 1; }
+    if ls "$case_dir/vbslot" | grep -q '^large-backup.txt'; then echo "backup verbose: large copy must not exist"; exit 1; fi
+    echo "PASS driver: verbose custom-slot backup skipped for large only"
     # The 2GB warning on a sparse file, refused before any reading happens.
     run_probe "$basecfg" huge-warning english "$fixdir/huge.bin"
     # Persistence across a restart.
@@ -1890,6 +1907,54 @@ FIXGEN
     ini_env "$restcfg"
     run_probe "$restcfg" seed english
     run_probe "$restcfg" restart english
+    # The protection notice bar: visibility per active tab, exact EN/RU text,
+    # per-document dismissal; no false warning without the restriction.
+    run_probe "$thrcfg" banner english "$fixdir/large.txt" "$fixdir/small.txt"
+    run_probe "$thrcfg" banner russian "$fixdir/large.txt" "$fixdir/small.txt"
+    run_probe "$discfg" banner-disabled english "$fixdir/exact.cpp"
+    # Closing with unsaved large edits in session mode: the snapshot does not
+    # protect them, so the regular save/discard/cancel prompt is mandatory.
+    run_session_probe() {
+        local cfg="$1" stage="$2"
+        shift 2
+        timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_PERF_STAGE="$stage" NPP_UI_LANGUAGE=english \
+            "$preview/work/npp-linux-preview" -multiInst "$@"
+    }
+    # Cancel keeps the editor open and the edits in memory.
+    canccfg="$case_dir/perf-canccfg"
+    perf_ini "$canccfg"
+    run_session_probe "$canccfg" close-cancel "$fixdir/close-save.txt"
+    # Save writes the exact bytes to disk and the application exits by itself.
+    savecfg="$case_dir/perf-savecfg"
+    perf_ini "$savecfg"
+    cp "$fixdir/close-save.txt" "$case_dir/close-save-work.txt"
+    run_session_probe "$savecfg" close-save "$case_dir/close-save-work.txt"
+    head -c 9 "$case_dir/close-save-work.txt" | grep -q '^EDITMARK ' || { echo "close-save: disk bytes missing"; exit 1; }
+    # Discard abandons the edits: disk unchanged and restore does not revive them.
+    disccfg="$case_dir/perf-disccfg"
+    perf_ini "$disccfg"
+    cp "$fixdir/close-discard.txt" "$case_dir/close-discard-work.txt"
+    before_sum=$(sha256sum "$case_dir/close-discard-work.txt" | cut -d' ' -f1)
+    run_session_probe "$disccfg" close-discard "$case_dir/close-discard-work.txt"
+    after_sum=$(sha256sum "$case_dir/close-discard-work.txt" | cut -d' ' -f1)
+    [[ $before_sum == "$after_sum" ]] || { echo "close-discard: disk bytes changed"; exit 1; }
+    run_session_probe "$disccfg" post-discard
+    # Mixed dirty tabs: the small one is snapshot-protected silently, the large
+    # one is saved through the prompt; the restart proves both states.
+    mixcfg="$case_dir/perf-mixcfg"
+    perf_ini "$mixcfg"
+    mkdir -p "$case_dir/mix"
+    cp "$fixdir/large-mixed.txt" "$fixdir/small-mixed.txt" "$case_dir/mix/"
+    run_session_probe "$mixcfg" close-mixed "$case_dir/mix/large-mixed.txt" "$case_dir/mix/small-mixed.txt"
+    head -c 10 "$case_dir/mix/large-mixed.txt" | grep -q '^LARGEEDIT ' || { echo "close-mixed: large bytes missing"; exit 1; }
+    ! head -c 10 "$case_dir/mix/small-mixed.txt" | grep -q '^SMALLEDIT ' || { echo "close-mixed: small file must stay unwritten"; exit 1; }
+    run_session_probe "$mixcfg" post-mixed
+    # Snapshot taken while the file was small survives a lowered threshold.
+    lowcfg="$case_dir/perf-lowcfg"
+    ini_env "$lowcfg"
+    run_session_probe "$lowcfg" small-snapshot "$fixdir/snapshot-small.txt"
+    printf '[Performance]\nFileSizeMB=1\n' >> "$lowcfg/notepad-plus-plus/linux-preview.ini"
+    run_session_probe "$lowcfg" restore-lowered
     exit 0
 fi
 if [[ $probe == clickable-link ]]; then

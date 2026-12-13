@@ -70,6 +70,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <QToolBar>
+#include <QFrame>
 #include <QToolButton>
 #include <QDockWidget>
 #include <QProcess>
@@ -440,6 +441,9 @@ struct DocumentState
 	// gates styling, word wrap, brace match, auto-completion, smart highlight,
 	// clickable links, backup-on-save and the periodic snapshot off it.
 	bool largeFile = false;
+	// The user dismissed the protection warning bar for this document; clones
+	// share the document state, so one dismissal covers every view of it.
+	bool largeNoticeDismissed = false;
 	bool userReadOnly = false;
 	bool diskReadOnly = false;
 	bool rememberSystemWriteBits = false;
@@ -1066,6 +1070,7 @@ private:
 	void exitSpecialModes();
 	void setTextDirection(bool rtl);
 	IncrementalFindBar *_incrementalFind = nullptr;
+	QFrame *_largeFileNotice = nullptr;
 	FindCharsInRangeDialog *_findCharsDialog = nullptr;
 	QAction *_saveAction;
 	QAction *_saveAllAction;
@@ -1123,6 +1128,7 @@ private:
 	void setTemporaryTitle(DocumentPage *page, const QString &title, bool manual);
 	void renameTab(DocumentPage *page);
 	void updateActiveInfo(DocumentPage *page);
+	void updateLargeFileNotice();
 	void showFileError(const QString &title, const QString &reason, const QString &path);
 	void openFiles();
 	// The Default Directory rules of the original: the initial folder of the
@@ -1696,6 +1702,17 @@ void PreviewWindow::updateWindowTitle(DocumentPage *page)
 	setWindowModified(page->isDirty());
 }
 
+void PreviewWindow::updateLargeFileNotice()
+{
+	if (!_largeFileNotice)
+		return;
+	// Once a buffer is large its snapshots and backup copies are gone for
+	// good — the flag is creation-fixed, so the warning is purely a property
+	// of the document itself; a small file or an unrestricted open never shows it.
+	auto *page = currentDocument();
+	_largeFileNotice->setVisible(page && page->doc->largeFile && !page->doc->largeNoticeDismissed);
+}
+
 void PreviewWindow::updateActiveInfo(DocumentPage *page)
 {
 	queueDocumentListRefresh();
@@ -1716,6 +1733,7 @@ void PreviewWindow::updateActiveInfo(DocumentPage *page)
 	_menus.command(IDM_EDIT_LTR)->setChecked(!NppTextDirection::isRTL(*page));
 	NppHiddenLines::reapply(*page);
 	_navigation->refresh();
+	updateLargeFileNotice();
 	updateSaveActions();
 	updateReadOnlyActions(page);
 	updateEditActions();
@@ -7768,6 +7786,46 @@ void PreviewWindow::closeEvent(QCloseEvent *event)
 	QString error;
 	if (remember && _preferences.value(periodicBackup, true).toBool())
 	{
+		// The periodic snapshot deliberately carries no contents of a large
+		// file — exactly like FileManager::backupCurrentBuffer of the original
+		// — so a dirty large document is NOT protected by it and the editor
+		// must not treat it as such: closing asks the regular save/discard/
+		// cancel question for every one of them before leaving. Small dirty
+		// documents stay protected by the snapshot and are never asked about.
+		{
+			const auto documents = uniqueDocuments(_views[0]);
+			int unprotected = 0;
+			for (auto *page : documents)
+				unprotected += page->isDirty() && page->doc->largeFile;
+			if (unprotected)
+			{
+				CloseChoice unprotectedChoice = CloseChoice::Ask;
+				bool resolved = true;
+				for (auto *page : documents)
+				{
+					if (!page->isDirty() || !page->doc->largeFile)
+						continue;
+					if (!mayClose(page, unprotected > 1 ? &unprotectedChoice : nullptr))
+					{
+						resolved = false;
+						break;
+					}
+					// A discarded document keeps its dirty flag in memory, but
+					// the edits are abandoned at exit: dropping the flag here is
+					// what keeps the final snapshot below from reviving them.
+					if (page->isDirty())
+					{
+						page->send(SCI_SETSAVEPOINT);
+						page->doc->dirtyBeyondUndo = false;
+					}
+				}
+				if (!resolved)
+				{
+					event->ignore();
+					return;
+				}
+			}
+		}
 		if (snapshot(true, error))
 		{
 			if (!checkProjectPanels())
@@ -10965,6 +11023,37 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 		centralLayout->removeWidget(_incrementalFind);
 		centralLayout->insertWidget(atTop ? 0 : 1, _incrementalFind);
 	};
+	// The large-file protection notice of the port: upstream silently skips
+	// both the periodic snapshot contents and the backup-on-save copy of a
+	// large file, so the user must know the document is not protected. The
+	// bar is non-modal, never grabs the focus, hides per document and simply
+	// follows the active tab — no dialogs on switching.
+	_largeFileNotice = new QFrame(central);
+	_largeFileNotice->setObjectName(QStringLiteral("largeFileNotice"));
+	_largeFileNotice->setFrameShape(QFrame::StyledPanel);
+	_largeFileNotice->setAutoFillBackground(true);
+	{
+		auto *noticeLayout = new QHBoxLayout(_largeFileNotice);
+		noticeLayout->setContentsMargins(6, 2, 6, 2);
+		auto *text = new QLabel(NppUiLanguage::port("large-file.notice"), _largeFileNotice);
+		text->setObjectName(QStringLiteral("largeFileNoticeText"));
+		text->setWordWrap(true);
+		noticeLayout->addWidget(text, 1);
+		auto *dismiss = new QToolButton(_largeFileNotice);
+		dismiss->setObjectName(QStringLiteral("largeFileNoticeDismiss"));
+		dismiss->setText(QStringLiteral("×"));
+		dismiss->setToolTip(NppUiLanguage::port("large-file.notice-dismiss"));
+		dismiss->setFocusPolicy(Qt::NoFocus);
+		dismiss->setAutoRaise(true);
+		connect(dismiss, &QToolButton::clicked, this, [this] {
+			if (auto *page = currentDocument())
+				page->doc->largeNoticeDismissed = true;
+			updateLargeFileNotice();
+		});
+		noticeLayout->addWidget(dismiss);
+	}
+	_largeFileNotice->hide();
+	centralLayout->insertWidget(centralLayout->indexOf(_splitter), _largeFileNotice);
 	setCentralWidget(central);
 	for (auto *view : _views)
 	{

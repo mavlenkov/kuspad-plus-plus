@@ -104,7 +104,9 @@ inline QWidget *page(QWidget *parent, QSettings &settings, const std::function<v
 	auto *tip = new QPushButton(QStringLiteral("(?)"), group);
 	tip->setObjectName("performanceTip");
 	tip->setFlat(true);
-	tip->setToolTip(NppUiLanguage::misc("largeFileRestriction-tip"));
+	// The upstream tip plus the port-specific warning the user must not miss:
+	// the restriction also switches off both write protections of large files.
+	tip->setToolTip(NppUiLanguage::misc("largeFileRestriction-tip") + QStringLiteral("\n\n") + NppUiLanguage::port("large-file.prefs-note"));
 	options->addWidget(tip, 0, Qt::AlignRight);
 
 	auto *enable = new QCheckBox(text(IDC_CHECK_PERFORMANCE_ENABLE), group);
