@@ -499,6 +499,76 @@ void answerModal(QMessageBox::ButtonRole role)
 	timer->start(60);
 }
 
+// Answers consecutive modal prompts in order — one role per prompt. Each
+// prompt is answered exactly once; the helper completes when all are used.
+void answerSequence(QList<QMessageBox::ButtonRole> roles)
+{
+	auto *state = new QList<QMessageBox::ButtonRole>(roles);
+	auto *timer = new QTimer(qApp);
+	timer->setInterval(60);
+	QObject::connect(timer, &QTimer::timeout, qApp, [timer, state] {
+		if (state->isEmpty())
+		{
+			timer->deleteLater();
+			delete state;
+			return;
+		}
+		if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+		{
+			const auto role = state->first();
+			for (auto *button : box->buttons())
+				if (box->buttonRole(static_cast<QAbstractButton *>(button)) == role)
+				{
+					state->removeFirst();
+					static_cast<QAbstractButton *>(button)->click();
+					return;
+				}
+		}
+	});
+	timer->start(60);
+}
+
+// The transactional-close regression: two dirty large documents; the first
+// close is answered Discard-then-Cancel. Nothing may be mutated: the first
+// document must stay dirty, and the repeated exit asks about it again.
+void stageCloseTransactional(QMainWindow &window)
+{
+	auto &first = pageAt(window, 0);
+	first.send(SCI_GOTOPOS, 0);
+	first.sends(SCI_REPLACESEL, 0, "FIRSTEDIT ");
+	auto &second = pageAt(window, 1);
+	second.send(SCI_GOTOPOS, 0);
+	second.sends(SCI_REPLACESEL, 0, "SECONDEDIT ");
+	QApplication::processEvents();
+	answerSequence({QMessageBox::DestructiveRole, QMessageBox::RejectRole});
+	window.close();
+	settle(1500);
+	check(window.isVisible(), "cancel of the second document keeps the editor open");
+	check(first.send(SCI_GETMODIFY) != 0, "BLOCKER: the discarded first document must still be dirty");
+	check(second.send(SCI_GETMODIFY) != 0, "the cancelled second document is still dirty");
+	const auto *bytes = reinterpret_cast<const char *>(first.send(SCI_GETCHARACTERPOINTER));
+	check(std::memcmp(bytes, "FIRSTEDIT ", 10) == 0, "first edits intact");
+	// The repeated exit must ask about BOTH again: discard both, app exits.
+	answerSequence({QMessageBox::DestructiveRole, QMessageBox::DestructiveRole});
+	window.close();
+	std::puts("PASS transactional close: cancel keeps every dirty state, repeated exit asks again");
+}
+
+void stagePostTransactional(QMainWindow &window)
+{
+	// After the successful discard of both: nothing of either edit returns.
+	auto *widget = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(widget && widget->count() == 2, qPrintable(QStringLiteral("both documents restored, got %1").arg(widget ? widget->count() : -1)));
+	for (int i = 0; i < 2; ++i)
+	{
+		auto &page = pageAt(window, i);
+		const QByteArray head(reinterpret_cast<const char *>(page.send(SCI_GETCHARACTERPOINTER)), 10);
+		check(!head.startsWith("FIRSTEDIT ") && !head.startsWith("SECONDEDIT"), "no discarded edit revived");
+		check(!page.send(SCI_GETMODIFY), "both restored clean");
+	}
+	std::puts("PASS post-transactional restore: both clean, edits gone");
+}
+
 void stageBanner(QMainWindow &window)
 {
 	const bool russian = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian";
@@ -715,6 +785,8 @@ void verify(QMainWindow &window)
 	else if (stage == "post-mixed") stagePostMixed(window);
 	else if (stage == "small-snapshot") stageEditSmallSnapshot(window);
 	else if (stage == "restore-lowered") stageRestoreLoweredThreshold(window);
+	else if (stage == "close-transactional") stageCloseTransactional(window);
+	else if (stage == "post-transactional") stagePostTransactional(window);
 	else qFatal("Performance: unknown stage %s", stage.toUtf8().constData());
 	std::fflush(stdout);
 	// The close-driving stages hand control back to the event loop so the

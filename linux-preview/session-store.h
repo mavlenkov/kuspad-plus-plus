@@ -257,6 +257,7 @@ public:
 			}
 		}
 		QMap<QString, QByteArray> refs;
+		QSet<QString> unprotectable;
 		for (const auto *entry : documents)
 		{
 			if (!entry->dirty)
@@ -265,13 +266,19 @@ public:
 			if (text && !text->isValidUtf8())
 				return invalid(error);
 			const auto name = text ? backupName(*text) : _refs.value(entry->id);
-			if (!validName(name))
+			// A dirty entry without new contents is the large-file case: its
+			// only possible protection is the still existing older backup. When
+			// there is none — or it vanished — the entry is honestly written
+			// clean instead of failing the whole session snapshot: the edits
+			// were never protected, and the small files around must not lose
+			// their own backup capture over it.
+			if (!validName(name) || !ensureBackup(name, text, error))
 			{
-				error = NppSession::diagnostic("session.missing-tab-backup").arg(entry->filename);
-				return false;
+				if (text)
+					return false;
+				unprotectable.insert(entry->id);
+				continue;
 			}
-			if (!ensureBackup(name, text, error))
-				return false;
 			refs.insert(entry->id, name);
 		}
 
@@ -311,8 +318,9 @@ public:
 				a["linuxEolMode"] = QString::number(entry.eolMode);
 				a["linuxEndings"] = entry.endings;
 				a["linuxManualLanguage"] = entry.manualLanguage ? "yes" : "no";
-				a["linuxDirty"] = entry.dirty ? "yes" : "no";
-				a["linuxTextDirty"] = entry.textDirty ? "yes" : "no";
+				const bool protectable = entry.dirty && !unprotectable.contains(entry.id);
+				a["linuxDirty"] = protectable ? "yes" : "no";
+				a["linuxTextDirty"] = entry.textDirty && protectable ? "yes" : "no";
 				a["linuxDiskStamp"] = entry.diskStamp;
 				if (!entry.acknowledgedChange.isEmpty())
 					a["linuxAcknowledgedChange"] = entry.acknowledgedChange;

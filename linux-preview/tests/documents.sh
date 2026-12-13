@@ -1839,7 +1839,7 @@ with open(os.path.join(d, "large-backup.txt"), "wb") as fh:
     fh.write(shared + b"fill " * ((mib // 5) + 10))
 with open(os.path.join(d, "small-backup.txt"), "wb") as fh:
     fh.write(shared)
-for name in ("close-save.txt", "close-discard.txt", "large-mixed.txt"):
+for name in ("close-save.txt", "close-discard.txt", "large-mixed.txt", "first-tx.txt", "second-tx.txt"):
     with open(os.path.join(d, name), "wb") as fh:
         fh.write(shared + b"fill " * ((mib // 5) + 10))
 with open(os.path.join(d, "small-mixed.txt"), "wb") as fh:
@@ -1949,6 +1949,18 @@ FIXGEN
     head -c 10 "$case_dir/mix/large-mixed.txt" | grep -q '^LARGEEDIT ' || { echo "close-mixed: large bytes missing"; exit 1; }
     ! head -c 10 "$case_dir/mix/small-mixed.txt" | grep -q '^SMALLEDIT ' || { echo "close-mixed: small file must stay unwritten"; exit 1; }
     run_session_probe "$mixcfg" post-mixed
+    # Transactional refusal regression: discard of the first and cancel of the
+    # second must leave every dirty state intact; the repeated exit asks again.
+    txcfg="$case_dir/perf-txcfg"
+    perf_ini "$txcfg"
+    mkdir -p "$case_dir/tx"
+    cp "$fixdir/first-tx.txt" "$fixdir/second-tx.txt" "$case_dir/tx/"
+    tx_before=$(sha256sum "$case_dir/tx/first-tx.txt" "$case_dir/tx/second-tx.txt")
+    run_session_probe "$txcfg" close-transactional "$case_dir/tx/first-tx.txt" "$case_dir/tx/second-tx.txt"
+    tx_after=$(sha256sum "$case_dir/tx/first-tx.txt" "$case_dir/tx/second-tx.txt")
+    [[ $tx_before == "$tx_after" ]] || { echo "close-transactional: disk bytes must be untouched by discards"; exit 1; }
+    echo "PASS driver: transactional close left the disk bytes untouched"
+    run_session_probe "$txcfg" post-transactional
     # Snapshot taken while the file was small survives a lowered threshold.
     lowcfg="$case_dir/perf-lowcfg"
     ini_env "$lowcfg"

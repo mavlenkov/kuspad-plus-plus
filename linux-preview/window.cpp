@@ -1344,7 +1344,10 @@ private:
 	void confirmRecoveredSession(const QString &diagnostic);
 	void configureBackupTimer();
 	void queueSnapshot();
-	bool snapshot(bool includeChanges, QString &error);
+	// The discarded set is the transactional state of one exit attempt: the
+	// documents in it keep their real dirty memory state, but the session
+	// entry must record them clean so a restore never revives abandoned edits.
+	bool snapshot(bool includeChanges, QString &error, const QSet<DocumentState *> *discarded = nullptr);
 	void periodicSnapshot();
 	void saveSessionFile();
 	NppSession::File sessionFileInfo(DocumentPage *page) const;
@@ -1820,7 +1823,7 @@ void PreviewWindow::queueSnapshot()
 	});
 }
 
-bool PreviewWindow::snapshot(bool includeChanges, QString &error)
+bool PreviewWindow::snapshot(bool includeChanges, QString &error, const QSet<DocumentState *> *discarded)
 {
 	SessionStore::Snapshot state;
 	state.activeView = _tabs == _views[1] ? 1 : 0;
@@ -1856,7 +1859,7 @@ bool PreviewWindow::snapshot(bool includeChanges, QString &error)
 			item.ansiMode = page->doc->ansiMode;
 			item.eolMode = page->send(SCI_GETEOLMODE);
 			item.endings = QString::fromUtf8(page->doc->info.endings);
-			item.dirty = includeChanges && page->isDirty();
+			item.dirty = includeChanges && page->isDirty() && !(discarded && discarded->contains(page->doc.get()));
 			// Clear Change History empties the undo buffer and this Scintilla resets
 			// the save point with it, but the text can still differ from the disk
 			// revision — dirtyBeyondUndo is exactly that state and must be captured
@@ -7792,6 +7795,12 @@ void PreviewWindow::closeEvent(QCloseEvent *event)
 		// must not treat it as such: closing asks the regular save/discard/
 		// cancel question for every one of them before leaving. Small dirty
 		// documents stay protected by the snapshot and are never asked about.
+		// The prompt loop must be fully transactional: nothing about the
+		// documents or the session may change until every answer is in. A
+		// discard is only remembered in a local set — a later cancel, a save
+		// error, the project panel or a failed snapshot aborts the close with
+		// every dirty flag intact, so a repeated exit asks again.
+		QSet<DocumentState *> discarded;
 		{
 			const auto documents = uniqueDocuments(_views[0]);
 			int unprotected = 0;
@@ -7810,14 +7819,10 @@ void PreviewWindow::closeEvent(QCloseEvent *event)
 						resolved = false;
 						break;
 					}
-					// A discarded document keeps its dirty flag in memory, but
-					// the edits are abandoned at exit: dropping the flag here is
-					// what keeps the final snapshot below from reviving them.
+					// Saved documents are clean now; a still dirty document
+					// after a positive answer can only be a discard.
 					if (page->isDirty())
-					{
-						page->send(SCI_SETSAVEPOINT);
-						page->doc->dirtyBeyondUndo = false;
-					}
+						discarded.insert(page->doc.get());
 				}
 				if (!resolved)
 				{
@@ -7826,13 +7831,16 @@ void PreviewWindow::closeEvent(QCloseEvent *event)
 				}
 			}
 		}
-		if (snapshot(true, error))
+		// Panels before the snapshot: the discard-aware snapshot is the point
+		// of no return of this exit attempt, so every cancellable check must
+		// pass before it is written.
+		if (!checkProjectPanels())
 		{
-			if (!checkProjectPanels())
-			{
-				event->ignore();
-				return;
-			}
+			event->ignore();
+			return;
+		}
+		if (snapshot(true, error, &discarded))
+		{
 			_backupTimer.stop();
 			saveDockLayout();
 			saveProjectPanelSettings();
