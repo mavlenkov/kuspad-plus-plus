@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QDockWidget>
 #include <QFileDialog>
+#include "dialog-drive.h"
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QMenu>
@@ -72,31 +73,47 @@ void command(QMainWindow &window, int id)
 	QCoreApplication::processEvents();
 }
 
-void enterFilename(QFileDialog &dialog, const QString &name)
+// Types the name and accepts only once the chooser really resolves it,
+// reporting whether that happened; the caller polls, so a clobbered attempt
+// simply retries on the next tick.
+bool enterFilename(QFileDialog &dialog, const QString &name, bool save)
 {
 	const auto path = QDir::current().absoluteFilePath(name);
-	// selectFile() can retain the suggested draft name while the filesystem model is loading.
 	auto *field = dialog.findChild<QLineEdit *>("fileNameEdit");
 	check(field && field->isVisible(), "the file chooser shows an editable filename");
-	field->setText(path);
-	check(dialog.selectedFiles() == QStringList{path}, "the file chooser resolves the name entered in the visible field");
+	// Save dialogs need real key input against the stale list selection of
+	// the suggested existing file; open dialogs resolve plain entry exactly.
+	if (save)
+		typeFileNameKeys(field, path);
+	else
+	{
+		field->setText(path);
+		QApplication::processEvents();
+	}
+	if (dialog.selectedFiles() != QStringList{path})
+		return false; // the suggested name clobbered this attempt; the next poll retries
 	QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+	return true;
 }
 
 void choose(QMainWindow &window, int id, const QString &name)
 {
 	bool answered = false;
-	QTimer timer;
-	timer.setSingleShot(true);
-	QObject::connect(&timer, &QTimer::timeout, [&] {
-		auto *dlg = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-		check(dlg, "expected a file chooser");
+	const bool save = id != IDM_FILE_OPEN && id != IDM_FILE_LOADSESSION;
+	// Only the document save dialogs carry a suggested name; the session
+	// dialog starts empty.
+	const bool prefill = id == IDM_FILE_SAVEAS || id == IDM_FILE_SAVECOPYAS;
+	driveFileDialog({}, prefill, "split file chooser", [&](QFileDialog &dialog, QLineEdit &) {
+		if (!enterFilename(dialog, name, save))
+			return false;
 		answered = true;
-		enterFilename(*dlg, name);
+		return true;
 	});
-	timer.start(0);
 	command(window, id);
 	check(answered, "the file chooser was used");
+	// Bare Xvfb has no window manager to return the native focus stolen by
+	// the modal chooser; put it back the way the harness does at startup.
+	xdo({"windowfocus", "--sync", QString::number(window.winId())});
 }
 
 template <typename Function>
@@ -210,7 +227,17 @@ void transfer(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
 	check(main.count() == 1 && name(main, 0) == keeper && sub.count() == 1 && sub.isVisible(),
 		"moving one of two files creates a second pane and removes its original tab");
 	auto &right = pageAt(sub, 0);
-	check(focused(right), "Move focuses the destination editor");
+	// Native focus settles through the event loop after the tab move; a bare
+	// Xvfb has no window manager smoothing the transition over.
+	bool settled = false;
+	for (int turn = 0; turn < 50 && !settled; ++turn)
+	{
+		QEventLoop loopTurn;
+		QTimer::singleShot(20, &loopTurn, &QEventLoop::quit);
+		loopTurn.exec();
+		settled = focused(right);
+	}
+	check(settled, "Move focuses the destination editor");
 	selection(right, 28, 15);
 	check(right.send(SCI_GETFIRSTVISIBLELINE) == 40, "moving the tab transfers its scroll position");
 	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
@@ -481,8 +508,11 @@ void saveSingleClone(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
 		}
 		if (auto *dialog = qobject_cast<QFileDialog *>(modal))
 		{
-			check(confirmations == 1 && ++choices == 1, "exactly one filename prompt for the untitled clone");
-			enterFilename(*dialog, filename);
+			if (enterFilename(*dialog, filename, true))
+			{
+				++choices;
+				check(confirmations == 1 && choices == 1, "exactly one filename prompt for the untitled clone");
+			}
 		}
 	});
 	responder.start(10);

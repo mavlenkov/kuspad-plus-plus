@@ -155,9 +155,10 @@ class ProjectPanel final : public QDockWidget
 {
 public:
 	ProjectPanel(QWidget *parent, int index, std::function<void(const QString &)> openFile, std::function<void(int)> findProjects,
-		std::function<QString()> workspaceExtension)
+		std::function<QString()> workspaceExtension, std::function<QString()> initialDir = {}, std::function<void(const QString &)> visitedDir = {})
 		: QDockWidget(NppUiLanguage::panel("ProjectManager", "PanelTitle") + u' ' + QString::number(index + 1), parent),
-		_index(index), _openFile(std::move(openFile)), _findProjects(std::move(findProjects)), _workspaceExtension(std::move(workspaceExtension))
+		_index(index), _openFile(std::move(openFile)), _findProjects(std::move(findProjects)), _workspaceExtension(std::move(workspaceExtension)),
+		_initialDir(std::move(initialDir)), _visitedDir(std::move(visitedDir))
 	{
 		setObjectName(QStringLiteral("projectPanel%1").arg(index + 1));
 		auto *body = new QWidget(this);
@@ -302,9 +303,12 @@ public:
 
 	bool saveWorkspaceAs(bool copy)
 	{
+		// ProjectPanel.cpp:1271 of the original: setFolder(getWorkSpaceFilePath)
+		// has the priority; only an unsaved workspace falls back to the
+		// Default Directory rules.
 		QString directory = _workspaceFilePath;
 		if (directory.isEmpty())
-			directory = _lastDirectory;
+			directory = sharedDir();
 		QFileDialog dialog(window(), menuLabel(IDM_PROJECT_SAVEASWS), directory, workspaceFileFilter());
 		dialog.setAcceptMode(QFileDialog::AcceptSave);
 		dialog.setFileMode(QFileDialog::AnyFile);
@@ -319,10 +323,18 @@ public:
 		for (;;)
 		{
 			if (dialog.exec() != QDialog::Accepted)
+			{
+				// OnFolderChanging of the original feeds the memory even
+				// when the dialog is cancelled.
+				visitDir(dialog.directory().absolutePath());
 				return false;
+			}
 			const auto selected = dialog.selectedFiles();
 			if (selected.isEmpty())
+			{
+				visitDir(dialog.directory().absolutePath());
 				return false;
+			}
 			path = selected.constFirst();
 			if (!QFileInfo::exists(path) || confirmWorkspaceOverwrite(path))
 				break;
@@ -330,7 +342,8 @@ public:
 		}
 		if (!writeWorkspace(path, !copy))
 			return false;
-		_lastDirectory = QFileInfo(path).absolutePath();
+		// The memory carries the visited folder, not the typed target.
+		visitDir(dialog.directory().absolutePath());
 		if (!copy)
 		{
 			_workspaceFilePath = QFileInfo(path).absoluteFilePath();
@@ -437,6 +450,27 @@ private:
 	QMenu *_workspaceMenu, *_projectMenu, *_folderMenu, *_fileMenu;
 	QToolButton *_workspaceButton, *_editButton;
 	QString _workspaceFilePath, _lastDirectory;
+	std::function<QString()> _initialDir;
+	std::function<void(const QString &)> _visitedDir;
+	// The fallback folder of the original CustomFileDialog: the Default
+	// Directory rules of the editor, with the panel-local memory only where
+	// the original keeps no rule of its own.
+	QString sharedDir() const
+	{
+		if (_initialDir)
+			if (const auto dir = _initialDir(); !dir.isEmpty())
+				return dir;
+		return _lastDirectory;
+	}
+	void visitDir(const QString &path)
+	{
+		if (path.isEmpty())
+			return;
+		const auto dir = QFileInfo(path).isDir() ? QFileInfo(path).absoluteFilePath() : QFileInfo(path).absolutePath();
+		_lastDirectory = dir;
+		if (_visitedDir)
+			_visitedDir(dir);
+	}
 	bool _dirty = false, _updating = false;
 	QHash<QString, QIcon> _icons;
 
@@ -810,8 +844,15 @@ private:
 			{
 				if (!saveWorkspaceRequest())
 					return;
-				const auto path = QFileDialog::getOpenFileName(window(), menuLabel(id), _lastDirectory,
-					workspaceFileFilter());
+				// No setFolder in the original: the shared Default Directory
+				// fallback governs; the visited folder is remembered even on cancel.
+				QFileDialog dialog(window(), menuLabel(id), sharedDir(), workspaceFileFilter());
+				dialog.setAcceptMode(QFileDialog::AcceptOpen);
+				dialog.setFileMode(QFileDialog::ExistingFile);
+				QString path;
+				if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+					path = dialog.selectedFiles().constFirst();
+				visitDir(dialog.directory().absolutePath());
 				if (!path.isEmpty() && !openWorkspace(path, true))
 					showMessage("ProjectPanelOpenFailed", {}, QMessageBox::Ok);
 				break;
@@ -897,11 +938,17 @@ private:
 	}
 	void addFiles(QTreeWidgetItem *parent)
 	{
-		const auto paths = QFileDialog::getOpenFileNames(window(), menuLabel(IDM_PROJECT_ADDFILES), _lastDirectory,
+		// Plain fallback in the original here as well.
+		QFileDialog dialog(window(), menuLabel(IDM_PROJECT_ADDFILES), sharedDir(),
 			NppUiLanguage::port("project.all-files-filter"));
+		dialog.setAcceptMode(QFileDialog::AcceptOpen);
+		dialog.setFileMode(QFileDialog::ExistingFiles);
+		QStringList paths;
+		if (dialog.exec() == QDialog::Accepted)
+			paths = dialog.selectedFiles();
+		visitDir(dialog.directory().absolutePath());
 		if (paths.isEmpty())
 			return;
-		_lastDirectory = QFileInfo(paths.first()).absolutePath();
 		for (const auto &path : paths)
 			addNode(ProjectTree::File, QFileInfo(path).fileName(), parent, QFileInfo(path).absoluteFilePath());
 		parent->setExpanded(true);

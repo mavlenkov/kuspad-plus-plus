@@ -4,8 +4,8 @@
 
 | Счётчик | Единиц |
 | --- | ---: |
-| есть ссылка в тесте (не доказательство поведения) | 284 |
-| ссылка в логике порта, тест не именует | 83 |
+| есть ссылка в тесте (не доказательство поведения) | 286 |
+| ссылка в логике порта, тест не именует | 81 |
 | динамическое семейство | 0 |
 | согласованное отложенное поведение первого выпуска | 2 |
 | пробел: нет обработчика | 0 |
@@ -38,7 +38,7 @@
 | Команда | Меню | Строка ресурса | Сочетание по умолчанию |
 | --- | --- | --- | --- |
 
-## Ссылка в логике без именующего теста (82)
+## Ссылка в логике без именующего теста (80)
 
 | Команда | Меню | Строка ресурса | Связь |
 | --- | --- | --- | --- |
@@ -119,11 +119,9 @@
 | IDM_PROJECT_NEWFOLDER | Проект | IDM_PROJECT_NEWFOLDER | project-panel.h |
 | IDM_PROJECT_NEWPROJECT | Проект | IDM_PROJECT_NEWPROJECT | project-panel.h |
 | IDM_PROJECT_NEWWS | Проект | IDM_PROJECT_NEWWS | project-panel.h |
-| IDM_PROJECT_OPENWS | Проект | IDM_PROJECT_OPENWS | project-panel.h |
 | IDM_PROJECT_RELOADWS | Проект | IDM_PROJECT_RELOADWS | project-panel.h |
 | IDM_PROJECT_RENAME | Проект | IDM_PROJECT_RENAME | project-panel.h |
 | IDM_PROJECT_SAVEACOPYASWS | Проект | IDM_PROJECT_SAVEACOPYASWS | project-panel.h |
-| IDM_PROJECT_SAVEASWS | Проект | IDM_PROJECT_SAVEASWS | project-panel.h |
 
 ## Переводы команд (nativeLang)
 

@@ -1,6 +1,7 @@
 #include "ScintillaEditBase.h"
 #include "../../lexilla/include/SciLexer.h"
 #include "menuCmdID.h"
+#include "dialog-drive.h"
 #include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
@@ -102,18 +103,10 @@ void answerCommand(QMainWindow &window, int id, std::initializer_list<QMessageBo
 	require(answered, "command asked before changing or closing a document");
 }
 
+// (stable-tick accept driver)
 void choose(QMainWindow &window, int commandId, const QString &path)
 {
-	QTimer::singleShot(0, [&] {
-		auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-		if (!dialog)
-			qFatal("Session stage %s: requested file dialog did not appear", qgetenv("NPP_SESSION_TEST_STAGE").constData());
-		auto *name = dialog->findChild<QLineEdit *>("fileNameEdit");
-		if (!name)
-			qFatal("Session stage %s: file name field missing", qgetenv("NPP_SESSION_TEST_STAGE").constData());
-		name->setText(path);
-		QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
-	});
+	driveFileDialog(path, true, "session file picker");
 	command(window, commandId);
 }
 

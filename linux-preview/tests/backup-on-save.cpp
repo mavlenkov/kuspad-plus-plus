@@ -6,6 +6,7 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QFileDialog>
+#include "dialog-drive.h"
 #include <QDir>
 #include <QFile>
 #include <QGroupBox>
@@ -211,12 +212,11 @@ void stageSaveAs(QMainWindow &window)
 	QApplication::processEvents();
 	QTest::keyClick(&page, 'Z');
 	QApplication::processEvents();
-	QTimer::singleShot(0, [] {
-		auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-		check(dialog, "Save As file picker");
-		dialog->findChild<QLineEdit *>("fileNameEdit")->setText(QStringLiteral("saveas-copy.txt"));
-		QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
-	});
+	// Poll until the picker is fully constructed: firing on the first loop
+	// turn races its own initialization, the typed name gets overwritten by
+	// the suggested one and the accept lands in an unanswered overwrite
+	// confirmation of the existing file.
+	driveFileDialog(QStringLiteral("saveas-copy.txt"), true, "Save As file picker");
 	command(window, IDM_FILE_SAVEAS);
 	for (int i = 0; i < 10; ++i) { QApplication::processEvents(); QTest::qWait(20); }
 	check(QFile::exists(QStringLiteral("saveas-copy.txt")), "Save As wrote the new file");

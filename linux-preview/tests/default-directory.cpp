@@ -3,6 +3,7 @@
 // current document, remember last used, custom with environment variables,
 // the exact bytes written, cancellation and restart persistence.
 #include "menuCmdID.h"
+#include "../../PowerEditor/src/WinControls/ProjectPanel/ProjectPanel_rc.h"
 
 #include <QAction>
 #include <QApplication>
@@ -89,11 +90,30 @@ void preferences(QMainWindow &window, const std::function<void(QWidget &)> &use)
 // Drives the next modal file dialog: verifies the initial directory and
 // either accepts the typed path or cancels. The timer fires inside the
 // modal loop of the dialog.
+// The non-native dialog resolves typed names correctly only once fully
+// constructed; firing the driver on the very first loop turn races its own
+// initialization (the typed text gets overwritten or the accept resolves
+// stale state), so poll until the dialog is visible and settled first.
 void fileDialog(const QString &wantDir, const QString &typePath, bool accept, const char *what)
 {
-	QTimer::singleShot(0, [wantDir, typePath, accept, what] {
+	auto *ticks = new int(0);
+	auto *timer = new QTimer(qApp);
+	QObject::connect(timer, &QTimer::timeout, qApp, [timer, ticks, wantDir, typePath, accept, what] {
+		++*ticks;
+		check(*ticks < 200, what);
 		auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-		check(dialog, what);
+		if (!dialog || !dialog->isVisible())
+			return;
+		auto *edit = dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+		if (!edit)
+			return;
+		// Accepting too early races the asynchronous suggested-name fill:
+		// the typed target gets overwritten by the existing suggestion.
+		if (accept && edit->text().isEmpty())
+			return;
+		timer->stop();
+		timer->deleteLater();
+		delete ticks;
 		const auto initial = dialog->directory();
 		if (!wantDir.isEmpty())
 		{
@@ -102,12 +122,46 @@ void fileDialog(const QString &wantDir, const QString &typePath, bool accept, co
 		}
 		if (accept)
 		{
-			control<QLineEdit>(*dialog, "fileNameEdit").setText(typePath);
+			edit->setText(typePath);
+			QApplication::processEvents();
+			if (edit->text() != typePath)
+				edit->setText(typePath);
 			QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
 		}
 		else
 			QMetaObject::invokeMethod(dialog, "reject", Qt::DirectConnection);
 	});
+	timer->start(25);
+}
+
+// Drives a modal dialog through navigation (and optionally a typed name)
+// followed by Cancel, with the same visibility polling as fileDialog.
+void navigateAndCancel(const QString &navDir, const char *what, const QString &typed = {})
+{
+	auto *ticks = new int(0);
+	auto *timer = new QTimer(qApp);
+	QObject::connect(timer, &QTimer::timeout, qApp, [timer, ticks, navDir, what, typed] {
+		++*ticks;
+		check(*ticks < 200, what);
+		auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+		if (!dialog || !dialog->isVisible() || !dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit")))
+			return;
+		timer->stop();
+		timer->deleteLater();
+		delete ticks;
+		if (!navDir.isEmpty())
+		{
+			dialog->setDirectory(QDir(navDir));
+			QApplication::processEvents();
+		}
+		if (!typed.isEmpty())
+		{
+			control<QLineEdit>(*dialog, "fileNameEdit").setText(typed);
+			QApplication::processEvents();
+		}
+		QMetaObject::invokeMethod(dialog, "reject", Qt::DirectConnection);
+	});
+	timer->start(25);
 }
 
 // Watches overwrite confirmations: counts them and answers Yes. Exactly one
@@ -276,7 +330,26 @@ void stageRemember(QMainWindow &window)
 	fileDialog(dirOut, {}, false, "remember mode ignores the document directory");
 	command(window, IDM_FILE_OPEN);
 	settle();
+	// OnFolderChanging of the original: navigating inside the dialog reseeds
+	// the memory even when the dialog is then cancelled.
+	const auto dirA = qEnvironmentVariable("PREVIEW_DD_DIRA");
+	navigateAndCancel(dirA, "Open displayed for the navigation test");
+	command(window, IDM_FILE_OPEN);
+	settle();
+	settings.sync();
+	check(QDir::cleanPath(settings.value("DefaultDir/lastUsedDir").toString()) == QDir::cleanPath(dirA),
+		"cancel after navigating still reseeds the memory");
+	// A merely typed name never feeds the memory: typing a path elsewhere and
+	// cancelling keeps the visited folder.
+	const auto dirB = qEnvironmentVariable("PREVIEW_DD_DIRB");
+	navigateAndCancel({}, "Open displayed for the typed-name test", dirB + QStringLiteral("/two.txt"));
+	command(window, IDM_FILE_OPEN);
+	settle();
+	settings.sync();
+	check(QDir::cleanPath(settings.value("DefaultDir/lastUsedDir").toString()) == QDir::cleanPath(dirA),
+		"a merely typed file name never reseeds the memory");
 	std::puts("PASS remember-last mode: seeded start, confirmation reseeds, tabs irrelevant");
+	std::puts("PASS cancel-after-navigation reseeds the memory, typed names never do");
 }
 
 void stageCustom(QMainWindow &window)
@@ -299,6 +372,65 @@ void stageCustom(QMainWindow &window)
 	std::puts("PASS custom mode: env expansion, missing-path fallback, cwd never touched");
 }
 
+void stageSessions(QMainWindow &window)
+{
+	// Load/Save Session use no explicit folder in the original: the shared
+	// Default Directory rules govern their initial directory too.
+	const auto dirlast = qEnvironmentVariable("PREVIEW_DD_REMEMBER");
+	fileDialog(dirlast, {}, false, "Load Session starts in the remembered directory");
+	command(window, IDM_FILE_LOADSESSION);
+	settle();
+	fileDialog(dirlast, {}, false, "Save Session starts in the remembered directory");
+	command(window, IDM_FILE_SAVESESSION);
+	settle();
+	std::puts("PASS session dialogs follow the shared directory rules");
+}
+
+void stageProjects(QMainWindow &window)
+{
+	// The project panel dialogs share the same fallback in the original:
+	// Open Workspace and Save Workspace As of an unsaved workspace start in
+	// the remembered directory, and cancelling after navigation reseeds it.
+	const auto dirlast = qEnvironmentVariable("PREVIEW_DD_REMEMBER");
+	const auto dirA = qEnvironmentVariable("PREVIEW_DD_DIRA");
+	command(window, IDM_VIEW_PROJECT_PANEL_1);
+	settle(300);
+	auto *panel = window.findChild<QWidget *>(QStringLiteral("projectPanel1"));
+	check(panel, "project panel one visible");
+	auto *wsMenu = panel->findChild<QMenu *>(QStringLiteral("projectWorkspaceMenu"));
+	check(wsMenu, "workspace menu present");
+	const auto trigger = [&](int id) {
+		for (auto *entry : wsMenu->actions())
+			if (entry->data().toInt() == id)
+			{
+				entry->trigger();
+				QApplication::processEvents();
+				return;
+			}
+		qFatal("DefaultDir: project menu command %d missing", id);
+	};
+	fileDialog(dirlast, {}, false, "Open Workspace starts in the remembered directory");
+	trigger(IDM_PROJECT_OPENWS);
+	settle();
+	// Navigating and cancelling reseeds the memory here as well.
+	navigateAndCancel(dirA, "Open Workspace displayed for the navigation test");
+	trigger(IDM_PROJECT_OPENWS);
+	settle();
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	settings.sync();
+	check(QDir::cleanPath(settings.value("DefaultDir/lastUsedDir").toString()) == QDir::cleanPath(dirA),
+		"project open cancellation after navigation reseeds the memory");
+	// Save Workspace As of the unsaved workspace falls back to the memory;
+	// cancelling it neither writes nor redirects anything.
+	fileDialog(dirA, {}, false, "Save Workspace As of an unsaved workspace starts in the memory");
+	trigger(IDM_PROJECT_SAVEASWS);
+	settle();
+	settings.sync();
+	check(QDir::cleanPath(settings.value("DefaultDir/lastUsedDir").toString()) == QDir::cleanPath(dirA),
+		"workspace save cancellation keeps the visited memory");
+	std::puts("PASS project panel dialogs share the directory rules incl. cancel memory");
+}
+
 void verify(QMainWindow &window)
 {
 	const auto stage = qEnvironmentVariable("PREVIEW_DD_STAGE");
@@ -307,6 +439,8 @@ void verify(QMainWindow &window)
 	else if (stage == "save") stageSave(window);
 	else if (stage == "remember") stageRemember(window);
 	else if (stage == "custom") stageCustom(window);
+	else if (stage == "sessions") stageSessions(window);
+	else if (stage == "projects") stageProjects(window);
 	else qFatal("DefaultDir: unknown stage");
 	qApp->quit();
 }

@@ -580,6 +580,16 @@ if [[ $probe == default-directory ]]; then
     ini_env "$ccfg"
     printf '[DefaultDir]\nopenSaveDir=2\ndefaultDir=%%NPP_DD_OUT%%\n' > "$ccfg/notepad-plus-plus/linux-preview.ini"
     run_probe "$ccfg" custom english ddb/two.txt
+    # Session dialogs share the directory rules in remember mode.
+    xcfg="$case_dir/dd-xcfg"
+    ini_env "$xcfg"
+    printf '[DefaultDir]\nopenSaveDir=1\nlastUsedDir=%s\n' "$dirlast" > "$xcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$xcfg" sessions english ddb/two.txt
+    # Project panel dialogs share the rules incl. the cancel memory.
+    pcfg="$case_dir/dd-pcfg"
+    ini_env "$pcfg"
+    printf '[DefaultDir]\nopenSaveDir=1\nlastUsedDir=%s\n' "$dirlast" > "$pcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$pcfg" projects english ddb/two.txt
     exit 0
 fi
 if [[ $probe == recent-history ]]; then

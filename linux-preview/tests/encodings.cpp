@@ -8,6 +8,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
+#include "dialog-drive.h"
 #include <QFileInfo>
 #include <QInputMethodEvent>
 #include <QLabel>
@@ -76,14 +77,7 @@ QString fixture(QTemporaryDir &dir, const QString &name, const QByteArray &bytes
 
 void choose(QMainWindow &window, int commandId, const QString &path)
 {
-	QTimer::singleShot(0, [&] {
-		auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-		check(dialog, "requested file dialog appeared");
-		auto *name = dialog->findChild<QLineEdit *>("fileNameEdit");
-		check(name, "file name field");
-		name->setText(path);
-		QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
-	});
+	driveFileDialog(path, commandId != IDM_FILE_OPEN, "encoding file picker");
 	command(window, commandId);
 }
 

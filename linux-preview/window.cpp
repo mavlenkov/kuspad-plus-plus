@@ -1989,8 +1989,13 @@ void PreviewWindow::saveSessionFile()
 	includeWorkspace->setEnabled(!_workspace->isHidden());
 	auto *grid = qobject_cast<QGridLayout *>(dialog.layout());
 	grid->addWidget(includeWorkspace, grid->rowCount(), 0, 1, grid->columnCount());
+	dialog.setDirectory(initialDir());
 	if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty())
+	{
+		rememberUsedDir(dialog.directory().absolutePath());
 		return;
+	}
+	rememberUsedDir(QFileInfo(dialog.selectedFiles().first()).absolutePath());
 	const auto path = dialog.selectedFiles().first();
 	NppSession::Document session;
 	if (includeWorkspace->isChecked())
@@ -3138,9 +3143,19 @@ void PreviewWindow::rememberUsedDir(const QString &path)
 
 void PreviewWindow::openFiles()
 {
-	const auto paths = QFileDialog::getOpenFileNames(this, NppUiLanguage::commandCaption(IDM_FILE_OPEN), initialDir());
-	if (!paths.isEmpty())
-		rememberUsedDir(paths.first());
+	// OnFolderChanging of the original CustomFileDialog tracks the visited
+	// folder during navigation and it lands in the remember-last memory even
+	// when the dialog is cancelled — never the merely typed file name.
+	QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_OPEN), initialDir());
+	dialog.setAcceptMode(QFileDialog::AcceptOpen);
+	dialog.setFileMode(QFileDialog::ExistingFiles);
+	QStringList paths;
+	if (dialog.exec() == QDialog::Accepted)
+		paths = dialog.selectedFiles();
+	// The Windows dialog navigates into the folder of an accepted typed
+	// path, so confirmation seeds the accepted file's folder; cancellation
+	// seeds only the folder actually visited.
+	rememberUsedDir(!paths.isEmpty() ? QFileInfo(paths.first()).absolutePath() : dialog.directory().absolutePath());
 	openPaths(paths);
 }
 
@@ -5348,10 +5363,15 @@ bool PreviewWindow::saveAs(DocumentPage *page)
 	// setDefFileName of the original seeds only the file NAME: the folder
 	// comes from the Default Directory mode even for file-backed documents.
 	const QString start = QDir(initialDir()).filePath(QFileInfo(page->suggestedPath()).fileName());
-	const QString path = QFileDialog::getSaveFileName(this, NppUiLanguage::commandCaption(IDM_FILE_SAVEAS), start);
+	QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_SAVEAS), start);
+	dialog.setAcceptMode(QFileDialog::AcceptSave);
+	dialog.setFileMode(QFileDialog::AnyFile);
+	QString path;
+	if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+		path = dialog.selectedFiles().constFirst();
+	rememberUsedDir(!path.isEmpty() ? QFileInfo(path).absolutePath() : dialog.directory().absolutePath());
 	if (path.isEmpty())
 		return false;
-	rememberUsedDir(path);
 	return writeFile(page, path);
 }
 
@@ -8569,7 +8589,8 @@ void PreviewWindow::addProjectPanels()
 		auto *panel = new ProjectPanel(this, i, [this](const QString &path) { openPaths({path}); }, [this](unsigned panels) {
 			if (_findDialog && currentDocument())
 				_findDialog->showProjects(panels, textForFindWithSettings(*currentDocument(), _preferences));
-		}, [this] { return _preferences.value(workspaceFileExtension).toString(); });
+		}, [this] { return _preferences.value(workspaceFileExtension).toString(); },
+			[this] { return initialDir(); }, [this](const QString &dir) { rememberUsedDir(dir); });
 		_projects[i] = panel;
 		addDockWidget(Qt::LeftDockWidgetArea, panel);
 		panel->hide();
@@ -10661,7 +10682,13 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 	onCommand(IDM_FILE_OPEN, &PreviewWindow::openFiles);
 	onCommand(IDM_FILE_SAVESESSION, &PreviewWindow::saveSessionFile);
 	onCommand(IDM_FILE_LOADSESSION, [this] {
-		const auto path = QFileDialog::getOpenFileName(this, NppUiLanguage::commandCaption(IDM_FILE_LOADSESSION));
+		QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_LOADSESSION), initialDir());
+		dialog.setAcceptMode(QFileDialog::AcceptOpen);
+		dialog.setFileMode(QFileDialog::ExistingFile);
+		QString path;
+		if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+			path = dialog.selectedFiles().constFirst();
+		rememberUsedDir(!path.isEmpty() ? QFileInfo(path).absolutePath() : dialog.directory().absolutePath());
 		if (!path.isEmpty())
 			loadSessionFile(path);
 	});
@@ -10684,12 +10711,15 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 	onCommand(IDM_FILE_SAVECOPYAS, [this] {
 		auto *page = currentDocument();
 		const QString start = QDir(initialDir()).filePath(QFileInfo(page->suggestedPath()).fileName());
-		const auto path = QFileDialog::getSaveFileName(this, NppUiLanguage::commandCaption(IDM_FILE_SAVECOPYAS), start);
+		QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_SAVECOPYAS), start);
+		dialog.setAcceptMode(QFileDialog::AcceptSave);
+		dialog.setFileMode(QFileDialog::AnyFile);
+		QString path;
+		if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+			path = dialog.selectedFiles().constFirst();
+		rememberUsedDir(!path.isEmpty() ? QFileInfo(path).absolutePath() : dialog.directory().absolutePath());
 		if (!path.isEmpty())
-		{
-			rememberUsedDir(path);
 			writeFile(page, path, true);
-		}
 	});
 	addEncodingMenu();
 	for (auto [id, mode] : {std::pair{IDM_FORMAT_TODOS, SC_EOL_CRLF}, std::pair{IDM_FORMAT_TOUNIX, SC_EOL_LF},

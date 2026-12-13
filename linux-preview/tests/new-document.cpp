@@ -8,6 +8,7 @@
 #include <QComboBox>
 #include <QDir>
 #include <QFileDialog>
+#include "dialog-drive.h"
 #include <QInputMethodEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -198,12 +199,7 @@ void saveText(QMainWindow &window, ScintillaEditBase &editor, const QString &las
 	QTest::keyClick(&editor, Qt::Key_Return);
 	type(editor, lastLine);
 	check(window.isWindowModified(), "typing marks the draft dirty");
-	QTimer::singleShot(0, [&] {
-		auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-		check(dialog, "Save As displays the file picker");
-		control<QLineEdit>(*dialog, "fileNameEdit").setText(path);
-		QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
-	});
+	driveFileDialog(path, true, "Save As displays the file picker");
 	command(window, IDM_FILE_SAVEAS);
 	QFile output(path);
 	check(output.open(QIODevice::ReadOnly) && output.readAll() == bytes && window.windowFilePath() == path && !window.isWindowModified(),

@@ -10,6 +10,7 @@
 #include <QApplication>
 #include <QFile>
 #include <QFileDialog>
+#include "dialog-drive.h"
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QMessageBox>
@@ -213,15 +214,7 @@ void saveAsFail()
 		if (page.send(SCI_GETLENGTH) == 0)
 			return;
 		append(page, "\r\nCOPY-MARK");
-		QTimer::singleShot(0, [] {
-			auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-			if (!dialog)
-				qFatal("Large-file stage %s: save-as dialog did not appear", context.stage.constData());
-			auto *name = dialog->findChild<QLineEdit *>("fileNameEdit");
-			require(name, "file name field in save-as dialog");
-			name->setText(QStringLiteral("копия.txt"));
-			QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
-		});
+		driveFileDialog(QStringLiteral("копия.txt"), true, "large-file save-as dialog");
 		expectErrorDialog({});
 		command(*context.window, IDM_FILE_SAVEAS);
 		context.step = 1;
@@ -240,15 +233,7 @@ void saveAsFail()
 		require(bytes(QStringLiteral("источник.txt")) == expectation("NPP_EXPECT_DISK_ORIGINAL"),
 			"source bytes exactly untouched by the failed save-as");
 		fprintf(stderr, "saveas-fail: first attempt failed, no partial file, binding intact, retrying\n");
-		QTimer::singleShot(0, [] {
-			auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-			if (!dialog)
-				qFatal("Large-file stage %s: second save-as dialog did not appear", context.stage.constData());
-			auto *name = dialog->findChild<QLineEdit *>("fileNameEdit");
-			require(name, "file name field in second save-as dialog");
-			name->setText(QStringLiteral("копия.txt"));
-			QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
-		});
+		driveFileDialog(QStringLiteral("копия.txt"), true, "large-file save-as dialog");
 		command(*context.window, IDM_FILE_SAVEAS);
 		context.step = 2;
 		return;
