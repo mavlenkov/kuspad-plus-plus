@@ -674,13 +674,12 @@ inline void applyGlobalFrame(ScintillaEditBase &editor, bool clearAll = true)
 	indicator(QStringLiteral("Mark Style 3"), SCE_UNIVERSAL_FOUND_STYLE_EXT3, rgb(0xff, 0xff, 0));
 	indicator(QStringLiteral("Mark Style 4"), SCE_UNIVERSAL_FOUND_STYLE_EXT4, rgb(0x80, 0, 0xff));
 	indicator(QStringLiteral("Mark Style 5"), SCE_UNIVERSAL_FOUND_STYLE_EXT5, rgb(0, 0x80, 0));
-	// Representation colour channels exist independently of whether the EOL
-	// representation is currently visible. The custom/plain appearance mode is a
-	// separate Preferences setting, but the theme channel itself is upstream data.
-	const auto *eol = store.global(QStringLiteral("EOL custom color"));
-	const int eolColour = (eol ? eol->foreground : liteGrey) | int(0xff000000u);
-	editor.send(SCI_SETREPRESENTATIONCOLOUR, reinterpret_cast<uptr_t>("\r"), eolColour);
-	editor.send(SCI_SETREPRESENTATIONCOLOUR, reinterpret_cast<uptr_t>("\n"), eolColour);
+	// The EOL/non-printing representation colours are intentionally not written
+	// here: SCI_SETREPRESENTATIONCOLOUR force-enables the COLOUR appearance flag
+	// inside Scintilla, so the appearance mode would be lost on every theme pass.
+	// ViewOptions owns the representation state and re-applies it — reading the
+	// colours from this very theme — after each language/theme update, exactly
+	// like the setCRLF/maintainStateForNpc calls of the original.
 }
 
 inline bool mergedLexerValue(const QStringList &languages, int id, const XmlStyle &fallback, XmlStyle &value)

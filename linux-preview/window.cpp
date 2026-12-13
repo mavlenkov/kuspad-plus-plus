@@ -552,6 +552,7 @@ public:
 	// reaches Scintilla, so the caret and the selection survive — the context
 	// menu itself is a separate event and still opens.
 	std::function<bool()> keepSelectionOnRightClick;
+	bool blockInputC0 = true; // ScintillaViewParams::_npcNoInputC0 of the original
 	std::function<bool(QKeyEvent *)> editShortcutFallback;
 	std::function<void(int)> autoIndentInput;
 	std::function<void()> applyIndentation;
@@ -802,6 +803,38 @@ protected:
 			return ScintillaEditBase::mouseMoveEvent(event);
 		auto mirrored = mirroredMouseEvent(event);
 		ScintillaEditBase::mouseMoveEvent(&mirrored);
+	}
+
+	void inputMethodEvent(QInputMethodEvent *event) override
+	{
+		// The WM_CHAR swallow of the original: control characters never reach
+		// the document while the Editing 2 preference says so. Qt's own key
+		// path already drops non-printable key text, so an IME commit string
+		// (Ctrl+Shift+U input and friends) is the only way they can arrive.
+		if (blockInputC0 && !event->commitString().isEmpty())
+		{
+			QString commit;
+			bool dropped = false;
+			for (const QChar ch : event->commitString())
+			{
+				const ushort code = ch.unicode();
+				if (code <= 31 || code == 127)
+				{
+					dropped = true;
+					continue;
+				}
+				commit.append(ch);
+			}
+			if (dropped)
+			{
+				QInputMethodEvent filtered(event->preeditString(), event->attributes());
+				filtered.setCommitString(commit, event->replacementStart(), event->replacementLength());
+				ScintillaEditBase::inputMethodEvent(&filtered);
+				event->accept();
+				return;
+			}
+		}
+		ScintillaEditBase::inputMethodEvent(event);
 	}
 
 	void keyPressEvent(QKeyEvent *key) override
@@ -1241,7 +1274,7 @@ private:
 	NppContextMenu::Model _editorContextMenu;
 	bool _editorContextMenuLoaded = false;
 	void applyStyleTheme();
-	void showStyleConfigurator();
+	void showStyleConfigurator(const QString &preselectGlobalStyle = QString());
 	template <class Handler> QAction *onCommand(int id, Handler handler)
 	{
 		auto *item = _menus.activate(id);
@@ -1513,10 +1546,16 @@ bool PreviewWindow::setDocumentLanguage(DocumentPage *page, int id, bool force)
 	if (auto *peer = peerIn(page, otherView(tabsFor(page))))
 		peer->setLanguage(id, true, true);
 	// The theme pass of setLanguage rewrites the caret-line element colour;
-	// the Editing 1 indicator mode must win over it again.
+	// the Editing 1 indicator mode must win over it again. The representation
+	// colours/appearances of Editing 2 are restored the same way — the
+	// maintainStateForNpc/setCRLF pair of the original setLangType.
 	for (auto *view : _views)
 		if (auto *peer = peerIn(page, view))
+		{
 			NppEditing::applyToPage(*peer, _preferences);
+			if (_viewOptions)
+				_viewOptions->restoreRepresentations(*peer);
+		}
 	if (page == currentDocument())
 	{
 		queueMapReload();
@@ -2950,6 +2989,7 @@ void PreviewWindow::preparePage(DocumentPage &page)
 	page.volatileFindNext = _menus.command(IDM_SEARCH_VOLATILE_FINDNEXT);
 	page.fillContextMenu = [this](DocumentPage *editor, QMenu *menu) { fillEditorContextMenu(editor, menu); };
 	page.setMultiEditing(_preferences.value(multiSelectionKey, true).toBool(), _preferences.value(columnToMultiEditKey, true).toBool());
+	page.blockInputC0 = _preferences.value(ViewOptions::npcNoInputC0Key, true).toBool();
 	page.send(SCI_SETADDITIONALSELECTIONTYPING, true);
 	page.send(SCI_SETMULTIPASTE, SC_MULTIPASTE_EACH);
 	page.send(SCI_SETMOUSESELECTIONRECTANGULARSWITCH, true);
@@ -3887,9 +3927,14 @@ void PreviewWindow::updateSaveActions()
 
 QWidget *PreviewWindow::multiEditingPage(QWidget *parent)
 {
+	// IDD_PREFERENCE_SUB_EDITING2 of the original: the Multi-Editing group,
+	// the EOL (CRLF) representation group and the Non-Printing Characters
+	// group. Every control applies live — the NPPM_INTERNAL_SETMULTISELECTION/
+	// CRLFFORMCHANGED/SETNPC/NPCFORMCHANGED broadcasts of the original.
 	auto *page = new QWidget(parent);
 	auto *layout = new QVBoxLayout(page);
 	const auto caption = [](int id) { return NppUiLanguage::dialog("Preference/Scintillas2", id); };
+	const auto tip = [](const char *id, const QString &fallback) { return NppUiLanguage::misc(id, fallback); };
 	auto *group = new QGroupBox(caption(IDC_GB_STATIC_MULTIEDITING), page);
 	auto *options = new QGridLayout(group);
 	auto *multi = new QCheckBox(caption(IDC_CHECK_MULTISELECTION), group);
@@ -3903,7 +3948,82 @@ QWidget *PreviewWindow::multiEditingPage(QWidget *parent)
 	options->addWidget(multi, 0, 0, 1, 2);
 	options->addWidget(column, 1, 1);
 	layout->addWidget(group);
+
+	// --- EOL (CRLF): two exclusive radios plus the custom-colour checkbox,
+	// mapping onto the four upstream eolMode values exactly like the dialog. ---
+	auto *eolGroup = new QGroupBox(caption(IDC_GB_STATIC_CRLF), page);
+	auto *eolLayout = new QGridLayout(eolGroup);
+	auto *eolDefault = new QRadioButton(caption(IDC_RADIO_ROUNDCORNER_CRLF), eolGroup);
+	auto *eolPlain = new QRadioButton(caption(IDC_RADIO_PLAINTEXT_CRLF), eolGroup);
+	auto *eolColour = new QCheckBox(caption(IDC_CHECK_WITHCUSTOMCOLOR_CRLF), eolGroup);
+	auto *eolLaunch = new QPushButton(QStringLiteral("..."), eolGroup);
+	eolDefault->setObjectName("eolDefault");
+	eolPlain->setObjectName("eolPlain");
+	eolColour->setObjectName("eolCustomColor");
+	eolLaunch->setObjectName("eolLaunchStyleConf");
+	eolLaunch->setFixedWidth(28);
+	eolLaunch->setToolTip(tip("eol-custom-color-tip",
+		QStringLiteral("Go to Style Configurator to change the default EOL custom color (\"EOL custom color\").")));
+	eolLayout->addWidget(eolDefault, 0, 0, 1, 2);
+	eolLayout->addWidget(eolPlain, 1, 0, 1, 2);
+	eolLayout->addWidget(eolColour, 2, 0);
+	eolLayout->addWidget(eolLaunch, 2, 1, Qt::AlignLeft);
+	layout->addWidget(eolGroup);
+	{
+		const int mode = _preferences.value(ViewOptions::eolModeKey, 1).toInt();
+		eolDefault->setChecked(mode == 1 || mode == 3);
+		eolPlain->setChecked(mode == 0 || mode == 2);
+		eolColour->setChecked(mode >= 2);
+	}
+
+	// --- Non-Printing Characters: the appearance radios with the note button,
+	// the custom-colour checkbox with its own style-conf button, and the two
+	// standalone checkboxes. ---
+	auto *npcGroup = new QGroupBox(caption(IDC_GB_STATIC_NPC), page);
+	auto *npcLayout = new QVBoxLayout(npcGroup);
+	auto *appearanceGroup = new QGroupBox(caption(6260), npcGroup);
+	auto *appearanceLayout = new QGridLayout(appearanceGroup);
+	auto *npcAbbreviation = new QRadioButton(caption(IDC_RADIO_NPC_ABBREVIATION), appearanceGroup);
+	auto *npcCodepoint = new QRadioButton(caption(IDC_RADIO_NPC_CODEPOINT), appearanceGroup);
+	auto *npcNote = new QPushButton(QStringLiteral("?"), appearanceGroup);
+	auto *npcColour = new QCheckBox(caption(IDC_CHECK_NPC_COLOR), appearanceGroup);
+	auto *npcLaunch = new QPushButton(QStringLiteral("..."), appearanceGroup);
+	npcAbbreviation->setObjectName("npcAbbreviation");
+	npcCodepoint->setObjectName("npcCodepoint");
+	npcNote->setObjectName("npcNote");
+	npcColour->setObjectName("npcCustomColor");
+	npcLaunch->setObjectName("npcLaunchStyleConf");
+	npcNote->setFixedWidth(28);
+	npcLaunch->setFixedWidth(28);
+	npcNote->setToolTip(tip("npcNote-tip",
+		QStringLiteral("Representation of selected \"non-ASCII\" whitespace and non-printing (control) characters.\n\nNOTE:\nUsing representation will disable character effects on text.\n\nFor the full list of selected whitespace and non-printing characters check User Manual.\n\nClick on this button to open website with User Manual.")));
+	npcAbbreviation->setToolTip(tip("npcAbbreviation-tip",
+		QStringLiteral("Abbreviation : name\nNBSP : no-break space\nZWSP : zero-width space\nZWNBSP : zero-width no-break space\n\nFor the full list check User Manual.\nClick on \"?\" button on right to open website with User Manual.")));
+	npcCodepoint->setToolTip(tip("npcCodepoint-tip",
+		QStringLiteral("Codepoint : name\nU+00A0 : no-break space\nU+200B : zero-width space\nU+FEFF : zero-width no-break space\n\nFor the full list check User Manual.\nClick on \"?\" button on right to open website with User Manual.")));
+	npcLaunch->setToolTip(tip("npcCustomColor-tip",
+		QStringLiteral("Go to Style Configurator to change the default custom color for selected whitespace and non-printing characters (\"Non-printing characters custom color\").")));
+	appearanceLayout->addWidget(npcAbbreviation, 0, 0, 1, 2);
+	appearanceLayout->addWidget(npcNote, 0, 2, Qt::AlignLeft);
+	appearanceLayout->addWidget(npcCodepoint, 1, 0, 1, 3);
+	appearanceLayout->addWidget(npcColour, 2, 0, 1, 2);
+	appearanceLayout->addWidget(npcLaunch, 2, 2, Qt::AlignLeft);
+	npcLayout->addWidget(appearanceGroup);
+	auto *npcInclude = new QCheckBox(caption(IDC_CHECK_NPC_INCLUDECCUNIEOL), npcGroup);
+	auto *npcNoInput = new QCheckBox(caption(IDC_CHECK_NPC_NOINPUTC0), npcGroup);
+	npcInclude->setObjectName("npcIncludeCcUniEol");
+	npcNoInput->setObjectName("npcNoInputC0");
+	npcInclude->setToolTip(tip("npcIncludeCcUniEol-tip",
+		QStringLiteral("Apply non-printing characters appearance settings to C0, C1 control and Unicode EOL (next line, line separator and paragraph separator) characters.")));
+	npcLayout->addWidget(npcInclude);
+	npcLayout->addWidget(npcNoInput);
+	layout->addWidget(npcGroup);
 	layout->addStretch();
+	npcAbbreviation->setChecked(_preferences.value(ViewOptions::npcModeKey, 1).toInt() != 2);
+	npcCodepoint->setChecked(_preferences.value(ViewOptions::npcModeKey, 1).toInt() == 2);
+	npcColour->setChecked(_preferences.value(ViewOptions::npcCustomColorKey, false).toBool());
+	npcInclude->setChecked(_preferences.value(ViewOptions::npcIncludeCcUniEolKey, false).toBool());
+	npcNoInput->setChecked(_preferences.value(ViewOptions::npcNoInputC0Key, true).toBool());
 
 	auto update = [this, multi, column] {
 		const bool enabled = multi->isChecked();
@@ -3920,6 +4040,50 @@ QWidget *PreviewWindow::multiEditingPage(QWidget *parent)
 	};
 	connect(multi, &QCheckBox::toggled, page, update);
 	connect(column, &QCheckBox::toggled, page, update);
+
+	// The eolMode math of the original dialog: each control recomputes the
+	// mode from the current radio+checkbox combination.
+	auto updateEol = [this, eolDefault, eolColour] {
+		int mode = eolDefault->isChecked() ? 1 : 0;
+		if (eolColour->isChecked())
+			mode = eolDefault->isChecked() ? 3 : 2;
+		_preferences.setValue(ViewOptions::eolModeKey, mode);
+		_viewOptions->refreshRepresentations();
+	};
+	connect(eolDefault, &QRadioButton::toggled, page, [updateEol](bool on) { if (on) updateEol(); });
+	connect(eolPlain, &QRadioButton::toggled, page, [updateEol](bool on) { if (on) updateEol(); });
+	connect(eolColour, &QCheckBox::toggled, page, [updateEol] { updateEol(); });
+	connect(eolLaunch, &QPushButton::clicked, page, [this] { showStyleConfigurator(QStringLiteral("EOL custom color")); });
+
+	connect(npcAbbreviation, &QRadioButton::toggled, page, [this](bool on) {
+		if (!on)
+			return;
+		_preferences.setValue(ViewOptions::npcModeKey, 1);
+		_viewOptions->refreshRepresentations();
+	});
+	connect(npcCodepoint, &QRadioButton::toggled, page, [this](bool on) {
+		if (!on)
+			return;
+		_preferences.setValue(ViewOptions::npcModeKey, 2);
+		_viewOptions->refreshRepresentations();
+	});
+	connect(npcNote, &QPushButton::clicked, page, [] {
+		NppAbout::openUrl(QStringLiteral("https://npp-user-manual.org/docs/views/#show-symbol"));
+	});
+	connect(npcColour, &QCheckBox::toggled, page, [this](bool on) {
+		_preferences.setValue(ViewOptions::npcCustomColorKey, on);
+		_viewOptions->refreshRepresentations();
+	});
+	connect(npcLaunch, &QPushButton::clicked, page, [this] { showStyleConfigurator(QStringLiteral("Non-printing characters custom color")); });
+	connect(npcInclude, &QCheckBox::toggled, page, [this](bool on) {
+		_preferences.setValue(ViewOptions::npcIncludeCcUniEolKey, on);
+		_viewOptions->refreshRepresentations();
+	});
+	connect(npcNoInput, &QCheckBox::toggled, page, [this](bool on) {
+		_preferences.setValue(ViewOptions::npcNoInputC0Key, on);
+		for (auto *editor : allPages())
+			editor->blockInputC0 = on;
+	});
 	return page;
 }
 
@@ -4124,9 +4288,9 @@ void PreviewWindow::fillEditorContextMenu(DocumentPage *editor, QMenu *menu)
 
 }
 
-void PreviewWindow::showStyleConfigurator()
+void PreviewWindow::showStyleConfigurator(const QString &preselectGlobalStyle)
 {
-	NppStyleConfigurator::Dialog dialog(this, [this] { applyStyleTheme(); });
+	NppStyleConfigurator::Dialog dialog(this, [this] { applyStyleTheme(); }, preselectGlobalStyle);
 	dialog.exec();
 }
 

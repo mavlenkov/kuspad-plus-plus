@@ -84,7 +84,7 @@ class Dialog final : public QDialog
 public:
 	using Apply = std::function<void()>;
 
-	Dialog(QWidget *parent, Apply apply) : QDialog(parent), _apply(std::move(apply))
+	Dialog(QWidget *parent, Apply apply, const QString &preselectGlobalStyle = QString()) : QDialog(parent), _apply(std::move(apply)), _preselectGlobalStyle(preselectGlobalStyle)
 	{
 		setObjectName(QStringLiteral("styleConfigurator"));
 		setWindowTitle(NppUiLanguage::attribute("StyleConfig", "title", QStringLiteral("Style Configurator")));
@@ -205,6 +205,18 @@ public:
 
 		populateLanguages();
 		switchTheme(true);
+		// NPPM_INTERNAL_CRLFLAUNCHSTYLECONF/NPCLAUNCHSTYLECONF of the original:
+		// the dialog opens at Global Styles with the style row preselected.
+		if (!_preselectGlobalStyle.isEmpty())
+		{
+			_languages->setCurrentIndex(0);
+			for (int i = 0; i < _styles->count(); ++i)
+				if (_styles->item(i)->text() == _preselectGlobalStyle)
+				{
+					_styles->setCurrentRow(i);
+					break;
+				}
+		}
 		resize(720, 560);
 	}
 
@@ -517,6 +529,7 @@ private:
 		QDialog::reject();
 	}
 
+	QString _preselectGlobalStyle;
 	QComboBox *_theme = nullptr, *_languages = nullptr, *_fontSize = nullptr;
 	QListWidget *_styles = nullptr;
 	QCheckBox *_fgEnable = nullptr, *_bgEnable = nullptr, *_bold = nullptr, *_italic = nullptr, *_underline = nullptr;

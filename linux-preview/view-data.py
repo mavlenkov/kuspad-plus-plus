@@ -17,10 +17,10 @@ def representations(source, name):
         row = line.split("//", 1)[0].strip()
         if not row:
             continue
-        match = re.fullmatch(r'\{\s*("[^"]+"),\s*("[^"]+"),\s*"U\+[0-9A-F]+"\s*\},?', row)
+        match = re.fullmatch(r'\{\s*("[^"]+"),\s*("[^"]+"),\s*("U\+[0-9A-F]+")\s*\},?', row)
         if not match:
             raise ValueError(f"Invalid {name} entry: {row}")
-        rows.append(f"{{{match[1]}, {match[2]}}},")
+        rows.append(f"{{{match[1]}, {match[2]}, {match[3]}}},")
     if len(rows) != int(table[1]):
         raise ValueError(f"Incomplete {name}")
     return rows

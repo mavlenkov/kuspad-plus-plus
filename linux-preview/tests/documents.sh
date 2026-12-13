@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 ]]; then
+if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -1810,6 +1810,52 @@ SMARTB
     ini_env "$restcfg"
     run_probe "$restcfg" seed-case english smart-alpha.txt
     run_probe "$restcfg" restart english smart-alpha.txt
+    exit 0
+fi
+
+if [[ $probe == editing2 ]]; then
+    fixdir="$case_dir/editfix"
+    mkdir -m 700 -p "$fixdir"
+    python3 - "$fixdir" <<'FIXGEN'
+import sys, os
+d = sys.argv[1]
+txt = b"alpha beta gamma\nsecond line words here\n"
+with open(os.path.join(d, "plain.txt"), "wb") as fh:
+    fh.write(txt)
+FIXGEN
+    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    run_probe() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_EDITING2_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+    }
+    basecfg="$case_dir/edit2-basecfg"
+    ini_env "$basecfg"
+    # Page composition, exact EN/RU captions, factory defaults and tooltips.
+    for language in english russian; do
+        uicfg="$case_dir/edit2-uicfg-$language"
+        ini_env "$uicfg"
+        run_probe "$uicfg" ui "$language" "$fixdir/plain.txt"
+    done
+    # Factory observable state on an untouched profile.
+    freshcfg="$case_dir/edit2-freshcfg"
+    ini_env "$freshcfg"
+    run_probe "$freshcfg" defaults english "$fixdir/plain.txt"
+    # Live EOL representation modes through the real dialog, both views.
+    run_probe "$basecfg" eol-live english "$fixdir/plain.txt"
+    # Live NPC appearance modes, custom colour, include switch, hide/show cycle.
+    run_probe "$basecfg" npc-live english "$fixdir/plain.txt"
+    # C0 input prevention through IME commit events, Unicode input, undo.
+    run_probe "$basecfg" noinputc0 english "$fixdir/plain.txt"
+    # The style-configurator launch buttons with upstream preselection.
+    run_probe "$basecfg" launch english "$fixdir/plain.txt"
+    # Restart persistence: non-default values seeded into the ini.
+    rstcfg="$case_dir/edit2-rstcfg"
+    ini_env "$rstcfg"
+    printf '[Editing]\neolMode=2\nnpcMode=2\nnpcCustomColor=true\nnpcIncludeCcUniEol=true\nnpcNoInputC0=false\n' > "$rstcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$rstcfg" restart english "$fixdir/plain.txt"
+    echo "PASS driver: editing2 scenarios complete"
     exit 0
 fi
 

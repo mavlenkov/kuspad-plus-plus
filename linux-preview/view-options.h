@@ -47,6 +47,8 @@ public:
 	{
 		for (const auto &option : options)
 			apply(editor, option.id, _menus.command(option.id)->isChecked());
+		applyCrlf(editor);
+		applyNpcAppearance(editor);
 		applyColours(editor);
 		editor.installEventFilter(this);
 		connect(&editor, &ScintillaEditBase::zoom, this, &ViewOptions::zoomChanged, Qt::UniqueConnection);
@@ -77,8 +79,79 @@ private:
 		{IDM_VIEW_INDENT_GUIDE, "View/indentGuideLine", true, false},
 		{IDM_VIEW_WRAP_SYMBOL, "View/wrapSymbolShow", false, false}
 	};
-	struct Representation { const char *bytes, *abbreviation; };
+	struct Representation { const char *bytes, *abbreviation, *codepoint; };
 	struct Colours { int whitespace, guideForeground, guideBackground; };
+
+public:
+	// ScintillaViewParams keys of the Editing 2 page, same xml names as the original.
+	static constexpr auto eolModeKey = "Editing/eolMode";                     // 0 plain, 1 blob (default), 2 plain+colour, 3 blob+colour
+	static constexpr auto npcModeKey = "Editing/npcMode";                     // 1 abbreviation (default), 2 codepoint
+	static constexpr auto npcCustomColorKey = "Editing/npcCustomColor";
+	static constexpr auto npcIncludeCcUniEolKey = "Editing/npcIncludeCcUniEol";
+	static constexpr auto npcNoInputC0Key = "Editing/npcNoInputC0";
+	static bool npcNoInputC0(QSettings &settings) { return settings.value(npcNoInputC0Key, true).toBool(); }
+
+private:
+	int eolMode() const { return qBound(0, _settings.value(eolModeKey, 1).toInt(), 3); }
+	int npcMode() const { return qBound(1, _settings.value(npcModeKey, 1).toInt(), 2); }
+
+	static int themedForeground(const QString &name, int fallback)
+	{
+		if (const auto *style = NppStyleTheme::Store::instance().global(name); style && style->foreground >= 0)
+			return style->foreground;
+		return fallback;
+	}
+
+	// ScintillaEditView::setCRLF of the original: the representation colour of
+	// CR/LF comes from the "EOL custom color" style row and is always written,
+	// the appearance mode decides whether it is plain, blob and/or coloured.
+	void applyCrlf(ScintillaEditBase &editor)
+	{
+		const int mode = eolMode();
+		long appearance = SC_REPRESENTATION_BLOB;
+		if (mode == 0)
+			appearance = SC_REPRESENTATION_PLAIN;
+		else if (mode == 2)
+			appearance = SC_REPRESENTATION_PLAIN | SC_REPRESENTATION_COLOUR;
+		else if (mode == 3)
+			appearance = SC_REPRESENTATION_BLOB | SC_REPRESENTATION_COLOUR;
+		const sptr_t colour = static_cast<sptr_t>(static_cast<unsigned>(themedForeground(QStringLiteral("EOL custom color"), 0xC0C0C0)) | 0xff000000u);
+		for (const char *eol : {"\x0d", "\x0a"})
+		{
+			const auto key = reinterpret_cast<uptr_t>(eol);
+			editor.send(SCI_SETREPRESENTATIONCOLOUR, key, colour);
+			editor.send(SCI_SETREPRESENTATIONAPPEARANCE, key, appearance);
+		}
+	}
+
+	// ScintillaEditView::setNpcAndCcUniEOL of the original: blob appearance
+	// always, the custom colour joins in only with the preference — and for
+	// the control/Unicode-EOL characters only when included explicitly.
+	void applyNpcAppearance(ScintillaEditBase &editor)
+	{
+		const bool custom = _settings.value(npcCustomColorKey, false).toBool();
+		const sptr_t colour = static_cast<sptr_t>(static_cast<unsigned>(themedForeground(QStringLiteral("Non-printing characters custom color"), 0xC0C0C0)) | 0xff000000u);
+		const long npcAppearance = SC_REPRESENTATION_BLOB | (custom ? SC_REPRESENTATION_COLOUR : 0);
+		if (_menus.command(IDM_VIEW_NPC)->isChecked())
+			for (const auto &entry : nonPrinting)
+			{
+				const auto key = reinterpret_cast<uptr_t>(entry.bytes);
+				editor.send(SCI_SETREPRESENTATIONCOLOUR, key, colour);
+				editor.send(SCI_SETREPRESENTATIONAPPEARANCE, key, npcAppearance);
+			}
+		if (_menus.command(IDM_VIEW_NPC_CCUNIEOL)->isChecked())
+			for (const auto &entry : controlCharacters)
+			{
+				const auto key = reinterpret_cast<uptr_t>(entry.bytes);
+				editor.send(SCI_SETREPRESENTATIONCOLOUR, key, colour);
+				// the colour joins the blob only when the include checkbox says
+				// so; the blob itself must be restored because hiding switched
+				// the representation to the plain zero-width-space form.
+				editor.send(SCI_SETREPRESENTATIONAPPEARANCE, key, SC_REPRESENTATION_BLOB
+					| ((custom && _settings.value(npcIncludeCcUniEolKey, false).toBool()) ? SC_REPRESENTATION_COLOUR : 0));
+			}
+	}
+
 #include "view-data.inc"
 	static constexpr auto languageProperty = "nppViewLanguage";
 	UpstreamMenu &_menus;
@@ -159,7 +232,7 @@ private:
 
 	void zoomChanged() { whitespaceSize(*static_cast<ScintillaEditBase *>(sender())); }
 
-	static void apply(ScintillaEditBase &editor, int id, bool show)
+	void apply(ScintillaEditBase &editor, int id, bool show)
 	{
 		const int language = editor.property(languageProperty).toInt();
 		switch (id)
@@ -179,29 +252,60 @@ private:
 				editor.send(SCI_SETWRAPVISUALFLAGS, show ? SC_WRAPVISUALFLAG_END : SC_WRAPVISUALFLAG_NONE);
 				return;
 			case IDM_VIEW_NPC:
+				// ScintillaEditView::showNpc of the original: the representation
+				// text follows the npcMode appearance choice.
 				for (const auto &entry : nonPrinting)
 				{
 					const auto key = reinterpret_cast<uptr_t>(entry.bytes);
 					if (show)
-						editor.sends(SCI_SETREPRESENTATION, key, entry.abbreviation);
+						editor.sends(SCI_SETREPRESENTATION, key, npcMode() == 2 ? entry.codepoint : entry.abbreviation);
 					else
 						editor.send(SCI_CLEARREPRESENTATION, key);
 				}
 				break;
 			case IDM_VIEW_NPC_CCUNIEOL:
+				// ScintillaEditView::showCcUniEol of the original: the mode
+				// choice applies only when the include checkbox says so.
 				for (const auto &entry : controlCharacters)
 				{
 					const auto key = reinterpret_cast<uptr_t>(entry.bytes);
-					editor.sends(SCI_SETREPRESENTATION, key, show ? entry.abbreviation : "\xE2\x80\x8B");
+					const bool coded = npcMode() == 2 && _settings.value(npcIncludeCcUniEolKey, false).toBool();
+					editor.sends(SCI_SETREPRESENTATION, key, show ? (coded ? entry.codepoint : entry.abbreviation) : "\xE2\x80\x8B");
 					if (!show)
 						editor.send(SCI_SETREPRESENTATIONAPPEARANCE, key, SC_REPRESENTATION_PLAIN);
 				}
 				setAnsiVisible(editor, language, show);
 				break;
 		}
+		applyCrlf(editor);
+		applyNpcAppearance(editor);
 		// Changing character representations doesn't invalidate Scintilla's cached line widths.
 		const bool eol = editor.send(SCI_GETVIEWEOL);
 		editor.send(SCI_SETVIEWEOL, !eol);
 		editor.send(SCI_SETVIEWEOL, eol);
+	}
+
+public:
+	// maintainStateForNpc/setCRLF of the original buffer activation: the theme
+	// pass rewrites representation colours, so the appearance state is restored
+	// afterwards for this editor.
+	void restoreRepresentations(ScintillaEditBase &editor)
+	{
+		applyCrlf(editor);
+		applyNpcAppearance(editor);
+	}
+
+	// NPPM_INTERNAL_CRLFFORMCHANGED/NPPM_INTERNAL_NPCFORMCHANGED/SETNPC of the
+	// original: the representation state is reapplied to every open editor of
+	// both views when the Editing 2 controls change.
+	void refreshRepresentations()
+	{
+		for (auto *view : _views)
+			for (int i = 0; i < view->count(); ++i)
+			{
+				auto &editor = *static_cast<ScintillaEditBase *>(view->widget(i));
+				apply(editor, IDM_VIEW_NPC, _menus.command(IDM_VIEW_NPC)->isChecked());
+				apply(editor, IDM_VIEW_NPC_CCUNIEOL, _menus.command(IDM_VIEW_NPC_CCUNIEOL)->isChecked());
+			}
 	}
 };
