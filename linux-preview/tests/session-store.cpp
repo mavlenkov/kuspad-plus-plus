@@ -197,6 +197,66 @@ void twoViews(const QString &dir, const QString &source)
 		"corrupt clone declaration was accepted or destroyed");
 }
 
+// Regression of the close-time data loss: an unchanged dirty entry trusts the
+// backup of its earlier capture. The absence of new contents must never be
+// read as the large-file exclusion on its own — only the explicit in-memory
+// marker may degrade, every other missing or damaged protection fails closed
+// without rotating the manifest or collecting the previous bytes.
+void lostBackup(const QString &dir, const QString &source)
+{
+	QString err;
+	Snapshot blank;
+	auto snapshot = sample(source);
+	const auto text = *snapshot.views[0].files[1].contents;
+	const QString manifest = dir + "/session.xml";
+	{
+		SessionStore store(dir);
+		check(store.open(blank, err) == Status::Empty && store.save(snapshot, err), err);
+		const auto ref = backups(dir).first();
+		snapshot.views[0].files[1].contents.reset();
+		check(store.save(snapshot, err) && data(manifest).contains("linuxDirty=\"yes\""), "intact earlier generation lost protection");
+		const auto protectedXml = data(manifest);
+		check(QFile::remove(dir + '/' + ref), "remove the captured backup");
+		check(!store.save(snapshot, err) && !err.isEmpty() && data(manifest) == protectedXml,
+			"small file with a vanished backup must fail closed");
+		snapshot.views[0].files[1].largeFile = true;
+		check(!store.save(snapshot, err) && data(manifest) == protectedXml,
+			"a dead reference must fail closed even for the large-file exclusion");
+		snapshot.views[0].files[1].largeFile = false;
+		// Restore the generation, then damage it: the remnant is previous data
+		// and must survive the refused save exactly as it is.
+		snapshot.views[0].files[1].contents = text;
+		check(store.save(snapshot, err), err);
+		snapshot.views[0].files[1].contents.reset();
+		put(dir + '/' + ref, "BROKEN");
+		check(!store.save(snapshot, err) && data(manifest) == protectedXml && data(dir + '/' + ref) == "BROKEN",
+			"damaged backup swallowed or collected");
+	}
+	// No reference at all, in a fresh store: the large-file exclusion degrades
+	// honestly, anything else fails closed.
+	for (const bool large : {false, true})
+	{
+		const QString sub = dir + (large ? "-large" : "-small");
+		QDir().mkpath(sub);
+		SessionStore store(sub);
+		Snapshot fresh;
+		check(store.open(fresh, err) == Status::Empty, err);
+		auto orphan = sample(source);
+		auto &entry = orphan.views[0].files[1];
+		entry.contents.reset();
+		entry.largeFile = large;
+		const bool saved = store.save(orphan, err);
+		if (large)
+		{
+			check(saved, qPrintable("never protected large exclusion must degrade: " + err));
+			check(data(sub + "/session.xml").contains("linuxDirty=\"no\""), "degraded entry must be written clean");
+		}
+		else
+			check(!saved && !err.isEmpty() && !QFileInfo::exists(sub + "/session.xml"),
+				"never protected ordinary file was written clean");
+	}
+}
+
 void legacy(const QString &dir, const QString &source)
 {
 	const auto original = sample(source);
@@ -418,6 +478,8 @@ int main(int argc, char **argv)
 		twoViews(run.filePath("views"), source);
 		legacy(run.filePath("legacy"), source);
 		std::puts("PASS two views, shared dirty buffer, distinct positions, last-clone recovery, inconsistent clones and v1 upgrade");
+		lostBackup(run.filePath("lost-backup"), source);
+		std::puts("PASS vanished or damaged backup fails closed for ordinary files, degrades only the marked large exclusion without a reference");
 		failedCommit(run.filePath("failure"), source);
 		corruption(run.filePath("corrupt-xml"), source, true);
 		corruption(run.filePath("corrupt-data"), source, false);

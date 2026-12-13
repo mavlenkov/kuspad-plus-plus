@@ -250,6 +250,24 @@ def exercise(root, env):
     crash.run("conflict")
     print("PASS SIGKILL after periodic snapshot, dirty file and untitled recovery, external overwrite confirmation")
 
+    # Close-time loss regression: an early snapshot captures the edit, then the
+    # backup file vanishes externally. Re-capture must protect the exact bytes.
+    lost = Profile(root / "lost-backup", env)
+    lost.run("lost-backup-exit", clean, edited)
+    found = False
+    for entry in ElementTree.parse(lost.session / "session.xml").findall("./Session/mainView/File"):
+        backup = entry.get("backupFilePath")
+        if entry.get("filename") == str(lost.directory / edited) and backup and Path(backup).name == backup:
+            found = (lost.session / backup).read_bytes() == original + b"Z"
+    assert found, "exit snapshot re-captured the vanished backup with the exact bytes"
+    lost.run("lost-backup-restored")
+    print("PASS vanished snapshot backup re-captured before exit, mixed save in between, recovery byte-exact")
+
+    damaged = Profile(root / "damaged-backup", env)
+    damaged.run("damaged-backup-exit", clean, edited)
+    assert (damaged.directory / edited).read_bytes() == original + b"Z"
+    print("PASS damaged snapshot backup fails closed: exit aborts, re-asks, explicit save byte-exact")
+
     # Clear Change History must not lose the unsaved-text state in snapshots:
     # UTF-8 BOM + CRLF file, append "!", clear the history, crash, recover.
     # The legacy variant rewrites linuxTextDirty to "no" — exactly what the

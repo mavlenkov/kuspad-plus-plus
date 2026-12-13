@@ -919,6 +919,102 @@ void verify()
 		require(text(pageAt(*tabs, 0)) == bytes(cleanName) && bytes(cleanName).startsWith("external line one"),
 			"clean neighbor untouched by the recovery and the save");
 	}
+	else if (stage == "lost-backup-exit" || stage == "damaged-backup-exit")
+	{
+		// Regression of the close-time loss of ordinary small files: an edit
+		// captured by an early snapshot keeps needsBackup=false, then its backup
+		// file vanishes or is damaged externally. The next snapshot must either
+		// transparently re-capture the correct bytes from memory or fail closed —
+		// never write the document clean.
+		require(tabs->count() == 2 && tabs->tabText(0) == cleanName && tabs->tabText(1) == editedName,
+			"the two original files opened in order");
+		tabs->setCurrentIndex(1);
+		append(pageAt(*tabs, 1), "Z");
+		QCoreApplication::processEvents();
+		const QString sessionDir = QString::fromLocal8Bit(qgetenv("XDG_CONFIG_HOME")) + "/notepad-plus-plus/session";
+		const QByteArray wanted = original + "Z";
+		QString backupPath;
+		QElapsedTimer deadline;
+		deadline.start();
+		while (backupPath.isEmpty() && deadline.elapsed() < 9000)
+		{
+			QCoreApplication::processEvents();
+			for (const auto &name : QDir(sessionDir).entryList({"buffer-*.utf8"}, QDir::Files))
+			{
+				QFile candidate(sessionDir + '/' + name);
+				if (candidate.open(QIODevice::ReadOnly) && candidate.readAll() == wanted)
+					backupPath = sessionDir + '/' + name;
+			}
+			if (backupPath.isEmpty())
+				QThread::msleep(40);
+		}
+		require(!backupPath.isEmpty(), "periodic snapshot captured the exact edit bytes");
+		if (stage == "lost-backup-exit")
+		{
+			require(QFile::rename(backupPath, backupPath + ".moved-away"), "backup moved away");
+			// The mixed part of the repro: a second file edited and explicitly
+			// saved in between, the exit itself before the next timer tick.
+			tabs->setCurrentIndex(0);
+			append(pageAt(*tabs, 0), "Z");
+			command(*window, IDM_FILE_SAVE);
+			require(!pageAt(*tabs, 0).send(SCI_GETMODIFY) && bytes(cleanName).endsWith("Z"), "second file explicitly saved");
+			// The plain closeWindow() at the end of verify() must be accepted
+			// without any prompt: the re-captured backup protects the first file.
+		}
+		else
+		{
+			QFile damaged(backupPath);
+			require(damaged.open(QIODevice::WriteOnly) && damaged.write("BROKEN") == 6, "backup damaged");
+			damaged.close();
+			// Fail closed: the exit snapshot cannot verify the generation, so the
+			// close is aborted with an error and the ordinary save question.
+			bool saved = false;
+			auto *answerer = new QTimer(window);
+			answerer->setInterval(60);
+			int phase = 0;
+			QObject::connect(answerer, &QTimer::timeout, window, [answerer, &phase, &saved] {
+				auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+				if (!dialog)
+					return;
+				if (phase == 0)
+				{
+					// The snapshot failure notice only offers OK.
+					for (auto *button : dialog->buttons())
+						if (dialog->buttonRole(button) == QMessageBox::AcceptRole)
+						{
+							phase = 1;
+							button->click();
+							return;
+						}
+					return;
+				}
+				// The fail-closed exit re-asks the ordinary save question.
+				for (auto *button : dialog->buttons())
+					if (dialog->buttonRole(button) == QMessageBox::AcceptRole)
+					{
+						saved = true;
+						answerer->stop();
+						answerer->deleteLater();
+						button->click();
+						return;
+					}
+			});
+			answerer->start();
+			QTimer::singleShot(10000, window, [] { qFatal("damaged-backup-exit: dialogs unanswered"); });
+			require(window->close(), "close chain completed");
+			require(saved, "the fail-closed exit re-asked the save question");
+			require(bytes(editedName) == original + "Z", "explicit save wrote the exact bytes");
+			require(!window->isVisible(), "editor exited after the save");
+			return;
+		}
+	}
+	else if (stage == "lost-backup-restored")
+	{
+		require(tabs->count() == 2 && tabs->tabText(1) == editedName + '*', "edited file recovered dirty");
+		require(text(pageAt(*tabs, 1)) == original + "Z", "recovered bytes are the exact edit");
+		require(pageAt(*tabs, 1).send(SCI_GETMODIFY), "recovered edit is unsaved");
+		require(text(pageAt(*tabs, 0)) == bytes(cleanName), "saved neighbour clean");
+	}
 	else if (stage == "edit-close" || stage == "edit-crash")
 	{
 		makeChanges(*window, *tabs);

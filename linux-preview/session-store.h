@@ -50,6 +50,10 @@ public:
 		int number = 0, language = 0, currentEncoding = 0, savedEncoding = 0, eolMode = 2;
 		int diskEncoding = -1, nonRoundtripEncoding = 0;
 		bool contentNamed = false, tabRenamed = false, ansiMode = false, manualLanguage = false, dirty = false, textDirty = false;
+		// In-memory only, never serialized: the entry omits contents because
+		// the document is a restricted large file whose edits are unprotected
+		// by design — the only state allowed to degrade when nothing protects it.
+		bool largeFile = false;
 		// Absent on an unchanged dirty tab reuses its last committed generation.
 		// An engaged, zero-size value represents an edit deleting the entire text.
 		std::optional<QByteArray> contents;
@@ -265,21 +269,36 @@ public:
 			const auto &text = entry->contents;
 			if (text && !text->isValidUtf8())
 				return invalid(error);
-			const auto name = text ? backupName(*text) : _refs.value(entry->id);
-			// A dirty entry without new contents is the large-file case: its
-			// only possible protection is the still existing older backup. When
-			// there is none — or it vanished — the entry is honestly written
-			// clean instead of failing the whole session snapshot: the edits
-			// were never protected, and the small files around must not lose
-			// their own backup capture over it.
-			if (!validName(name) || !ensureBackup(name, text, error))
+			if (text)
 			{
-				if (text)
+				const auto name = backupName(*text);
+				if (!ensureBackup(name, text, error))
 					return false;
-				unprotectable.insert(entry->id);
+				refs.insert(entry->id, name);
 				continue;
 			}
-			refs.insert(entry->id, name);
+			const auto name = _refs.value(entry->id);
+			if (validName(name))
+			{
+				// An existing reference is previous data: verifying it must
+				// never be swallowed, or rotating the manifest could collect
+				// the last surviving copy of the edits it protects.
+				if (!ensureBackup(name, text, error))
+					return false;
+				refs.insert(entry->id, name);
+				continue;
+			}
+			// No reference at all. Only the explicitly marked large-file
+			// exclusion may degrade — those edits were never protected by
+			// design, and the small files around must not lose their own
+			// capture over it. An ordinary file in this state is an error,
+			// not a licence to write the document clean: fail closed.
+			if (!entry->largeFile)
+			{
+				error = NppSession::diagnostic("session.missing-tab-backup").arg(entry->filename);
+				return false;
+			}
+			unprotectable.insert(entry->id);
 		}
 
 		QByteArray xml;

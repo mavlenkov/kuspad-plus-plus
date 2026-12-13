@@ -1859,6 +1859,7 @@ bool PreviewWindow::snapshot(bool includeChanges, QString &error, const QSet<Doc
 			item.ansiMode = page->doc->ansiMode;
 			item.eolMode = page->send(SCI_GETEOLMODE);
 			item.endings = QString::fromUtf8(page->doc->info.endings);
+			item.largeFile = page->doc->largeFile;
 			item.dirty = includeChanges && page->isDirty() && !(discarded && discarded->contains(page->doc.get()));
 			// Clear Change History empties the undo buffer and this Scintilla resets
 			// the save point with it, but the text can still differ from the disk
@@ -1869,7 +1870,14 @@ bool PreviewWindow::snapshot(bool includeChanges, QString &error, const QSet<Doc
 			// FileManager::backupCurrentBuffer of the original returns early
 			// for a large file: no snapshot contents are written at all, and a
 			// crash recovery reopens the clean disk file instead.
-			if (item.dirty && page->doc->needsBackup && !captured.contains(page->doc.get()) && !page->doc->largeFile)
+			// needsBackup=false trusts the backup captured by an earlier snapshot
+			// of this process — but only while that backup still exists. A vanished
+			// backup (external cleanup, accidents) must transparently re-capture the
+			// correct bytes from memory: the document did not change since the
+			// capture, so the rewritten backup is exactly the missing generation.
+			const bool backupMissing = item.dirty && !page->doc->needsBackup && !page->doc->largeFile
+				&& !_session->backupModified(item.id).has_value();
+			if (item.dirty && (page->doc->needsBackup || backupMissing) && !captured.contains(page->doc.get()) && !page->doc->largeFile)
 			{
 				const auto length = page->send(SCI_GETLENGTH);
 				const auto *bytes = reinterpret_cast<const char *>(page->send(SCI_GETCHARACTERPOINTER));
