@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match ]]; then
+if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -1810,6 +1810,76 @@ SMARTB
     ini_env "$restcfg"
     run_probe "$restcfg" seed-case english smart-alpha.txt
     run_probe "$restcfg" restart english smart-alpha.txt
+    exit 0
+fi
+
+if [[ $probe == clickable-link ]]; then
+    # The fake desktop handler: xdg-open as a shell script logging every URI
+    # into a file; no real application, no network, PATH-local substitution.
+    fakebin="$case_dir/linkbin"
+    mkdir -m 700 -p "$fakebin"
+    cat > "$fakebin/xdg-open" <<FAKEOPEN
+#!/bin/sh
+printf '%s\n' "\$1" >> "\$PREVIEW_LINK_LOG"
+FAKEOPEN
+    chmod +x "$fakebin/xdg-open"
+    cat > link-plain.txt <<'LINKTXT'
+Visit http://example.com/ now.
+LINKTXT
+    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    run_probe() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 60s "${probe_env[@]}" PATH="$fakebin:$PATH" XDG_CONFIG_HOME="$cfg" PREVIEW_LINK_STAGE="$stage" PREVIEW_LINK_LOG="$case_dir/link-$stage.log" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+    }
+    # Page composition, exact EN/RU labels, factory defaults, gating and the mode matrix.
+    for language in english russian; do
+        uicfg="$case_dir/link-uicfg-$language"
+        ini_env "$uicfg"
+        run_probe "$uicfg" ui "$language" link-plain.txt
+    done
+    basecfg="$case_dir/link-basecfg"
+    ini_env "$basecfg"
+    run_probe "$basecfg" basic english link-plain.txt
+    run_probe "$basecfg" edges english link-plain.txt
+    run_probe "$basecfg" unicode english link-plain.txt
+    actcfg="$case_dir/link-actcfg"
+    ini_env "$actcfg"
+    run_probe "$actcfg" activate english link-plain.txt
+    # Seeded modes: no-underline foreground, underline background, disabled.
+    fgcfg="$case_dir/link-fgcfg"
+    ini_env "$fgcfg"
+    printf '[ClickableLink]
+urlMode=1
+' > "$fgcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$fgcfg" styles english link-plain.txt
+    bgcfg="$case_dir/link-bgcfg"
+    ini_env "$bgcfg"
+    printf '[ClickableLink]
+urlMode=4
+' > "$bgcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$bgcfg" styles-bg english link-plain.txt
+    discfg="$case_dir/link-discfg"
+    ini_env "$discfg"
+    printf '[ClickableLink]
+urlMode=0
+' > "$discfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$discfg" disable english link-plain.txt
+    # Scrolling, megabyte lines, neutrality, live toggling, clone views.
+    run_probe "$basecfg" scroll english link-plain.txt
+    run_probe "$basecfg" longline english link-plain.txt
+    run_probe "$basecfg" neutrality english link-plain.txt
+    livecfg="$case_dir/link-livecfg"
+    ini_env "$livecfg"
+    run_probe "$livecfg" live english link-plain.txt
+    run_probe "$basecfg" clone english link-plain.txt
+    # Persistence across a restart: the first run flips fullbox in the UI,
+    # the second verifies behaviour and checkboxes.
+    restcfg="$case_dir/link-restcfg"
+    ini_env "$restcfg"
+    run_probe "$restcfg" seed-mode english link-plain.txt
+    run_probe "$restcfg" restart english link-plain.txt
     exit 0
 fi
 if [[ $probe == tag-match ]]; then

@@ -155,6 +155,7 @@
 #include "locale-sort.h"
 #include "log-monitor.h"
 #include "mark-styles.h"
+#include "clickable-link.h"
 #include "smart-highlight.h"
 #include "tag-match.h"
 #include "navigation.h"
@@ -497,14 +498,22 @@ public:
 		// by the window; every other modifier combination keeps Scintilla's
 		// own word selection untouched.
 		connect(this, &ScintillaEditBase::notify, this, [this](Scintilla::NotificationData *pscn) {
-			if (int(pscn->nmhdr.code) == SCN_DOUBLECLICK && int(pscn->modifiers) == SCMOD_CTRL && delimiterInput)
+			if (int(pscn->nmhdr.code) != SCN_DOUBLECLICK)
+				return;
+			if (int(pscn->modifiers) == SCMOD_CTRL && delimiterInput)
 			{
 				// For some reason Ctrl+DoubleClick on an empty line means that
 				// notification->position == -1; the caret position is the
 				// fallback of the original.
 				const qint64 at = pscn->position != -1 ? pscn->position : send(SCI_GETCURRENTPOS);
 				delimiterInput(at);
+				return;
 			}
+			// The else-branch of the original SCN_DOUBLECLICK handler: any
+			// non-Ctrl double-click inside a link hotspot opens the address —
+			// the delimiter selection of Ctrl+double-click keeps precedence.
+			if (int(pscn->modifiers) != SCMOD_CTRL && linkInput && pscn->position != -1)
+				linkInput(pscn->position);
 		});
 		connect(this, &ScintillaEditBase::charAdded, this, [this](int ch) {
 			// The maintainIndentation trigger of the original SCN_CHARADDED
@@ -526,6 +535,7 @@ public:
 	std::function<void(int)> autoIndentInput;
 	std::function<void()> applyIndentation;
 	std::function<void(qint64)> delimiterInput;
+	std::function<void(qint64)> linkInput;
 	std::function<void()> applyWordChars;
 	// An empty document cannot represent positions, folds or bookmarks from the session.
 	std::optional<NppSession::File> deferredView;
@@ -2854,6 +2864,9 @@ void PreviewWindow::preparePage(DocumentPage &page)
 		NppDelimiter::selectInsideDelimiters(page, at, NppDelimiter::leftmost(_preferences), NppDelimiter::rightmost(_preferences),
 			_preferences.value(QLatin1String(NppDelimiter::severalLinesKey), false).toBool());
 	};
+	page.linkInput = [this, &page](qint64 at) {
+		NppClickableLink::activateAt(page, at);
+	};
 	page.autoIndentInput = [this, &page](int ch) {
 		// No macro recording or playing back, like the original guard: the
 		// recorded indentation steps must not be duplicated by live triggers.
@@ -3086,6 +3099,12 @@ DocumentPage *PreviewWindow::attachPage(std::unique_ptr<DocumentPage> page, Docu
 			else if (otherPage == editor)
 				NppSmartHighlight::updateUnfocused(*focused, *editor, _preferences);
 		}
+		// addHotSpot of the original: the URL hotspots follow the visible
+		// lines on vertical scroll and content changes; selection-only updates
+		// cost nothing. The buffer-level allowClickableLink gate of the
+		// original is wired to the large-file restriction in a later stage.
+		if ((static_cast<int>(updated) & (SC_UPDATE_CONTENT | SC_UPDATE_V_SCROLL)) != 0)
+			NppClickableLink::update(*editor, _preferences, true);
 	});
 	// SCN_MACRORECORD of the original: the notification is only emitted while
 	// Scintilla records, and the string payload is copied here — the pointer is
@@ -3952,7 +3971,7 @@ void PreviewWindow::addPreferencesMenu()
 		auto *layout = new QGridLayout(&dialog);
 		auto *categories = new QListWidget(&dialog);
 		for (const char *section : {"Preference/Global", "Preference/Tabbar", "Preference/Scintillas2", "Preference/NewDoc", "Preference/DefaultDir", "Preference/RecentFilesHistory", "Preference/Indentation", "Preference/Highlighting",
-			"Preference/Searching", "Preference/Backup", "Preference/MultiInstance", "Preference/Print", "Preference/AutoCompletion", "Preference/Delimiter", "Preference/SearchEngine", "Preference/MISC"})
+			"Preference/Searching", "Preference/Backup", "Preference/MultiInstance", "Preference/Print", "Preference/AutoCompletion", "Preference/Delimiter", "Preference/Cloud", "Preference/SearchEngine", "Preference/MISC"})
 			categories->addItem(NppUiLanguage::attribute(section, "title"));
 		categories->setMaximumWidth(190);
 		layout->addWidget(categories, 0, 0);
@@ -4385,6 +4404,24 @@ void PreviewWindow::addPreferencesMenu()
 			for (auto *openPage : allPages())
 				NppDelimiter::applyWordChars(*openPage, _preferences);
 		}));
+		// The Cloud & Link page of the original hosts the cloud-location radios
+		// above this group; the cloud profile sync is not ported yet, so the
+		// page carries the Clickable Link Settings alone. Changes apply live
+		// like NPPM_INTERNAL_UPDATECLICKABLELINKS: disabling drops every
+		// hotspot in both views, any other change repaints the visible lines.
+		auto *cloudPage = new QWidget(pages);
+		auto *cloudLayout = new QVBoxLayout(cloudPage);
+		cloudLayout->addWidget(NppClickableLink::preferencesGroup(cloudPage, _preferences, [this](bool disabled) {
+			for (auto *openPage : allPages())
+			{
+				if (disabled)
+					NppClickableLink::clearAll(*openPage);
+				else
+					NppClickableLink::update(*openPage, _preferences, true);
+			}
+		}));
+		cloudLayout->addStretch();
+		pages->addWidget(cloudPage);
 		const auto engineLabel = [](int id) { return NppUiLanguage::dialog("Preference/SearchEngine", id); };
 		auto *engines = new QWidget(pages);
 		auto *engineLayout = new QVBoxLayout(engines);
