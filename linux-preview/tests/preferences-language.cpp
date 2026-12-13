@@ -232,7 +232,7 @@ void verify(QDialog &dialog)
 		{"Searching", {6903, 6913, 6917}},
 		{"Backup", {6817, 6309, 6818, 6819, 6821, 6822, 6825, 6801, 6315, 6316, 6317, 6804, 6803}},
 		{"MultiInstance", {6171, 6172, 6175, 6181, 6182, 6183, 6184, 6185, 6186, 6187, 6188, 6189}},
-		{"AutoCompletion", {6807, 6808, 6809, 6810, 6816, 6869, 6870, 6871, 6824, 6811, 6813, 6872, 6815}},
+		{"AutoCompletion", {6807, 6808, 6809, 6810, 6816, 6869, 6870, 6871, 6824, 6811, 6813, 6872, 6815, 6851, 6857, 6858, 6859, 6860, 6863, 6866}},
 		{"MISC", {6312, 6313, 6325, 6337, 6361, 6366}},
 	};
 	auto *list = dialog.findChild<QListWidget *>();
@@ -283,6 +283,14 @@ void verify(QDialog &dialog)
 			if (preview->text() != QDateTime::currentDateTime().toString(QStringLiteral("yyyy")))
 				qFatal("Year-only format must preview the current year in %s, got [%s]", qPrintable(language), qPrintable(preview->text()));
 			edit->setText(originalFormat);
+		}
+		if (QLatin1String(section) == QLatin1String("AutoCompletion"))
+		{
+			// The morphing opener labels of the Auto-Insert checkboxes are the
+			// rc texts of the original (factory-unchecked state), identical in
+			// every language — they are not part of the XML catalogs.
+			for (const QString &opener : {QStringLiteral(" \x22"), QStringLiteral(" '"), QStringLiteral(" ("), QStringLiteral(" ["), QStringLiteral(" {")})
+				captions.append(opener);
 		}
 		if (QLatin1String(section) == QLatin1String("MISC"))
 			checkDetection(stack->currentWidget(), expected);

@@ -3,13 +3,15 @@
 // Port of the Auto-Completion preference subpage: IDD_PREFERENCE_SUB_AUTOCOMPLETION
 // of PowerEditor/src/WinControls/Preference/preference.rc with the persistence
 // semantics of preferenceDlg.cpp and Parameters.cpp, writing the same ini keys
-// the completion engine reads. The Auto-Insert group of the original page is a
-// separate behaviour (matched character pairs) and is listed in PORTING.md.
+// the completion engine reads, including the Auto-Insert group whose matched
+// pair behaviour lives in auto-insert.h.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <QCheckBox>
 #include <QGroupBox>
+#include <QGridLayout>
 #include <QHBoxLayout>
+#include <QLineEdit>
 #include <QLabel>
 #include <QRadioButton>
 #include <QSettings>
@@ -31,9 +33,7 @@ inline QWidget *page(QWidget *parent, QSettings &prefs)
 	box->setAlignment(Qt::AlignHCenter);
 	auto *grid = new QVBoxLayout(box);
 
-	// Enable auto-completion on each input: the port keeps the radio choice when
-	// the feature is switched off, instead of losing it like the single upstream
-	// autoCAction value; the effective behaviour matches the original.
+	// Enable auto-completion on each input.
 	const QString enabledKey = QStringLiteral("AutoCompletion/enabled");
 	const QString actionKey = QStringLiteral("AutoCompletion/autoCAction");
 	const bool enabled = prefs.value(enabledKey, true).toBool();
@@ -67,10 +67,41 @@ inline QWidget *page(QWidget *parent, QSettings &prefs)
 	};
 	for (auto *radio : radios)
 		QObject::connect(radio, &QRadioButton::toggled, box, saveMode);
-	QObject::connect(enable, &QCheckBox::toggled, box, [&prefs, enabledKey, func, word, both](bool checked) {
+	QObject::connect(enable, &QCheckBox::toggled, box, [&prefs, enabledKey, func, word, both, box](bool checked) {
+		auto *brief = box->findChild<QCheckBox *>(QStringLiteral("autocBrief"));
+		auto *numbers = box->findChild<QCheckBox *>(QStringLiteral("autocIgnoreNumbers"));
+		if (!brief || !numbers)
+			return;
 		prefs.setValue(enabledKey, checked);
 		for (auto *radio : {func, word, both})
 			radio->setEnabled(checked);
+		// IDD_AUTOC_ENABLECHECK of the original: re-enabling forces the both
+		// mode and clears the numbers filter, disabling unchecks the radios
+		// and the brief mode — the previous choice is not restored.
+		if (checked)
+		{
+			both->setChecked(true);
+			prefs.setValue(QStringLiteral("AutoCompletion/autoCAction"), 3);
+			numbers->setChecked(false);
+			prefs.setValue(QStringLiteral("AutoCompletion/autoCIgnoreNumbers"), false);
+		}
+		else
+		{
+			// Windows unchecks every radio of the group here; Qt refuses to
+			// clear the checked button of an auto-exclusive group even
+			// programmatically, so the exclusivity is suspended for the reset.
+			for (auto *radio : {func, word, both})
+				radio->setAutoExclusive(false);
+			for (auto *radio : {func, word, both})
+				radio->setChecked(false);
+			for (auto *radio : {func, word, both})
+				radio->setAutoExclusive(true);
+			brief->setChecked(false);
+			prefs.setValue(QStringLiteral("AutoCompletion/autoCBrief"), false);
+			numbers->setChecked(false);
+			prefs.setValue(QStringLiteral("AutoCompletion/autoCIgnoreNumbers"), false);
+		}
+		numbers->setEnabled(checked && !func->isChecked());
 	});
 
 	// From the Nth character: spinbox 1..9 like the upstream slider range.
@@ -128,6 +159,24 @@ inline QWidget *page(QWidget *parent, QSettings &prefs)
 	auto *numbers = new QCheckBox(caption(6824), box);
 	numbers->setObjectName(QStringLiteral("autocIgnoreNumbers"));
 	numbers->setChecked(prefs.value(QStringLiteral("AutoCompletion/autoCIgnoreNumbers"), true).toBool());
+	// The numbers filter exists only for the word modes of the original:
+	// the function radio disables and clears it.
+	numbers->setEnabled(enabled && !func->isChecked());
+	QObject::connect(numbers, &QCheckBox::toggled, box, [&prefs](bool checked) {
+		prefs.setValue(QStringLiteral("AutoCompletion/autoCIgnoreNumbers"), checked);
+	});
+	QObject::connect(func, &QRadioButton::toggled, box, [numbers, &prefs](bool on) {
+		if (!on)
+			return;
+		numbers->setEnabled(false);
+		numbers->setChecked(false);
+		prefs.setValue(QStringLiteral("AutoCompletion/autoCIgnoreNumbers"), false);
+	});
+	for (auto *radio : {word, both})
+		QObject::connect(radio, &QRadioButton::toggled, box, [numbers, enable](bool on) {
+			if (on)
+				numbers->setEnabled(enable->isChecked());
+		});
 
 	auto *bottom = new QHBoxLayout;
 	bottom->addWidget(insertBox);
@@ -136,6 +185,83 @@ inline QWidget *page(QWidget *parent, QSettings &prefs)
 	grid->addLayout(bottom);
 
 	layout->addWidget(box);
+
+	// --- Auto-Insert group: IDD_AUTOCINSERT_GRPSTATIC of the original -------
+	auto *insertPairs = new QGroupBox(caption(6851), widget);
+	insertPairs->setAlignment(Qt::AlignHCenter);
+	auto *pairsLayout = new QVBoxLayout(insertPairs);
+	// The six fixed pairs of the original in the rc layout order: the left
+	// column (brackets) and the right column (quotes, html/xml close tag).
+	// The labels morph with the check state exactly like the original dialog:
+	// checked shows the pair " (  )", unchecked the opener alone " (".
+	auto *rows = new QHBoxLayout;
+	auto *leftCol = new QVBoxLayout;
+	auto *rightCol = new QVBoxLayout;
+	struct PairBox { const char *key; const char *openForm; const char *pairForm; QCheckBox *box; };
+	QList<PairBox> pairBoxes;
+	const auto makePair = [&](const char *key, const char *openForm, const char *pairForm, QVBoxLayout *column) {
+		auto *choice = new QCheckBox(insertPairs);
+		choice->setObjectName(QStringLiteral("autoInsert") + QLatin1String(key));
+		const bool on = prefs.value(QStringLiteral("AutoInsert/") + QLatin1String(key), false).toBool();
+		choice->setChecked(on);
+		choice->setText(QLatin1String(on ? pairForm : openForm));
+		column->addWidget(choice);
+		pairBoxes.append({key, openForm, pairForm, choice});
+		QObject::connect(choice, &QCheckBox::toggled, insertPairs, [&prefs, key, openForm, pairForm, choice](bool checked) {
+			prefs.setValue(QStringLiteral("AutoInsert/") + QLatin1String(key), checked);
+			choice->setText(QLatin1String(checked ? pairForm : openForm));
+		});
+	};
+	makePair("parentheses", " (", " (  )", leftCol);
+	makePair("brackets", " [", " [  ]", leftCol);
+	makePair("curlyBrackets", " {", " {  }", leftCol);
+	makePair("doubleQuotes", " \"", " \"  \"", rightCol);
+	makePair("quotes", " '", " '  '", rightCol);
+	auto *tag = new QCheckBox(caption(6857), insertPairs);
+	tag->setObjectName(QStringLiteral("autoInsertHtmlXmlTag"));
+	tag->setChecked(prefs.value(QStringLiteral("AutoInsert/htmlXmlTag"), false).toBool());
+	rightCol->addWidget(tag);
+	QObject::connect(tag, &QCheckBox::toggled, insertPairs, [&prefs](bool checked) {
+		prefs.setValue(QStringLiteral("AutoInsert/htmlXmlTag"), checked);
+	});
+	rows->addLayout(leftCol);
+	rows->addLayout(rightCol);
+	// The three user-defined pair rows with the Open/Close column headers.
+	auto *pairsGrid = new QGridLayout;
+	auto *openHeader = new QLabel(caption(6858), insertPairs);
+	auto *closeHeader = new QLabel(caption(6859), insertPairs);
+	pairsGrid->addWidget(openHeader, 0, 1, Qt::AlignRight);
+	pairsGrid->addWidget(closeHeader, 0, 2);
+	for (int i = 0; i < 3; ++i)
+	{
+		auto *label = new QLabel(caption(6860 + i * 3), insertPairs);
+		auto *openEdit = new QLineEdit(insertPairs);
+		openEdit->setObjectName(QStringLiteral("autoInsertPair%1Open").arg(i + 1));
+		openEdit->setMaxLength(1);
+		openEdit->setAlignment(Qt::AlignCenter);
+		openEdit->setMaximumWidth(32);
+		auto *closeEdit = new QLineEdit(insertPairs);
+		closeEdit->setObjectName(QStringLiteral("autoInsertPair%1Close").arg(i + 1));
+		closeEdit->setMaxLength(1);
+		closeEdit->setAlignment(Qt::AlignCenter);
+		closeEdit->setMaximumWidth(32);
+		const QString base = QStringLiteral("AutoInsert/pair") + QString::number(i + 1);
+		openEdit->setText(prefs.value(base + QStringLiteral("/open")).toString());
+		closeEdit->setText(prefs.value(base + QStringLiteral("/close")).toString());
+		pairsGrid->addWidget(label, i + 1, 0);
+		pairsGrid->addWidget(openEdit, i + 1, 1);
+		pairsGrid->addWidget(closeEdit, i + 1, 2);
+		QObject::connect(openEdit, &QLineEdit::textChanged, insertPairs, [&prefs, base](const QString &text) {
+			prefs.setValue(base + QStringLiteral("/open"), text);
+		});
+		QObject::connect(closeEdit, &QLineEdit::textChanged, insertPairs, [&prefs, base](const QString &text) {
+			prefs.setValue(base + QStringLiteral("/close"), text);
+		});
+	}
+	rows->addLayout(pairsGrid);
+	rows->addStretch();
+	pairsLayout->addLayout(rows);
+	layout->addWidget(insertPairs);
 	layout->addStretch();
 	return widget;
 }

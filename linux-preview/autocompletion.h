@@ -18,6 +18,7 @@
 #include <ScintillaEditBase.h>
 
 #include "languages.h"
+#include "autocompletion-icons.h"
 
 namespace NppAutoCompletion
 {
@@ -324,19 +325,40 @@ inline bool showCompletion(ScintillaEditBase &editor, const Dictionary &dict, bo
 		return false;
 	const QByteArray begin = editorBytes(editor, startPos, curPos);
 
+	// The upstream list entries carry the type separator and the registered
+	// image id: func="yes" keywords the function icon, other keywords the box
+	// icon; document words of the combined mode inherit the icon of the
+	// keyword they equal and stay plain otherwise, exactly like getWordArray.
+	const QString funcSuffix = QString(QChar(0x1E)) + QString::number(NppAutoCompletionIcons::FUNC_IMG_ID);
+	const QString boxSuffix = QString(QChar(0x1E)) + QString::number(NppAutoCompletionIcons::BOX_IMG_ID);
+	const auto iconOf = [&](const QString &word) {
+		return dict.wordIsFunction.value(word, false) ? funcSuffix : boxSuffix;
+	};
+	// The keyword lookup of the original is case-sensitive unless the language
+	// environment ignores case.
+	const auto keywordIcon = [&](const QString &word) -> QString {
+		for (auto it = dict.wordIsFunction.constBegin(); it != dict.wordIsFunction.constEnd(); ++it)
+		{
+			const bool equal = dict.env.ignoreCase ? it.key().compare(word, Qt::CaseInsensitive) == 0
+				: it.key() == word;
+			if (equal)
+				return it.value() ? funcSuffix : boxSuffix;
+		}
+		return {};
+	};
 	QStringList list;
 	// Without a dictionary the function part is simply absent; in combined mode
 	// the document words are still offered, like upstream with a missing API file.
 	const bool haveFunctions = functions && dict.loaded;
+	const auto funcMatch = [&](const QString &word) {
+		return dict.env.ignoreCase ? word.startsWith(QString::fromUtf8(begin), Qt::CaseInsensitive)
+			: word.startsWith(QString::fromUtf8(begin), Qt::CaseSensitive);
+	};
 	if (haveFunctions)
 	{
 		for (const QString &word : dict.words)
-		{
-			const bool match = dict.env.ignoreCase ? word.startsWith(QString::fromUtf8(begin), Qt::CaseInsensitive)
-				: word.startsWith(QString::fromUtf8(begin), Qt::CaseSensitive);
-			if (match && !list.contains(word))
-				list.append(word);
-		}
+			if (funcMatch(word) && !list.contains(word + iconOf(word)))
+				list.append(word + iconOf(word));
 		if (list.isEmpty() && !words)
 			return false;
 	}
@@ -346,11 +368,11 @@ inline bool showCompletion(ScintillaEditBase &editor, const Dictionary &dict, bo
 		const QByteArray exclude = editorBytes(editor, startPos, endPos);
 		QStringList found = collectWords(editor, begin, exclude, dict.env.ignoreCase,
 			Settings::load().ignoreNumbers);
-		for (const QString &word : found)
-			if (!list.contains(word))
-				list.append(word);
 		if (!haveFunctions)
 		{
+			for (const QString &word : found)
+				if (!list.contains(word))
+					list.append(word);
 			if (list.isEmpty())
 				return false;
 			sortWords(list, dict.env.ignoreCase);
@@ -358,21 +380,20 @@ inline bool showCompletion(ScintillaEditBase &editor, const Dictionary &dict, bo
 		else
 		{
 			// funcAndWord: document words appended after the API keywords in sorted order of their own.
-			QStringList docWords;
-			for (const QString &word : found)
-				docWords.append(word);
+			QStringList docWords = found;
 			sortWords(docWords, dict.env.ignoreCase);
-			list.clear();
-			for (const QString &word : dict.words)
-			{
-				const bool match = dict.env.ignoreCase ? word.startsWith(QString::fromUtf8(begin), Qt::CaseInsensitive)
-					: word.startsWith(QString::fromUtf8(begin), Qt::CaseSensitive);
-				if (match && !list.contains(word))
-					list.append(word);
-			}
 			for (const QString &word : docWords)
-				if (!list.contains(word))
-					list.append(word);
+			{
+				const QString suffix = keywordIcon(word);
+				// A document word equal to a keyword is already listed with its
+				// icon by the function pass above; plain duplicates are dropped
+				// like the isInList checks of the original.
+				const QString entry = word + suffix;
+				if (list.contains(entry))
+					continue;
+				if (!suffix.isEmpty() || (!list.contains(word + funcSuffix) && !list.contains(word + boxSuffix)))
+					list.append(entry);
+			}
 		}
 	}
 	if (list.isEmpty())
@@ -394,6 +415,11 @@ inline bool showCompletion(ScintillaEditBase &editor, const Dictionary &dict, bo
 	// Ordering::Custom builds the lookup table with that same comparator, so
 	// cyrillic words and paths are found reliably; display order stays ours.
 	editor.send(SCI_AUTOCSETORDER, SC_ORDER_CUSTOM);
+	if (dict.loaded)
+	{
+		editor.sends(SCI_REGISTERIMAGE, NppAutoCompletionIcons::FUNC_IMG_ID, reinterpret_cast<const char *>(NppAutoCompletionIcons::xpmfn));
+		editor.sends(SCI_REGISTERIMAGE, NppAutoCompletionIcons::BOX_IMG_ID, reinterpret_cast<const char *>(NppAutoCompletionIcons::xpmbox));
+	}
 	editor.send(SCI_AUTOCSETTYPESEPARATOR, 0x1E);
 	editor.send(SCI_AUTOCSETSEPARATOR, 32);
 	editor.send(SCI_AUTOCSETIGNORECASE, dict.env.ignoreCase ? 1 : 0);
@@ -664,7 +690,6 @@ inline bool showCallTip(ScintillaEditBase &editor, const Dictionary &dict, CallT
 		if (state.active)
 		{
 			editor.send(SCI_CALLTIPCANCEL);
-			editor.setProperty("nppCallTipText", QVariant());
 			state.active = false;
 			state.currentOverload = 0;
 		}
@@ -707,8 +732,6 @@ inline bool showCallTip(ScintillaEditBase &editor, const Dictionary &dict, CallT
 	editor.send(SCI_CALLTIPSHOW, state.startPos, reinterpret_cast<sptr_t>(tip.constData()));
 	if (highlightEnd > highlightStart)
 		editor.send(SCI_CALLTIPSETHLT, highlightStart, highlightEnd);
-	editor.setProperty("nppCallTipText", QString::fromUtf8(tip));
-	editor.setProperty("nppCallTipHighlight", QString::number(highlightStart) + u':' + QString::number(highlightEnd));
 	state.active = true;
 	return true;
 }
@@ -726,8 +749,6 @@ inline bool callTipNavigate(ScintillaEditBase &editor, const Dictionary &dict, C
 	editor.send(SCI_CALLTIPSHOW, state.startPos, reinterpret_cast<sptr_t>(tip.constData()));
 	if (highlightEnd > highlightStart)
 		editor.send(SCI_CALLTIPSETHLT, highlightStart, highlightEnd);
-	editor.setProperty("nppCallTipText", QString::fromUtf8(tip));
-	editor.setProperty("nppCallTipHighlight", QString::number(highlightStart) + u':' + QString::number(highlightEnd));
 	return true;
 }
 

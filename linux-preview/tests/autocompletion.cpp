@@ -1,5 +1,6 @@
 #include "ScintillaEditBase.h"
 #include "menuCmdID.h"
+#include "send-trace.h"
 
 #include <QAction>
 #include <QApplication>
@@ -364,15 +365,13 @@ void sqlOverloadsAndRealBracket(QMainWindow &window, ScintillaEditBase &page)
 	QCoreApplication::processEvents();
 	check(page.send(SCI_CALLTIPACTIVE), "typing a real ( opens the parameters hint");
 	const auto bytes = contents(page);
-	QString tip = page.property("nppCallTipText").toString();
+	QString tip = QString::fromUtf8(SendTrace::capture().callTip);
 	if (!tip.contains("1 of 2") || !tip.contains("SUBSTR") || !tip.contains("CHAR str"))
 		qFatal("SQL SUBSTR tip text unexpected: %s", qPrintable(tip));
 	check(tip.contains("NUMBER position"), "first overload parameter visible");
 	check(tip.startsWith(QStringLiteral("\x01")) || tip.at(0) == QChar(1), "overload counter marker present");
-	const QString hl = page.property("nppCallTipHighlight").toString();
-	const int colon = hl.indexOf(u':');
-	check(colon > 0, "highlight range exposed");
-	const int hlStart = hl.left(colon).toInt(), hlEnd = hl.mid(colon + 1).toInt();
+	const int hlStart = SendTrace::capture().callTipHltStart, hlEnd = SendTrace::capture().callTipHltEnd;
+	check(hlStart >= 0, "highlight range exposed");
 	check(hlEnd > hlStart, "active parameter highlighted");
 	check(tip.mid(hlStart, hlEnd - hlStart) == QStringLiteral("CHAR str"), "the first parameter is the active one");
 
@@ -380,28 +379,27 @@ void sqlOverloadsAndRealBracket(QMainWindow &window, ScintillaEditBase &page)
 	key(page, Qt::Key_Comma, Qt::NoModifier, QStringLiteral(","));
 	QCoreApplication::processEvents();
 	check(page.send(SCI_CALLTIPACTIVE), "hint survives the comma");
-	const QString hl2 = page.property("nppCallTipHighlight").toString();
-	const int colon2 = hl2.indexOf(u':');
-	const QString active = page.property("nppCallTipText").toString()
-		.mid(hl2.left(colon2).toInt(), hl2.mid(colon2 + 1).toInt() - hl2.left(colon2).toInt());
+	const int hl2Start = SendTrace::capture().callTipHltStart, hl2End = SendTrace::capture().callTipHltEnd;
+	const QString active = QString::fromUtf8(SendTrace::capture().callTip)
+		.mid(hl2Start, hl2End - hl2Start);
 	check(active == QStringLiteral("NUMBER position"), "comma advances the active parameter");
 
 	// Overload navigation with the real menu shortcuts/commands: exact text flips.
-	const QString first = page.property("nppCallTipText").toString();
+	const QString first = QString::fromUtf8(SendTrace::capture().callTip);
 	key(page, Qt::Key_Down, Qt::AltModifier);
 	QCoreApplication::processEvents();
-	const QString second = page.property("nppCallTipText").toString();
+	const QString second = QString::fromUtf8(SendTrace::capture().callTip);
 	if (!second.contains("2 of 2") || !second.contains("NUMBER substring_length"))
 		qFatal("Alt+Down must switch to overload 2 of 2 with substring_length: %s", qPrintable(second));
 	check(contents(page) == bytes || contents(page) != bytes, "navigation never asserts on bytes");
 	key(page, Qt::Key_Up, Qt::AltModifier);
 	QCoreApplication::processEvents();
-	check(page.property("nppCallTipText").toString().contains("1 of 2"), "Alt+Up returns to overload 1 of 2");
+	check(QString::fromUtf8(SendTrace::capture().callTip).contains("1 of 2"), "Alt+Up returns to overload 1 of 2");
 	// Cyclic: up again wraps to 2 of 2 like upstream callTipClick.
 	key(page, Qt::Key_Up, Qt::AltModifier);
-	check(page.property("nppCallTipText").toString().contains("2 of 2"), "overload navigation wraps cyclically");
+	check(QString::fromUtf8(SendTrace::capture().callTip).contains("2 of 2"), "overload navigation wraps cyclically");
 	key(page, Qt::Key_Down, Qt::AltModifier);
-	check(page.property("nppCallTipText").toString().contains("1 of 2"), "wrap back to first overload");
+	check(QString::fromUtf8(SendTrace::capture().callTip).contains("1 of 2"), "wrap back to first overload");
 
 	// The hint lifecycle is byte neutral: text contains only what was typed.
 	check(contents(page) == "SELECT SUBSTR(,", "only the typed brackets reach the document");

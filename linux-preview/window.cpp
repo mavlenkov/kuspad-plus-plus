@@ -143,6 +143,7 @@
 #include "line-sort.h"
 #include "blank-operations.h"
 #include "autocompletion.h"
+#include "auto-insert.h"
 #include "autocompletion-preferences.h"
 #include "comments.h"
 #include "hash-tools.h"
@@ -498,6 +499,7 @@ public:
 	}
 	const std::shared_ptr<DocumentState> doc;
 	NppAutoCompletion::CallTipState callTip;
+	NppAutoInsert::Tracker<ScintillaEditBase> autoInsertTracker;
 	QPointer<QAction> volatileFindNext;
 	std::function<void(const QStringList &)> filesDropped;
 	std::function<void(DocumentPage *, QMenu *)> fillContextMenu;
@@ -2813,6 +2815,13 @@ void PreviewWindow::preparePage(DocumentPage &page)
 		if (_recordingMacro || _playingBackMacro)
 			return;
 		NppIndentation::maintainIndentation(page, NppIndentation::indentClass(page.doc->language), NppIndentation::autoIndent(_preferences), static_cast<wchar_t>(ch));
+		// insertMatchedChars of the original runs after maintainIndentation and
+		// before the completion update; multi-selection/column mode suppresses
+		// it exactly like the upstream isColumnMode gate.
+		const auto pairs = NppAutoInsert::Config::load(_preferences);
+		if (pairs.hasAny() && page.send(SCI_GETSELECTIONS) <= 1)
+			NppAutoInsert::insertMatchedChars(static_cast<ScintillaEditBase &>(page), page.autoInsertTracker, ch, pairs,
+				page.doc->language == IDM_LANG_HTML, page.doc->language == IDM_LANG_XML);
 	};
 	NppBookmarks::install(page, qobject_cast<QMenu *>(_menus.command(IDM_SEARCH_TOGGLE_BOOKMARK)->parent()));
 	NppHiddenLines::install(page);

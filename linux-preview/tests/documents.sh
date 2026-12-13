@@ -59,7 +59,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation ]]; then
+if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -414,6 +414,74 @@ if [[ $probe == ui-language ]]; then
         [[ $expected != english ]] || locale_name=en_US.UTF-8
         timeout 30s "${probe_env[@]}" LC_ALL="$locale_name" PREVIEW_EXPECT_LANGUAGE="$expected" \
             PREVIEW_SELECT_LANGUAGE="$choice" "$preview/work/npp-linux-preview" -nosession --demo
+    done
+    exit 0
+fi
+if [[ $probe == auto-insert ]]; then
+    printf 'plain text\n' > sample.txt
+    cat > sample.cpp <<'CPP'
+int main()
+{
+	return 0;
+}
+CPP
+    printf '<html>\n</html>\n' > sample.html
+    printf '<root>\n</root>\n' > sample.xml
+    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    run_probe() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_AUTOINSERT_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+    }
+    seed_all() {
+        # Every auto-insert toggle of the page plus the first user pair, as if
+        # the user enabled them all in the real dialog.
+        cat > "$1/notepad-plus-plus/linux-preview.ini" <<'INI'
+[AutoInsert]
+parentheses=true
+brackets=true
+curlyBrackets=true
+quotes=true
+doubleQuotes=true
+htmlXmlTag=true
+pair1/open=<
+pair1/close=>
+INI
+    }
+    # Page composition and exact EN/RU labels on factory profiles.
+    for language in english russian; do
+        uicfg="$case_dir/ai-uicfg-$language"
+        ini_env "$uicfg"
+        run_probe "$uicfg" ui "$language" sample.txt
+    done
+    # Factory default: nothing is inserted.
+    offcfg="$case_dir/ai-offcfg"
+    ini_env "$offcfg"
+    run_probe "$offcfg" pairs-off english sample.txt
+    # All pairs on: insertion, skip-over, user pairs — then once more on the
+    # same profile to prove the settings persist across a restart.
+    paircfg="$case_dir/ai-paircfg"
+    ini_env "$paircfg"
+    seed_all "$paircfg"
+    run_probe "$paircfg" pairs english sample.txt
+    run_probe "$paircfg" pairs english sample.txt
+    # html/xml close tag in the matching languages and the language gate.
+    # No user < > pair here: upstream applies the user pair first, so with one
+    # seeded the typed < would already carry an inserted > and the close tag
+    # would double it — the faithful conflict, not the scenario under test.
+    for variant in html xml cpp; do
+        tagcfg="$case_dir/ai-tagcfg-$variant"
+        ini_env "$tagcfg"
+        printf '[AutoInsert]\nhtmlXmlTag=true\n' > "$tagcfg/notepad-plus-plus/linux-preview.ini"
+        PREVIEW_AUTOINSERT_FILE="$variant" run_probe "$tagcfg" tags english "sample.$variant"
+    done
+    # Interaction with maintainIndentation, undo, misc and the list icons.
+    for stage in indent-combo undo misc icons; do
+        scfg="$case_dir/ai-cfg-$stage"
+        ini_env "$scfg"
+        seed_all "$scfg"
+        run_probe "$scfg" "$stage" english sample.cpp
     done
     exit 0
 fi
