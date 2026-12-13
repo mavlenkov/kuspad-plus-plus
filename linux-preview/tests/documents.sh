@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight ]]; then
+if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -1810,6 +1810,72 @@ SMARTB
     ini_env "$restcfg"
     run_probe "$restcfg" seed-case english smart-alpha.txt
     run_probe "$restcfg" restart english smart-alpha.txt
+    exit 0
+fi
+if [[ $probe == tag-match ]]; then
+    printf '<html><body>text</body></html>\n' > tags.html
+    printf '<div>x</div>\n' > tags.xml
+    printf '<div>x</div>\n' > tags.xhtml
+    printf '<div><?php echo "x"; ?></div>\n' > tags.php
+    printf '<div>x</div>\n' > tags.txt
+    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    run_probe() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_TAGMATCH_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+    }
+    # Page composition, exact EN/RU labels, factory defaults, gating.
+    for language in english russian; do
+        uicfg="$case_dir/tag-uicfg-$language"
+        ini_env "$uicfg"
+        run_probe "$uicfg" ui "$language" tags.html
+    done
+    # Behavioural stages, each on its own isolated profile.
+    for stage in basic nested selfclosing attributes case-html errors unicode independence; do
+        cfg="$case_dir/tag-$stage"
+        ini_env "$cfg"
+        run_probe "$cfg" "$stage" english tags.html
+    done
+    xmlcfg="$case_dir/tag-xml"
+    ini_env "$xmlcfg"
+    run_probe "$xmlcfg" case-xml english tags.xml
+    phpcfg="$case_dir/tag-php"
+    ini_env "$phpcfg"
+    run_probe "$phpcfg" php english tags.php
+    txtcfg="$case_dir/tag-txt"
+    ini_env "$txtcfg"
+    run_probe "$txtcfg" nonmarkup english tags.txt
+    # Options off.
+    attrcfg="$case_dir/tag-attrcfg"
+    ini_env "$attrcfg"
+    printf '[TagMatch]\nAttributes=false\n' > "$attrcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$attrcfg" attrs-off english tags.html
+    discfg="$case_dir/tag-discfg"
+    ini_env "$discfg"
+    printf '[TagMatch]\nEnable=false\n' > "$discfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$discfg" disable english tags.html
+    # Theme colours of both indicators from a seeded user stylers.xml.
+    themecfg="$case_dir/tag-themecfg"
+    ini_env "$themecfg"
+    python3 - "$preview/work/stylers.xml" "$themecfg/notepad-plus-plus/stylers.xml" <<'PYTHEME'
+import re, sys
+data = open(sys.argv[1], encoding='utf-8').read()
+def colour(match):
+    return match.group(0)
+for name, hexval in (("Tags match highlighting", "112233"), ("Tags attribute", "445566")):
+    pattern = re.compile(r'(<WidgetStyle name="%s" styleID="\d+" bgColor=")[0-9A-Fa-f]{6}' % re.escape(name))
+    data, count = pattern.subn(r'\g<1>%s' % hexval, data)
+    if count != 1:
+        sys.exit("theme row missing: " + name)
+open(sys.argv[2], 'w', encoding='utf-8').write(data)
+PYTHEME
+    run_probe "$themecfg" theme english tags.html
+    # Persistence across a restart.
+    restcfg="$case_dir/tag-restcfg"
+    ini_env "$restcfg"
+    run_probe "$restcfg" seed-attrs english tags.html
+    run_probe "$restcfg" restart english tags.html
     exit 0
 fi
 probe_timeout=30s

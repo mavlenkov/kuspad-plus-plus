@@ -156,6 +156,7 @@
 #include "log-monitor.h"
 #include "mark-styles.h"
 #include "smart-highlight.h"
+#include "tag-match.h"
 #include "navigation.h"
 #include "recent-files.h"
 #include "default-directory-preferences.h"
@@ -2872,6 +2873,7 @@ void PreviewWindow::preparePage(DocumentPage &page)
 	NppMark::configure(page);
 	NppMarkStyles::configure(page);
 	NppSmartHighlight::configure(page);
+	NppTagMatch::configure(page);
 	NppFolding::install(page);
 	NppIncrementalFind::configureIndicator(page);
 }
@@ -3072,6 +3074,11 @@ DocumentPage *PreviewWindow::attachPage(std::unique_ptr<DocumentPage> page, Docu
 			auto *otherPage = other->count() ? static_cast<DocumentPage *>(other->currentWidget()) : nullptr;
 			if (editor == focused)
 			{
+				// XmlMatchedTagsHighlighter of the original runs ahead of the
+				// smart highlight in the same SCN_UPDATEUI branch.
+				if (_preferences.value(NppTagMatch::enableKey, true).toBool())
+					NppTagMatch::tagMatch(*focused, Languages::langType(focused->doc->language),
+						focused->doc->path, _preferences.value(NppTagMatch::attributesKey, true).toBool());
 				const bool sameDocument = otherPage
 					&& otherPage->send(SCI_GETDOCPOINTER, 0, 0) == focused->send(SCI_GETDOCPOINTER, 0, 0);
 				NppSmartHighlight::update(*focused, otherPage, otherPage && other->isVisible(), sameDocument, _preferences);
@@ -4172,6 +4179,19 @@ void PreviewWindow::addPreferencesMenu()
 			for (auto *view : _views)
 				if (auto *page = static_cast<DocumentPage *>(view->currentWidget()))
 					NppSmartHighlight::clear(*page);
+		}, [this](bool attributesOnly) {
+			// NPPM_INTERNAL_CLEARINDICATORTAGMATCH/TAGATTR of the original.
+			for (auto *view : _views)
+				if (auto *page = static_cast<DocumentPage *>(view->currentWidget()))
+				{
+					if (!attributesOnly)
+					{
+						page->send(SCI_SETINDICATORCURRENT, NppTagMatch::matchIndicator, 0);
+						page->send(SCI_INDICATORCLEARRANGE, 0, page->send(SCI_GETLENGTH));
+					}
+					page->send(SCI_SETINDICATORCURRENT, NppTagMatch::attrIndicator, 0);
+					page->send(SCI_INDICATORCLEARRANGE, 0, page->send(SCI_GETLENGTH));
+				}
 		}));
 		const auto backupLabel = [](int id) { return NppUiLanguage::dialog("Preference/Backup", id); };
 		pages->addWidget(NppSearching::page(pages, _preferences));

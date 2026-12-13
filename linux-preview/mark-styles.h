@@ -17,6 +17,7 @@
 #include "mark.h"
 #include "search-results.h"
 #include "smart-highlight.h"
+#include "tag-match.h"
 #include "ui-language.h"
 #include "upstream-menu.h"
 
@@ -52,7 +53,7 @@ inline void configure(ScintillaEditBase &editor)
 		NppMark::configureStyle(editor, style.indicator, NppMark::colour(editor.palette(), style.number));
 }
 
-inline QWidget *preferencesPage(QWidget *parent, QSettings &settings, const std::function<void()> &highlightingCleared = {})
+inline QWidget *preferencesPage(QWidget *parent, QSettings &settings, const std::function<void()> &highlightingCleared = {}, const std::function<void(bool)> &tagCleared = {})
 {
 	auto *page = new QWidget(parent);
 	auto *layout = new QVBoxLayout(page);
@@ -70,6 +71,8 @@ inline QWidget *preferencesPage(QWidget *parent, QSettings &settings, const std:
 	// The original dialog order puts Smart Highlighting above the token styles.
 	auto *smart = NppSmartHighlight::preferencesGroup(page, settings, highlightingCleared ? highlightingCleared : [] {});
 	layout->insertWidget(0, smart);
+	auto *tags = NppTagMatch::preferencesGroup(page, settings, tagCleared ? tagCleared : [](bool) {});
+	layout->insertWidget(1, tags);
 	layout->addWidget(group);
 	layout->addStretch();
 	return page;
