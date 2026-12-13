@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching ]]; then
+if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -538,6 +538,83 @@ if [[ $probe == delimiter ]]; then
     misccfg="$case_dir/delim-misccfg"
     ini_env "$misccfg"
     run_probe "$misccfg" misc english sample.txt
+    exit 0
+fi
+if [[ $probe == recent-history ]]; then
+    mkdir -p alpha beta deep
+    printf 'x' > "alpha/одинаково.txt"
+    printf 'y' > "beta/одинаково.txt"
+    printf 'z' > 'a&b.txt'
+    printf 'u' > 'файл-ё.txt'
+    printf 'e' > exists.txt
+    printf 'n' > neutral.txt
+    # A path beyond 260 characters in total.
+    deep=$(python3 -c "print('/'.join(['d'*40]*6))")
+    mkdir -p "$deep"
+    printf 'l' > "$deep/leaf.txt"
+    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    run_probe() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_RECENT_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+    }
+    abs() { printf '%s' "$(cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")"; }
+    # Page composition, exact EN/RU labels, clamps, radio wiring, persistence.
+    for language in english russian; do
+        uicfg="$case_dir/recent-uicfg-$language"
+        ini_env "$uicfg"
+        run_probe "$uicfg" ui "$language" neutral.txt
+    done
+    # The launch-time existence check, default vs disabled.
+    for variant in default dontcheck; do
+        scfg="$case_dir/recent-scfg-$variant"
+        ini_env "$scfg"
+        {
+            printf '[History]\n'
+            printf 'Files=%s, %s\n' "$(abs exists.txt)" "$case_dir/missing.txt"
+            [[ $variant == dontcheck ]] && printf 'checkHistoryFiles=false\n'
+        } > "$scfg/notepad-plus-plus/linux-preview.ini"
+        PREVIEW_RECENT_VARIANT=$variant run_probe "$scfg" startup-check english neutral.txt
+    done
+    # Display modes: duplicates, ampersand, unicode, long path, live switching.
+    dcfg="$case_dir/recent-dcfg"
+    ini_env "$dcfg"
+    {
+        printf '[History]\n'
+        printf 'Files=%s, %s, %s, %s, %s\n' "$(abs "alpha/одинаково.txt")" "$(abs "beta/одинаково.txt")" "$(abs 'a&b.txt')" "$(abs 'файл-ё.txt')" "$(abs "$deep/leaf.txt")"
+    } > "$dcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$dcfg" display english neutral.txt
+    # The entries limit incl. shrinking without resurrection, and zero.
+    lcfg="$case_dir/recent-lcfg"
+    ini_env "$lcfg"
+    {
+        printf '[History]\n'
+        printf 'nbMaxFile=5\n'
+        printf 'Files='
+        for n in 01 02 03 04 05 06 07 08 09 10 11 12; do
+            printf '%s' "$(abs exists.txt)/../e$n.txt" | sed 's|/../|/|' >/dev/null
+        done
+        printf '\n'
+    } > /dev/null
+    # Build the 12-entry seed with real files.
+    seeds=()
+    for n in 01 02 03 04 05 06 07 08 09 10 11 12; do
+        printf 'x' > "e$n.txt"
+        seeds+=("$(abs "e$n.txt")")
+    done
+    joined=$(IFS=', '; printf '%s' "${seeds[*]}")
+    printf '[History]\nnbMaxFile=5\nFiles=%s\n' "$joined" > "$lcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$lcfg" limit english neutral.txt
+    zcfg="$case_dir/recent-zcfg"
+    ini_env "$zcfg"
+    printf '[History]\nnbMaxFile=0\nFiles=%s\n' "${seeds[0]}" > "$zcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$zcfg" limit-zero english neutral.txt
+    # The submenu mode and the live switch.
+    mcfg="$case_dir/recent-mcfg"
+    ini_env "$mcfg"
+    printf '[History]\ninSubMenu=true\nFiles=%s, %s\n' "${seeds[0]}" "${seeds[1]}" > "$mcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$mcfg" submenu english neutral.txt
     exit 0
 fi
 if [[ $probe == searching ]]; then

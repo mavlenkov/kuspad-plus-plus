@@ -157,6 +157,7 @@
 #include "mark-styles.h"
 #include "navigation.h"
 #include "recent-files.h"
+#include "recent-files-preferences.h"
 #include "regex-unicode.h"
 #include "search-messages.h"
 #include "search-results.h"
@@ -3845,7 +3846,7 @@ void PreviewWindow::addPreferencesMenu()
 		dialog.setWindowTitle(NppUiLanguage::attribute("Preference", "title", "Preferences"));
 		auto *layout = new QGridLayout(&dialog);
 		auto *categories = new QListWidget(&dialog);
-		for (const char *section : {"Preference/Global", "Preference/Tabbar", "Preference/Scintillas2", "Preference/NewDoc", "Preference/DefaultDir", "Preference/Indentation", "Preference/Highlighting",
+		for (const char *section : {"Preference/Global", "Preference/Tabbar", "Preference/Scintillas2", "Preference/NewDoc", "Preference/DefaultDir", "Preference/RecentFilesHistory", "Preference/Indentation", "Preference/Highlighting",
 			"Preference/Searching", "Preference/Backup", "Preference/MultiInstance", "Preference/Print", "Preference/AutoCompletion", "Preference/Delimiter", "Preference/SearchEngine", "Preference/MISC"})
 			categories->addItem(NppUiLanguage::attribute(section, "title"));
 		categories->setMaximumWidth(190);
@@ -3886,6 +3887,12 @@ void PreviewWindow::addPreferencesMenu()
 		directoryLayout->addWidget(openDropped);
 		directoryLayout->addStretch();
 		pages->addWidget(directory);
+		pages->addWidget(NppRecentFiles::page(pages, _preferences, [this] {
+			// The NPPM_INTERNAL_RECENTFILELIST_UPDATE/SWITCH messages of the
+			// original: the running editor applies the change at once.
+			if (_recentFiles)
+				_recentFiles->refreshNow();
+		}));
 		// IDD_PREFERENCE_SUB_INDENTATION: the language list with a [Default]
 		// row, per-language Use default/size/Tab-vs-space/Backspace-unindent
 		// (enabled exactly by the upstream useDefaultTab rule) and the global

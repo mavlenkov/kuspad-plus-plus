@@ -12,6 +12,7 @@
 #include <QSettings>
 
 #include "upstream-menu.h"
+#include "recent-files-preferences.h"
 
 class RecentFiles final : public QObject
 {
@@ -46,7 +47,30 @@ public:
 			if (!_pending.isEmpty())
 				refresh();
 		});
+		// The submenu mode of the original: a single "Recent Files" entry in
+		// the File menu carrying the entries and the three commands inside.
+		_submenu = new QMenu(NppUiLanguage::plainCaption(NppUiLanguage::menu("SubEntries", QStringLiteral("file-recentFiles"), QStringLiteral("&Recent Files"))), _menu);
+		_submenu->setObjectName(QStringLiteral("recentFilesSubmenu"));
+		_submenuAction = _menu->insertMenu(_beforeCommands, _submenu);
+		_submenuAction->setObjectName(QStringLiteral("recentFilesSubmenuAction"));
+		_subSeparator = new QAction(_submenu);
+		_subSeparator->setSeparator(true);
 		_menu->parentWidget()->window()->installEventFilter(this);
+		// Notepad_plus startup: unless the check is disabled, entries whose
+		// file is missing never enter the list — once per process, never a
+		// continuous re-validation of possibly removable drives.
+		if (NppRecentFiles::checkAtLaunch(_settings))
+		{
+			auto paths = stored();
+			paths.erase(std::remove_if(paths.begin(), paths.end(), [](const QString &path) {
+				return !QFileInfo::exists(path);
+			}), paths.end());
+			if (paths != stored())
+			{
+				_settings.setValue(historyKey, paths);
+				_settings.sync();
+			}
+		}
 		refresh();
 	}
 
@@ -62,6 +86,10 @@ public:
 			change(Change::Remove, QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
 	}
 
+	// Immediate re-read of the settings-backed list: the live wiring of the
+	// original preference page messages.
+	void refreshNow() { refresh(); }
+
 private:
 	enum class Change { Add, Remove, Clear };
 	struct Edit { Change operation; QString path; };
@@ -70,7 +98,11 @@ private:
 	std::function<void(const QStringList &)> _open;
 	QAction *_restore, *_openAll, *_clear;
 	QMenu *_menu;
+	QMenu *_submenu = nullptr;
+	QAction *_submenuAction = nullptr;
+	QAction *_subSeparator = nullptr;
 	QAction *_beforeCommands, *_afterCommands;
+	bool _inSubMenu = false;
 	QList<QAction *> _rows;
 	QStringList _paths;
 	QList<Edit> _pending;
@@ -82,7 +114,7 @@ private:
 		return QObject::eventFilter(object, event);
 	}
 
-	int limit() const { return std::clamp(_settings.value("History/nbMaxFile", 10).toInt(), 0, 30); }
+	int limit() const { return NppRecentFiles::nbMaxFile(_settings); }
 
 	QStringList stored() const
 	{
@@ -147,43 +179,110 @@ private:
 		}
 	}
 
-	static QString label(int row, QString path)
+	// BuildMenuFileName of the original: the ordinal accelerator prefix, then
+	// the full path for a negative custom length, only the file name for zero
+	// and the middle-compacted path for a positive maximum length. The two
+	// ends survive names of at least MAX_PATH UTF-16 units in every mode.
+	static QString compacted(QString path, int length)
+	{
+		if (length > 0)
+		{
+			if (path.size() <= length)
+				return path;
+			// PathCompactPathEx keeps the head and the tail around an
+			// ellipsis inside the length budget; the port splits the budget
+			// in halves because it cannot split on Windows path components.
+			const int keep = length - 3;
+			const int head = keep / 2;
+			return path.left(head) + QStringLiteral("...") + path.right(keep - head);
+		}
+		if (length == 0)
+			path = path.section(u'/', -1);
+		if (path.size() >= 260)
+			path = path.left(127) + QStringLiteral("...") + path.right(130);
+		return path;
+	}
+
+	static QString label(int row, const QString &path, int length)
 	{
 		auto number = QString::number(row + 1);
 		number.insert(number.size() - 1, '&');
-		// BuildMenuFileName keeps the two ends of names at least 260 UTF-16 units long.
-		if (path.size() >= 260)
-			path = path.left(127) + "..." + path.right(130);
-		path.replace('&', "&&").replace('\t', "\\t").replace('\r', "\\r").replace('\n', "\\n");
-		return number + ": " + path;
+		auto text = compacted(path, length);
+		text.replace('&', "&&").replace('\t', "\\t").replace('\r', "\\r").replace('\n', "\\n");
+		return number + ": " + text;
 	}
 
 	void render(const QStringList &paths)
 	{
 		_paths = paths;
+		const bool sub = NppRecentFiles::inSubMenu(_settings);
+		if (sub != _inSubMenu)
+		{
+			// The NPPM_INTERNAL_RECENTFILELIST_SWITCH of the original: the
+			// entries and the command group move between the File menu and
+			// the Recent Files submenu of the running editor.
+			_inSubMenu = sub;
+			relayout();
+		}
 		while (_rows.size() < paths.size())
 		{
 			const int row = static_cast<int>(_rows.size());
 			auto *item = new QAction(_menu);
 			item->setData(IDM_FILEMENU_LASTONE + 1 + row);
-			_menu->insertAction(_beforeCommands, item);
 			_rows.append(item);
 			connect(item, &QAction::triggered, this, [this, row] {
 				if (row < _paths.size())
 					_open({_paths.at(row)});
 			});
+			placeRow(item);
 		}
+		const int length = NppRecentFiles::customLength(_settings);
 		for (int row = 0; row < _rows.size(); ++row)
 		{
 			auto *item = _rows.at(row);
 			if (row < paths.size())
 			{
-				item->setText(label(row, paths.at(row)));
+				item->setText(label(row, paths.at(row), length));
 				item->setToolTip(paths.at(row));
 			}
 			item->setVisible(row < paths.size());
 		}
+		// Like updateMenu of the original an empty list removes everything in
+		// both modes; adjacent hidden separators collapse on their own.
+		const bool any = !paths.isEmpty();
 		for (auto *action : {_beforeCommands, _restore, _openAll, _clear, _afterCommands})
-			action->setVisible(!paths.isEmpty());
+			action->setVisible(any);
+		_submenuAction->setVisible(any && _inSubMenu);
+		_subSeparator->setVisible(any);
+	}
+
+	// The entry rows live in the File menu before the command separators in
+	// the direct mode and inside the submenu ahead of its command separator
+	// in the submenu mode.
+	void placeRow(QAction *item)
+	{
+		if (_inSubMenu)
+			_submenu->insertAction(_subSeparator, item);
+		else
+			_menu->insertAction(_beforeCommands, item);
+	}
+
+	void relayout()
+	{
+		for (auto *row : _rows)
+			placeRow(row);
+		if (_inSubMenu)
+		{
+			// The commands keep their order below the entries inside the
+			// submenu; insertMenu/insertAction already detached them from the
+			// File menu.
+			for (auto *action : {_subSeparator, _restore, _openAll, _clear})
+				_submenu->addAction(action);
+		}
+		else
+		{
+			for (auto *action : {_restore, _openAll, _clear})
+				_menu->insertAction(_afterCommands, action);
+		}
 	}
 };

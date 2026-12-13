@@ -81,6 +81,7 @@ python3 -B "$preview/tests/run-native-lifecycle.py"
 "$preview/tests/documents.sh" macros
 "$preview/tests/documents.sh" regex-unicode
 "$preview/tests/documents.sh" file-history
+"$preview/tests/documents.sh" recent-history
 "$preview/tests/documents.sh" document-list
 "$preview/tests/documents.sh" windows-dialog
 "$preview/tests/documents.sh" window-order-session

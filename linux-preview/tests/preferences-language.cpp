@@ -238,6 +238,7 @@ void verify(QDialog &dialog)
 		{"Scintillas2", {6521, 6522, 6523}},
 		{"NewDoc", {6419, 6401, 6402, 6403, 6404, 6405, 6406, 6407, 6420, 6408, 6409, 6410, 6411, 6432, 6433}},
 		{"DefaultDir", {6431}},
+		{"RecentFilesHistory", {6304, 6305, 6306, 6429, 6424, 6425, 6426, 6427}},
 		{"Highlighting", {6351, 6352, 6353}},
 		{"Searching", {6907, 6910, 6913, 6908, 6916, 6909, 6902, 6903, 6906, 6917}},
 		{"Backup", {6817, 6309, 6818, 6819, 6821, 6822, 6825, 6801, 6315, 6316, 6317, 6804, 6803}},
@@ -317,6 +318,13 @@ void verify(QDialog &dialog)
 			captions.append(NppUiLanguage::dialog("Preference/Delimiter", 6257, QString::fromUtf8(fallback1)));
 			captions.append(NppUiLanguage::dialog("Preference/Delimiter", 6258, QString::fromUtf8(fallback2)));
 			captions.append(QStringLiteral("(?)"));
+		}
+		if (QLatin1String(section) == QLatin1String("RecentFilesHistory"))
+		{
+			// The (0 – 30) / (1 – 259) range statics are fixed rc texts of
+			// the original where the catalogs have no entry.
+			captions.append(QStringLiteral("(0 – 30)"));
+			captions.append(QStringLiteral("(1 – 259)"));
 		}
 		if (QLatin1String(section) == QLatin1String("Searching"))
 		{
