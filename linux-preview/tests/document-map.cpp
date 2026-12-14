@@ -141,7 +141,7 @@ void exercise(QMainWindow &window)
 		std::printf("PASS document map %s %s\n", stage.constData(), russian ? "russian" : "english");
 		return;
 	}
-	check(tabs && tabs->count() == 5, "two plain documents, one C++ source and two wrap fixtures");
+	check(tabs && tabs->count() == 6, "two plain documents, one C++ source and three wrap fixtures");
 
 	tabs->setCurrentIndex(0);
 	auto *source = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
@@ -437,6 +437,57 @@ void exercise(QMainWindow &window)
 		check(wrapped->send(SCI_GETCURRENTPOS) == wrapped->send(SCI_GETLENGTH), "the user caret move itself is intact");
 	}
 
+	// Ctrl+End racing the reflow after a map click: the click intent is
+	// cancelled by the navigation, but the wrap heights keep re-anchoring
+	// afterwards and must not strand the caret below the viewport. The
+	// fixture is heavy enough for the initial reflow to still be in flight
+	// when the key lands — the exact acceptance sequence.
+	tabs->setCurrentIndex(5);
+	settle(150);
+	auto *heavy = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
+	check(heavy && heavy->send(SCI_GETLENGTH) > 590000, "heavy acceptance fixture active");
+	auto *dockPanel = window.findChild<QDockWidget *>("documentMap");
+	check(dockPanel, "document map dock");
+	window.resize(1060, 660);
+	if (heavy->send(SCI_GETWRAPMODE) != SC_WRAP_NONE)
+	{
+		wrapCmd->trigger();
+		settle(180);
+		check(heavy->send(SCI_GETWRAPMODE) == SC_WRAP_NONE, "wrap disabled for a fresh enable");
+	}
+	wrapCmd->trigger();
+	settle(180);
+	window.resizeDocks({dockPanel}, {190}, Qt::Horizontal);
+	heavy->setFocus();
+	QTest::keyClick(heavy, Qt::Key_Home, Qt::ControlModifier);
+	QTest::qWait(100);
+	{
+		auto *surface = mapView->viewport();
+		const QPoint mid(qMin(50, surface->width() / 3), surface->height() * 3 / 4);
+		const sptr_t racePos = mapView->send(SCI_POSITIONFROMPOINT, mid.x(), mid.y());
+		check(racePos >= 0 && racePos < heavy->send(SCI_GETLENGTH), "real text at the race click point");
+		QWidget *receiver = surface->childAt(mid);
+		check(receiver, "visible receiving surface for the race click");
+		QTest::mouseClick(receiver, Qt::LeftButton, Qt::NoModifier, receiver->mapFrom(surface, mid));
+	}
+	heavy->setFocus();
+	QTest::keyClick(heavy, Qt::Key_End, Qt::ControlModifier);
+	check(heavy->send(SCI_GETCURRENTPOS) == heavy->send(SCI_GETLENGTH), "Ctrl+End reached the document end");
+	const bool endVisible = QTest::qWaitFor([&] {
+		const sptr_t y = heavy->send(SCI_POINTYFROMPOSITION, 0, heavy->send(SCI_GETLENGTH));
+		return y >= 0 && y < heavy->viewport()->height();
+	}, 4000);
+	const sptr_t endY = heavy->send(SCI_POINTYFROMPOSITION, 0, heavy->send(SCI_GETLENGTH));
+	check(endVisible, "document end caret visible in the viewport after the reflow settles");
+	qInfo() << "Ctrl+End during the click reflow: caret y" << endY << "of" << heavy->viewport()->height();
+	// Several more ticks of the settling reflow must not push it back out.
+	QTest::qWait(400);
+	const sptr_t lateY = heavy->send(SCI_POINTYFROMPOSITION, 0, heavy->send(SCI_GETLENGTH));
+	check(lateY >= 0 && lateY < heavy->viewport()->height(), "document end caret stays visible as the reflow finishes");
+	check(!heavy->send(SCI_GETMODIFY), "the race navigation kept the heavy fixture clean");
+	tabs->setCurrentIndex(3);
+	settle(150);
+
 	// The editor's own scrollbar is user input too: a page step right after
 	// the map click must retire the pending intent mid-reflow — the deferred
 	// correction may never yank the view back to the clicked fragment. The
@@ -450,6 +501,7 @@ void exercise(QMainWindow &window)
 		const int xv = viewport->width() / 2;
 		const int yv = viewport->height() * 80 / 100;
 		barClicked = mapView->send(SCI_POSITIONFROMPOINT, xv, yv);
+		check(barClicked >= 0 && barClicked < wrapped->send(SCI_GETLENGTH), "real text at the scrollbar-override click point");
 		QWidget *target = viewport->childAt(xv, yv);
 		if (!target)
 			target = viewport;
@@ -475,13 +527,39 @@ void exercise(QMainWindow &window)
 	// yank-back can never slip through unnoticed, which pure visibility could
 	// not even guarantee. The positive control that intents do fire within
 	// this exact resize-reflow setup is the delivery scenario above.
+	// The scroll position is watched across the wrap stabilization itself and
+	// several ticks beyond it: the end-of-document display-line probe must
+	// stop moving within the bounded wait — measured against a still-moving
+	// layout the immobility would prove nothing, so the absence of
+	// stabilization fails the test instead of passing silently.
 	const sptr_t afterPaging = wrapped->send(SCI_GETFIRSTVISIBLELINE);
-	for (int round = 0; round < 8; ++round)
+	const sptr_t lastDocLine = qMax<sptr_t>(wrapped->send(SCI_GETLINECOUNT) - 1, 0);
+	sptr_t probeBefore = -1;
+	int probeCalm = 0;
+	bool stabilized = false;
+	for (int round = 0; round < 40; ++round)
 	{
-		QTest::qWait(100); // several intent ticks pass while the reflow settles
+		QTest::qWait(100);
 		const sptr_t now = wrapped->send(SCI_GETFIRSTVISIBLELINE);
 		if (now != afterPaging)
 			qFatal("Document Map: scrollbar override ignored — intent yanked the scroll from %lld to %lld",
+				static_cast<long long>(afterPaging), static_cast<long long>(now));
+		const sptr_t probeNow = wrapped->send(SCI_VISIBLEFROMDOCLINE, lastDocLine);
+		probeCalm = probeNow == probeBefore ? probeCalm + 1 : 0;
+		probeBefore = probeNow;
+		if (probeCalm >= 3)
+		{
+			stabilized = true;
+			break;
+		}
+	}
+	check(stabilized, "the wrap reflow stabilizes within the bounded wait");
+	for (int round = 0; round < 4; ++round)
+	{
+		QTest::qWait(100); // several intent ticks pass on the settled layout
+		const sptr_t now = wrapped->send(SCI_GETFIRSTVISIBLELINE);
+		if (now != afterPaging)
+			qFatal("Document Map: scrollbar override ignored after stabilization — intent yanked the scroll from %lld to %lld",
 				static_cast<long long>(afterPaging), static_cast<long long>(now));
 	}
 	check(wrapped->send(SCI_GETFIRSTVISIBLELINE) == afterPaging, "scrollbar paging after the click is never reset by the intent");
@@ -584,7 +662,7 @@ void exercise(QMainWindow &window)
 	}
 	for (int round = 0; round < 8; ++round)
 		QTest::qWait(100); // deleteLater runs, several intent ticks pass — survival is the proof
-	check(tabs->count() == 4, "the wrap fixture tab is closed");
+	check(tabs->count() == 5, "the wrap fixture tab is closed");
 	{
 		auto *newCmd = command(window, IDM_FILE_NEW);
 		check(newCmd, "new command available");
@@ -602,7 +680,7 @@ void exercise(QMainWindow &window)
 		auto *closeCmd = command(window, IDM_FILE_CLOSE);
 		closeCmd->trigger();
 		settle(150);
-		check(tabs->count() == 4, "the scratch tab is dismissed");
+		check(tabs->count() == 5, "the scratch tab is dismissed");
 	}
 
 	dock->close();

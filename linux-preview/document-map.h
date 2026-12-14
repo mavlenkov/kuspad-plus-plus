@@ -314,6 +314,7 @@ public:
 		if (_intentEditor && _intentEditor != editor)
 			cancelIntent();
 		_intentEditor = editor;
+		_intentEditor->installEventFilter(this);
 		_intentEditor->viewport()->installEventFilter(this);
 		_intentEditor->verticalScrollBar()->installEventFilter(this);
 		_intentEditor->horizontalScrollBar()->installEventFilter(this);
@@ -346,12 +347,14 @@ public:
 	{
 		if (_intentEditor)
 		{
+			_intentEditor->removeEventFilter(this);
 			_intentEditor->viewport()->removeEventFilter(this);
 			_intentEditor->verticalScrollBar()->removeEventFilter(this);
 			_intentEditor->horizontalScrollBar()->removeEventFilter(this);
 		}
 		_intentEditor = nullptr;
 		_intentPos = -1;
+		_caretWatch = false;
 		_intentTimer.stop();
 	}
 
@@ -376,11 +379,28 @@ protected:
 		// Input aimed at the editor itself while an intent is pending is the
 		// user taking control: cancel the deferred correction but never
 		// consume the event.
-		if (_intentEditor && (watched == _intentEditor->viewport() || watched == _intentEditor->verticalScrollBar() || watched == _intentEditor->horizontalScrollBar()))
+		if (_intentEditor && (watched == _intentEditor || watched == _intentEditor->viewport() || watched == _intentEditor->verticalScrollBar() || watched == _intentEditor->horizontalScrollBar()))
 		{
 			switch (event->type())
 			{
 				case QEvent::KeyPress:
+					// In watch mode the tick decides: a caret-moving key is
+					// ordinary navigation, anything else ends the watch.
+					if (_caretWatch)
+						_watchKeyPressed = true;
+					else if (_intentProbeStable < 3)
+					{
+						// The keyboard input supersedes the click intent, but
+						// the reflow it landed into is still re-anchoring the
+						// heights: hand the editor over to the bounded caret
+						// watch, arming the key flag so a key that never
+						// moves the caret ends the watch at the first tick.
+						startCaretWatch();
+						_watchKeyPressed = true;
+					}
+					else
+						cancelIntent();
+					break;
 				case QEvent::Wheel:
 				case QEvent::MouseButtonPress:
 				case QEvent::MouseButtonDblClick:
@@ -458,6 +478,59 @@ private:
 		_intentAnchor = _intentEditor->send(SCI_GETANCHOR);
 	}
 
+	// The click intent is gone but its editor, filter and timer stay: while
+	// the wrap reflow is still re-anchoring display-line heights, every tick
+	// the caret that the user just moved is merely kept inside the viewport —
+	// never centred, never touched when it is visible. The watch dies at the
+	// first sign of the user taking the scroll into their own hands: wheel,
+	// scrollbar or mouse input cancel through the same filter, a keypress
+	// that leaves the caret unmoved is scrolling in disguise (Ctrl+Up/Down,
+	// typing-free navigation keys) and ends it at the next tick, a caret that
+	// keeps moving is ordinary navigation and only re-anchors the snapshot.
+	// Tab, document or panel loss cancel through the same identity check the
+	// intent uses, and the whole watch is bounded by the same tick budget.
+	void startCaretWatch()
+	{
+		_intentPos = -1;
+		_caretWatch = true;
+		_watchKeyPressed = false;
+		_intentTicks = 0;
+		snapshotIntent();
+	}
+
+	void applyCaretWatch()
+	{
+		auto *editor = currentEditor();
+		if (!editor || editor != _intentEditor || editor->send(SCI_GETDOCPOINTER) != _intentDoc || isHidden())
+			return cancelIntent();
+		if (++_intentTicks > 120)
+			return cancelIntent();
+		const sptr_t caret = editor->send(SCI_GETCURRENTPOS);
+		const sptr_t anchor = editor->send(SCI_GETANCHOR);
+		if (caret != _intentCaret || anchor != _intentAnchor)
+		{
+			// Caret-moving keys are ordinary navigation: the snapshot simply
+			// follows, and the watch keeps guarding the visibility.
+			_intentCaret = caret;
+			_intentAnchor = anchor;
+			_watchKeyPressed = false;
+		}
+		else if (_watchKeyPressed)
+			return cancelIntent(); // scrolling keys leave the caret in place
+		const sptr_t endLine = editor->send(SCI_VISIBLEFROMDOCLINE, qMax<sptr_t>(editor->send(SCI_GETLINECOUNT) - 1, 0));
+		if (endLine != _intentEndLine && _intentEndLine >= 0)
+			_intentProbeStable = 0;
+		else
+			++_intentProbeStable;
+		_intentEndLine = endLine;
+		const bool settled = _intentProbeStable >= 3;
+		const sptr_t y = editor->send(SCI_POINTYFROMPOSITION, 0, caret);
+		if (y < 0 || y >= editor->viewport()->height())
+			editor->send(SCI_SCROLLCARET);
+		if (settled)
+			return cancelIntent(); // heights are final; the last correction above used them
+	}
+
 	// Waits out the wrap reflow and then delivers the deferred click intent.
 	// Correcting mid-reflow is pointless — the measurements mix reflowed and
 	// unreflowed regions — so the tick only watches the whole-document
@@ -467,6 +540,8 @@ private:
 	// caret, selection, undo or the savepoint.
 	void applyIntent()
 	{
+		if (_caretWatch)
+			return applyCaretWatch();
 		if (_intentPos < 0)
 			return;
 		if (!_intentEditor) // the tab was closed and the widget is gone — QPointer nulled itself
@@ -481,7 +556,17 @@ private:
 		if (++_intentTicks > 120) // bounded ownership: about ten seconds
 			return cancelIntent();
 		if (editor->send(SCI_GETCURRENTPOS) != _intentCaret || editor->send(SCI_GETANCHOR) != _intentAnchor)
+		{
+			// The user navigated while the wrap reflow was still running.
+			// Scintilla's own scroll-into-view was computed against a layout
+			// the reflow keeps re-anchoring, so the caret can drift out of
+			// the viewport as the heights settle; the click intent is
+			// cancelled either way, but the caret keeps a bounded watcher
+			// that only re-scrolls it into view until the reflow settles.
+			if (_intentProbeStable < 3)
+				return startCaretWatch();
 			return cancelIntent();
+		}
 		const sptr_t endLine = editor->send(SCI_VISIBLEFROMDOCLINE, qMax<sptr_t>(editor->send(SCI_GETLINECOUNT) - 1, 0));
 		const bool probeMoved = endLine != _intentEndLine && _intentEndLine >= 0;
 		_intentEndLine = endLine;
@@ -517,6 +602,8 @@ private:
 	sptr_t _intentEndLine = -1;
 	int _intentTicks = 0;
 	int _intentProbeStable = 0;
+	bool _caretWatch = false;
+	bool _watchKeyPressed = false;
 	QTimer _intentTimer;
 
 	ActiveEditor _active;

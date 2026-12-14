@@ -283,11 +283,15 @@ for i in range(900):
     wrap_lines.append("line-%04d " % i + "wrapping-words-fill-the-visual-line-with-more-text-" * 8 + " tail-%04d" % i)
 Path("перенос.txt").write_bytes("\n".join(wrap_lines).encode() + b"\n")
 Path("одна-строка.txt").write_bytes(("single-logical-line-segment-" * 1100).encode())
+# Exact replica of the acceptance fixture: deep wrapping, CRLF, BOM — heavy
+# enough for the initial reflow to still be in flight at the Ctrl+End below.
+doc_lines = [("%04d  " % i) + "documentation " * (36 + i % 5) + str(i) for i in range(1100)]
+Path("карта-конец.txt").write_bytes(b"\xef\xbb\xbf" + "\r\n".join(doc_lines).encode())
 FIXTURE
     for clone in no yes; do
         for language in english russian; do
             timeout 30s "${probe_env[@]}" PREVIEW_MAP_STAGE=operate PREVIEW_MAP_CLONE="$clone" NPP_UI_LANGUAGE="$language" \
-                "$preview/work/npp-linux-preview" -multiInst -nosession "Первый.txt" "Второй.txt" "код.cpp" "перенос.txt" "одна-строка.txt"
+                "$preview/work/npp-linux-preview" -multiInst -nosession "Первый.txt" "Второй.txt" "код.cpp" "перенос.txt" "одна-строка.txt" "карта-конец.txt"
         done
     done
     # The docking boundary of the original on ordinary and temporary windows,
