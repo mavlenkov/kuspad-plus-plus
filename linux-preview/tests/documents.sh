@@ -1851,6 +1851,22 @@ if [[ $probe == margins ]]; then
     run_probe "$basecfg" padding-border english "$fixdir/plain.txt"
     # Distraction free margins with the configured divisor, exact restore.
     run_probe "$basecfg" distraction english "$fixdir/plain.txt"
+    # Edge column boundary: 8191/8192 valid, beyond 2^13 ignored, 5-digit dropped.
+    run_probe "$basecfg" edge-boundary english "$fixdir/plain.txt"
+    # Distraction free entry/update alignment inside the mode, no exit.
+    run_probe "$basecfg" distraction-live english "$fixdir/plain.txt"
+    # Disabling change history hits every document, view, clone and later tab.
+    chmulti="$case_dir/margins-chmulti"
+    ini_env "$chmulti"
+    printf 'second document content here\n' > "$fixdir/second.txt"
+    run_probe "$chmulti" ch-multidoc english "$fixdir/plain.txt" "$fixdir/second.txt"
+    # A session starting disabled is blocked for the whole session; the
+    # persisted re-enable applies after the restart only.
+    choff="$case_dir/margins-choff"
+    ini_env "$choff"
+    printf '[Margins]\nchangeHistory=0\n' > "$choff/notepad-plus-plus/linux-preview.ini"
+    run_probe "$choff" ch-startdisabled english "$fixdir/plain.txt"
+    run_probe "$choff" ch-startdisabled-verify english "$fixdir/plain.txt"
     # Restart persistence: non-default values seeded into the ini.
     rstcfg="$case_dir/margins-rstcfg"
     ini_env "$rstcfg"

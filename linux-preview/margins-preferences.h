@@ -81,6 +81,10 @@ inline int distractionFreeDivPart(const QSettings &prefs)
 // default part, and a zero-length result retries with the default divisor.
 inline int distractionFreePadding(const QSettings &prefs, int editViewWidth)
 {
+	// Exactly getDistractionFreePadding of the original: divide by the
+	// configured part (3..9 clamped on load, so the <=2 fallback of the
+	// original is unreachable), retry with the default part when the
+	// division produced nothing.
 	const int divisor = distractionFreeDivPart(prefs);
 	int padding = editViewWidth / divisor;
 	if (padding <= 0)
@@ -126,6 +130,12 @@ inline void beginSession(const QSettings &prefs)
 	session.indicator = state == 2 || state == 3;
 	session.appliedMargin = session.margin;
 	session.appliedIndicator = session.indicator;
+	// Notepad_plus_Window.cpp sends NPPM_INTERNAL_ENABLECHANGEHISTORY once at
+	// startup: a session that begins disabled applies DISABLED there, which
+	// sets stopActionUntilNextSession for the whole session — enabling is
+	// deferred to the restart no matter how the boxes are toggled afterwards.
+	if (state == 0)
+		session.stopUntilRestart = true;
 }
 
 inline bool chMarginEnabled(const QSettings &prefs)
@@ -205,7 +215,7 @@ inline void applyVerticalEdge(ScintillaEditBase &editor, const QSettings &prefs)
 	int added = 0;
 	for (const int column : columns)
 	{
-		if (column >= 8192)
+		if (column > 8192) // the original ignores strictly greater than 2^13
 			continue;
 		editor.send(SCI_MULTIEDGEADDLINE, column, colour);
 		++added;
@@ -318,16 +328,13 @@ inline void applyToEditor(ScintillaEditBase &editor, const QSettings &prefs, int
 	editor.send(SCI_SETMARGINWIDTHN, NppBookmarks::margin, bookmarks ? scaled(editor, 16) : 0);
 
 	// Change history: the flags stick to the document, the margin width per view.
-	if (!chSession().stopUntilRestart)
-	{
-		const long flags = chEffectiveFlags(prefs);
-		if (editor.send(SCI_GETCHANGEHISTORY, 0, 0) != flags)
-		{
-			editor.send(SCI_SETCHANGEHISTORY, flags, 0);
-			if (flags == SC_CHANGE_HISTORY_DISABLED)
-				chSession().stopUntilRestart = true;
-		}
-	}
+	// The effective flags are applied to every view of every document — the
+	// original broadcast hits both edit views unconditionally, and the stop
+	// flag (already set by the toggle or the startup state) only blocks
+	// re-enabling through chEffectiveFlags, never the disable itself.
+	const long flags = chEffectiveFlags(prefs);
+	if (editor.send(SCI_GETCHANGEHISTORY, 0, 0) != flags)
+		editor.send(SCI_SETCHANGEHISTORY, flags, 0);
 	// The margin visibility of the original showChangeHistoryMargin: applied
 	// only together with the flags — a deferred re-enable never re-shows it.
 	editor.send(SCI_SETMARGINWIDTHN, NppChangeHistory::margin,
@@ -394,6 +401,11 @@ inline bool chToggle(QSettings &prefs, bool marginBox, bool checked, QWidget *pa
 	const bool indicator = session.indicator;
 	const int next = !margin && !indicator ? 0 : margin && indicator ? 3 : marginBox ? 2 : 1;
 	prefs.setValue(QLatin1String(changeHistoryKey), next);
+	// The broadcast of the original sets stopActionUntilNextSession the moment
+	// the applied combination is fully disabled — once per session, exactly
+	// here and never inside the per-editor application.
+	if (next == 0)
+		chSession().stopUntilRestart = true;
 	return true;
 }
 

@@ -10117,23 +10117,16 @@ void PreviewWindow::applyDistractionMargins()
 	// Every document of the remaining visible view receives the padding:
 	// the second view is collapsed in this mode, and switching tabs must not
 	// drop the margins — the original's single active view is the common case.
+	// The same computation as the dialog update path — one formula for entry,
+	// resize and live settings changes: applyMarginsTo composes the divided
+	// width with the border inset for every page of the visible views.
 	for (auto *view : _views)
 	{
 		if (view->isHidden())
 			continue;
 		for (int index = 0; index < view->count(); ++index)
-		{
-			auto *page = static_cast<ScintillaEditBase *>(view->widget(index));
-			if (!page)
-				continue;
-			// Parameters.h getDistractionFreePadding — the configured divisor of
-			// the Margins/Border/Edge page instead of the fixed 4 — composed
-			// with the border inset exactly like the normal-mode margins.
-			const int border = NppMargins::borderWidth(_preferences);
-			const int padding = qMax(1, NppMargins::distractionFreePadding(_preferences, page->width()));
-			page->send(SCI_SETMARGINLEFT, 0, border + padding);
-			page->send(SCI_SETMARGINRIGHT, 0, border + padding);
-		}
+			if (auto *page = static_cast<DocumentPage *>(view->widget(index)))
+				applyMarginsTo(*page);
 	}
 }
 

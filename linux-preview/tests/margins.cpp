@@ -509,6 +509,201 @@ void stageDistraction(QMainWindow &window)
 	std::puts("PASS margins distraction");
 }
 
+void stageChangeMultiDoc(QMainWindow &window)
+{
+	// Defect 50a-1: disabling the change history must hit every document,
+	// every view and every later tab — not only the first editor that
+	// tripped the stop flag. Two documents plus a clone in the second view:
+	// all three views must report DISABLED at zero margin width, with the
+	// typed text, its undo, the dirty state and a manual bookmark intact.
+	check(tabs(window).count() >= 2, "two documents open");
+	auto &page = pageAt(window, 0);
+	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	settle(200);
+	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
+	check(sub && sub->count() == 1, "clone exists");
+	auto &clone = *static_cast<ScintillaEditBase *>(sub->currentWidget());
+	auto &main0 = pageAt(window, 0);
+	// REPLACESEL is the same undoable document modification user typing
+	// produces — deterministic in the two-view layout where the keyboard
+	// focus sits in the freshly created clone.
+	main0.send(SCI_GOTOPOS, 0);
+	main0.send(SCI_REPLACESEL, 0, reinterpret_cast<sptr_t>("Z"));
+	settle(100);
+	const QByteArray withZ = documentBytes(main0);
+	check(withZ.startsWith('Z'), "typed Z before opening the settings");
+	main0.send(SCI_GOTOPOS, 0);
+	command(window, IDM_SEARCH_TOGGLE_BOOKMARK);
+	settle(100);
+	const long chMargin = 2;
+	for (auto *editor : {&main0, &clone})
+		check(editor->send(SCI_GETCHANGEHISTORY) & SC_CHANGE_HISTORY_ENABLED, "history enabled before the toggle");
+	// margin is the only enabled box initially: unchecking it disables all.
+	preferences(window, [&](QWidget &dialog) {
+		check(control<QCheckBox>(dialog, "changeHistoryMargin").isChecked(), "margin initially the only enabled");
+		check(!control<QCheckBox>(dialog, "changeHistoryIndicator").isChecked(), "indicator initially off");
+		control<QCheckBox>(dialog, "changeHistoryMargin").click();
+	});
+	settle(200);
+	auto &second = pageAt(window, 1);
+	for (auto *editor : {&main0, &clone, &second})
+	{
+		check(editor->send(SCI_GETCHANGEHISTORY) == SC_CHANGE_HISTORY_DISABLED || !(editor->send(SCI_GETCHANGEHISTORY) & SC_CHANGE_HISTORY_ENABLED),
+			"every view of every document reports disabled history");
+		check(marginWidth(editor, 2) == 0, "change history margin zero in every view");
+	}
+	check(!actionEnabled(window, IDM_SEARCH_CHANGED_NEXT) && !actionEnabled(window, IDM_SEARCH_CLEAR_CHANGE_HISTORY),
+		"navigation commands disabled everywhere");
+	// undo, bytes, dirty and the manual bookmark survive the broadcast.
+	check(main0.send(SCI_CANUNDO), "undo chain intact in the first document");
+	main0.send(SCI_UNDO);
+	check(!documentBytes(main0).startsWith('Z'), "undo of Z exact after the broadcast");
+	main0.send(SCI_REDO);
+	check(documentBytes(main0) == withZ, "redo of Z exact");
+	check(main0.send(SCI_MARKERGET, 0) & (1 << 20), "manual bookmark intact");
+	// a tab created after the disable starts disabled too.
+	command(window, IDM_FILE_NEW);
+	settle(200);
+	auto &fresh = pageAt(window, tabs(window).count() - 1);
+	check(!(fresh.send(SCI_GETCHANGEHISTORY) & SC_CHANGE_HISTORY_ENABLED), "later tabs start disabled");
+	check(marginWidth(&fresh, 2) == 0, "later tabs have no change margin");
+	std::puts("PASS margins ch-multidoc");
+}
+
+void stageChangeStartDisabled(QMainWindow &window)
+{
+	// Defect 50a-2: a session that starts with changeHistory=0 applied the
+	// startup broadcast of the original — DISABLED — which already sets
+	// stopActionUntilNextSession. No checkbox dance of the single dialog may
+	// resurrect flags, width or commands before the restart.
+	auto &page = pageAt(window, 0);
+	check(!(page.send(SCI_GETCHANGEHISTORY) & SC_CHANGE_HISTORY_ENABLED), "history disabled from the seeded state");
+	check(!actionEnabled(window, IDM_SEARCH_CHANGED_NEXT), "commands disabled from the start");
+	page.send(SCI_GOTOPOS, static_cast<sptr_t>(page.send(SCI_GETTEXTLENGTH)));
+	QTest::keyClick(&page, Qt::Key_Z);
+	settle(100);
+	QTimer poller;
+	poller.setInterval(20);
+	QObject::connect(&poller, &QTimer::timeout, [&] {
+		for (auto *widget : QApplication::topLevelWidgets())
+			if (auto *box = qobject_cast<QMessageBox *>(widget); box && box->isVisible())
+				box->accept();
+	});
+	poller.start();
+	preferences(window, [&](QWidget &dialog) {
+		control<QCheckBox>(dialog, "changeHistoryMargin").click();
+		control<QCheckBox>(dialog, "changeHistoryIndicator").click();
+	});
+	poller.stop();
+	settle(200);
+	check(!(page.send(SCI_GETCHANGEHISTORY) & SC_CHANGE_HISTORY_ENABLED), "both boxes checked still leave the flags disabled");
+	check(marginWidth(&page, 2) == 0, "no margin width before the restart");
+	check(!actionEnabled(window, IDM_SEARCH_CHANGED_NEXT) && !actionEnabled(window, IDM_SEARCH_CLEAR_CHANGE_HISTORY),
+		"commands stay disabled before the restart");
+	// the undo of the typed text is intact through the whole dance.
+	check(page.send(SCI_CANUNDO), "undo intact");
+	// persisted for the next session: marginIndicator — both were checked.
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	check(settings.value("Margins/changeHistory").toInt() == 3, "persisted marginIndicator for the restart");
+	std::puts("PASS margins ch-startdisabled");
+}
+
+void stageChangeStartDisabledVerify(QMainWindow &window)
+{
+	// Second launch of the same profile: the persisted marginIndicator state
+	// of the previous run applies — flags, width and commands all live.
+	auto &page = pageAt(window, 0);
+	const long flags = page.send(SCI_GETCHANGEHISTORY);
+	check((flags & SC_CHANGE_HISTORY_ENABLED) && (flags & SC_CHANGE_HISTORY_MARKERS) && (flags & SC_CHANGE_HISTORY_INDICATORS),
+		"restart enables history with margin and text");
+	check(marginWidth(&page, 2) == 9, "change margin shown after the restart");
+	check(actionEnabled(window, IDM_SEARCH_CHANGED_NEXT) && actionEnabled(window, IDM_SEARCH_CLEAR_CHANGE_HISTORY),
+		"commands enabled after the restart");
+	std::puts("PASS margins ch-startdisabled-verify");
+}
+
+void stageEdgeBoundary(QMainWindow &window)
+{
+	// Defect 50a-3: the original ignores columns strictly greater than 2^13 —
+	// 8192 itself is a valid column. Verified through the mode: a single
+	// skipped column means EDGE_NONE, a single added one EDGE_MULTILINE.
+	auto &page = pageAt(window, 0);
+	const auto setColumns = [&](const char *text) {
+		preferences(window, [&](QWidget &dialog) {
+			control<QPlainTextEdit>(dialog, "verticalEdgeColumns").setPlainText(QString::fromLatin1(text));
+		});
+		settle(150);
+	};
+	setColumns("8191");
+	check(page.send(SCI_GETEDGEMODE) == EDGE_MULTILINE, "8191 is a valid column");
+	setColumns("8192");
+	check(page.send(SCI_GETEDGEMODE) == EDGE_MULTILINE, "8192 exactly is still valid — only greater is ignored");
+	setColumns("8193");
+	check(page.send(SCI_GETEDGEMODE) == EDGE_NONE, "8193 exceeds 2^13 and is ignored");
+	setColumns("8192 8193");
+	check(page.send(SCI_GETEDGEMODE) == EDGE_MULTILINE, "mixed input keeps the valid column");
+	setColumns("12345");
+	check(page.send(SCI_GETEDGEMODE) == EDGE_NONE, "five-digit numbers drop at parsing already");
+	// the background column readback proves 8192 is the applied column.
+	preferences(window, [&](QWidget &dialog) {
+		control<QPlainTextEdit>(dialog, "verticalEdgeColumns").setPlainText(QStringLiteral("8192"));
+	});
+	settle(150);
+	preferences(window, [&](QWidget &dialog) {
+		control<QCheckBox>(dialog, "edgeBackgroundMode").click();
+	});
+	settle(150);
+	check(page.send(SCI_GETEDGEMODE) == EDGE_BACKGROUND, "background mode applies at 8192");
+	check(page.send(SCI_GETEDGECOLUMN) == 8192, "edge column readback exactly 8192");
+	setColumns("");
+	preferences(window, [&](QWidget &dialog) {
+		if (control<QCheckBox>(dialog, "edgeBackgroundMode").isChecked())
+			control<QCheckBox>(dialog, "edgeBackgroundMode").click();
+	});
+	settle(100);
+	std::puts("PASS margins edge-boundary");
+}
+
+void stageDistractionLive(QMainWindow &window)
+{
+	// The distraction free padding is one computation for entry, resize and
+	// live updates: changing the divisor and the border inside the mode —
+	// without leaving it — recomposes the margins at once.
+	auto &page = pageAt(window, 0);
+	preferences(window, [&](QWidget &dialog) {
+		control<QSlider>(dialog, "distractionFreeSlider").setValue(3);
+		control<QSlider>(dialog, "borderWidthSlider").setValue(4);
+	});
+	settle(150);
+	command(window, IDM_VIEW_DISTRACTIONFREE);
+	settle(400);
+	int width = page.width();
+	int expect = width / 3 + 4;
+	check(page.send(SCI_GETMARGINLEFT) == expect && page.send(SCI_GETMARGINRIGHT) == expect,
+		qPrintable(QStringLiteral("entry margins: got %1 want %2").arg(page.send(SCI_GETMARGINLEFT)).arg(expect)));
+	// live update inside the mode, no exit/re-enter.
+	preferences(window, [&](QWidget &dialog) {
+		control<QSlider>(dialog, "distractionFreeSlider").setValue(9);
+		control<QSlider>(dialog, "borderWidthSlider").setValue(7);
+	});
+	settle(300);
+	width = page.width();
+	expect = width / 9 + 7;
+	check(page.send(SCI_GETMARGINLEFT) == expect && page.send(SCI_GETMARGINRIGHT) == expect,
+		qPrintable(QStringLiteral("live-updated margins inside the mode: got %1 want %2 width %3").arg(page.send(SCI_GETMARGINLEFT)).arg(expect).arg(width)));
+	check(page.send(SCI_GETMARGINLEFT) != width / 3 + 4 || width / 3 + 4 == expect, "the update really recomputed");
+	command(window, IDM_VIEW_DISTRACTIONFREE);
+	settle(400);
+	check(page.send(SCI_GETMARGINLEFT) == 7 + 0 && page.send(SCI_GETMARGINRIGHT) == 7 + 0,
+		"exit composes the live border with the zero padding");
+	preferences(window, [&](QWidget &dialog) {
+		control<QSlider>(dialog, "distractionFreeSlider").setValue(4);
+		control<QSlider>(dialog, "borderWidthSlider").setValue(2);
+	});
+	settle(100);
+	std::puts("PASS margins distraction-live");
+}
+
 void stageRestart(QMainWindow &window)
 {
 	// Seeded ini values restore the whole page state: arrow fold style, hidden
@@ -553,6 +748,11 @@ void verify(QMainWindow &window)
 	else if (stage == "edge-live") stageEdgeLive(window);
 	else if (stage == "padding-border") stagePaddingBorder(window);
 	else if (stage == "distraction") stageDistraction(window);
+	else if (stage == "ch-multidoc") stageChangeMultiDoc(window);
+	else if (stage == "ch-startdisabled") stageChangeStartDisabled(window);
+	else if (stage == "ch-startdisabled-verify") stageChangeStartDisabledVerify(window);
+	else if (stage == "edge-boundary") stageEdgeBoundary(window);
+	else if (stage == "distraction-live") stageDistractionLive(window);
 	else if (stage == "restart") stageRestart(window);
 	else qFatal("Margins: unknown stage %s", stage.toUtf8().constData());
 	std::fflush(stdout);
