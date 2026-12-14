@@ -92,17 +92,31 @@ inline void install(ScintillaEditBase &editor)
 		});
 }
 
-inline void languageChanged(ScintillaEditBase &editor, int language)
+// isNeededFolderMargin of the original: these languages have no fold margin.
+inline bool capableLanguage(int language)
 {
 	switch (language)
 	{
 		case IDM_LANG_ASCII: case IDM_LANG_BATCH: case IDM_LANG_TEXT: case IDM_LANG_MAKEFILE:
 		case IDM_LANG_HASKELL: case IDM_LANG_SMALLTALK: case IDM_LANG_KIX: case IDM_LANG_ADA:
-			editor.send(SCI_SETMARGINWIDTHN, margin, 0);
-			break;
+			return false;
 		default:
-			editor.send(SCI_SETMARGINWIDTHN, margin, marginWidth(editor));
+			return true;
 	}
+}
+
+// The margin shows for a capable language unless the Fold Margin Style
+// preference (Margins/Border/Edge page, the nppFoldStyleNone dynamic property
+// written by NppMargins) hides it entirely like FOLDER_STYLE_NONE upstream.
+inline int visibleWidth(ScintillaEditBase &editor, int language)
+{
+	const bool styleNone = editor.property("nppFoldStyleNone").toBool();
+	return capableLanguage(language) && !styleNone ? marginWidth(editor) : 0;
+}
+
+inline void languageChanged(ScintillaEditBase &editor, int language)
+{
+	editor.send(SCI_SETMARGINWIDTHN, margin, visibleWidth(editor, language));
 	// A new lexer can have entirely different headers. Reveal the previous lexer's contracted lines.
 	if (!editor.send(SCI_GETALLLINESVISIBLE))
 		editor.send(SCI_FOLDALL, SC_FOLDACTION_EXPAND);

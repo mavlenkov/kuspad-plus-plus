@@ -83,6 +83,7 @@
 #include <QScopedValueRollback>
 #include <QSet>
 #include <QSettings>
+#include <QPainter>
 #include <QtXml/QDomDocument>
 #include <QKeySequenceEdit>
 #include <QComboBox>
@@ -148,6 +149,7 @@
 #include "delimiter-preferences.h"
 #include "performance-preferences.h"
 #include "editing-preferences.h"
+#include "margins-preferences.h"
 #include "searching-preferences.h"
 #include "autocompletion-preferences.h"
 #include "comments.h"
@@ -636,6 +638,20 @@ public:
 		return Languages::detect(path, QByteArray::fromRawData(ptr, size));
 	}
 
+	// The WS_BORDER/WS_EX_CLIENTEDGE frame of the original editor window: when
+	// the Margins/Border/Edge page keeps the border edge on (the default), a
+	// one-pixel frame is painted over the outermost surface pixel — never a
+	// QFrame, which would shift the text geometry unlike the Win32 border.
+	void paintEvent(QPaintEvent *event) override
+	{
+		ScintillaEditBase::paintEvent(event);
+		if (!property("nppBorderEdge").toBool() || !paintEngine())
+			return;
+		QPainter frame(this);
+		frame.setPen(palette().color(QPalette::Shadow));
+		frame.drawRect(rect().adjusted(0, 0, -1, -1));
+	}
+
 	bool setLanguage(int id, bool force = false, bool sharedLexer = false)
 	{
 		if (id == doc->language && !force)
@@ -1097,8 +1113,6 @@ private:
 		bool statusWasVisible = true;
 		std::array<bool, 2> tabWasVisible{true, true};
 		bool framelessWas = false;
-		struct MarginStore { QPointer<ScintillaEditBase> page; int left = 0; int right = 0; };
-		QList<MarginStore> marginsWas;
 		bool alwaysOnTopWas = false;
 		bool secondViewWasOn = false;
 		QList<QPointer<QDockWidget>> visibleDocks;
@@ -1434,6 +1448,8 @@ private:
 	QFileSystemWatcher _absentDirectory;
 	void updateReadOnlyActions(DocumentPage *page);
 	void applyReadOnly(DocumentPage *page);
+	void applyMarginsToAll();
+	void applyMarginsTo(DocumentPage &page);
 	void setUserReadOnly(DocumentPage *page, bool enabled);
 	void setDiskReadOnly(DocumentPage *page, bool enabled);
 	void toggleSystemReadOnly();
@@ -1593,6 +1609,7 @@ bool PreviewWindow::setDocumentLanguage(DocumentPage *page, int id, bool force)
 		if (auto *peer = peerIn(page, view))
 		{
 			NppEditing::applyToPage(*peer, _preferences);
+			applyMarginsTo(*peer);
 			if (_viewOptions)
 				_viewOptions->restoreRepresentations(*peer);
 		}
@@ -3082,6 +3099,12 @@ void PreviewWindow::preparePage(DocumentPage &page)
 	// Reapplied after the initial language set in addDocument, because the
 	// theme pass there rewrites the caret-line element colour.
 	NppEditing::applyToPage(page, _preferences);
+	// SCN_PAINTED of NppNotification.cpp: the dynamic line number margin width
+	// tracks the visible lines as the view scrolls, zooms or grows.
+	connect(&page, &ScintillaEditBase::notify, &page, [this, &page](Scintilla::NotificationData *pscn) {
+		if (int(pscn->nmhdr.code) == SCN_PAINTED)
+			NppMargins::updateLineNumberWidth(page, _preferences);
+	});
 	page.keepSelectionOnRightClick = [this] { return NppEditing::rightClickKeepsSelection(_preferences); };
 	page.editShortcutFallback = [this](QKeyEvent *key) {
 		if (key->modifiers() & ~(Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier | Qt::KeypadModifier))
@@ -3265,8 +3288,11 @@ DocumentPage *PreviewWindow::attachPage(std::unique_ptr<DocumentPage> page, Docu
 	// Change history lives in the Scintilla document, which the loader installs
 	// after preparePage; enabling here — with content in place and an empty undo
 	// buffer — is what actually creates the edition log. The option is sticky
-	// per view, so clones only need the margin/indicator configuration.
-	NppChangeHistory::configure(*page);
+	// per view, so clones only need the margin/indicator configuration. The
+	// Margins/Border/Edge session state decides the flag combination, and the
+	// whole margins state of the page follows immediately after.
+	NppChangeHistory::configure(*page, NppMargins::chEffectiveFlags(_preferences));
+	applyMarginsTo(*page);
 	_viewOptions->attach(*page);
 	auto *editor = page.get();
 	view->addTab(editor, editor->statusIcon(editor->isDirty()), editor->name().replace('&', "&&"));
@@ -3752,7 +3778,10 @@ bool PreviewWindow::reloadDocument(DocumentPage *page, const NppFileStatus::Obse
 	setDocumentLanguage(page, page->doc->manualLanguage ? page->doc->language : page->detectLanguage(page->doc->path), replaced);
 	// A reload reinstalls the Scintilla document, dropping its edition log;
 	// re-enable change history on the fresh document (idempotent when kept).
-	NppChangeHistory::configure(*page);
+	NppChangeHistory::configure(*page, NppMargins::chEffectiveFlags(_preferences));
+	for (auto *view : _views)
+		if (auto *peer = peerIn(page, view))
+			applyMarginsTo(*peer);
 	if (replaced || returned)
 		for (const auto &[peer, location] : positions)
 		{
@@ -4344,7 +4373,7 @@ void PreviewWindow::addPreferencesMenu()
 		dialog.setWindowTitle(NppUiLanguage::attribute("Preference", "title", "Preferences"));
 		auto *layout = new QGridLayout(&dialog);
 		auto *categories = new QListWidget(&dialog);
-		for (const char *section : {"Preference/Global", "Preference/Tabbar", "Preference/Scintillas", "Preference/Scintillas2", "Preference/NewDoc", "Preference/DefaultDir", "Preference/RecentFilesHistory", "Preference/Indentation", "Preference/Highlighting",
+		for (const char *section : {"Preference/Global", "Preference/Tabbar", "Preference/Scintillas", "Preference/Scintillas2", "Preference/MarginsBorderEdge", "Preference/NewDoc", "Preference/DefaultDir", "Preference/RecentFilesHistory", "Preference/Indentation", "Preference/Highlighting",
 			"Preference/Searching", "Preference/Backup", "Preference/MultiInstance", "Preference/Print", "Preference/AutoCompletion", "Preference/Delimiter", "Preference/Performance", "Preference/Cloud", "Preference/SearchEngine", "Preference/MISC"})
 			categories->addItem(NppUiLanguage::attribute(section, "title"));
 		categories->setMaximumWidth(190);
@@ -4384,6 +4413,7 @@ void PreviewWindow::addPreferencesMenu()
 				updateEditActions();
 		}));
 		pages->addWidget(multiEditingPage(pages));
+		pages->addWidget(NppMargins::page(pages, _preferences, [this] { applyMarginsToAll(); }));
 		pages->addWidget(NppNewDocument::page(pages, _preferences));
 		pages->addWidget(NppDefaultDir::page(pages, _preferences));
 		pages->addWidget(NppRecentFiles::page(pages, _preferences, [this] {
@@ -8798,6 +8828,29 @@ void PreviewWindow::addEditMenu()
 	connect(qobject_cast<QMenu *>(_menus.command(IDM_EDIT_UNDO)->parent()), &QMenu::aboutToShow, this, &PreviewWindow::updateEditActions);
 }
 
+void PreviewWindow::applyMarginsTo(DocumentPage &page)
+{
+	// One view of one document: the whole Margins/Border/Edge state. In
+	// distraction free mode the padding part is the divided width of the
+	// original getDistractionFreePadding, composed with the border inset.
+	NppMargins::applyToEditor(page, _preferences, page.doc->language, _special.distractionFree, page.width());
+	// enableCommand of the original broadcast: the change-history navigation
+	// and clear commands follow the effectively applied history state — never
+	// the deferred wish of the dialog.
+	const bool historyLive = NppMargins::chEffectiveFlags(_preferences) != SC_CHANGE_HISTORY_DISABLED;
+	for (int id : {IDM_SEARCH_CHANGED_PREV, IDM_SEARCH_CHANGED_NEXT, IDM_SEARCH_CLEAR_CHANGE_HISTORY})
+		_menus.command(id)->setEnabled(historyLive);
+}
+
+void PreviewWindow::applyMarginsToAll()
+{
+	// The NPPM_INTERNAL_* broadcasts of the original dialog: every open editor
+	// of both views — clones share the document state and get their own view
+	// margins — then every editor is repainted with the new strips.
+	for (auto *page : allPages())
+		applyMarginsTo(*page);
+}
+
 void PreviewWindow::applyReadOnly(DocumentPage *page)
 {
 	// SCI_SETREADONLY belongs to the Scintilla document shared by both views.
@@ -10057,9 +10110,8 @@ void PreviewWindow::noteExternalGeometryChange()
 
 void PreviewWindow::applyDistractionMargins()
 {
-	// Parameters.h getDistractionFreePadding: width divided by the configured
-	// part (default 4, valid 3..9 — the preview has no such preference yet, so
-	// the upstream default divisor is used).
+	// Parameters.h getDistractionFreePadding: width divided by the part
+	// configured on the Margins/Border/Edge page (default 4, valid 3..9).
 	if (!_special.distractionFree)
 		return;
 	// Every document of the remaining visible view receives the padding:
@@ -10074,16 +10126,13 @@ void PreviewWindow::applyDistractionMargins()
 			auto *page = static_cast<ScintillaEditBase *>(view->widget(index));
 			if (!page)
 				continue;
-			bool recorded = false;
-			for (const auto &stored : _special.marginsWas)
-				if (stored.page == page)
-					recorded = true;
-			if (!recorded)
-				_special.marginsWas.append({page, static_cast<int>(page->send(SCI_GETMARGINLEFT)),
-				                            static_cast<int>(page->send(SCI_GETMARGINRIGHT))});
-			const int padding = qMax(1, page->width() / 4);
-			page->send(SCI_SETMARGINLEFT, 0, padding);
-			page->send(SCI_SETMARGINRIGHT, 0, padding);
+			// Parameters.h getDistractionFreePadding — the configured divisor of
+			// the Margins/Border/Edge page instead of the fixed 4 — composed
+			// with the border inset exactly like the normal-mode margins.
+			const int border = NppMargins::borderWidth(_preferences);
+			const int padding = qMax(1, NppMargins::distractionFreePadding(_preferences, page->width()));
+			page->send(SCI_SETMARGINLEFT, 0, border + padding);
+			page->send(SCI_SETMARGINRIGHT, 0, border + padding);
 		}
 	}
 }
@@ -10121,13 +10170,12 @@ void PreviewWindow::distractionFreeToggle()
 		// resizes the window again, and a live flag would make the resize
 		// handler re-apply the padding over the just-restored values.
 		_special.distractionFree = false;
-		for (const auto &stored : _special.marginsWas)
-			if (stored.page)
-			{
-				stored.page->send(SCI_SETMARGINLEFT, 0, stored.left);
-				stored.page->send(SCI_SETMARGINRIGHT, 0, stored.right);
-			}
-		_special.marginsWas.clear();
+		// The normal-mode margins are a pure function of the Margins/Border/Edge
+		// settings — recomputing them covers a padding change made inside the
+		// mode exactly like NPPM_INTERNAL_UPDATETEXTZONEPADDING of the original,
+		// where restoring the stored entry values would resurrect stale numbers.
+		for (auto *page : allPages())
+			applyMarginsTo(*page);
 		// Fullscreen leaves BEFORE the post-it frame is re-created: while the
 		// window is fullscreen the toolkit re-applies that state to the new
 		// shell surface of the re-created window, and a late configure can

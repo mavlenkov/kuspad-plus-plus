@@ -139,7 +139,14 @@ QStringList visibleCaptions(QWidget *page)
 			// not a localized caption; it is proven strictly per page instead.
 			// Same for the numeric echo of the Editing 1 frame width slider.
 			if (label->objectName() == QLatin1String("dateTimePreview")
-				|| label->objectName() == QLatin1String("frameWidthDisplay"))
+				|| label->objectName() == QLatin1String("frameWidthDisplay")
+				// The slider value echoes of the Margins/Border/Edge page are
+				// live numbers exactly like the frame width one — proven
+				// strictly per page below, never localized captions.
+				|| label->objectName() == QLatin1String("borderWidthDisplay")
+				|| label->objectName() == QLatin1String("paddingLeftDisplay")
+				|| label->objectName() == QLatin1String("paddingRightDisplay")
+				|| label->objectName() == QLatin1String("distractionFreeDisplay"))
 				continue;
 			// Empty labels carry no caption: the word character warning of
 			// the Delimiter page is an empty static until whitespace typed,
@@ -241,6 +248,7 @@ void verify(QDialog &dialog)
 		{"Tabbar", {6125, 6108, 6126, 6109, 6110, 6112, 6115, 6135, 6111}},
 		{"Scintillas", {6651, 6652, 6653, 6654, 6655, 6216, 6217, 6219, 6221, 6222, 6227, 6228, 6229, 6230, 6215, 6245, 6246, 6239, 6214, 6225, 6236, 6234, 6266, 6280}},
 		{"Scintillas2", {6521, 6522, 6523, 6247, 6248, 6249, 6250, 6252, 6260, 6254, 6255, 6256, 6258, 6259}},
+		{"MarginsBorderEdge", {6201, 6202, 6203, 6204, 6205, 6226, 6291, 6206, 6292, 6293, 6207, 6295, 6223, 6296, 6211, 6213, 6231, 6235, 6208, 6209, 6210, 6212}},
 		{"NewDoc", {6419, 6401, 6402, 6403, 6404, 6405, 6406, 6407, 6420, 6408, 6409, 6410, 6411, 6432, 6433}},
 		{"DefaultDir", {6413, 6414, 6415, 6431}},
 		{"RecentFilesHistory", {6304, 6305, 6306, 6429, 6424, 6425, 6426, 6427}},
@@ -371,6 +379,28 @@ void verify(QDialog &dialog)
 			captions.append(QStringLiteral("?"));
 			captions.append(QStringLiteral("..."));
 			captions.append(QStringLiteral("..."));
+		}
+		if (QLatin1String(section) == QLatin1String("MarginsBorderEdge"))
+		{
+			// The "(?)" vertical edge pseudo-link is the fixed rc text of the
+			// original — no catalog entry exists for it in any language. The
+			// slider value echoes must match the persisted settings exactly
+			// like the Editing 1 frame width display.
+			captions.append(QStringLiteral("(?)"));
+			QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+			const struct { const char *display; const char *key; int fallback; } echoes[] = {
+				{"borderWidthDisplay", "Margins/borderWidth", 2},
+				{"paddingLeftDisplay", "Margins/paddingLeft", 0},
+				{"paddingRightDisplay", "Margins/paddingRight", 0},
+				{"distractionFreeDisplay", "Margins/distractionFreeDivPart", 4},
+			};
+			for (const auto &echo : echoes)
+			{
+				auto *display = stack->currentWidget()->findChild<QLabel *>(echo.display);
+				const int value = settings.value(QLatin1String(echo.key), echo.fallback).toInt();
+				if (!display || !display->isVisible() || display->text() != QString::number(value))
+					qFatal("Margins echo %s does not match the setting in %s", echo.display, qPrintable(language));
+			}
 		}
 		if (QLatin1String(section) == QLatin1String("Backup") || QLatin1String(section) == QLatin1String("DefaultDir"))
 			// The fixed "..." browse button of the original rc.

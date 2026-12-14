@@ -19,10 +19,11 @@ inline constexpr int mask = (1 << SC_MARKNUM_HISTORY_REVERTED_TO_ORIGIN) | (1 <<
 
 inline int rgb(int red, int green, int blue) { return red | (green << 8) | (blue << 16); }
 
-inline void configure(ScintillaEditBase &editor)
+inline void configure(ScintillaEditBase &editor, long flags = SC_CHANGE_HISTORY_ENABLED | SC_CHANGE_HISTORY_MARKERS)
 {
-	// The original default shows the change margin only (no text indicators).
-	editor.send(SCI_SETCHANGEHISTORY, SC_CHANGE_HISTORY_ENABLED | SC_CHANGE_HISTORY_MARKERS);
+	// The original default shows the change margin only (no text indicators);
+	// the Margins/Border/Edge page state decides the actual flag combination.
+	editor.send(SCI_SETCHANGEHISTORY, flags);
 	editor.send(SCI_SETMARGINTYPEN, margin, SC_MARGIN_COLOUR);
 	editor.send(SCI_SETMARGINMASKN, margin, mask);
 	const bool dark = editor.palette().color(QPalette::Base).lightness() < 128;

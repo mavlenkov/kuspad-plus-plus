@@ -69,6 +69,7 @@ python3 -B "$preview/tests/run-native-lifecycle.py"
 "$preview/tests/documents.sh" performance
 "$preview/tests/documents.sh" editing1
 "$preview/tests/documents.sh" editing2
+"$preview/tests/documents.sh" margins
 "$preview/tests/documents.sh" new-document
 "$preview/tests/documents.sh" file-language
 "$preview/tests/documents.sh" encodings

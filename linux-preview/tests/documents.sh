@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 ]]; then
+if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 || $probe == margins ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -1810,6 +1810,53 @@ SMARTB
     ini_env "$restcfg"
     run_probe "$restcfg" seed-case english smart-alpha.txt
     run_probe "$restcfg" restart english smart-alpha.txt
+    exit 0
+fi
+
+if [[ $probe == margins ]]; then
+    fixdir="$case_dir/marginsfix"
+    mkdir -m 700 -p "$fixdir"
+    printf 'alpha beta gamma\nsecond line words here\n' > "$fixdir/plain.txt"
+    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    run_probe() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_MARGINS_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+    }
+    basecfg="$case_dir/margins-basecfg"
+    ini_env "$basecfg"
+    # Page composition, exact EN/RU captions, factory defaults and ranges.
+    for language in english russian; do
+        uicfg="$case_dir/margins-uicfg-$language"
+        ini_env "$uicfg"
+        run_probe "$uicfg" ui "$language" "$fixdir/plain.txt"
+    done
+    # Factory observable state on an untouched profile.
+    freshcfg="$case_dir/margins-freshcfg"
+    ini_env "$freshcfg"
+    run_probe "$freshcfg" defaults english "$fixdir/plain.txt"
+    # Live fold margin styles incl. the hiding NONE mode, undo intact.
+    run_probe "$basecfg" fold-live english "$fixdir/plain.txt"
+    # Dynamic/constant line number widths following the scroll position.
+    run_probe "$basecfg" linenumber-live english "$fixdir/plain.txt"
+    # Bookmark margin visibility preserving the manual markers.
+    run_probe "$basecfg" bookmark-live english "$fixdir/plain.txt"
+    # Change history margin/text combinations, live disable keeping undo,
+    # deferred re-enable with the one-time restart warning.
+    run_probe "$basecfg" changehistory english "$fixdir/plain.txt"
+    # Vertical edge columns: multiline/background modes, invalid input.
+    run_probe "$basecfg" edge-live english "$fixdir/plain.txt"
+    # Border width and padding composition in both views with a clone.
+    run_probe "$basecfg" padding-border english "$fixdir/plain.txt"
+    # Distraction free margins with the configured divisor, exact restore.
+    run_probe "$basecfg" distraction english "$fixdir/plain.txt"
+    # Restart persistence: non-default values seeded into the ini.
+    rstcfg="$case_dir/margins-rstcfg"
+    ini_env "$rstcfg"
+    printf '[Margins]\nfoldStyle=2\nlineNumberMargin=false\nbookmarkMargin=false\nchangeHistory=2\nedgeColumns=72\nborderWidth=4\npaddingLeft=6\npaddingRight=8\n' > "$rstcfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$rstcfg" restart english "$fixdir/plain.txt"
+    echo "PASS driver: margins scenarios complete"
     exit 0
 fi
 

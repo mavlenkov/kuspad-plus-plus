@@ -23,6 +23,7 @@
 #include <QImage>
 #include <QPixmap>
 #include <QTest>
+#include <QSettings>
 #include <cstdio>
 
 namespace {
@@ -163,6 +164,13 @@ void run()
 	// Pixel evidence first: a simple string must actually move to the right
 	// side, with glyphs staying readable — not a flipped QWidget property.
 	page->send(SCI_CLEARALL);
+	// The Margins/Border/Edge page of the original reapplies the dynamic line
+	// number width on every paint — zeroing the margin by hand no longer
+	// sticks, exactly like upstream SCN_PAINTED. The fixture therefore hides
+	// the margin through the real preference, which the same paint hook
+	// honours; the remaining margins are zeroed directly as before.
+	QSettings marginPrefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	marginPrefs.setValue(QStringLiteral("Margins/lineNumberMargin"), false);
 	for (int margin = 0; margin < 5; ++margin)
 		page->send(SCI_SETMARGINWIDTHN, margin, 0);
 	const QByteArray simple = "abcde\n";
@@ -184,9 +192,11 @@ void run()
 	check(hiR > width / 2, "RTL pixels: simple string moved to the right half");
 	// Exact mirror like the original: the right edge after mirroring matches
 	// width minus the left edge before, within a few pixels of rounding.
+	std::printf("INFO rtl pixels: LTR %d..%d RTL %d..%d width %d\n", loL, hiL, loR, hiR, width);
+	std::fflush(stdout);
 	check(qAbs(hiR - (width - loL)) <= 4, "RTL pixels: mirrored edge matches the exact mirror axis");
 	check(qAbs((hiR - loR) - (hiL - loL)) <= 4, "RTL pixels: string width preserved — glyphs not distorted");
-	std::printf("INFO rtl pixels: LTR %d..%d RTL %d..%d width %d\n", loL, hiL, loR, hiR, width);
+	marginPrefs.setValue(QStringLiteral("Margins/lineNumberMargin"), true);
 
 	// The exact rendered example of the accepted mirror backend: the logical
 	// document "FILE 1234567" must paint in the visual order 7654321 ELIF —
