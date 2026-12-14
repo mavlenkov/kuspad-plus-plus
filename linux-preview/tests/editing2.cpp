@@ -11,6 +11,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QDialog>
+#include <QFile>
 #include <QComboBox>
 #include <QInputMethodEvent>
 #include <QListWidget>
@@ -757,6 +758,81 @@ void stageImeMultiCrlf(QMainWindow &window)
 	std::puts("PASS editing2 ime-multicrlf");
 }
 
+void stageImeReadonlyClone(QMainWindow &window)
+{
+	// The shared document cloned into the second view, the composition
+	// sitting in the clone: the read-only toggle through the real menu
+	// command must roll the tentative digits back in both views — the
+	// tentative state lives in the shared Scintilla document — and the
+	// real save afterwards must write the exact bytes, never the input
+	// sequence text. The file content is the fixture as loaded from disk.
+	auto &page = pageAt(window, 0);
+	const QByteArray original = documentBytes(page);
+	check(!original.isEmpty(), "fixture file loaded");
+	check(!page.send(SCI_GETMODIFY), "fresh file starts clean");
+	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	settle(200);
+	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
+	check(sub && sub->count() == 1, "clone exists in the second view");
+	auto &clone = *static_cast<ScintillaEditBase *>(sub->currentWidget());
+	sub->setCurrentIndex(0);
+	clone.setFocus();
+	QApplication::processEvents();
+	settle(50);
+	const auto toggleProbe = [&](const char *round) {
+		clone.send(SCI_GOTOPOS, 3);
+		{
+			QInputMethodEvent preedit(QStringLiteral("u0001"), {});
+			QApplication::sendEvent(&clone, &preedit);
+			QApplication::processEvents();
+		}
+		check(documentBytes(clone).contains("u0001"), qPrintable(QStringLiteral("composition active in the clone: %1").arg(round)));
+		check(documentBytes(page).contains("u0001"), qPrintable(QStringLiteral("composition visible in the main view of the shared document: %1").arg(round)));
+		command(window, IDM_EDIT_TOGGLEREADONLY);
+		settle(100);
+		check(clone.send(SCI_GETREADONLY) == 1, qPrintable(QStringLiteral("clone read-only: %1").arg(round)));
+		check(page.send(SCI_GETREADONLY) == 1, qPrintable(QStringLiteral("main view read-only: %1").arg(round)));
+		check(documentBytes(clone) == original, qPrintable(QStringLiteral("tentative digits rolled back in the clone, exact bytes: %1").arg(round)));
+		check(documentBytes(page) == original, qPrintable(QStringLiteral("rollback visible in the main view too: %1").arg(round)));
+		check(!clone.send(SCI_GETMODIFY), qPrintable(QStringLiteral("buffer clean after the rollback: %1").arg(round)));
+		command(window, IDM_EDIT_TOGGLEREADONLY);
+		settle(100);
+		check(clone.send(SCI_GETREADONLY) == 0 && page.send(SCI_GETREADONLY) == 0,
+			qPrintable(QStringLiteral("protection lifted in both views: %1").arg(round)));
+	};
+	// First with the clone itself active, then with the main view current
+	// while the digits sit in the clone — the rollback is the shared
+	// document state either way.
+	toggleProbe("clone active");
+	auto &mainTabs = tabs(window);
+	mainTabs.setCurrentIndex(0);
+	page.setFocus();
+	QApplication::processEvents();
+	settle(50);
+	toggleProbe("main view active");
+	// Type into the clone and save through the real command: the bytes on
+	// disk must be exact — no composition text, no control characters.
+	clone.send(SCI_GOTOPOS, 3);
+	commitText(clone, QStringLiteral("Z"));
+	QByteArray expected = original;
+	expected.insert(3, 'Z');
+	check(documentBytes(clone) == expected, "clone edit lands in the shared document");
+	check(documentBytes(page) == expected, "edit visible in the main view");
+	command(window, IDM_FILE_SAVE);
+	settle(200);
+	check(!clone.send(SCI_GETMODIFY), "buffer clean after the real save");
+	const QString path = qEnvironmentVariable("PREVIEW_ROCLONE_FILE");
+	check(!path.isEmpty(), "fixture path passed");
+	QFile disk(path);
+	check(disk.open(QIODevice::ReadOnly), "fixture readable after save");
+	const QByteArray written = disk.readAll();
+	check(written == expected, qPrintable(QStringLiteral("exact bytes on disk, no composition text: [%1]").arg(QString(written.toHex()))));
+	for (const char byte : written)
+		check(static_cast<unsigned char>(byte) >= 32 || byte == '\n' || byte == '\r' || byte == '\t',
+			"no control byte written to disk");
+	std::puts("PASS editing2 ime-ro-clone");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -769,6 +845,7 @@ void verify(QMainWindow &window)
 	else if (stage == "launch") stageLaunch(window);
 	else if (stage == "ime-compose") stageImeCompose(window);
 	else if (stage == "ime-ro-toggle") stageImeReadonlyToggle(window);
+	else if (stage == "ime-ro-clone") stageImeReadonlyClone(window);
 	else if (stage == "ime-coalesce") stageImeCoalesce(window);
 	else if (stage == "ime-multicrlf") stageImeMultiCrlf(window);
 	else if (stage == "ime-reject") stageImeReject(window);

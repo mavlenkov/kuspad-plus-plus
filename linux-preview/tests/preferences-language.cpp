@@ -131,11 +131,15 @@ QStringList visibleCaptions(QWidget *page)
 			captions.append(box->text());
 		else if (auto *radio = qobject_cast<QRadioButton *>(widget); radio && !radio->text().isEmpty())
 			captions.append(radio->text());
+		else if (auto *button = qobject_cast<QPushButton *>(widget))
+			captions.append(button->text());
 		else if (auto *label = qobject_cast<QLabel *>(widget))
 		{
 			// The live date-time preview carries a changing formatted value,
 			// not a localized caption; it is proven strictly per page instead.
-			if (label->objectName() == QLatin1String("dateTimePreview"))
+			// Same for the numeric echo of the Editing 1 frame width slider.
+			if (label->objectName() == QLatin1String("dateTimePreview")
+				|| label->objectName() == QLatin1String("frameWidthDisplay"))
 				continue;
 			// Empty labels carry no caption: the word character warning of
 			// the Delimiter page is an empty static until whitespace typed,
@@ -235,7 +239,8 @@ void verify(QDialog &dialog)
 	const Category pages[] = {
 		{"Global", {6123}},
 		{"Tabbar", {6125, 6108, 6126, 6109, 6110, 6112, 6115, 6135, 6111}},
-		{"Scintillas2", {6521, 6522, 6523}},
+		{"Scintillas", {6651, 6652, 6653, 6654, 6655, 6216, 6217, 6219, 6221, 6222, 6227, 6228, 6229, 6230, 6215, 6245, 6246, 6239, 6214, 6225, 6236, 6234, 6266, 6280}},
+		{"Scintillas2", {6521, 6522, 6523, 6247, 6248, 6249, 6250, 6252, 6260, 6254, 6255, 6256, 6258, 6259}},
 		{"NewDoc", {6419, 6401, 6402, 6403, 6404, 6405, 6406, 6407, 6420, 6408, 6409, 6410, 6411, 6432, 6433}},
 		{"DefaultDir", {6413, 6414, 6415, 6431}},
 		{"RecentFilesHistory", {6304, 6305, 6306, 6429, 6424, 6425, 6426, 6427}},
@@ -337,6 +342,42 @@ void verify(QDialog &dialog)
 		}
 		if (QLatin1String(section) == QLatin1String("MISC"))
 			checkDetection(stack->currentWidget(), expected);
+		if (QLatin1String(section) == QLatin1String("Scintillas"))
+		{
+			// The frame width echo is a live value, not a caption: it must
+			// match the persisted setting exactly like the original static
+			// next to IDC_CARETLINEFRAME_WIDTH_SLIDER. The caret width combo
+			// entries are added programmatically by the original dialog and
+			// are never localized, so they are no XML captions either.
+			QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+			const int width = settings.value(QLatin1String("Editing/currentLineFrameWidth"), 1).toInt();
+			auto *display = stack->currentWidget()->findChild<QLabel *>("frameWidthDisplay");
+			if (!display || !display->isVisible() || display->text() != QString::number(width))
+				qFatal("Frame width display does not echo the setting in %s", qPrintable(language));
+			auto *widths = stack->currentWidget()->findChild<QComboBox *>("caretWidthCombo");
+			const QStringList fixed = {QStringLiteral("0"), QStringLiteral("1"), QStringLiteral("2"),
+				QStringLiteral("3"), QStringLiteral("Block"), QStringLiteral("Block After")};
+			if (!widths || widths->count() != fixed.size())
+				qFatal("Caret width combo missing in %s", qPrintable(language));
+			for (int i = 0; i < fixed.size(); ++i)
+				if (widths->itemText(i) != fixed.at(i))
+					qFatal("Caret width choice %d is not the fixed original text in %s", i, qPrintable(language));
+		}
+		if (QLatin1String(section) == QLatin1String("Scintillas2"))
+		{
+			// The "?" note button and the two "..." style-configurator
+			// launchers are the fixed rc texts of the original — no catalog
+			// entry exists for them in any language.
+			captions.append(QStringLiteral("?"));
+			captions.append(QStringLiteral("..."));
+			captions.append(QStringLiteral("..."));
+		}
+		if (QLatin1String(section) == QLatin1String("Backup") || QLatin1String(section) == QLatin1String("DefaultDir"))
+			// The fixed "..." browse button of the original rc.
+			captions.append(QStringLiteral("..."));
+		if (QLatin1String(section) == QLatin1String("Performance"))
+			// The fixed "(?)" hint button of the original rc.
+			captions.append(QStringLiteral("(?)"));
 		captions.sort();
 		const auto actual = visibleCaptions(stack->currentWidget());
 		if (actual != captions)

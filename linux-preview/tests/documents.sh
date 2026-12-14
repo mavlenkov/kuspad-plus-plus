@@ -1858,6 +1858,12 @@ FIXGEN
     # Composition interrupted by the read-only toggle; refused input must not
     # split typing coalescing; tab/CR/LF in commits and multi-selection typing.
     run_probe "$basecfg" ime-ro-toggle english "$fixdir/plain.txt"
+    # Composition in the clone of the second view interrupted by the real
+    # read-only toggle; the real save afterwards must write exact bytes.
+    roclone="$fixdir/roclone.txt"
+    printf 'alpha beta gamma\nsecond line words here\n' > "$roclone"
+    timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$basecfg" PREVIEW_EDITING2_STAGE=ime-ro-clone NPP_UI_LANGUAGE=english \
+        PREVIEW_ROCLONE_FILE="$roclone" "$preview/work/npp-linux-preview" -multiInst -nosession "$roclone"
     run_probe "$basecfg" ime-coalesce english "$fixdir/plain.txt"
     run_probe "$basecfg" ime-multicrlf english "$fixdir/plain.txt"
     imecfg="$case_dir/edit2-imecfg"
