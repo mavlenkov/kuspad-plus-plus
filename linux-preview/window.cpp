@@ -852,8 +852,12 @@ protected:
 		// this port cannot change in scintilla/, so every replacing commit is
 		// wrapped into a single undo group here: Undo restores the replaced
 		// range together with the inserted text, for plain and mixed commits
-		// alike, whether or not the C0 filter dropped anything.
-		const bool replacing = event->replacementLength() != 0;
+		// alike, whether or not the C0 filter dropped anything. On a read-only
+		// document the base returns before touching anything — and even an
+		// empty group would rewrite the mayCoalesce flags of the surrounding
+		// typing in UndoHistory::Begin/EndUndoAction, splitting the user's
+		// run of typed characters apart, so no group is opened there.
+		const bool replacing = event->replacementLength() != 0 && !send(SCI_GETREADONLY);
 		if (dropped)
 		{
 			QInputMethodEvent filtered(event->preeditString(), event->attributes());
@@ -8797,7 +8801,22 @@ void PreviewWindow::addEditMenu()
 void PreviewWindow::applyReadOnly(DocumentPage *page)
 {
 	// SCI_SETREADONLY belongs to the Scintilla document shared by both views.
-	page->send(SCI_SETREADONLY, page->doc->unavailable || page->doc->monitoring || page->doc->userReadOnly || page->doc->diskReadOnly);
+	const bool readOnly = page->doc->unavailable || page->doc->monitoring || page->doc->userReadOnly || page->doc->diskReadOnly;
+	if (readOnly && !page->send(SCI_GETREADONLY))
+	{
+		// The base inputMethodEvent returns on the read-only check before its
+		// TentativeUndo, so a composition interrupted by the toggle (digits of
+		// Ctrl+Shift+U still sitting in the document) would be frozen into the
+		// text for good. An empty input-method event is the standard way to
+		// roll the tentative text back while the document is still writable —
+		// without one it is a plain no-op, so this never rewrites the user's
+		// edits or the selection. The write protection itself is not bypassed:
+		// nothing is inserted, the composition is simply cancelled in time.
+		// The Scintilla document is shared by the clones, one event suffices.
+		QInputMethodEvent finish(QString(), {});
+		QApplication::sendEvent(page, &finish);
+	}
+	page->send(SCI_SETREADONLY, readOnly);
 	updateCaption(page, page->isDirty());
 	auto *active = currentDocument();
 	if (active && active->doc == page->doc)

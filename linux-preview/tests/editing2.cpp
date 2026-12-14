@@ -620,6 +620,143 @@ void stageImeCompose(QMainWindow &window)
 	std::puts("PASS editing2 ime-compose");
 }
 
+void stageImeReadonlyToggle(QMainWindow &window)
+{
+	// Composition interrupted by the read-only toggle itself: the tentative
+	// digits must roll back before the protection lands.
+	auto &page = pageAt(window, 0);
+	page.send(SCI_SETTEXT, 0, reinterpret_cast<sptr_t>(""));
+	page.send(SCI_EMPTYUNDOBUFFER);
+	const QByteArray original = QByteArray::fromHex("616263c2a0f09f998220d0bcd0b8d180");
+	page.send(SCI_ADDTEXT, original.size(), reinterpret_cast<sptr_t>(original.constData()));
+	page.send(SCI_SETSAVEPOINT);
+	page.send(SCI_GOTOPOS, 3);
+	{
+		QInputMethodEvent preedit(QStringLiteral("u0001"), {});
+		QApplication::sendEvent(&page, &preedit);
+		QApplication::processEvents();
+	}
+	check(documentBytes(page).contains("u0001"), "composition active before the toggle");
+	command(window, IDM_EDIT_TOGGLEREADONLY);
+	settle(100);
+	check(page.send(SCI_GETREADONLY) == 1, "read-only engaged");
+	check(documentBytes(page) == original, "tentative digits rolled back by the toggle, exact bytes");
+	check(!page.send(SCI_GETMODIFY), "buffer clean after the rollback");
+	// the refused control commit under protection is a no-op as well.
+	{
+		QInputMethodEvent reject(QString(), {});
+		reject.setCommitString(QString(QChar(1)));
+		QApplication::sendEvent(&page, &reject);
+		QApplication::processEvents();
+	}
+	check(documentBytes(page) == original, "refused commit under read-only changes nothing");
+	// same with an unsaved edit present: the edit survives the toggle.
+	command(window, IDM_EDIT_TOGGLEREADONLY);
+	settle(100);
+	check(page.send(SCI_GETREADONLY) == 0, "read-only lifted");
+	QTest::keyClick(&page, Qt::Key_Home);
+	QTest::keyClick(&page, Qt::Key_X);
+	QByteArray edited = original;
+	edited.insert(0, 'x');
+	{
+		QInputMethodEvent preedit(QStringLiteral("u0001"), {});
+		QApplication::sendEvent(&page, &preedit);
+		QApplication::processEvents();
+	}
+	command(window, IDM_EDIT_TOGGLEREADONLY);
+	settle(100);
+	check(documentBytes(page) == edited, "unsaved edit intact, digits rolled back");
+	check(page.send(SCI_GETREADONLY) == 1, "protection engaged with the edit intact");
+	command(window, IDM_EDIT_TOGGLEREADONLY);
+	settle(100);
+	page.send(SCI_UNDO);
+	check(documentBytes(page) == original, "undo of the pre-toggle edit exact");
+	page.send(SCI_REDO);
+	check(documentBytes(page) == edited, "redo exact");
+	// after lifting: typing works and the bytes stay exact.
+	page.setFocus();
+	QApplication::processEvents();
+	const auto pos = page.send(SCI_GETCURRENTPOS);
+	QTest::keyClick(&page, Qt::Key_Z);
+	QByteArray typed = edited;
+	typed.insert(pos, 'z');
+	check(documentBytes(page) == typed, "typing after lifting the protection");
+	std::puts("PASS editing2 ime-ro-toggle");
+}
+
+void stageImeCoalesce(QMainWindow &window)
+{
+	// A refused replacement under read-only must not split the typing run:
+	// undo afterwards still reverts the whole run at once.
+	auto &page = pageAt(window, 0);
+	page.send(SCI_SETTEXT, 0, reinterpret_cast<sptr_t>(""));
+	page.send(SCI_EMPTYUNDOBUFFER);
+	for (int i = 0; i < 3; ++i)
+	{
+		QTest::keyClick(&page, Qt::Key_A + i);
+		QApplication::processEvents();
+	}
+	check(documentBytes(page) == "ABC", "typed run");
+	command(window, IDM_EDIT_TOGGLEREADONLY);
+	settle(100);
+	commitText(page, QStringLiteral("R"), -1, 1);
+	command(window, IDM_EDIT_TOGGLEREADONLY);
+	settle(100);
+	for (int i = 0; i < 3; ++i)
+	{
+		QTest::keyClick(&page, Qt::Key_D + i);
+		QApplication::processEvents();
+	}
+	check(documentBytes(page) == "ABCDEF", "second run typed");
+	// upstream typing coalescing joins adjacent character input; the refused
+	// replacement in between must not have cut the chain.
+	int undos = 0;
+	while (page.send(SCI_CANUNDO) && undos < 8)
+	{
+		page.send(SCI_UNDO);
+		++undos;
+	}
+	check(documentBytes(page).isEmpty(), "undo chain reaches empty");
+	check(undos == 1, "both runs undo as a single coalesced action");
+	while (page.send(SCI_CANREDO))
+		page.send(SCI_REDO);
+	check(documentBytes(page) == "ABCDEF", "redo restores everything");
+	std::puts("PASS editing2 ime-coalesce");
+}
+
+void stageImeMultiCrlf(QMainWindow &window)
+{
+	// Tab/CR/LF inside a commit string are C0 codes and drop with the rest;
+	// multi-selection typing inserts the allowed characters at every caret.
+	auto &page = pageAt(window, 0);
+	page.send(SCI_SETTEXT, 0, reinterpret_cast<sptr_t>(""));
+	page.send(SCI_EMPTYUNDOBUFFER);
+	page.send(SCI_ADDTEXT, 8, reinterpret_cast<sptr_t>("xa\nyb\nzc"));
+	page.send(SCI_EMPTYUNDOBUFFER);
+	// commit containing tab, CR, LF around allowed letters: only letters land.
+	page.send(SCI_SETEMPTYSELECTION, 0);
+	commitText(page, QStringLiteral("A\tB\rC\nD") + QChar(7));
+	check(documentBytes(page) == "ABCDxa\nyb\nzc", "tab CR LF and C0 all drop from the commit");
+	page.send(SCI_UNDO);
+	check(documentBytes(page) == "xa\nyb\nzc", "mixed commit undo exact");
+	// multi-selection: three carets, one commit inserts at each.
+	page.send(SCI_SETEMPTYSELECTION, 1);
+	page.send(SCI_SETSELECTIONMODE, SC_SEL_STREAM);
+	page.send(SCI_SETMULTIPLESELECTION, 1);
+	page.send(SCI_SETMAINSELECTION, 0);
+	page.send(SCI_SETSELECTIONNANCHOR, 0, 1);
+	page.send(SCI_SETSELECTIONNCARET, 0, 1);
+	page.send(SCI_ADDSELECTION, 4, 4);
+	page.send(SCI_ADDSELECTION, 7, 7);
+	commitText(page, QStringLiteral("Q") + QChar(1));
+	const QByteArray multi = documentBytes(page);
+	check(multi.count('Q') == 3, "commit lands at every caret of the multi-selection");
+	check(!multi.contains('\x01'), "control character dropped at every caret");
+	page.send(SCI_UNDO);
+	check(documentBytes(page) == "xa\nyb\nzc", "single undo reverts all three insertions");
+	std::puts("PASS editing2 ime-multicrlf");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -631,6 +768,9 @@ void verify(QMainWindow &window)
 	else if (stage == "noinputc0") stageNoInputC0(window);
 	else if (stage == "launch") stageLaunch(window);
 	else if (stage == "ime-compose") stageImeCompose(window);
+	else if (stage == "ime-ro-toggle") stageImeReadonlyToggle(window);
+	else if (stage == "ime-coalesce") stageImeCoalesce(window);
+	else if (stage == "ime-multicrlf") stageImeMultiCrlf(window);
 	else if (stage == "ime-reject") stageImeReject(window);
 	else if (stage == "ime-atomic") stageImeAtomic(window);
 	else if (stage == "restart") stageRestart(window);

@@ -1855,6 +1855,11 @@ FIXGEN
     run_probe "$basecfg" ime-reject english "$fixdir/plain.txt"
     # The real two-step Ctrl+Shift+U sequence: preedit digits then the refused commit.
     run_probe "$basecfg" ime-compose english "$fixdir/plain.txt"
+    # Composition interrupted by the read-only toggle; refused input must not
+    # split typing coalescing; tab/CR/LF in commits and multi-selection typing.
+    run_probe "$basecfg" ime-ro-toggle english "$fixdir/plain.txt"
+    run_probe "$basecfg" ime-coalesce english "$fixdir/plain.txt"
+    run_probe "$basecfg" ime-multicrlf english "$fixdir/plain.txt"
     imecfg="$case_dir/edit2-imecfg"
     ini_env "$imecfg"
     printf '[Editing]\nnpcNoInputC0=false\n' > "$imecfg/notepad-plus-plus/linux-preview.ini"
