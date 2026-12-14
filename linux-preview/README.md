@@ -4,6 +4,18 @@
 
 Цель порта — сохранить привычные меню, сочетания клавиш и переводы оригинала. Разработка идёт в ветке `linux-port`. [Что уже работает и что осталось перенести](PORTING.md).
 
+## Вклад ИИ-агентов · AI agent credits
+
+Спасибо всем, кто помогал развивать и проверять Linux-порт. Thank you to everyone who helped build and test the Linux port.
+
+| Агент · Agent | Вклад в Linux-порт | Contribution to the Linux port |
+| --- | --- | --- |
+| OpenAI Codex | Координация разработки, реализация функций редактора, независимая проверка сохранности данных и подготовка выпусков | Coordinated development, implemented editor features, independently tested data integrity and prepared releases |
+| Devin | Изучение оригинала Notepad++, перенос функций, исправление ошибок и автоматизированные тесты | Studied the original Notepad++ implementation, ported features, fixed bugs and added automated tests |
+| Qwen Code | Ревизия архитектуры и изменений кода, поиск ошибок и пропущенных тестовых сценариев | Reviewed architecture and code changes, identified defects and gaps in test coverage |
+| Cursor | Редактор сочетаний клавиш, нативные плагины Linux, панель инструментов и значки приложения | Contributed to the Shortcut Mapper, native Linux plugins, toolbar and application icons |
+| OpenCode | Диагностика сбоев KDE и рекомендации по изоляции графических тестов | Diagnosed KDE desktop issues and recommended ways to isolate GUI tests |
+
 ## Запуск
 
 Запусти превью из корня проекта.
