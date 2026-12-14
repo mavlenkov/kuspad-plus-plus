@@ -97,6 +97,15 @@ inline void highlightWord(ScintillaEditBase &view, const QByteArray &word, bool 
 			continue; // still on the same wrapped line
 		previousDocLine = docLine;
 		sptr_t lineStart = view.send(SCI_POSITIONFROMLINE, docLine);
+		if (lineStart < 0)
+			// Display rows below the last document line exist when scroll
+			// beyond last line is on: DOCLINEFROMVISIBLE maps them past the
+			// document and POSITIONFROMLINE is -1 there. Scanning such a row
+			// with the EOF fallback would search the whole document again —
+			// the exact whole-document re-highlight the visible-window
+			// contract forbids. Display lines map monotonically, so every
+			// later row is beyond the end as well.
+			break;
 		sptr_t lineEnd = view.send(SCI_POSITIONFROMLINE, docLine + 1);
 		if (lineEnd == -1 || lineEnd < lineStart)
 			lineEnd = view.send(SCI_GETLENGTH);

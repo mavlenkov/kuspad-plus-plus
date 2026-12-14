@@ -156,6 +156,36 @@ void NppRtlDrawTextRun(QPainter *painter, double width, PRectangle rc, XYPOSITIO
 }"""
         plat = plat.replace(old, new, 1)
 
+    # 3b. Client rectangle origin: upstream win32 GetClientRect always starts
+    # at (0,0), but the Qt backend builds it from frameGeometry(), whose x/y
+    # is the widget position inside the parent scroll area. In an RTL layout
+    # Qt moves the vertical scrollbar to the left, shifting the viewport right
+    # by the scrollbar width — the core client rectangle then starts at that
+    # offset instead of zero. Every consumer that anchors at rcClient.left
+    # (the unbuffered text clip in EditView::PaintText, the margin blanking)
+    # is poisoned by exactly the scrollbar width: with the mirror transform
+    # the shifted logical clip becomes a device-space strip cutting the first
+    # characters of every mirrored line. Width-dependent consumers (wrap,
+    # scroll page) are unaffected either way because the size was correct.
+    anchor3b = """PRectangle Window::GetClientPosition() const
+{
+\t// The client position is the window position
+\tconst qreal scale = ScaleToMultiply(wid);
+\tconst PRectangle rc = GetPosition();
+\treturn rc * scale;
+}"""
+    assert plat.count(anchor3b) == 1
+    plat = plat.replace(anchor3b, """PRectangle Window::GetClientPosition() const
+{
+\t// linux-preview: the client rectangle of a window never carries the
+\t// widget position inside its parent — exactly like win32 GetClientRect,
+\t// whose origin is always (0,0). frameGeometry() puts the viewport at the
+\t// scrollbar width whenever the RTL scroll area moves the bar to the left.
+\tconst qreal scale = ScaleToMultiply(wid);
+\tconst QRect rect = wid ? window(wid)->rect() : QRect(0, 0, 1000, 1000);
+\treturn PRectFromQRect(rect) * scale;
+}""", 1)
+
     # 4. Activation hook in the widget paint session.
     eb = (src_dir / "ScintillaEditBase.cpp").read_text(encoding="utf-8")
     anchor = """void ScintillaEditBase::paintEvent(QPaintEvent *event)

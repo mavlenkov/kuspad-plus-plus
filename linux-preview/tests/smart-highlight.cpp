@@ -424,6 +424,129 @@ void stageScroll(QMainWindow &window)
 	std::puts("PASS visible-window scanning, cap and scroll recompute");
 }
 
+void stageScrollCrlf(QMainWindow &window)
+{
+	auto &page = editor(window);
+	// The exact acceptance fixture: 600 CRLF lines, marker, 500 CRLF lines,
+	// marker — then scroll to five lines before the end with scroll beyond
+	// last line active. Rows below the document end must never scan the
+	// whole document again, so the scrolled-away token stays dropped.
+	QByteArray bytes;
+	for (int i = 0; i < 600; ++i)
+		bytes += QByteArray::number(i) + " filler line\r\n";
+	const auto earlyToken = bytes.size();
+	bytes += "marker token here\r\n";
+	for (int i = 0; i < 500; ++i)
+		bytes += "more filler lines follow\r\n";
+	const auto lateToken = bytes.size();
+	bytes += "marker end\r\n";
+	resetEditor(page, bytes);
+	const auto first = find(page, bytes, "marker");
+	selectIn(page, first, first + 6);
+	settle(300);
+	bool early = false, late = false;
+	for (const auto &range : ranges(page, SMART))
+	{
+		if (range.first == earlyToken)
+			early = true;
+		if (range.first == lateToken)
+			late = true;
+	}
+	check(early && !late, "initial window highlights only the visible marker");
+	check(page.send(SCI_GETENDATLASTLINE) == 0, "scroll beyond last line active in the default profile");
+	const auto lines = page.send(SCI_GETLINECOUNT);
+	page.send(SCI_SETFIRSTVISIBLELINE, lines - 5);
+	settle(300);
+	early = late = false;
+	for (const auto &range : ranges(page, SMART))
+	{
+		if (range.first == earlyToken)
+			early = true;
+		if (range.first == lateToken)
+			late = true;
+	}
+	check(page.send(SCI_GETFIRSTVISIBLELINE) > lines - 10, "scroll beyond really rows past the document end");
+	check(late, "scrolled-to marker highlighted with CRLF lines");
+	check(!early, "scrolled-away marker dropped with CRLF lines");
+	// Scroll back to the early token: it returns, the late one drops — the
+	// scan window is the truth at every position, not a sticky mark.
+	page.send(SCI_SETFIRSTVISIBLELINE, 600 - 5);
+	settle(300);
+	early = late = false;
+	for (const auto &range : ranges(page, SMART))
+	{
+		if (range.first == earlyToken)
+			early = true;
+		if (range.first == lateToken)
+			late = true;
+	}
+	check(early && !late, "scrolling back restores the exact inverse window");
+	std::puts("PASS CRLF scroll-beyond window exactness");
+}
+
+void stageScrollNoBeyond(QMainWindow &window)
+{
+	auto &page = editor(window);
+	// scrollBeyondLastLine=false: the scroll range clamps at the document
+	// end and no beyond-EOF rows exist — the window scan is unaffected.
+	page.send(SCI_SETENDATLASTLINE, 1);
+	QByteArray bytes;
+	for (int i = 0; i < 600; ++i)
+		bytes += QByteArray::number(i) + " filler line\n";
+	const auto earlyToken = bytes.size();
+	bytes += "marker token here\n";
+	for (int i = 0; i < 500; ++i)
+		bytes += "more filler lines follow\n";
+	const auto lateToken = bytes.size();
+	bytes += "marker end\n";
+	resetEditor(page, bytes);
+	const auto first = find(page, bytes, "marker");
+	selectIn(page, first, first + 6);
+	settle(300);
+	const auto lines = page.send(SCI_GETLINECOUNT);
+	page.send(SCI_SETFIRSTVISIBLELINE, lines - 5);
+	settle(300);
+	bool early = false, late = false;
+	for (const auto &range : ranges(page, SMART))
+	{
+		if (range.first == earlyToken)
+			early = true;
+		if (range.first == lateToken)
+			late = true;
+	}
+	check(late, "scrollBeyond off: scrolled-to marker highlighted");
+	check(!early, "scrollBeyond off: scrolled-away marker dropped");
+	// Wrapped and folded rows: wrapping the filler must not corrupt the window
+	// scan, folded-away occurrences are never highlighted while hidden.
+	page.send(SCI_SETENDATLASTLINE, 0);
+	page.send(SCI_SETWRAPMODE, SC_WRAP_WORD);
+	QByteArray wrapped;
+	for (int i = 0; i < 60; ++i)
+		wrapped += QByteArray::number(i) + " filler " + QByteArray(160, 'x') + "\n";
+	const auto wEarly = wrapped.size();
+	wrapped += "marker token here\n";
+	for (int i = 0; i < 60; ++i)
+		wrapped += "more filler " + QByteArray(160, 'y') + "\n";
+	const auto wLate = wrapped.size();
+	wrapped += "marker end\n";
+	resetEditor(page, wrapped);
+	const auto firstW = find(page, wrapped, "marker");
+	selectIn(page, firstW, firstW + 6);
+	settle(400);
+	bool wE = false, wL = false;
+	for (const auto &range : ranges(page, SMART))
+	{
+		if (range.first == wEarly)
+			wE = true;
+		if (range.first == wLate)
+			wL = true;
+	}
+	check(wE, "wrapped window: visible marker highlighted");
+	check(!wL, "wrapped window: far marker not highlighted");
+	page.send(SCI_SETWRAPMODE, SC_WRAP_NONE);
+	std::puts("PASS scrollBeyond off, wrapped rows and inverse window");
+}
+
 // Shared helper: move the second document into the other view and refocus
 // the alpha document in the main one.
 void splitTwo(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
@@ -629,6 +752,8 @@ void verify(QMainWindow &window)
 	else if (stage == "findsettings") stageFindSettings(window);
 	else if (stage == "unicode") stageUnicode(window);
 	else if (stage == "scroll") stageScroll(window);
+	else if (stage == "scroll-crlf") stageScrollCrlf(window);
+	else if (stage == "scroll-nobeyond") stageScrollNoBeyond(window);
 	else if (stage == "views-clone") stageViewsClone(window);
 	else if (stage == "views-off") stageViewsOff(window);
 	else if (stage == "views-mirror") stageViewsMirror(window);

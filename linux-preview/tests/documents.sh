@@ -1774,6 +1774,11 @@ SMARTB
     scrollcfg="$case_dir/smart-scrollcfg"
     ini_env "$scrollcfg"
     run_probe "$scrollcfg" scroll english smart-alpha.txt
+    # Scroll beyond last line with CRLF rows: the exact acceptance fixture —
+    # rows past the document end must not resurrect scrolled-away tokens.
+    run_probe "$scrollcfg" scroll-crlf english smart-alpha.txt
+    # The same window contract with scrollBeyondLastLine off, plus wrapped rows.
+    run_probe "$scrollcfg" scroll-nobeyond english smart-alpha.txt
     # Two views: clone with the option on, different documents off and on.
     clonecfg="$case_dir/smart-clonecfg"
     ini_env "$clonecfg"
