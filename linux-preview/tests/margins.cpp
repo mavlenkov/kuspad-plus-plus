@@ -12,6 +12,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QDialog>
+#include <QImage>
 #include <QInputMethodEvent>
 #include <QLabel>
 #include <QListWidget>
@@ -704,6 +705,145 @@ void stageDistractionLive(QMainWindow &window)
 	std::puts("PASS margins distraction-live");
 }
 
+// Real-pixel verification of the editor frame: the ring is present on the
+// editing surface with the factory settings, disappears with No edge and
+// comes back, survives the pixel-copy scroll optimization without smearing
+// or ghost lines, resizing, RTL mirroring, cloning and undo.
+QImage grabViewport(ScintillaEditBase &page)
+{
+	settle(120);
+	return page.viewport()->grab().toImage();
+}
+
+int darkInRow(const QImage &image, int y, int x0, int x1)
+{
+	int dark = 0;
+	for (int x = x0; x <= x1 && x < image.width(); ++x)
+		if (qGray(image.pixel(x, y)) < 128)
+			++dark;
+	return dark;
+}
+
+void checkFrameOn(ScintillaEditBase &page, const char *context)
+{
+	const QImage image = grabViewport(page);
+	const int width = image.width(), height = image.height();
+	check(width > 100 && height > 40, "viewport grabbed at a sane size");
+	const int span = width - 20;
+	check(darkInRow(image, 0, 10, width - 10) > span * 9 / 10, qPrintable(QStringLiteral("frame top edge drawn: %1").arg(context)));
+	check(darkInRow(image, height - 1, 10, width - 10) > span * 9 / 10, qPrintable(QStringLiteral("frame bottom edge drawn: %1").arg(context)));
+	int darkLeft = 0, darkRight = 0;
+	for (int y = 2; y < height - 2; ++y)
+	{
+		if (qGray(image.pixel(0, y)) < 128)
+			++darkLeft;
+		if (qGray(image.pixel(width - 1, y)) < 128)
+			++darkRight;
+	}
+	check(darkLeft > (height - 4) * 9 / 10, qPrintable(QStringLiteral("frame left edge drawn: %1").arg(context)));
+	check(darkRight > (height - 4) * 9 / 10, qPrintable(QStringLiteral("frame right edge drawn: %1").arg(context)));
+}
+
+void checkFrameOff(ScintillaEditBase &page, const char *context)
+{
+	const QImage image = grabViewport(page);
+	const int width = image.width(), height = image.height();
+	check(darkInRow(image, 0, 10, width - 10) < (width - 20) / 10, qPrintable(QStringLiteral("frame top edge gone: %1").arg(context)));
+	check(darkInRow(image, height - 1, 10, width - 10) < (width - 20) / 10, qPrintable(QStringLiteral("frame bottom edge gone: %1").arg(context)));
+}
+
+void stageBorderPixels(QMainWindow &window)
+{
+	auto &page = pageAt(window, 0);
+	// Enough lines for the pixel-copy scroll path plus text on the first row.
+	QStringList lines;
+	for (int i = 0; i < 120; ++i)
+		lines << QStringLiteral("abcde line %1").arg(i);
+	page.send(SCI_SETCARETPERIOD, 0);
+	page.send(SCI_SETCARETSTYLE, CARETSTYLE_INVISIBLE);
+	page.send(SCI_SETTEXT, 0, reinterpret_cast<sptr_t>(lines.join(QLatin1Char('\n')).toUtf8().constData()));
+	settle(150);
+
+	// 1. Factory state: the frame ring is really painted on the surface.
+	checkFrameOn(page, "factory border on");
+
+	// 2. No edge drops the ring pixels, re-enabling repaints them — the
+	// toggle itself must repaint the surface, not just flip the property.
+	preferences(window, [&](QWidget &dialog) {
+		control<QCheckBox>(dialog, "noEdge").click();
+	});
+	check(!page.property("nppBorderEdge").toBool(), "no edge flips the property");
+	checkFrameOff(page, "no edge applied");
+	preferences(window, [&](QWidget &dialog) {
+		control<QCheckBox>(dialog, "noEdge").click();
+	});
+	check(page.property("nppBorderEdge").toBool(), "edge back on as a property");
+	checkFrameOn(page, "edge repainted");
+
+	// 3. The pixel-copy scroll (<=10 lines hits the blit path) must not smear
+	// the ring nor leave ghost lines inside: after the scroll the four edges
+	// are intact and no interior row is a solid dark line.
+	page.send(SCI_SETFIRSTVISIBLELINE, 0);
+	settle(80);
+	for (int step = 0; step < 3; ++step)
+	{
+		const long before = page.send(SCI_GETFIRSTVISIBLELINE);
+		page.send(SCI_SETFIRSTVISIBLELINE, before + 4);
+		settle(120);
+	}
+	const QImage scrolled = grabViewport(page);
+	const int width = scrolled.width(), height = scrolled.height();
+	const int span = width - 20;
+	check(darkInRow(scrolled, 0, 10, width - 10) > span * 9 / 10, "top edge intact after blit scrolls");
+	check(darkInRow(scrolled, height - 1, 10, width - 10) > span * 9 / 10, "bottom edge intact after blit scrolls");
+	bool ghost = false;
+	for (int y = 3; y < height - 3 && !ghost; ++y)
+		if (darkInRow(scrolled, y, 10, width - 10) > span * 9 / 10)
+			ghost = true;
+	check(!ghost, "no ghost frame line smeared inside by the pixel copy");
+	// scrolling back up is the opposite blit direction
+	for (int step = 0; step < 3; ++step)
+	{
+		const long before = page.send(SCI_GETFIRSTVISIBLELINE);
+		page.send(SCI_SETFIRSTVISIBLELINE, before - 4);
+		settle(120);
+	}
+	checkFrameOn(page, "after scrolling back up");
+
+	// 4. Resize forces a full repaint — the ring follows the new geometry.
+	const QSize grown = window.size() + QSize(60, 40);
+	window.resize(grown);
+	settle(200);
+	checkFrameOn(page, "after resize");
+
+	// 5. RTL mirroring keeps the ring on all four edges.
+	window.setLayoutDirection(Qt::RightToLeft);
+	settle(200);
+	checkFrameOn(page, "RTL mirrored");
+	window.setLayoutDirection(Qt::LeftToRight);
+	settle(200);
+	checkFrameOn(page, "back to LTR");
+
+	// 6. The clone view paints the same frame, and undo/bytes are neutral.
+	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	settle(200);
+	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
+	check(sub && sub->count() == 1, "clone exists");
+	auto &clone = *static_cast<ScintillaEditBase *>(sub->currentWidget());
+	checkFrameOn(clone, "clone view");
+	const long len = page.send(SCI_GETLENGTH);
+	page.send(SCI_SETFIRSTVISIBLELINE, 0);
+	settle(80);
+	page.send(SCI_INSERTTEXT, 0, reinterpret_cast<sptr_t>("X"));
+	settle(80);
+	checkFrameOn(page, "after typing");
+	page.send(SCI_UNDO);
+	settle(80);
+	check(page.send(SCI_GETLENGTH) == len, "undo restores the bytes");
+	checkFrameOn(page, "after undo");
+	std::puts("PASS margins border-pixels");
+}
+
 void stageRestart(QMainWindow &window)
 {
 	// Seeded ini values restore the whole page state: arrow fold style, hidden
@@ -753,6 +893,7 @@ void verify(QMainWindow &window)
 	else if (stage == "ch-startdisabled-verify") stageChangeStartDisabledVerify(window);
 	else if (stage == "edge-boundary") stageEdgeBoundary(window);
 	else if (stage == "distraction-live") stageDistractionLive(window);
+	else if (stage == "border-pixels") stageBorderPixels(window);
 	else if (stage == "restart") stageRestart(window);
 	else qFatal("Margins: unknown stage %s", stage.toUtf8().constData());
 	std::fflush(stdout);

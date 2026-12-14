@@ -358,7 +358,7 @@ inline void applyToEditor(ScintillaEditBase &editor, const QSettings &prefs, int
 	// one-pixel frame over the outermost surface pixel in paintEvent instead
 	// of using a QFrame (which would shift the whole text geometry).
 	editor.setProperty("nppBorderEdge", prefs.value(QLatin1String(showBorderEdgeKey), true).toBool());
-	editor.update();
+	editor.viewport()->update();
 }
 }
 

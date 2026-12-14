@@ -505,6 +505,21 @@ public:
 		ScintillaEditBase(parent), doc(std::move(state))
 	{
 		send(SCI_USEPOPUP, SC_POPUP_NEVER);
+		// The pixel-copy scroll of the Qt backend translates the backing store
+		// wholesale — the painted frame ring along with the text, since the
+		// ring is not part of the document model. ScrollTo emits the signal
+		// synchronously after the blit but still before the paint pass, so
+		// invalidating the thin ring strips here coalesces into the very same
+		// paint event and the frame is repainted in a single pass.
+		connect(this, &ScintillaEditBase::verticalScrolled, this, [this](int) {
+			if (!property("nppBorderEdge").toBool())
+				return;
+			const QRect ring = viewport()->rect();
+			viewport()->update(QRect(ring.left(), ring.top(), ring.width(), 1));
+			viewport()->update(QRect(ring.left(), ring.bottom(), ring.width(), 1));
+			viewport()->update(QRect(ring.left(), ring.top() + 1, 1, ring.height() - 2));
+			viewport()->update(QRect(ring.right(), ring.top() + 1, 1, ring.height() - 2));
+		});
 		// The automatic completion/calltip trigger of the original SCN_CHARADDED handler.
 		// The SCN_DOUBLECLICK branch of NppNotification.cpp: with exactly Ctrl
 		// held the click position is handed to the delimiter selection wired
@@ -642,14 +657,16 @@ public:
 	// the Margins/Border/Edge page keeps the border edge on (the default), a
 	// one-pixel frame is painted over the outermost surface pixel — never a
 	// QFrame, which would shift the text geometry unlike the Win32 border.
+	// The surface is the viewport of the scroll area: painting is only legal
+	// there, and this paintEvent is the viewport forward of QAbstractScrollArea.
 	void paintEvent(QPaintEvent *event) override
 	{
 		ScintillaEditBase::paintEvent(event);
-		if (!property("nppBorderEdge").toBool() || !paintEngine())
+		if (!property("nppBorderEdge").toBool())
 			return;
-		QPainter frame(this);
+		QPainter frame(viewport());
 		frame.setPen(palette().color(QPalette::Shadow));
-		frame.drawRect(rect().adjusted(0, 0, -1, -1));
+		frame.drawRect(viewport()->rect().adjusted(0, 0, -1, -1));
 	}
 
 	bool setLanguage(int id, bool force = false, bool sharedLexer = false)

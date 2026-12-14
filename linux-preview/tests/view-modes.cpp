@@ -78,9 +78,11 @@ void inkBBox(ScintillaEditBase &page, int *minX, int *maxX)
 	const auto img = pixmap.toImage().convertToFormat(QImage::Format_Grayscale8);
 	const int lineHeight = static_cast<int>(page.send(SCI_TEXTHEIGHT, 0));
 	const int rows = qMin(lineHeight + 2, img.height());
+	// the outermost pixel ring carries the editor frame of the border edge —
+	// permanent surface furniture, never document ink — so the scan is interior
 	int lo = img.width(), hi = -1;
-	for (int y = 0; y < rows; ++y)
-		for (int x = 0; x < img.width(); ++x) // the viewport holds no scrollbars
+	for (int y = 1; y < rows; ++y)
+		for (int x = 1; x < img.width() - 1; ++x) // the viewport holds no scrollbars
 			if (img.pixelColor(x, y).value() < 128)
 			{
 				lo = qMin(lo, x);
@@ -206,9 +208,10 @@ void run()
 	// of the document never change.
 	auto inkRows = [&page](int rows) {
 		const auto img = page->viewport()->grab().toImage().convertToFormat(QImage::Format_Grayscale8);
+		// interior scan like inkBBox: the frame ring is not document ink
 		int lo = img.width(), hi = -1;
-		for (int y = 0; y < qMin(rows, img.height()); ++y)
-			for (int x = 0; x < img.width(); ++x)
+		for (int y = 1; y < qMin(rows, img.height()); ++y)
+			for (int x = 1; x < img.width() - 1; ++x)
 				if (img.pixelColor(x, y).value() < 128)
 				{
 					lo = qMin(lo, x);

@@ -1872,6 +1872,9 @@ if [[ $probe == margins ]]; then
     printf '[Margins]\nchangeHistory=0\n' > "$choff/notepad-plus-plus/linux-preview.ini"
     run_probe "$choff" ch-startdisabled english "$fixdir/plain.txt"
     run_probe "$choff" ch-startdisabled-verify english "$fixdir/plain.txt"
+    # Real frame pixels: on/off repaint, blit-scroll smearing, resize, RTL,
+    # clone and undo — on a multiline document with a hidden caret.
+    run_probe "$basecfg" border-pixels english "$fixdir/plain.txt"
     # Restart persistence: non-default values seeded into the ini.
     rstcfg="$case_dir/margins-rstcfg"
     ini_env "$rstcfg"
