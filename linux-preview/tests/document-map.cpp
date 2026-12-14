@@ -463,15 +463,28 @@ void exercise(QMainWindow &window)
 		settle(120);
 		check(wrapped->send(SCI_GETFIRSTVISIBLELINE) != beforeScroll, "the real scrollbar click paged the editor");
 	}
+	// The strict proof that the deferred correction never fires after the
+	// user's scrollbar input: the scroll position the page step left behind
+	// stays exactly frozen through several intent ticks. Visibility of the
+	// clicked fragment is NOT a valid proxy here — the synchronous click jump
+	// is computed against the in-flight reflow, so the fragment can sit
+	// anywhere, and one page step can legitimately bring it into view without
+	// any correction firing. The non-reset criterion is stronger instead:
+	// any fired correction moves the first visible line towards the fragment,
+	// so a frozen scroll position proves the intent was retired — while a
+	// yank-back can never slip through unnoticed, which pure visibility could
+	// not even guarantee. The positive control that intents do fire within
+	// this exact resize-reflow setup is the delivery scenario above.
+	const sptr_t afterPaging = wrapped->send(SCI_GETFIRSTVISIBLELINE);
 	for (int round = 0; round < 8; ++round)
-		QTest::qWait(100); // several intent ticks pass while the reflow settles
 	{
-		const sptr_t visY = wrapped->send(SCI_POINTYFROMPOSITION, 0, barClicked);
-		if (visY >= 0 && visY < wrapped->height())
-			qFatal("Document Map: scrollbar override ignored — intent yanked back to position %lld at viewport y %lld of %d",
-				static_cast<long long>(barClicked), static_cast<long long>(visY), wrapped->height());
-		check(visY < 0 || visY >= wrapped->height(), "scrollbar paging after the click is not overridden by the intent");
+		QTest::qWait(100); // several intent ticks pass while the reflow settles
+		const sptr_t now = wrapped->send(SCI_GETFIRSTVISIBLELINE);
+		if (now != afterPaging)
+			qFatal("Document Map: scrollbar override ignored — intent yanked the scroll from %lld to %lld",
+				static_cast<long long>(afterPaging), static_cast<long long>(now));
 	}
+	check(wrapped->send(SCI_GETFIRSTVISIBLELINE) == afterPaging, "scrollbar paging after the click is never reset by the intent");
 	window.resize(before_resize);
 	stableLayout(wrapped);
 
