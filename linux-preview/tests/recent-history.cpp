@@ -56,16 +56,29 @@ void settle(int ms = 120)
 
 // The dialog is modal: the interaction is scheduled before triggering the
 // command and completes inside the nested event loop, after which the stage
-// continues synchronously. The RecentFilesHistory category follows
-// DefaultDir in the original page order.
+// continues synchronously. The Recent Files History page is located by its
+// real control, never by the row index: pages appear as the porting stages
+// land, and a hardcoded row silently opens a foreign page.
 void preferences(QMainWindow &window, const std::function<void(QWidget &)> &use)
 {
 	QTimer::singleShot(0, [use] {
 		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 		check(dialog, "Preferences opened");
 		auto *list = dialog->findChild<QListWidget *>();
-		check(list && list->count() > 5, "categories list present");
-		list->setCurrentRow(5);
+		auto *stack = dialog->findChild<QStackedWidget *>();
+		check(list && stack, "categories list and page stack present");
+		bool found = false;
+		for (int row = 0; row < list->count(); ++row)
+		{
+			list->setCurrentRow(row);
+			QApplication::processEvents();
+			if (auto *probe = stack->currentWidget(); probe && probe->findChild<QCheckBox *>(QStringLiteral("dontCheckHistoryAtLaunch")))
+			{
+				found = true;
+				break;
+			}
+		}
+		check(found, "Recent Files History page open with its real control");
 		QApplication::processEvents();
 		use(*dialog);
 		dialog->accept();
