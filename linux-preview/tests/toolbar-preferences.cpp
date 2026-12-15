@@ -158,7 +158,7 @@ void stageSets(QMainWindow &window)
 		{
 			dialog->findChild<QRadioButton *>(row.name)->click();
 			qApp->processEvents();
-			check(settings().value("Interface/ToolBarIconSet").toInt() == row.key, "icon set persisted");
+			check(settings().value("Interface/LightToolBarIconSet").toInt() == row.key, "icon set persisted");
 			check(toolbar(window)->iconSize().width() == row.expectSize, "icon size follows the set");
 			const QPixmap pixmap = saveAction(window)->icon().pixmap(row.expectSize, row.expectSize);
 			check(visiblePixels(pixmap) > 20, "the set renders real icons");
@@ -181,8 +181,8 @@ void stageSets(QMainWindow &window)
 		dialog->findChild<QRadioButton *>("toolbarColorComplete")->click();
 		dialog->findChild<QRadioButton *>("toolbarColorRed")->click();
 		qApp->processEvents();
-		check(settings().value("Interface/ToolBarColorMono").toBool(), "mono persisted");
-		check(settings().value("Interface/ToolBarColorChoice").toInt() == 1, "red persisted");
+		check(settings().value("Interface/LightToolBarColorMono").toBool(), "mono persisted");
+		check(settings().value("Interface/LightToolBarColorChoice").toInt() == 1, "red persisted");
 		{
 			const QPixmap pixmap = saveAction(window)->icon().pixmap(16, 16);
 			const int red = coloredPixels(pixmap, qRgb(0xE8, 0x11, 0x23));
@@ -214,7 +214,7 @@ void stageSets(QMainWindow &window)
 			check(visiblePixels(pixmap) > 20, "accent renders real icons");
 		}
 		// Custom with the seeded green: every pixel of complete custom is green.
-		settings().setValue("Interface/ToolBarCustomColor", 0x008000);
+		settings().setValue("Interface/LightToolBarCustomColor", 0x008000);
 		dialog->findChild<QRadioButton *>("toolbarColorCustom")->click();
 		dialog->findChild<QRadioButton *>("toolbarColorComplete")->click();
 		qApp->processEvents();
@@ -285,7 +285,7 @@ void stageHideModes(QMainWindow &window)
 // the previously applied color exactly like the original ColourPicker.
 void stagePickerCancel(QMainWindow &window)
 {
-	settings().setValue("Interface/ToolBarCustomColor", 0x008000);
+	settings().setValue("Interface/LightToolBarCustomColor", 0x008000);
 	openPreferencesAtToolbar(window, [&](QDialog *dialog) {
 		dialog->findChild<QRadioButton *>("toolbarSetFluentSmall")->click();
 		dialog->findChild<QRadioButton *>("toolbarColorCustom")->click();
@@ -306,7 +306,7 @@ void stagePickerCancel(QMainWindow &window)
 		dialog->findChild<QPushButton *>("toolbarCustomColorButton")->click();
 		qApp->processEvents();
 		QCoreApplication::processEvents();
-		check(settings().value("Interface/ToolBarCustomColor").toLongLong() == 0x008000, "cancel keeps the stored custom color");
+		check(settings().value("Interface/LightToolBarCustomColor").toLongLong() == 0x008000, "cancel keeps the stored custom color");
 		const QPixmap afterPixmap = saveAction(window)->icon().pixmap(16, 16);
 		check(afterPixmap.toImage() == beforePixmap.toImage(), "cancel leaves the rendered icons untouched");
 	});

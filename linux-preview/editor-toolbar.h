@@ -30,6 +30,11 @@ public:
 		{
 			return iconSet == other.iconSet && mono == other.mono && color == other.color && customColor == other.customColor;
 		}
+		// The factory slots of the original AdvancedOptions: light starts on
+		// the classic bitmaps, dark on the small fluent set — the unconfigured
+		// toolbar follows the theme, exactly like the clean-config original.
+		static Visuals lightDefault() { return {}; }
+		static Visuals darkDefault() { return {0, false, 0, 0}; }
 	};
 
 	explicit EditorToolBar(const UpstreamMenu &menus, QWidget *parent = nullptr) :
@@ -84,15 +89,19 @@ public:
 	// the buttons are copies made at construction and need the same refresh.
 	// NPPM_INTERNAL_TOOLBAR*-messages of the original: the running toolbar
 	// re-renders at once — size, icon set, recolor — without a restart.
-	void applyVisuals(const Visuals &visuals)
+	// Both persisted slots at once — like the dark/lightTb* attributes of the
+	// original: the active half is chosen by the current palette, so a theme
+	// change re-renders the bar without any help from the window.
+	void applyVisuals(const Visuals &light, const Visuals &dark)
 	{
-		if (_visuals == visuals)
+		if (_lightVisuals == light && _darkVisuals == dark)
 			return;
-		_visuals = visuals;
+		_lightVisuals = light;
+		_darkVisuals = dark;
 		updateIcons();
 	}
 
-	Visuals visuals() const { return _visuals; }
+	const Visuals &visuals() const { return darkTheme() ? _darkVisuals : _lightVisuals; }
 
 	static QRgb accentColorPublic(bool dark) { return accentColor(dark); }
 
@@ -256,25 +265,28 @@ private:
 	// at all — the icons ship in their factory colors.
 	bool recolorTarget(bool dark, QRgb &target) const
 	{
-		const QRgb secondary = dark ? qRgb(0x4C, 0xC2, 0xFF) : qRgb(0x00, 0x78, 0xD4);
 		const QRgb main = dark ? qRgb(0xDE, 0xDE, 0xDE) : qRgb(0x21, 0x21, 0x21);
-		if (_visuals.color >= 1 && _visuals.color <= 7)
+		const Visuals &active = visuals();
+		if (active.color >= 1 && active.color <= 7)
 		{
-			target = fixedColor(_visuals.color);
+			target = fixedColor(active.color);
 			return true;
 		}
-		if (_visuals.color == 8) // accent
+		if (active.color == 8) // accent
 		{
 			target = accentColor(dark);
 			return true;
 		}
-		if (_visuals.color == 9 && _visuals.customColor) // custom with a chosen color
+		// Custom: the original getToolbarIconInfo substitutes the system accent
+		// for a never-picked zero color, so Custom=0 recolors to the accent —
+		// the picker swatch showing that same color is the honest preview.
+		if (active.color == 9)
 		{
-			target = _visuals.customColor;
+			target = active.customColor ? active.customColor : accentColor(dark);
 			return true;
 		}
-		// default (and custom-without-a-color, exactly like the original's fallthrough)
-		if (_visuals.mono)
+		// default: Complete means the main foreground colour, Partial no recolor
+		if (active.mono)
 		{
 			target = main;
 			return true;
@@ -285,11 +297,12 @@ private:
 	void updateIcons()
 	{
 		const bool dark = darkTheme();
-		const int size = (_visuals.iconSet == 1 || _visuals.iconSet == 3) ? 32 : 16;
+		const Visuals &active = visuals();
+		const int size = (active.iconSet == 1 || active.iconSet == 3) ? 32 : 16;
 		if (iconSize() != QSize(size, size))
 			setIconSize(QSize(size, size));
-		const bool standard = _visuals.iconSet == 4;
-		const bool filled = _visuals.iconSet == 2 || _visuals.iconSet == 3;
+		const bool standard = active.iconSet == 4;
+		const bool filled = active.iconSet == 2 || active.iconSet == 3;
 		QRgb target = 0;
 		const bool recolor = !standard && recolorTarget(dark, target);
 		const QRgb secondary = dark ? qRgb(0x4C, 0xC2, 0xFF) : qRgb(0x00, 0x78, 0xD4);
@@ -314,7 +327,7 @@ private:
 					: (filled ? entry.filledDisabled : entry.fluentDisabled);
 				QImage normal = loadIconFrame(normalPath, size);
 				if (recolor)
-					normal = recolorFluent(normal, _visuals.mono, secondary, target);
+					normal = recolorFluent(normal, active.mono, secondary, target);
 				icon = QIcon(QPixmap::fromImage(normal));
 				if (disabledPath)
 				{
@@ -326,5 +339,6 @@ private:
 		}
 	}
 
-	Visuals _visuals;
+	Visuals _lightVisuals = Visuals::lightDefault();
+	Visuals _darkVisuals = Visuals::darkDefault();
 };

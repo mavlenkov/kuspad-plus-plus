@@ -544,9 +544,9 @@ if [[ $probe == toolbar-preferences ]]; then
     cat > "$restartcfg/notepad-plus-plus/linux-preview.ini" <<'INI'
 [Interface]
 HideToolBar=true
-ToolBarIconSet=1
-ToolBarColorMono=true
-ToolBarColorChoice=4
+LightToolBarIconSet=1
+LightToolBarColorMono=true
+LightToolBarColorChoice=4
 INI
     runp "$restartcfg" restart english
     exit 0

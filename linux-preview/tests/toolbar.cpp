@@ -106,5 +106,54 @@ int main(int argc, char **argv)
 	const auto disabled = QIcon(":/toolbar/dark/toolbar/regular/save_dis.ico").pixmap(16).toImage();
 	require(!disabled.isNull() && save->icon().pixmap(16, QIcon::Disabled).toImage() == disabled,
 		"dark theme uses original disabled artwork");
+	// The per-mode slots of the original AdvancedOptions: an explicit choice
+	// applies to its own mode only, the other mode keeps its own configuration
+	// — here still the factory fluent small — and a theme change re-renders
+	// the bar by itself in both directions.
+	EditorToolBar::Visuals lightChoice = EditorToolBar::Visuals::lightDefault();
+	lightChoice.iconSet = 1; // the user picked fluent large in light mode
+	bar->applyVisuals(lightChoice, EditorToolBar::Visuals::darkDefault());
+	palette.setColor(QPalette::Window, Qt::white);
+	app.setPalette(palette);
+	QApplication::processEvents();
+	require(bar->iconSize().width() == 32, "chosen fluent large renders 32px in light mode");
+	palette.setColor(QPalette::Window, Qt::black);
+	app.setPalette(palette);
+	QApplication::processEvents();
+	require(bar->iconSize().width() == 16, "dark mode keeps its own small factory slot");
+	require(create->icon().pixmap(16).toImage() == dark && !dark.isNull(),
+		"the unconfigured dark slot still renders the original dark regular icons");
+	palette.setColor(QPalette::Window, Qt::white);
+	app.setPalette(palette);
+	QApplication::processEvents();
+	require(bar->iconSize().width() == 32, "the light choice returns with the light palette");
+	// Custom with a never-picked zero color recolors to the system accent —
+	// the getToolbarIconInfo substitution of the original — never silently to
+	// the default colors.
+	EditorToolBar::Visuals customZero = lightChoice;
+	customZero.iconSet = 0;
+	customZero.mono = true;
+	customZero.color = 9;
+	customZero.customColor = 0;
+	bar->applyVisuals(customZero, EditorToolBar::Visuals::darkDefault());
+	{
+		const QImage painted = create->icon().pixmap(16).toImage().convertToFormat(QImage::Format_ARGB32);
+		QColor accent = app.palette().color(QPalette::Accent);
+		if (!accent.isValid() || accent == QColor())
+			accent = app.palette().color(QPalette::Highlight);
+		require(accent.isValid(), "the offscreen palette resolves an accent");
+		int matching = 0, visible = 0;
+		for (int y = 0; y < painted.height(); ++y)
+			for (int x = 0; x < painted.width(); ++x)
+			{
+				const QRgb pixel = painted.pixel(x, y);
+				if (qAlpha(pixel) < 32)
+					continue;
+				++visible;
+				if (qAbs(qRed(pixel) - accent.red()) <= 8 && qAbs(qGreen(pixel) - accent.green()) <= 8 && qAbs(qBlue(pixel) - accent.blue()) <= 8)
+					++matching;
+			}
+		require(visible > 20 && matching == visible, "custom=0 complete recolors every visible pixel to the system accent");
+	}
 	std::puts("PASS toolbar order, original light/dark icons, accessible labels, enable/check state, click and shortcut");
 }

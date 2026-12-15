@@ -417,10 +417,18 @@ constexpr auto hideMenuBarKey = "Interface/HideMenuBar";
 constexpr auto hideRightShortcutsKey = "Interface/HideMenuRightShortcuts";
 constexpr auto hideStatusBarKey = "Interface/HideStatusBar";
 constexpr auto hideToolBarKey = "Interface/HideToolBar";
-constexpr auto toolBarIconSetKey = "Interface/ToolBarIconSet";
-constexpr auto toolBarMonoKey = "Interface/ToolBarColorMono";
-constexpr auto toolBarColorKey = "Interface/ToolBarColorChoice";
-constexpr auto toolBarCustomColorKey = "Interface/ToolBarCustomColor";
+// The toolbar visuals persist per theme mode exactly like the dark/lightTb*
+// attribute pairs of the original DarkMode section: each mode has its own
+// independent icon set, colorization and custom color, and the unconfigured
+// defaults differ — standard bitmaps for light, small fluent for dark.
+constexpr auto lightToolBarIconSetKey = "Interface/LightToolBarIconSet";
+constexpr auto darkToolBarIconSetKey = "Interface/DarkToolBarIconSet";
+constexpr auto lightToolBarMonoKey = "Interface/LightToolBarColorMono";
+constexpr auto darkToolBarMonoKey = "Interface/DarkToolBarColorMono";
+constexpr auto lightToolBarColorKey = "Interface/LightToolBarColorChoice";
+constexpr auto darkToolBarColorKey = "Interface/DarkToolBarColorChoice";
+constexpr auto lightToolBarCustomColorKey = "Interface/LightToolBarCustomColor";
+constexpr auto darkToolBarCustomColorKey = "Interface/DarkToolBarCustomColor";
 constexpr auto dialogFontNameKey = "Interface/DialogFontName";
 constexpr auto dialogFontSizeKey = "Interface/DialogFontSize";
 
@@ -1503,7 +1511,8 @@ private:
 	void applyMenuVisibility();
 	void applyStatusBarVisibility();
 	void applyRightShortcutsVisibility();
-	EditorToolBar::Visuals toolBarVisuals() const;
+	EditorToolBar::Visuals toolBarVisuals(bool dark) const;
+	bool toolbarDarkMode() const;
 	void updateToolbarColorableState(QWidget *page);
 	void applyToolBarVisuals();
 	void applyToolBarVisibility();
@@ -4770,8 +4779,8 @@ void PreviewWindow::updateToolbarColorableState(QWidget *page)
 {
 	if (!page)
 		return;
-	const bool recolorable = toolBarVisuals().iconSet != 4;
-	const bool custom = toolBarVisuals().color == 9;
+	const bool recolorable = toolBarVisuals(toolbarDarkMode()).iconSet != 4;
+	const bool custom = toolBarVisuals(toolbarDarkMode()).color == 9;
 	for (const char *name : {"toolbarColorizationGroup", "toolbarColorChoiceGroup"})
 		if (auto *group = page->findChild<QGroupBox *>(QString::fromUtf8(name)))
 			group->setEnabled(recolorable);
@@ -4782,22 +4791,29 @@ void PreviewWindow::updateToolbarColorableState(QWidget *page)
 // The persisted visual configuration of the toolbar page: every value
 // validated against the original's enum ranges, anything out of range is
 // the factory default exactly like a missing GUIConfig attribute.
-EditorToolBar::Visuals PreviewWindow::toolBarVisuals() const
+EditorToolBar::Visuals PreviewWindow::toolBarVisuals(bool dark) const
 {
-	EditorToolBar::Visuals visuals;
-	const int set = _preferences.value(toolBarIconSetKey, 4).toInt();
-	visuals.iconSet = set >= 0 && set <= 4 ? set : 4;
-	visuals.mono = _preferences.value(toolBarMonoKey, false).toBool();
-	const int color = _preferences.value(toolBarColorKey, 0).toInt();
+	// One slot of the pair: anything out of the original enum ranges is the
+	// factory default of THAT mode, like a missing DarkMode attribute.
+	EditorToolBar::Visuals visuals = dark ? EditorToolBar::Visuals::darkDefault() : EditorToolBar::Visuals::lightDefault();
+	const int set = _preferences.value(dark ? darkToolBarIconSetKey : lightToolBarIconSetKey, visuals.iconSet).toInt();
+	visuals.iconSet = set >= 0 && set <= 4 ? set : (dark ? 0 : 4);
+	visuals.mono = _preferences.value(dark ? darkToolBarMonoKey : lightToolBarMonoKey, false).toBool();
+	const int color = _preferences.value(dark ? darkToolBarColorKey : lightToolBarColorKey, 0).toInt();
 	visuals.color = color >= 0 && color <= 9 ? color : 0;
-	visuals.customColor = static_cast<QRgb>(_preferences.value(toolBarCustomColorKey, 0).toLongLong()) & 0xFFFFFF;
+	visuals.customColor = static_cast<QRgb>(_preferences.value(dark ? darkToolBarCustomColorKey : lightToolBarCustomColorKey, 0).toLongLong()) & 0xFFFFFF;
 	return visuals;
+}
+
+bool PreviewWindow::toolbarDarkMode() const
+{
+	return palette().color(QPalette::Window).lightness() < 128;
 }
 
 void PreviewWindow::applyToolBarVisuals()
 {
 	if (auto *bar = findChild<QToolBar *>(QStringLiteral("editorToolBar")))
-		static_cast<EditorToolBar *>(bar)->applyVisuals(toolBarVisuals());
+		static_cast<EditorToolBar *>(bar)->applyVisuals(toolBarVisuals(false), toolBarVisuals(true));
 }
 
 void PreviewWindow::applyToolBarVisibility()
@@ -5161,17 +5177,18 @@ void PreviewWindow::addPreferencesMenu()
 			{"toolbarSetFilledLarge", IDC_RADIO_BIGICON2, 3},
 			{"toolbarSetStandard", IDC_RADIO_STANDARD, 4},
 		};
-		const int configuredSet = toolBarVisuals().iconSet;
+		const bool tbDark = toolbarDarkMode();
+		const int configuredSet = toolBarVisuals(tbDark).iconSet;
 		for (const auto &row : setRadios)
 		{
 			auto *radio = new QRadioButton(tbLabel(row.id), iconSetGroup);
 			radio->setObjectName(QString::fromUtf8(row.name));
 			radio->setChecked(configuredSet == row.set);
 			iconSetColumn->addWidget(radio);
-			connect(radio, &QRadioButton::toggled, toolbarPage, [this, row, toolbarPage](bool checked) {
+			connect(radio, &QRadioButton::toggled, toolbarPage, [this, row, toolbarPage, tbDark](bool checked) {
 				if (!checked)
 					return;
-				_preferences.setValue(toolBarIconSetKey, row.set);
+				_preferences.setValue(tbDark ? darkToolBarIconSetKey : lightToolBarIconSetKey, row.set);
 				applyToolBarVisuals();
 				// NPPM_INTERNAL_CHANGETOOLBARCOLORABLESTATE of the original:
 				// the Standard set has no recolorable icons at all, so the
@@ -5188,7 +5205,7 @@ void PreviewWindow::addPreferencesMenu()
 		complete->setObjectName(QStringLiteral("toolbarColorComplete"));
 		auto *partial = new QRadioButton(tbLabel(IDC_RADIO_PARTIAL), colorizationGroup);
 		partial->setObjectName(QStringLiteral("toolbarColorPartial"));
-		const bool configuredMono = toolBarVisuals().mono;
+		const bool configuredMono = toolBarVisuals(tbDark).mono;
 		complete->setChecked(configuredMono);
 		partial->setChecked(!configuredMono);
 		colorizationColumn->addWidget(complete);
@@ -5203,7 +5220,7 @@ void PreviewWindow::addPreferencesMenu()
 			{"toolbarColorCyan", IDC_RADIO_CYAN, 5}, {"toolbarColorOlive", IDC_RADIO_OLIVE, 6},
 			{"toolbarColorYellow", IDC_RADIO_YELLOW, 7},
 		};
-		const int configuredColor = toolBarVisuals().color;
+		const int configuredColor = toolBarVisuals(tbDark).color;
 		int gridRow = 0;
 		for (const auto &row : fixedRadios)
 		{
@@ -5211,10 +5228,10 @@ void PreviewWindow::addPreferencesMenu()
 			radio->setObjectName(QString::fromUtf8(row.name));
 			radio->setChecked(configuredColor == row.color);
 			choiceGrid->addWidget(radio, gridRow++, 0);
-			connect(radio, &QRadioButton::toggled, toolbarPage, [this, row, toolbarPage](bool checked) {
+			connect(radio, &QRadioButton::toggled, toolbarPage, [this, row, toolbarPage, tbDark](bool checked) {
 				if (!checked)
 					return;
-				_preferences.setValue(toolBarColorKey, row.color);
+				_preferences.setValue(tbDark ? darkToolBarColorKey : lightToolBarColorKey, row.color);
 				applyToolBarVisuals();
 				updateToolbarColorableState(toolbarPage);
 			});
@@ -5231,10 +5248,10 @@ void PreviewWindow::addPreferencesMenu()
 			radio->setObjectName(QString::fromUtf8(row.name));
 			radio->setChecked(configuredColor == row.color);
 			choiceGrid->addWidget(radio, gridRow++, 1);
-			connect(radio, &QRadioButton::toggled, toolbarPage, [this, row, toolbarPage](bool checked) {
+			connect(radio, &QRadioButton::toggled, toolbarPage, [this, row, toolbarPage, tbDark](bool checked) {
 				if (!checked)
 					return;
-				_preferences.setValue(toolBarColorKey, row.color);
+				_preferences.setValue(tbDark ? darkToolBarColorKey : lightToolBarColorKey, row.color);
 				applyToolBarVisuals();
 				updateToolbarColorableState(toolbarPage);
 			});
@@ -5254,15 +5271,15 @@ void PreviewWindow::addPreferencesMenu()
 		colorRow->addWidget(choiceGroup);
 		toolbarLayout->addLayout(colorRow);
 		toolbarLayout->addStretch();
-		const auto refreshPickerSwatch = [this, picker] {
-			QRgb rgb = static_cast<QRgb>(_preferences.value(toolBarCustomColorKey, 0).toLongLong()) & 0xFFFFFF;
+		const auto refreshPickerSwatch = [this, picker, tbDark] {
+			QRgb rgb = static_cast<QRgb>(_preferences.value(tbDark ? darkToolBarCustomColorKey : lightToolBarCustomColorKey, 0).toLongLong()) & 0xFFFFFF;
 			if (!rgb)
 				rgb = EditorToolBar::accentColorPublic(palette().color(QPalette::Window).lightness() < 128);
 			picker->setStyleSheet(QStringLiteral("background-color: #%1").arg(rgb & 0xFFFFFF, 6, 16, QLatin1Char('0')));
 		};
 		refreshPickerSwatch();
-		connect(picker, &QPushButton::clicked, toolbarPage, [this, refreshPickerSwatch] {
-			QRgb current = static_cast<QRgb>(_preferences.value(toolBarCustomColorKey, 0).toLongLong()) & 0xFFFFFF;
+		connect(picker, &QPushButton::clicked, toolbarPage, [this, refreshPickerSwatch, tbDark] {
+			QRgb current = static_cast<QRgb>(_preferences.value(tbDark ? darkToolBarCustomColorKey : lightToolBarCustomColorKey, 0).toLongLong()) & 0xFFFFFF;
 			const QColor initial = current ? QColor::fromRgb(current) : palette().color(QPalette::Highlight);
 			// The ColourPicker dialog of the original: OK applies the picked
 			// colour at once, Cancel leaves everything exactly as it was.
@@ -5270,20 +5287,20 @@ void PreviewWindow::addPreferencesMenu()
 			if (!chosen.isValid())
 				return;
 			const QRgb rgb = chosen.rgb() & 0xFFFFFF;
-			_preferences.setValue(toolBarCustomColorKey, static_cast<long long>(rgb));
+			_preferences.setValue(tbDark ? darkToolBarCustomColorKey : lightToolBarCustomColorKey, static_cast<long long>(rgb));
 			applyToolBarVisuals();
 			refreshPickerSwatch();
 		});
-		connect(complete, &QRadioButton::toggled, toolbarPage, [this](bool checked) {
+		connect(complete, &QRadioButton::toggled, toolbarPage, [this, tbDark](bool checked) {
 			if (!checked)
 				return;
-			_preferences.setValue(toolBarMonoKey, true);
+			_preferences.setValue(tbDark ? darkToolBarMonoKey : lightToolBarMonoKey, true);
 			applyToolBarVisuals();
 		});
-		connect(partial, &QRadioButton::toggled, toolbarPage, [this](bool checked) {
+		connect(partial, &QRadioButton::toggled, toolbarPage, [this, tbDark](bool checked) {
 			if (!checked)
 				return;
-			_preferences.setValue(toolBarMonoKey, false);
+			_preferences.setValue(tbDark ? darkToolBarMonoKey : lightToolBarMonoKey, false);
 			applyToolBarVisuals();
 		});
 		connect(hideToolbar, &QCheckBox::toggled, toolbarPage, [this](bool checked) {
