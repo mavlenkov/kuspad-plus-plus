@@ -697,6 +697,24 @@ public:
 	}
 
 protected:
+	// The base ScintillaEditBase accepts any URL payload on enter and move
+	// unconditionally — including move-only drags the drop itself would
+	// refuse. File payloads go through the same strictly copy-or-refuse
+	// helper in every phase; text keeps the ordinary editing path.
+	void dragEnterEvent(QDragEnterEvent *event) override
+	{
+		if (!event->mimeData()->hasUrls())
+			return ScintillaEditBase::dragEnterEvent(event);
+		acceptDroppedFiles(event);
+	}
+
+	void dragMoveEvent(QDragMoveEvent *event) override
+	{
+		if (!event->mimeData()->hasUrls())
+			return ScintillaEditBase::dragMoveEvent(event);
+		acceptDroppedFiles(event);
+	}
+
 	void dropEvent(QDropEvent *event) override
 	{
 		if (!event->mimeData()->hasUrls())
@@ -1059,6 +1077,7 @@ protected:
 	void closeEvent(QCloseEvent *event) override;
 	void changeEvent(QEvent *event) override;
 	void dragEnterEvent(QDragEnterEvent *event) override { acceptDroppedFiles(event); }
+	void dragMoveEvent(QDragMoveEvent *event) override { acceptDroppedFiles(event); }
 	void dropEvent(QDropEvent *event) override;
 
 private:

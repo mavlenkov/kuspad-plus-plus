@@ -12,6 +12,7 @@
 #include <QStyleOption>
 #include <QMenuBar>
 #include <QMimeData>
+#include <QTemporaryDir>
 #include <QTabWidget>
 #include <QTest>
 #include <QTimer>
@@ -172,26 +173,56 @@ void exercise(QMainWindow &window)
 		const QByteArray initialBytes = bytesOf(dropPage);
 		auto *handle = window.windowHandle();
 		check(handle, "native window for real drop routing");
+		struct DropPhases {
+			bool enter = false, move = false, drop = false;
+			Qt::DropAction action = Qt::IgnoreAction;
+		};
+		// Sends exactly what a real drag sends: the later phases only happen
+		// when the earlier ones were accepted — never a synthetic drop after a
+		// refused enter.
 		auto dropGesture = [&](QWidget *surface, QMimeData &mime, Qt::DropActions action) {
+			DropPhases phases;
 			const QPoint pos = surface->mapTo(&window, QPoint(surface->width() / 3, 55));
 			QDragEnterEvent enter(pos, action, &mime, Qt::LeftButton, Qt::NoModifier);
 			QCoreApplication::sendEvent(handle, &enter);
-			if (!enter.isAccepted())
-				return std::make_pair(false, Qt::IgnoreAction);
+			phases.enter = enter.isAccepted();
+			if (!phases.enter)
+				return phases;
 			QDragMoveEvent move(pos, action, &mime, Qt::LeftButton, Qt::NoModifier);
 			QCoreApplication::sendEvent(handle, &move);
-			if (!move.isAccepted())
-				return std::make_pair(false, Qt::IgnoreAction);
+			phases.move = move.isAccepted();
+			if (!phases.move)
+				return phases;
 			QDropEvent drop(pos, action, &mime, Qt::LeftButton, Qt::NoModifier);
 			QCoreApplication::sendEvent(handle, &drop);
-			return std::make_pair(drop.isAccepted(), drop.dropAction());
+			phases.drop = drop.isAccepted();
+			phases.action = drop.dropAction();
+			return phases;
+		};
+		auto dropGestureAt = [&](const QPoint &pos, QMimeData &mime, Qt::DropActions action) {
+			DropPhases phases;
+			QDragEnterEvent enter(pos, action, &mime, Qt::LeftButton, Qt::NoModifier);
+			QCoreApplication::sendEvent(handle, &enter);
+			phases.enter = enter.isAccepted();
+			if (!phases.enter)
+				return phases;
+			QDragMoveEvent move(pos, action, &mime, Qt::LeftButton, Qt::NoModifier);
+			QCoreApplication::sendEvent(handle, &move);
+			phases.move = move.isAccepted();
+			if (!phases.move)
+				return phases;
+			QDropEvent drop(pos, action, &mime, Qt::LeftButton, Qt::NoModifier);
+			QCoreApplication::sendEvent(handle, &drop);
+			phases.drop = drop.isAccepted();
+			phases.action = drop.dropAction();
+			return phases;
 		};
 		// Control first: the very same gesture is ordinary editing when it
 		// lands on the editor itself.
 		QMimeData controlMime;
 		controlMime.setText("X_DROP_MARK");
 		const auto control = dropGesture(dropPage->viewport(), controlMime, Qt::CopyAction);
-		check(control.first && bytesOf(dropPage).contains("X_DROP_MARK"), "control editor drop inserts the text");
+		check(control.drop && bytesOf(dropPage).contains("X_DROP_MARK"), "control editor drop inserts the text");
 		const QByteArray afterControlBytes = bytesOf(dropPage);
 		dropPage->send(SCI_UNDO);
 		check(bytesOf(dropPage) == initialBytes && !dropPage->send(SCI_GETMODIFY) && !dropPage->send(SCI_CANUNDO) && dropPage->send(SCI_CANREDO),
@@ -201,14 +232,14 @@ void exercise(QMainWindow &window)
 		QMimeData copyMime;
 		copyMime.setText("X_DROP_MARK");
 		const auto copyDrop = dropGesture(dropMap->viewport(), copyMime, Qt::CopyAction);
-		check(!copyDrop.first, "text copy dropped on the map is rejected");
+		check(!copyDrop.enter && !copyDrop.drop, "text copy dropped on the map is rejected");
 		check(bytesOf(dropPage) == initialBytes && !dropPage->send(SCI_GETMODIFY) && !dropPage->send(SCI_CANUNDO) && dropPage->send(SCI_CANREDO),
 			"copy on the map leaves bytes, undo and savepoint untouched");
 		// Move onto the map: rejected as well, the source text stays.
 		QMimeData moveMime;
 		moveMime.setText("X_DROP_MARK");
 		const auto moveDrop = dropGesture(dropMap->viewport(), moveMime, Qt::MoveAction);
-		check(!moveDrop.first, "text move dropped on the map is rejected");
+		check(!moveDrop.enter && !moveDrop.drop, "text move dropped on the map is rejected");
 		check(bytesOf(dropPage) == initialBytes && !dropPage->send(SCI_GETMODIFY) && !dropPage->send(SCI_CANUNDO),
 			"move on the map neither inserts nor removes anything");
 		check(dropPage->send(SCI_GETSELECTIONSTART) == 4 && dropPage->send(SCI_GETSELECTIONEND) == 10,
@@ -221,18 +252,24 @@ void exercise(QMainWindow &window)
 		// like the same drop over the main window.
 		const QByteArray fixtureBytes = "drop fixture bytes\n";
 		QString fixturePath;
+		QString fixtureDirPath;
 		{
-			QFile fixture(QDir::temp().filePath("npp-map-drop-fixture.txt"));
+			QTemporaryDir fixtureDir;
+			check(fixtureDir.isValid(), "unique temporary drop directory");
+			fixtureDir.setAutoRemove(false);
+			fixtureDirPath = fixtureDir.path();
+			fixturePath = fixtureDir.filePath("drop-fixture.txt");
+			QFile fixture(fixturePath);
 			check(fixture.open(QIODevice::WriteOnly), "temporary drop fixture writable");
-			fixture.write(fixtureBytes);
+			check(fixture.write(fixtureBytes) == fixtureBytes.size(), "drop fixture bytes fully written");
 			fixture.close();
-			fixturePath = fixture.fileName();
+			check(QFileInfo(fixturePath).size() == fixtureBytes.size(), "drop fixture verified on disk");
 		}
 		const int tabsBefore = tabs->count();
 		QMimeData fileMime;
 		fileMime.setUrls({QUrl::fromLocalFile(fixturePath)});
 		const auto fileDrop = dropGesture(dropMap->viewport(), fileMime, Qt::CopyAction);
-		check(fileDrop.first && fileDrop.second == Qt::CopyAction, "file dropped on the map is accepted as a copy");
+		check(fileDrop.enter && fileDrop.move && fileDrop.drop && fileDrop.action == Qt::CopyAction, "file dropped on the map is accepted as a copy in every phase");
 		bool fileOpened = QTest::qWaitFor([&] { return tabs->count() == tabsBefore + 1; }, 3000);
 		check(fileOpened, "the dropped file opens as its own document");
 		auto *opened = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
@@ -255,7 +292,8 @@ void exercise(QMainWindow &window)
 			QMimeData moveOnlyMime;
 			moveOnlyMime.setUrls({QUrl::fromLocalFile(fixturePath)});
 			const auto moveOnly = dropGesture(target.second, moveOnlyMime, Qt::MoveAction);
-			check(!moveOnly.first, (QByteArray("move-only file refused on the ") + target.first).constData());
+			check(!moveOnly.enter, (QByteArray("move-only file refused on the ") + target.first + " already at drag enter").constData());
+			check(!moveOnly.drop, (QByteArray("move-only file never dropped on the ") + target.first).constData());
 			QTest::qWait(150);
 			check(tabs->count() == tabsBefore, (QByteArray("move-only file opens no tab via the ") + target.first).constData());
 		}
@@ -263,21 +301,26 @@ void exercise(QMainWindow &window)
 		// menu bar, which never accepts drops, so the drag lands on the window.
 		if (auto *menuBar = window.menuBar())
 		{
+			const QPoint pos = menuBar->mapTo(&window, QPoint(menuBar->width() / 2, menuBar->height() / 2));
+			// Positive control first: a copy-offering file drag over the main
+			// window is accepted in every phase and opens the document.
+			QMimeData windowCopyMime;
+			windowCopyMime.setUrls({QUrl::fromLocalFile(fixturePath)});
+			const auto windowCopy = dropGestureAt(pos, windowCopyMime, Qt::CopyAction | Qt::MoveAction);
+			check(windowCopy.enter && windowCopy.move && windowCopy.drop && windowCopy.action == Qt::CopyAction,
+				"file copy over the main window accepted in every phase");
+			bool windowOpened = QTest::qWaitFor([&] { return tabs->count() == tabsBefore + 1; }, 3000);
+			check(windowOpened, "the main window file copy opens the document");
+			closeCmd->trigger();
+			settle(120);
+			check(tabs->count() == tabsBefore, "main window control tab closed");
+			tabs->setCurrentIndex(0);
+			settle(90);
 			QMimeData moveOnlyMime;
 			moveOnlyMime.setUrls({QUrl::fromLocalFile(fixturePath)});
-			const QPoint pos = menuBar->mapTo(&window, QPoint(menuBar->width() / 2, menuBar->height() / 2));
-			QDragEnterEvent enter(pos, Qt::MoveAction, &moveOnlyMime, Qt::LeftButton, Qt::NoModifier);
-			QCoreApplication::sendEvent(handle, &enter);
-			bool windowAccepted = enter.isAccepted();
-			if (windowAccepted)
-			{
-				QDragMoveEvent moveEv(pos, Qt::MoveAction, &moveOnlyMime, Qt::LeftButton, Qt::NoModifier);
-				QCoreApplication::sendEvent(handle, &moveEv);
-				QDropEvent drop(pos, Qt::MoveAction, &moveOnlyMime, Qt::LeftButton, Qt::NoModifier);
-				QCoreApplication::sendEvent(handle, &drop);
-				windowAccepted = drop.isAccepted();
-			}
-			check(!windowAccepted, "move-only file refused over the main window");
+			const auto windowMove = dropGestureAt(pos, moveOnlyMime, Qt::MoveAction);
+			check(!windowMove.enter, "move-only file refused over the main window already at drag enter");
+			check(!windowMove.drop, "move-only file never dropped over the main window");
 			QTest::qWait(150);
 			check(tabs->count() == tabsBefore, "move-only file opens no tab via the main window");
 		}
@@ -287,7 +330,7 @@ void exercise(QMainWindow &window)
 			QMimeData linkMime;
 			linkMime.setUrls({QUrl::fromLocalFile(fixturePath)});
 			const auto linkOnly = dropGesture(dropMap->viewport(), linkMime, Qt::LinkAction);
-			check(!linkOnly.first, "link-only file refused on the map");
+			check(!linkOnly.enter && !linkOnly.drop, "link-only file refused on the map");
 			QTest::qWait(120);
 			check(tabs->count() == tabsBefore, "link-only file opens no tab");
 		}
@@ -298,7 +341,7 @@ void exercise(QMainWindow &window)
 			mixedMime.setText("X_DROP_MARK");
 			mixedMime.setUrls({QUrl::fromLocalFile(fixturePath)});
 			const auto mixed = dropGesture(dropMap->viewport(), mixedMime, Qt::CopyAction | Qt::MoveAction);
-			check(mixed.first && mixed.second == Qt::CopyAction, "mixed payload accepted strictly as copy");
+			check(mixed.drop && mixed.action == Qt::CopyAction, "mixed payload accepted strictly as copy");
 			bool mixedOpened = QTest::qWaitFor([&] { return tabs->count() == tabsBefore + 1; }, 3000);
 			check(mixedOpened, "the file part of the mixed payload opens");
 			check(bytesOf(dropPage) == initialBytes && !dropPage->send(SCI_GETMODIFY),
@@ -316,11 +359,12 @@ void exercise(QMainWindow &window)
 			QMimeData remoteMime;
 			remoteMime.setUrls({QUrl("https://example.com/notepad.txt")});
 			const auto remote = dropGesture(dropMap->viewport(), remoteMime, Qt::CopyAction);
-			check(!remote.first, "non-local URL refused on the map");
+			check(!remote.enter && !remote.drop, "non-local URL refused on the map");
 			QTest::qWait(120);
 			check(tabs->count() == tabsBefore && bytesOf(dropPage) == initialBytes,
 				"non-local URL opens nothing and inserts nothing");
 		}
+		check(QFile(fixturePath).remove() && QDir().rmdir(fixtureDirPath), "drop fixture directory removed");
 		if (mapInitiallyHidden && toggle->isChecked())
 		{
 			toggle->trigger();
