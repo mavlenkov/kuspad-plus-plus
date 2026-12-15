@@ -39,14 +39,19 @@ void stableLayout(ScintillaEditBase *page)
 {
 	const sptr_t end = page->send(SCI_GETLENGTH);
 	sptr_t previous = -1;
+	sptr_t now = -1;
 	for (int round = 0; round < 60; ++round)
 	{
 		QTest::qWait(30);
-		const sptr_t now = page->send(SCI_POINTYFROMPOSITION, 0, end);
+		now = page->send(SCI_POINTYFROMPOSITION, 0, end);
 		if (now == previous && round > 1)
 			return;
 		previous = now;
 	}
+	// A silent return here would let every downstream geometry check measure
+	// against a still-moving layout and pass or fail by timing luck.
+	qFatal("Document Map: layout did not stabilize within 60 probes — end position %lld, last probe reads %lld then %lld",
+		static_cast<long long>(end), static_cast<long long>(previous), static_cast<long long>(now));
 }
 
 
@@ -185,7 +190,7 @@ void exercise(QMainWindow &window)
 		std::printf("PASS document map %s %s\n", stage.constData(), russian ? "russian" : "english");
 		return;
 	}
-	check(tabs && tabs->count() == 6, "two plain documents, one C++ source and three wrap fixtures");
+	check(tabs && tabs->count() == 8, "two plain documents, one C++ source, three wrap fixtures and two pristine caret-watch copies");
 
 	// Drag-and-drop boundary of the shared document, routed through the real
 	// window exactly like an OS drag: the map shares the document pointer with
@@ -780,25 +785,57 @@ void exercise(QMainWindow &window)
 	// layout settles; (b) dragging the editor scrollbar slider while the
 	// watch is alive is never pulled back to the caret; (c) switching the tab while
 	// the watch is alive leaves the other tab's scroll untouched.
-	auto raceAgain = [&] {
-		if (heavy->send(SCI_GETWRAPMODE) != SC_WRAP_NONE)
+	ScintillaEditBase *raceEditor = nullptr;
+	auto raceAgain = [&] (int pristineTab) {
+		// A re-measured document rewraps faster than the race window — even
+		// a width change leaves the end probe frozen before the keypress —
+		// so each control race runs on its own pristine heavy copy whose
+		// first wrap computation provably takes seconds, exactly like the
+		// document of the first race.
+		tabs->setCurrentIndex(pristineTab);
+		settle(150);
+		raceEditor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
+		check(raceEditor && raceEditor != heavy, "pristine heavy copy for the control race");
+		if (raceEditor->send(SCI_GETWRAPMODE) == SC_WRAP_NONE)
 		{
+			raceEditor->setFocus();
 			wrapCmd->trigger();
-			settle(180);
+			settle(120);
 		}
-		wrapCmd->trigger();
-		settle(120);
-		heavy->setFocus();
-		QTest::keyClick(heavy, Qt::Key_Home, Qt::ControlModifier);
-		QTest::qWait(100);
+		check(raceEditor->send(SCI_GETWRAPMODE) != SC_WRAP_NONE, "wrap enabled on the pristine race copy");
+		raceEditor->setFocus();
+		QTest::keyClick(raceEditor, Qt::Key_Home, Qt::ControlModifier);
+		// The click must provably land on real text of the race document:
+		// wait for the miniature to reattach and relayout with a bounded
+		// probe, and fail outright when no genuine click target appears —
+		// a silently skipped click would pass both dependent branches
+		// vacuously.
 		auto *surface = mapView->viewport();
-		const QPoint mid(qMin(50, surface->width() / 3), surface->height() * 3 / 4);
-		const sptr_t pos = mapView->send(SCI_POSITIONFROMPOINT, mid.x(), mid.y());
-		QWidget *receiver = surface->childAt(mid);
-		if (receiver)
-			QTest::mouseClick(receiver, Qt::LeftButton, Qt::NoModifier, receiver->mapFrom(surface, mid));
-		heavy->setFocus();
-		QTest::keyClick(heavy, Qt::Key_End, Qt::ControlModifier);
+		int xv = 0;
+		int yv = -1;
+		sptr_t pos = -1;
+		const long readyMs = probeMapClickPoint(mapView, raceEditor, xv, yv, pos);
+		qInfo() << "race-again map probe ready after" << readyMs << "ms";
+		check(readyMs >= 0 && yv > 0 && pos >= 0 && pos < raceEditor->send(SCI_GETLENGTH),
+			"real text of the race document at the race-again click point");
+		QWidget *receiver = surface->childAt(QPoint(xv, yv));
+		check(receiver, "visible receiving surface for the race-again click");
+		QTest::mouseClick(receiver, Qt::LeftButton, Qt::NoModifier, receiver->mapFrom(surface, QPoint(xv, yv)));
+		raceEditor->setFocus();
+		QTest::keyClick(raceEditor, Qt::Key_End, Qt::ControlModifier);
+		check(raceEditor->send(SCI_GETCURRENTPOS) == raceEditor->send(SCI_GETLENGTH), "race-again Ctrl+End reached the document end");
+		// The race must stay real in both dependent branches: the end probe
+		// of the race document has to still move after the keypress — only a
+		// live reflow keeps the caret watch alive long enough for the control
+		// interference to mean anything.
+		const sptr_t probeAtKey = raceEditor->send(SCI_VISIBLEFROMDOCLINE, qMax<sptr_t>(raceEditor->send(SCI_GETLINECOUNT) - 1, 0));
+		bool inFlight = false;
+		for (int round = 0; round < 12 && !inFlight; ++round)
+		{
+			QTest::qWait(100);
+			inFlight = raceEditor->send(SCI_VISIBLEFROMDOCLINE, qMax<sptr_t>(raceEditor->send(SCI_GETLINECOUNT) - 1, 0)) != probeAtKey;
+		}
+		check(inFlight, "the wrap reflow is still in flight after the race-again Ctrl+End — the race is real");
 		return pos;
 	};
 	// (a) second click during the live watch: the fragment must be delivered.
@@ -809,23 +846,24 @@ void exercise(QMainWindow &window)
 	// the viewport. A live caret watch would keep pulling the end caret back
 	// into view instead, so only a genuinely re-armed click intent delivers.
 	{
-		raceAgain();
+		raceAgain(6);
 		QTest::qWait(120); // the watch is now armed and ticking
 		auto *surface = mapView->viewport();
 		const QPoint top(qMin(50, surface->width() / 3), 3);
 		const sptr_t secondPos = mapView->send(SCI_POSITIONFROMPOINT, top.x(), top.y());
-		check(secondPos >= 0 && secondPos < heavy->send(SCI_GETLENGTH), "real text at the second click point");
-		const sptr_t endPos = heavy->send(SCI_GETLENGTH);
+		check(secondPos >= 0 && secondPos < raceEditor->send(SCI_GETLENGTH), "real text at the second click point");
+		const sptr_t endPos = raceEditor->send(SCI_GETLENGTH);
 		check(secondPos < endPos - 4000, "the second click target sits well before the document end");
 		QWidget *receiver = surface->childAt(top);
 		check(receiver, "visible receiving surface for the second click");
 		QTest::mouseClick(receiver, Qt::LeftButton, Qt::NoModifier, receiver->mapFrom(surface, top));
 		const bool delivered = QTest::qWaitFor([&] {
-			const sptr_t y = heavy->send(SCI_POINTYFROMPOSITION, 0, secondPos);
-			const sptr_t endY = heavy->send(SCI_POINTYFROMPOSITION, 0, endPos);
-			return y >= 0 && y < heavy->viewport()->height() && (endY < 0 || endY >= heavy->viewport()->height());
+			const sptr_t y = raceEditor->send(SCI_POINTYFROMPOSITION, 0, secondPos);
+			const sptr_t endY = raceEditor->send(SCI_POINTYFROMPOSITION, 0, endPos);
+			return y >= 0 && y < raceEditor->viewport()->height() && (endY < 0 || endY >= raceEditor->viewport()->height());
 		}, 4500);
 		check(delivered, "a second map click during the caret watch still delivers its fragment");
+		check(!raceEditor->send(SCI_GETMODIFY), "the pristine copy of the second-click race stayed clean");
 	}
 	// (b) dragging the editor scrollbar slider during the live watch: the
 	// user's hand takes over and the view is never pulled back to the caret.
@@ -903,12 +941,12 @@ void exercise(QMainWindow &window)
 	}
 	// (c) tab switch during the live watch: the other tab never scrolls.
 	{
-		raceAgain();
+		raceAgain(7);
 		QTest::qWait(120);
 		tabs->setCurrentIndex(0);
 		settle(150);
 		auto *plain = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
-		check(plain && plain != heavy, "switched to the plain tab during the watch");
+		check(plain && plain != heavy && plain != raceEditor, "switched to the plain tab during the watch");
 		const sptr_t plainTop = plain->send(SCI_GETFIRSTVISIBLELINE);
 		for (int round = 0; round < 8; ++round)
 			QTest::qWait(100);
@@ -1095,7 +1133,7 @@ void exercise(QMainWindow &window)
 	}
 	for (int round = 0; round < 8; ++round)
 		QTest::qWait(100); // deleteLater runs, several intent ticks pass — survival is the proof
-	check(tabs->count() == 5, "the wrap fixture tab is closed");
+	check(tabs->count() == 7, "the wrap fixture tab is closed");
 	{
 		auto *newCmd = command(window, IDM_FILE_NEW);
 		check(newCmd, "new command available");
@@ -1113,7 +1151,7 @@ void exercise(QMainWindow &window)
 		auto *closeCmd = command(window, IDM_FILE_CLOSE);
 		closeCmd->trigger();
 		settle(150);
-		check(tabs->count() == 5, "the scratch tab is dismissed");
+		check(tabs->count() == 7, "the scratch tab is dismissed");
 	}
 
 	dock->close();
@@ -1139,7 +1177,7 @@ void schedule()
 				}
 		qFatal("Document Map: main window not found");
 	});
-	QTimer::singleShot(26000, [] {
+	QTimer::singleShot(38000, [] {
 		for (auto *w : QApplication::topLevelWidgets())
 			if (w->isVisible())
 				std::fprintf(stderr, "TIMEOUT-VISIBLE %s modal=%d title=%s\n", w->metaObject()->className(),

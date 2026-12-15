@@ -287,11 +287,16 @@ Path("одна-строка.txt").write_bytes(("single-logical-line-segment-" * 
 # enough for the initial reflow to still be in flight at the Ctrl+End below.
 doc_lines = [("%04d  " % i) + "documentation " * (36 + i % 5) + str(i) for i in range(1100)]
 Path("карта-конец.txt").write_bytes(b"\xef\xbb\xbf" + "\r\n".join(doc_lines).encode())
+# Two byte-identical copies: each caret-watch negative control needs its own
+# pristine heavy document, because a once-measured document rewraps too fast
+# for the reflow to still be in flight at the Ctrl+End.
+Path("карта-конец-2.txt").write_bytes(b"\xef\xbb\xbf" + "\r\n".join(doc_lines).encode())
+Path("карта-конец-3.txt").write_bytes(b"\xef\xbb\xbf" + "\r\n".join(doc_lines).encode())
 FIXTURE
     for clone in no yes; do
         for language in english russian; do
-            timeout 30s "${probe_env[@]}" PREVIEW_MAP_STAGE=operate PREVIEW_MAP_CLONE="$clone" NPP_UI_LANGUAGE="$language" \
-                "$preview/work/npp-linux-preview" -multiInst -nosession "Первый.txt" "Второй.txt" "код.cpp" "перенос.txt" "одна-строка.txt" "карта-конец.txt"
+            timeout 50s "${probe_env[@]}" PREVIEW_MAP_STAGE=operate PREVIEW_MAP_CLONE="$clone" NPP_UI_LANGUAGE="$language" \
+                "$preview/work/npp-linux-preview" -multiInst -nosession "Первый.txt" "Второй.txt" "код.cpp" "перенос.txt" "одна-строка.txt" "карта-конец.txt" "карта-конец-2.txt" "карта-конец-3.txt"
         done
     done
     # The docking boundary of the original on ordinary and temporary windows,
