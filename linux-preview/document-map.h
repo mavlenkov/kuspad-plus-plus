@@ -152,6 +152,10 @@ public:
 
 	ScintillaEditBase *map() const { return _map; }
 
+	// Local files dropped over the map open like drops over the main window;
+	// anything else is rejected before it can reach the shared document.
+	std::function<void(const QStringList &)> filesDropped;
+
 	// reloadMap + setSyntaxHiliting of the original: reattach the active
 	// document, mirror its wrap mode, reapply the language styles when the
 	// language changed, replay the fold state and recompute the focus zone.
@@ -434,6 +438,52 @@ protected:
 						return true;
 					}
 					break;
+				case QEvent::DragEnter:
+				case QEvent::DragMove:
+				{
+					// The overlay does not accept drops, so Qt hands the drag
+					// to the scroll-area viewport underneath it — straight to a
+					// Scintilla that shares the document with the editor. Only
+					// local files are taken (they open as documents through the
+					// window callback, like a drop over the main window); any
+					// text payload is refused here, before the shared bytes,
+					// undo history, savepoint or the drag source can be touched.
+					auto *drag = static_cast<QDragMoveEvent *>(event);
+					bool localFile = false;
+					if (filesDropped)
+						for (const auto &url : drag->mimeData()->urls())
+							if (url.isLocalFile())
+							{
+								localFile = true;
+								break;
+							}
+					if (localFile)
+					{
+						drag->setDropAction(Qt::CopyAction);
+						drag->accept();
+					}
+					else
+						drag->ignore();
+					return true;
+				}
+				case QEvent::Drop:
+				{
+					auto *dropEvent = static_cast<QDropEvent *>(event);
+					QStringList paths;
+					if (filesDropped)
+						for (const auto &url : dropEvent->mimeData()->urls())
+							if (url.isLocalFile())
+								paths.append(url.toLocalFile());
+					if (!paths.isEmpty())
+					{
+						dropEvent->setDropAction(Qt::CopyAction);
+						dropEvent->accept();
+						filesDropped(paths);
+					}
+					else
+						dropEvent->ignore();
+					return true;
+				}
 				case QEvent::Wheel:
 				{
 					const auto delta = static_cast<QWheelEvent *>(event)->angleDelta().y();

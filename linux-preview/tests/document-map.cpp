@@ -10,6 +10,7 @@
 #include <QScrollBar>
 #include <QSettings>
 #include <QStyleOption>
+#include <QMimeData>
 #include <QTabWidget>
 #include <QTest>
 #include <QTimer>
@@ -143,6 +144,113 @@ void exercise(QMainWindow &window)
 		return;
 	}
 	check(tabs && tabs->count() == 6, "two plain documents, one C++ source and three wrap fixtures");
+
+	// Drag-and-drop boundary of the shared document, routed through the real
+	// window exactly like an OS drag: the map shares the document pointer with
+	// the active editor, so a text drop reaching its Scintilla would insert
+	// into the user's document — bytes, undo history and the savepoint of the
+	// active document must stay exactly as they were, and the move variant
+	// must not remove the source text either. A dropped local file follows
+	// the main window behaviour instead: it opens as its own document.
+	{
+		tabs->setCurrentIndex(0);
+		settle(120);
+		auto *dropPage = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
+		check(dropPage, "first document active for the drop boundary");
+		const bool mapInitiallyHidden = !toggle->isChecked();
+		if (mapInitiallyHidden)
+			toggle->trigger();
+		settle(160);
+		check(findDock(), "map visible for the drop boundary");
+		auto *dropMap = window.findChild<ScintillaEditBase *>("documentMapView");
+		check(dropMap && dropMap->send(SCI_GETDOCPOINTER) == dropPage->send(SCI_GETDOCPOINTER),
+			"the map shares the active document before the drop boundary");
+		const auto bytesOf = [](ScintillaEditBase *view) {
+			return QByteArray(reinterpret_cast<const char *>(view->send(SCI_GETCHARACTERPOINTER)), view->send(SCI_GETLENGTH));
+		};
+		const QByteArray initialBytes = bytesOf(dropPage);
+		auto *handle = window.windowHandle();
+		check(handle, "native window for real drop routing");
+		auto dropGesture = [&](QWidget *surface, QMimeData &mime, Qt::DropAction action) {
+			const QPoint pos = surface->mapTo(&window, QPoint(surface->width() / 3, 55));
+			QDragEnterEvent enter(pos, action, &mime, Qt::LeftButton, Qt::NoModifier);
+			QCoreApplication::sendEvent(handle, &enter);
+			if (!enter.isAccepted())
+				return std::make_pair(false, Qt::IgnoreAction);
+			QDragMoveEvent move(pos, action, &mime, Qt::LeftButton, Qt::NoModifier);
+			QCoreApplication::sendEvent(handle, &move);
+			if (!move.isAccepted())
+				return std::make_pair(false, Qt::IgnoreAction);
+			QDropEvent drop(pos, action, &mime, Qt::LeftButton, Qt::NoModifier);
+			QCoreApplication::sendEvent(handle, &drop);
+			return std::make_pair(drop.isAccepted(), drop.dropAction());
+		};
+		// Control first: the very same gesture is ordinary editing when it
+		// lands on the editor itself.
+		QMimeData controlMime;
+		controlMime.setText("X_DROP_MARK");
+		const auto control = dropGesture(dropPage->viewport(), controlMime, Qt::CopyAction);
+		check(control.first && bytesOf(dropPage).contains("X_DROP_MARK"), "control editor drop inserts the text");
+		const QByteArray afterControlBytes = bytesOf(dropPage);
+		dropPage->send(SCI_UNDO);
+		check(bytesOf(dropPage) == initialBytes && !dropPage->send(SCI_GETMODIFY) && !dropPage->send(SCI_CANUNDO) && dropPage->send(SCI_CANREDO),
+			"control undo restores the exact baseline");
+		// Copy of selected text onto the map: rejected, nothing changes.
+		dropPage->send(SCI_SETSEL, 4, 10);
+		QMimeData copyMime;
+		copyMime.setText("X_DROP_MARK");
+		const auto copyDrop = dropGesture(dropMap->viewport(), copyMime, Qt::CopyAction);
+		check(!copyDrop.first, "text copy dropped on the map is rejected");
+		check(bytesOf(dropPage) == initialBytes && !dropPage->send(SCI_GETMODIFY) && !dropPage->send(SCI_CANUNDO) && dropPage->send(SCI_CANREDO),
+			"copy on the map leaves bytes, undo and savepoint untouched");
+		// Move onto the map: rejected as well, the source text stays.
+		QMimeData moveMime;
+		moveMime.setText("X_DROP_MARK");
+		const auto moveDrop = dropGesture(dropMap->viewport(), moveMime, Qt::MoveAction);
+		check(!moveDrop.first, "text move dropped on the map is rejected");
+		check(bytesOf(dropPage) == initialBytes && !dropPage->send(SCI_GETMODIFY) && !dropPage->send(SCI_CANUNDO),
+			"move on the map neither inserts nor removes anything");
+		check(dropPage->send(SCI_GETSELECTIONSTART) == 4 && dropPage->send(SCI_GETSELECTIONEND) == 10,
+			"the source selection survives the rejected move");
+		dropPage->send(SCI_REDO);
+		check(bytesOf(dropPage) == afterControlBytes, "redo depth intact after the map drops");
+		dropPage->send(SCI_UNDO);
+		check(bytesOf(dropPage) == initialBytes && !dropPage->send(SCI_GETMODIFY), "baseline clean again");
+		// A local file dropped on the map opens as its own document, exactly
+		// like the same drop over the main window.
+		const QByteArray fixtureBytes = "drop fixture bytes\n";
+		QString fixturePath;
+		{
+			QFile fixture(QDir::temp().filePath("npp-map-drop-fixture.txt"));
+			check(fixture.open(QIODevice::WriteOnly), "temporary drop fixture writable");
+			fixture.write(fixtureBytes);
+			fixture.close();
+			fixturePath = fixture.fileName();
+		}
+		const int tabsBefore = tabs->count();
+		QMimeData fileMime;
+		fileMime.setUrls({QUrl::fromLocalFile(fixturePath)});
+		const auto fileDrop = dropGesture(dropMap->viewport(), fileMime, Qt::CopyAction);
+		check(fileDrop.first && fileDrop.second == Qt::CopyAction, "file dropped on the map is accepted as a copy");
+		bool fileOpened = QTest::qWaitFor([&] { return tabs->count() == tabsBefore + 1; }, 3000);
+		check(fileOpened, "the dropped file opens as its own document");
+		auto *opened = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
+		check(opened && bytesOf(opened) == fixtureBytes, "the dropped file content opens intact");
+		auto *closeCmd = command(window, IDM_FILE_CLOSE);
+		check(closeCmd, "close command for the dropped file tab");
+		closeCmd->trigger();
+		settle(120);
+		check(tabs->count() == tabsBefore, "drop boundary restores the tab count");
+		tabs->setCurrentIndex(0);
+		settle(90);
+		check(bytesOf(dropPage) == initialBytes && !dropPage->send(SCI_GETMODIFY), "active document still clean after the file drop");
+		if (mapInitiallyHidden && toggle->isChecked())
+		{
+			toggle->trigger();
+			settle(120);
+			check(!findDock(), "map visibility restored after the drop boundary");
+		}
+	}
 
 	tabs->setCurrentIndex(0);
 	auto *source = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());

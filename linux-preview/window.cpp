@@ -9283,6 +9283,9 @@ void PreviewWindow::addDocumentMapPanel()
 		const auto *page = currentDocument();
 		return page ? page->doc->language : -1;
 	});
+	_documentMap->filesDropped = [this](const QStringList &paths) {
+		dropPaths(paths);
+	};
 	addDockWidget(Qt::RightDockWidgetArea, _documentMap);
 	_documentMap->hide();
 	_mapSync.setSingleShot(true);
