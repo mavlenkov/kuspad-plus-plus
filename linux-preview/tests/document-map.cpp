@@ -49,6 +49,46 @@ void stableLayout(ScintillaEditBase *page)
 	}
 }
 
+
+// A click onto the miniature is only meaningful when the map genuinely
+// renders the intended document: after a tab switch or a resize the shared
+// document pointer is reattached and the small-font layout is recomputed
+// asynchronously, so a fixed delay can probe a stale or half-laid-out view
+// (or, in the clone configuration, even the wrong document). Wait until the
+// map shares the editor's document pointer AND at least one candidate scan
+// line hits real document text, then report that point. Returns the elapsed
+// milliseconds, or -1 when the bounded wait expires — the caller fails the
+// test in that case instead of probing a fictitious point.
+long probeMapClickPoint(ScintillaEditBase *map, ScintillaEditBase *editor, int &xv, int &yv, sptr_t &pos, int timeout = 5000)
+{
+	QElapsedTimer timer;
+	timer.start();
+	xv = map->viewport()->width() / 2;
+	yv = -1;
+	pos = -1;
+	const auto length = editor->send(SCI_GETLENGTH);
+	const auto document = editor->send(SCI_GETDOCPOINTER);
+	while (timer.elapsed() < timeout)
+	{
+		if (map->send(SCI_GETDOCPOINTER) == document)
+		{
+			for (const int pct : {80, 60, 45, 30, 15})
+			{
+				const int cand = map->viewport()->height() * pct / 100;
+				const sptr_t probePos = map->send(SCI_POSITIONFROMPOINT, xv, cand);
+				if (probePos >= 0 && probePos < length)
+				{
+					yv = cand;
+					pos = probePos;
+					return long(timer.elapsed());
+				}
+			}
+		}
+		QTest::qWait(25);
+	}
+	return -1;
+}
+
 QByteArray content(ScintillaEditBase *page)
 {
 	return {reinterpret_cast<const char *>(page->send(SCI_GETCHARACTERPOINTER)), qsizetype(page->send(SCI_GETLENGTH))};
@@ -799,24 +839,14 @@ void exercise(QMainWindow &window)
 		window.resize(qMax(window.width() - 260, 480), window.height());
 		wrapped->setFocus();
 		QTest::keyClick(wrapped, Qt::Key_Home, Qt::ControlModifier);
-		QTest::qWait(60);
 		{
 			auto *viewport = mapView->viewport();
-			const int xv = viewport->width() / 2;
+			int xv = 0;
 			int yv = -1;
 			sptr_t dragClicked = -1;
-			for (const int pct : {80, 60, 45, 30})
-			{
-				const int cand = viewport->height() * pct / 100;
-				const sptr_t probePos = mapView->send(SCI_POSITIONFROMPOINT, xv, cand);
-				if (probePos >= 0 && probePos < wrapped->send(SCI_GETLENGTH))
-				{
-					yv = cand;
-					dragClicked = probePos;
-					break;
-				}
-			}
-			check(yv > 0 && dragClicked >= 0, "real text at the scrollbar-race click point");
+			const long readyMs = probeMapClickPoint(mapView, wrapped, xv, yv, dragClicked);
+			qInfo() << "scrollbar-race map probe ready after" << readyMs << "ms";
+			check(readyMs >= 0 && yv > 0 && dragClicked >= 0, "real text at the scrollbar-race click point");
 			QWidget *target = viewport->childAt(xv, yv);
 			if (!target)
 				target = viewport;
@@ -828,9 +858,16 @@ void exercise(QMainWindow &window)
 		QTest::qWait(30); // the watch is armed and ticking by now
 		auto *bar = wrapped->verticalScrollBar();
 		check(bar && bar->isVisible(), "editor vertical scrollbar present");
-		struct ProbeBar : QScrollBar { using QScrollBar::initStyleOption; };
 		QStyleOptionSlider opt;
-		static_cast<ProbeBar *>(bar)->initStyleOption(&opt);
+		opt.initFrom(bar);
+		opt.orientation = bar->orientation();
+		opt.minimum = bar->minimum();
+		opt.maximum = bar->maximum();
+		opt.sliderPosition = bar->sliderPosition();
+		opt.sliderValue = bar->value();
+		opt.singleStep = bar->singleStep();
+		opt.pageStep = bar->pageStep();
+		opt.upsideDown = false;
 		const QRect slider = bar->style()->subControlRect(QStyle::CC_ScrollBar, &opt, QStyle::SC_ScrollBarSlider, bar);
 		check(slider.isValid() && slider.height() > 4, "scrollbar slider has a draggable extent");
 		const QPoint grab = slider.center();
@@ -893,10 +930,11 @@ void exercise(QMainWindow &window)
 	sptr_t barClicked = -1;
 	{
 		auto *viewport = mapView->viewport();
-		const int xv = viewport->width() / 2;
-		const int yv = viewport->height() * 80 / 100;
-		barClicked = mapView->send(SCI_POSITIONFROMPOINT, xv, yv);
-		check(barClicked >= 0 && barClicked < wrapped->send(SCI_GETLENGTH), "real text at the scrollbar-override click point");
+		int xv = 0;
+		int yv = -1;
+		const long readyMs = probeMapClickPoint(mapView, wrapped, xv, yv, barClicked);
+		qInfo() << "scrollbar-override map probe ready after" << readyMs << "ms";
+		check(readyMs >= 0 && yv > 0 && barClicked >= 0 && barClicked < wrapped->send(SCI_GETLENGTH), "real text at the scrollbar-override click point");
 		QWidget *target = viewport->childAt(xv, yv);
 		if (!target)
 			target = viewport;
