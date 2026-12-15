@@ -313,6 +313,7 @@ public:
 		// drag movement simply re-arms the intent with its own position.
 		if (_intentEditor && _intentEditor != editor)
 			cancelIntent();
+		_caretWatch = false;
 		_intentEditor = editor;
 		_intentEditor->installEventFilter(this);
 		_intentEditor->viewport()->installEventFilter(this);
@@ -496,6 +497,8 @@ private:
 		_watchKeyPressed = false;
 		_intentTicks = 0;
 		snapshotIntent();
+		_watchFirstVisible = _intentEditor ? _intentEditor->send(SCI_GETFIRSTVISIBLELINE) : -1;
+		_watchCaretBefore = _intentCaret;
 	}
 
 	void applyCaretWatch()
@@ -515,8 +518,8 @@ private:
 			_intentAnchor = anchor;
 			_watchKeyPressed = false;
 		}
-		else if (_watchKeyPressed)
-			return cancelIntent(); // scrolling keys leave the caret in place
+		const bool keyWithoutCaretMove = _watchKeyPressed;
+		_watchKeyPressed = false;
 		const sptr_t endLine = editor->send(SCI_VISIBLEFROMDOCLINE, qMax<sptr_t>(editor->send(SCI_GETLINECOUNT) - 1, 0));
 		if (endLine != _intentEndLine && _intentEndLine >= 0)
 			_intentProbeStable = 0;
@@ -524,11 +527,43 @@ private:
 			++_intentProbeStable;
 		_intentEndLine = endLine;
 		const bool settled = _intentProbeStable >= 3;
-		const sptr_t y = editor->send(SCI_POINTYFROMPOSITION, 0, caret);
+		sptr_t y = editor->send(SCI_POINTYFROMPOSITION, 0, caret);
+		bool corrected = false;
 		if (y < 0 || y >= editor->viewport()->height())
+		{
 			editor->send(SCI_SCROLLCARET);
-		if (settled)
-			return cancelIntent(); // heights are final; the last correction above used them
+			corrected = true;
+		}
+		// Outside scrolling the filter cannot see (split-view synchronised
+		// scrolling, programmatic scrolls) must win over the watch exactly
+		// like it wins over the intent: once the probe is settled, a first
+		// visible line shift that neither the watch's own correction nor a
+		// caret move explains is the user scrolling elsewhere — cancel. The
+		// snapshot refreshes after every own correction so the correction
+		// itself never reads as outside input; during the unsettled reflow
+		// the re-anchoring shifts mean nothing, same as for the intent.
+		const sptr_t firstNow = editor->send(SCI_GETFIRSTVISIBLELINE);
+		if (keyWithoutCaretMove && firstNow != _watchFirstVisible)
+			return cancelIntent(); // scrolling keys shift the view but not the caret
+		if (_intentProbeStable > 3 && !corrected && caret == _watchCaretBefore && firstNow != _watchFirstVisible)
+			return cancelIntent();
+		if (!settled)
+		{
+			_watchFirstVisible = firstNow;
+			_watchCaretBefore = caret;
+			return;
+		}
+		if (!corrected)
+			return cancelIntent(); // caret visible on final heights — nothing to do
+		// Re-verify after the correction exactly like the intent does: the
+		// probe may have caught a reflow pause, in which case the watch keeps
+		// guarding within its tick budget instead of declaring victory.
+		y = editor->send(SCI_POINTYFROMPOSITION, 0, caret);
+		_watchFirstVisible = editor->send(SCI_GETFIRSTVISIBLELINE);
+		_watchCaretBefore = caret;
+		if (y >= 0 && y < editor->viewport()->height())
+			return cancelIntent(); // delivered on settled heights
+		_intentProbeStable = 1;
 	}
 
 	// Waits out the wrap reflow and then delivers the deferred click intent.
@@ -604,6 +639,8 @@ private:
 	int _intentProbeStable = 0;
 	bool _caretWatch = false;
 	bool _watchKeyPressed = false;
+	sptr_t _watchFirstVisible = -1;
+	sptr_t _watchCaretBefore = -1;
 	QTimer _intentTimer;
 
 	ActiveEditor _active;

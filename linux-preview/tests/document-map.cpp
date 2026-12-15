@@ -9,6 +9,7 @@
 #include <QMainWindow>
 #include <QScrollBar>
 #include <QSettings>
+#include <QStyleOption>
 #include <QTabWidget>
 #include <QTest>
 #include <QTimer>
@@ -441,7 +442,8 @@ void exercise(QMainWindow &window)
 	// cancelled by the navigation, but the wrap heights keep re-anchoring
 	// afterwards and must not strand the caret below the viewport. The
 	// fixture is heavy enough for the initial reflow to still be in flight
-	// when the key lands — the exact acceptance sequence.
+	// when the key lands — the exact acceptance sequence, and the in-flight
+	// reflow itself is proven below rather than assumed.
 	tabs->setCurrentIndex(5);
 	settle(150);
 	auto *heavy = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
@@ -461,18 +463,33 @@ void exercise(QMainWindow &window)
 	heavy->setFocus();
 	QTest::keyClick(heavy, Qt::Key_Home, Qt::ControlModifier);
 	QTest::qWait(100);
+	const auto raceProbe = [&] {
+		return heavy->send(SCI_VISIBLEFROMDOCLINE, qMax<sptr_t>(heavy->send(SCI_GETLINECOUNT) - 1, 0));
+	};
+	sptr_t raceClicked = -1;
 	{
 		auto *surface = mapView->viewport();
 		const QPoint mid(qMin(50, surface->width() / 3), surface->height() * 3 / 4);
-		const sptr_t racePos = mapView->send(SCI_POSITIONFROMPOINT, mid.x(), mid.y());
-		check(racePos >= 0 && racePos < heavy->send(SCI_GETLENGTH), "real text at the race click point");
+		raceClicked = mapView->send(SCI_POSITIONFROMPOINT, mid.x(), mid.y());
+		check(raceClicked >= 0 && raceClicked < heavy->send(SCI_GETLENGTH), "real text at the race click point");
 		QWidget *receiver = surface->childAt(mid);
 		check(receiver, "visible receiving surface for the race click");
 		QTest::mouseClick(receiver, Qt::LeftButton, Qt::NoModifier, receiver->mapFrom(surface, mid));
 	}
 	heavy->setFocus();
+	const sptr_t probeAtKey = raceProbe();
 	QTest::keyClick(heavy, Qt::Key_End, Qt::ControlModifier);
 	check(heavy->send(SCI_GETCURRENTPOS) == heavy->send(SCI_GETLENGTH), "Ctrl+End reached the document end");
+	// The scenario is vacuous unless the wrap reflow was genuinely in flight
+	// when the key landed: the end-of-document probe must still move during
+	// the bounded window after the keypress.
+	bool reflowInFlight = false;
+	for (int round = 0; round < 12 && !reflowInFlight; ++round)
+	{
+		QTest::qWait(100);
+		reflowInFlight = raceProbe() != probeAtKey;
+	}
+	check(reflowInFlight, "the wrap reflow is still in flight after Ctrl+End — the race is real");
 	const bool endVisible = QTest::qWaitFor([&] {
 		const sptr_t y = heavy->send(SCI_POINTYFROMPOSITION, 0, heavy->send(SCI_GETLENGTH));
 		return y >= 0 && y < heavy->viewport()->height();
@@ -480,11 +497,160 @@ void exercise(QMainWindow &window)
 	const sptr_t endY = heavy->send(SCI_POINTYFROMPOSITION, 0, heavy->send(SCI_GETLENGTH));
 	check(endVisible, "document end caret visible in the viewport after the reflow settles");
 	qInfo() << "Ctrl+End during the click reflow: caret y" << endY << "of" << heavy->viewport()->height();
-	// Several more ticks of the settling reflow must not push it back out.
+	// The acceptance measurement point: about 1150 ms after the keypress the
+	// caret is already inside the viewport — and further settling ticks do
+	// not push it back out.
 	QTest::qWait(400);
 	const sptr_t lateY = heavy->send(SCI_POINTYFROMPOSITION, 0, heavy->send(SCI_GETLENGTH));
 	check(lateY >= 0 && lateY < heavy->viewport()->height(), "document end caret stays visible as the reflow finishes");
 	check(!heavy->send(SCI_GETMODIFY), "the race navigation kept the heavy fixture clean");
+
+	// Negative controls of the caret watch itself, each on a fresh race:
+	// (a) a second map click while the watch is alive re-arms the ordinary
+	// intent — the clicked fragment is delivered into the viewport once the
+	// layout settles; (b) dragging the editor scrollbar slider while the
+	// watch is alive is never pulled back to the caret; (c) switching the tab while
+	// the watch is alive leaves the other tab's scroll untouched.
+	auto raceAgain = [&] {
+		if (heavy->send(SCI_GETWRAPMODE) != SC_WRAP_NONE)
+		{
+			wrapCmd->trigger();
+			settle(180);
+		}
+		wrapCmd->trigger();
+		settle(120);
+		heavy->setFocus();
+		QTest::keyClick(heavy, Qt::Key_Home, Qt::ControlModifier);
+		QTest::qWait(100);
+		auto *surface = mapView->viewport();
+		const QPoint mid(qMin(50, surface->width() / 3), surface->height() * 3 / 4);
+		const sptr_t pos = mapView->send(SCI_POSITIONFROMPOINT, mid.x(), mid.y());
+		QWidget *receiver = surface->childAt(mid);
+		if (receiver)
+			QTest::mouseClick(receiver, Qt::LeftButton, Qt::NoModifier, receiver->mapFrom(surface, mid));
+		heavy->setFocus();
+		QTest::keyClick(heavy, Qt::Key_End, Qt::ControlModifier);
+		return pos;
+	};
+	// (a) second click during the live watch: the fragment must be delivered.
+	// The click aims at the very top of the synchronised map zone — the
+	// farthest position from the document end the zone offers — and the
+	// verification is twofold so the control cannot pass vacuously: the
+	// clicked fragment must become visible while the end caret must leave
+	// the viewport. A live caret watch would keep pulling the end caret back
+	// into view instead, so only a genuinely re-armed click intent delivers.
+	{
+		raceAgain();
+		QTest::qWait(120); // the watch is now armed and ticking
+		auto *surface = mapView->viewport();
+		const QPoint top(qMin(50, surface->width() / 3), 3);
+		const sptr_t secondPos = mapView->send(SCI_POSITIONFROMPOINT, top.x(), top.y());
+		check(secondPos >= 0 && secondPos < heavy->send(SCI_GETLENGTH), "real text at the second click point");
+		const sptr_t endPos = heavy->send(SCI_GETLENGTH);
+		check(secondPos < endPos - 4000, "the second click target sits well before the document end");
+		QWidget *receiver = surface->childAt(top);
+		check(receiver, "visible receiving surface for the second click");
+		QTest::mouseClick(receiver, Qt::LeftButton, Qt::NoModifier, receiver->mapFrom(surface, top));
+		const bool delivered = QTest::qWaitFor([&] {
+			const sptr_t y = heavy->send(SCI_POINTYFROMPOSITION, 0, secondPos);
+			const sptr_t endY = heavy->send(SCI_POINTYFROMPOSITION, 0, endPos);
+			return y >= 0 && y < heavy->viewport()->height() && (endY < 0 || endY >= heavy->viewport()->height());
+		}, 4500);
+		check(delivered, "a second map click during the caret watch still delivers its fragment");
+	}
+	// (b) dragging the editor scrollbar slider during the live watch: the
+	// user's hand takes over and the view is never pulled back to the caret.
+	// Synthetic wheel input proved unreliable in this harness (it is a no-op
+	// while the caret sits at the scroll end), so this control uses a real
+	// press-drag-release on the vertical scrollbar slider instead.
+	{
+		tabs->setCurrentIndex(3);
+		settle(150);
+		const QSize dragRestore = window.size();
+		window.resize(qMax(window.width() - 260, 480), window.height());
+		wrapped->setFocus();
+		QTest::keyClick(wrapped, Qt::Key_Home, Qt::ControlModifier);
+		QTest::qWait(60);
+		{
+			auto *viewport = mapView->viewport();
+			const int xv = viewport->width() / 2;
+			int yv = -1;
+			sptr_t dragClicked = -1;
+			for (const int pct : {80, 60, 45, 30})
+			{
+				const int cand = viewport->height() * pct / 100;
+				const sptr_t probePos = mapView->send(SCI_POSITIONFROMPOINT, xv, cand);
+				if (probePos >= 0 && probePos < wrapped->send(SCI_GETLENGTH))
+				{
+					yv = cand;
+					dragClicked = probePos;
+					break;
+				}
+			}
+			check(yv > 0 && dragClicked >= 0, "real text at the scrollbar-race click point");
+			QWidget *target = viewport->childAt(xv, yv);
+			if (!target)
+				target = viewport;
+			QTest::mouseClick(target, Qt::LeftButton, Qt::NoModifier, target->mapFrom(viewport, QPoint(xv, yv)));
+		}
+		wrapped->setFocus();
+		QTest::keyClick(wrapped, Qt::Key_End, Qt::ControlModifier);
+		check(wrapped->send(SCI_GETCURRENTPOS) == wrapped->send(SCI_GETLENGTH), "scrollbar race caret at the end");
+		QTest::qWait(30); // the watch is armed and ticking by now
+		auto *bar = wrapped->verticalScrollBar();
+		check(bar && bar->isVisible(), "editor vertical scrollbar present");
+		struct ProbeBar : QScrollBar { using QScrollBar::initStyleOption; };
+		QStyleOptionSlider opt;
+		static_cast<ProbeBar *>(bar)->initStyleOption(&opt);
+		const QRect slider = bar->style()->subControlRect(QStyle::CC_ScrollBar, &opt, QStyle::SC_ScrollBarSlider, bar);
+		check(slider.isValid() && slider.height() > 4, "scrollbar slider has a draggable extent");
+		const QPoint grab = slider.center();
+		const int sbBefore = bar->value();
+		QTest::mousePress(bar, Qt::LeftButton, Qt::NoModifier, grab);
+		for (int step = 1; step <= 12; ++step)
+		{
+			const QPoint pos(grab.x(), qMax(2, grab.y() - step * slider.height()));
+			QMouseEvent move(QEvent::MouseMove, pos, bar->mapToGlobal(pos), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+			QApplication::sendEvent(bar, &move);
+			QTest::qWait(15);
+		}
+		const QPoint releasePos(grab.x(), qMax(2, grab.y() - 12 * slider.height()));
+		QTest::mouseRelease(bar, Qt::LeftButton, Qt::NoModifier, releasePos);
+		check(bar->value() < sbBefore, "the slider drag genuinely scrolled away from the document end");
+		sptr_t dragProbeSeen = -1;
+		int dragProbeCalm = 0;
+		bool dragSettled = QTest::qWaitFor([&] {
+			const sptr_t probe = wrapped->send(SCI_VISIBLEFROMDOCLINE, qMax<sptr_t>(wrapped->send(SCI_GETLINECOUNT) - 1, 0));
+			dragProbeCalm = probe == dragProbeSeen ? dragProbeCalm + 1 : 0;
+			dragProbeSeen = probe;
+			return dragProbeCalm >= 4;
+		}, 5000);
+		check(dragSettled, "the light-fixture reflow settles within the bounded wait after the slider drag");
+		QTest::qWait(400); // a few more ticks: enough for a live watch to pull back
+		const sptr_t endAfterDrag = wrapped->send(SCI_POINTYFROMPOSITION, 0, wrapped->send(SCI_GETLENGTH));
+		check(endAfterDrag < 0 || endAfterDrag >= wrapped->viewport()->height(),
+			"scrollbar dragging during the caret watch is never pulled back to the caret");
+		window.resize(dragRestore);
+		stableLayout(wrapped);
+		tabs->setCurrentIndex(5);
+		settle(120);
+	}
+	// (c) tab switch during the live watch: the other tab never scrolls.
+	{
+		raceAgain();
+		QTest::qWait(120);
+		tabs->setCurrentIndex(0);
+		settle(150);
+		auto *plain = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
+		check(plain && plain != heavy, "switched to the plain tab during the watch");
+		const sptr_t plainTop = plain->send(SCI_GETFIRSTVISIBLELINE);
+		for (int round = 0; round < 8; ++round)
+			QTest::qWait(100);
+		check(plain->send(SCI_GETFIRSTVISIBLELINE) == plainTop, "the caret watch of the old tab never scrolls the new one");
+		check(!plain->send(SCI_GETMODIFY) && !heavy->send(SCI_GETMODIFY), "both documents stayed clean through the watch scenarios");
+		tabs->setCurrentIndex(5);
+		settle(120);
+	}
 	tabs->setCurrentIndex(3);
 	settle(150);
 
