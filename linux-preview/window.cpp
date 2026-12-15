@@ -486,16 +486,9 @@ struct DocumentState
 
 QStringList acceptDroppedFiles(QDropEvent *event)
 {
-	QStringList paths;
-	for (const auto &url : event->mimeData()->urls())
-		if (url.isLocalFile())
-			paths.append(url.toLocalFile());
-	if (!paths.isEmpty())
-	{
-		event->setDropAction(Qt::CopyAction);
-		event->accept();
-	}
-	return paths;
+	// acceptLocalFileDrop of document-map.h: strictly copy-or-refuse, since a
+	// move-completing drag source may delete the original file.
+	return acceptLocalFileDrop(event);
 }
 
 class DocumentPage final : public ScintillaEditBase

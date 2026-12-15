@@ -26,6 +26,8 @@
 
 #include <QDebug>
 #include <QDockWidget>
+#include <QDropEvent>
+#include <QMimeData>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -37,6 +39,29 @@
 #include <algorithm>
 #include <functional>
 #include <vector>
+
+// Shared file-drop acceptance for every surface of the window — the document
+// map, the editor pages and the main window itself. Qt replaces a forced copy
+// action with the drag's proposed action when the source never offered copy
+// at all, and a move-completing source may then delete the original file:
+// files therefore open strictly as copies or not at all. Anything without a
+// local file or without copy among the possible actions is refused with an
+// explicit ignore, so no fallback handler or parent widget can accept it.
+inline QStringList acceptLocalFileDrop(QDropEvent *event)
+{
+	QStringList paths;
+	for (const auto &url : event->mimeData()->urls())
+		if (url.isLocalFile())
+			paths.append(url.toLocalFile());
+	if (paths.isEmpty() || !(event->possibleActions() & Qt::CopyAction))
+	{
+		event->ignore();
+		return {};
+	}
+	event->setDropAction(Qt::CopyAction);
+	event->accept();
+	return paths;
+}
 
 class DocumentMapPanel final : public QDockWidget
 {
@@ -444,44 +469,26 @@ protected:
 					// The overlay does not accept drops, so Qt hands the drag
 					// to the scroll-area viewport underneath it — straight to a
 					// Scintilla that shares the document with the editor. Only
-					// local files are taken (they open as documents through the
-					// window callback, like a drop over the main window); any
-					// text payload is refused here, before the shared bytes,
-					// undo history, savepoint or the drag source can be touched.
-					auto *drag = static_cast<QDragMoveEvent *>(event);
-					bool localFile = false;
+					// local files with copy among the offered actions are taken
+					// (they open as documents through the window callback, like
+					// a drop over the main window); any text payload is refused
+					// here, before the shared bytes, undo history, savepoint or
+					// the drag source can be touched.
 					if (filesDropped)
-						for (const auto &url : drag->mimeData()->urls())
-							if (url.isLocalFile())
-							{
-								localFile = true;
-								break;
-							}
-					if (localFile)
-					{
-						drag->setDropAction(Qt::CopyAction);
-						drag->accept();
-					}
+						acceptLocalFileDrop(static_cast<QDropEvent *>(event));
 					else
-						drag->ignore();
+						event->ignore();
 					return true;
 				}
 				case QEvent::Drop:
 				{
-					auto *dropEvent = static_cast<QDropEvent *>(event);
 					QStringList paths;
 					if (filesDropped)
-						for (const auto &url : dropEvent->mimeData()->urls())
-							if (url.isLocalFile())
-								paths.append(url.toLocalFile());
-					if (!paths.isEmpty())
-					{
-						dropEvent->setDropAction(Qt::CopyAction);
-						dropEvent->accept();
-						filesDropped(paths);
-					}
+						paths = acceptLocalFileDrop(static_cast<QDropEvent *>(event));
 					else
-						dropEvent->ignore();
+						event->ignore();
+					if (!paths.isEmpty())
+						filesDropped(paths);
 					return true;
 				}
 				case QEvent::Wheel:

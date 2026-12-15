@@ -10,6 +10,7 @@
 #include <QScrollBar>
 #include <QSettings>
 #include <QStyleOption>
+#include <QMenuBar>
 #include <QMimeData>
 #include <QTabWidget>
 #include <QTest>
@@ -171,7 +172,7 @@ void exercise(QMainWindow &window)
 		const QByteArray initialBytes = bytesOf(dropPage);
 		auto *handle = window.windowHandle();
 		check(handle, "native window for real drop routing");
-		auto dropGesture = [&](QWidget *surface, QMimeData &mime, Qt::DropAction action) {
+		auto dropGesture = [&](QWidget *surface, QMimeData &mime, Qt::DropActions action) {
 			const QPoint pos = surface->mapTo(&window, QPoint(surface->width() / 3, 55));
 			QDragEnterEvent enter(pos, action, &mime, Qt::LeftButton, Qt::NoModifier);
 			QCoreApplication::sendEvent(handle, &enter);
@@ -244,6 +245,82 @@ void exercise(QMainWindow &window)
 		tabs->setCurrentIndex(0);
 		settle(90);
 		check(bytesOf(dropPage) == initialBytes && !dropPage->send(SCI_GETMODIFY), "active document still clean after the file drop");
+		// A drag that never offers copy must never become a file move: the
+		// source application completes a move by deleting the original, so
+		// the file is strictly refused on the map, in the editor and over the
+		// main window — no tab, no fallback acceptance anywhere.
+		for (const auto &target : {std::pair<const char *, QWidget *>{"map", dropMap->viewport()},
+			std::pair<const char *, QWidget *>{"editor", dropPage->viewport()}})
+		{
+			QMimeData moveOnlyMime;
+			moveOnlyMime.setUrls({QUrl::fromLocalFile(fixturePath)});
+			const auto moveOnly = dropGesture(target.second, moveOnlyMime, Qt::MoveAction);
+			check(!moveOnly.first, (QByteArray("move-only file refused on the ") + target.first).constData());
+			QTest::qWait(150);
+			check(tabs->count() == tabsBefore, (QByteArray("move-only file opens no tab via the ") + target.first).constData());
+		}
+		// The main window itself shares the same acceptance path: aim at the
+		// menu bar, which never accepts drops, so the drag lands on the window.
+		if (auto *menuBar = window.menuBar())
+		{
+			QMimeData moveOnlyMime;
+			moveOnlyMime.setUrls({QUrl::fromLocalFile(fixturePath)});
+			const QPoint pos = menuBar->mapTo(&window, QPoint(menuBar->width() / 2, menuBar->height() / 2));
+			QDragEnterEvent enter(pos, Qt::MoveAction, &moveOnlyMime, Qt::LeftButton, Qt::NoModifier);
+			QCoreApplication::sendEvent(handle, &enter);
+			bool windowAccepted = enter.isAccepted();
+			if (windowAccepted)
+			{
+				QDragMoveEvent moveEv(pos, Qt::MoveAction, &moveOnlyMime, Qt::LeftButton, Qt::NoModifier);
+				QCoreApplication::sendEvent(handle, &moveEv);
+				QDropEvent drop(pos, Qt::MoveAction, &moveOnlyMime, Qt::LeftButton, Qt::NoModifier);
+				QCoreApplication::sendEvent(handle, &drop);
+				windowAccepted = drop.isAccepted();
+			}
+			check(!windowAccepted, "move-only file refused over the main window");
+			QTest::qWait(150);
+			check(tabs->count() == tabsBefore, "move-only file opens no tab via the main window");
+		}
+		// Link without copy is refused too; copy inside the mask keeps the
+		// accepted copy semantics.
+		{
+			QMimeData linkMime;
+			linkMime.setUrls({QUrl::fromLocalFile(fixturePath)});
+			const auto linkOnly = dropGesture(dropMap->viewport(), linkMime, Qt::LinkAction);
+			check(!linkOnly.first, "link-only file refused on the map");
+			QTest::qWait(120);
+			check(tabs->count() == tabsBefore, "link-only file opens no tab");
+		}
+		// A mixed payload of text plus a local file opens the file strictly
+		// as a copy and never inserts the text into the shared document.
+		{
+			QMimeData mixedMime;
+			mixedMime.setText("X_DROP_MARK");
+			mixedMime.setUrls({QUrl::fromLocalFile(fixturePath)});
+			const auto mixed = dropGesture(dropMap->viewport(), mixedMime, Qt::CopyAction | Qt::MoveAction);
+			check(mixed.first && mixed.second == Qt::CopyAction, "mixed payload accepted strictly as copy");
+			bool mixedOpened = QTest::qWaitFor([&] { return tabs->count() == tabsBefore + 1; }, 3000);
+			check(mixedOpened, "the file part of the mixed payload opens");
+			check(bytesOf(dropPage) == initialBytes && !dropPage->send(SCI_GETMODIFY),
+				"the text part of the mixed payload never touches the shared document");
+			auto *mixedTab = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
+			check(mixedTab && bytesOf(mixedTab) == fixtureBytes, "mixed payload file content intact");
+			closeCmd->trigger();
+			settle(120);
+			check(tabs->count() == tabsBefore, "mixed payload tab closed");
+			tabs->setCurrentIndex(0);
+			settle(90);
+		}
+		// A non-local URL is meaningless upstream and is refused outright.
+		{
+			QMimeData remoteMime;
+			remoteMime.setUrls({QUrl("https://example.com/notepad.txt")});
+			const auto remote = dropGesture(dropMap->viewport(), remoteMime, Qt::CopyAction);
+			check(!remote.first, "non-local URL refused on the map");
+			QTest::qWait(120);
+			check(tabs->count() == tabsBefore && bytesOf(dropPage) == initialBytes,
+				"non-local URL opens nothing and inserts nothing");
+		}
 		if (mapInitiallyHidden && toggle->isChecked())
 		{
 			toggle->trigger();
