@@ -56,6 +56,7 @@
 #include <QIcon>
 #include <QImageReader>
 #include <QInputDialog>
+#include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -408,6 +409,13 @@ constexpr auto preferSearchDisk = "Search/FiF_ignoreunsavedChangesInOpenedFiles"
 constexpr auto workspaceSymlinks = "File/isFawSymlinkAllowed";
 constexpr auto workspaceFileExtension = "GUI/workspaceExt";
 constexpr auto dropOpenFiles = NppDefaultDir::dropFolderKey;
+// IDD_PREFERENCE_SUB_GENERAL of the original: menu bar, its right quick
+// commands, the status bar and the restart-applied dialog font.
+constexpr auto hideMenuBarKey = "Interface/HideMenuBar";
+constexpr auto hideRightShortcutsKey = "Interface/HideMenuRightShortcuts";
+constexpr auto hideStatusBarKey = "Interface/HideStatusBar";
+constexpr auto dialogFontNameKey = "Interface/DialogFontName";
+constexpr auto dialogFontSizeKey = "Interface/DialogFontSize";
 
 std::optional<timespec> modifiedFromStamp(const QString &stamp)
 {
@@ -1049,6 +1057,87 @@ static int vkFromQtKey(int qt)
 	return NppShortcutMapper::vkForQtKey(qt);
 }
 
+// The WM_ENTERMENULOOP mechanism of the original: while the menu bar is
+// hidden (user preference or a special view mode), a bare Alt press-release
+// or F10 still reaches menu navigation — the bar reappears for exactly the
+// duration of the interaction and disappears again when the menu loop exits.
+// Qt implements no such activation itself, so the window installs this
+// application-wide filter: bare Alt means a press and release of the Alt key
+// with no other key in between (any mnemonic combination like Alt+F clears
+// the candidate, so mnemonics and Alt-bearing shortcuts are never touched),
+// and F10 without modifiers activates directly. The activation itself lives
+// in PreviewWindow::menuAccessKey.
+class MenuAccessFilter final : public QObject
+{
+public:
+	std::function<void(bool f10)> activate;
+
+	bool eventFilter(QObject *, QEvent *event) override
+	{
+		if (!activate)
+			return false;
+		if (event->type() == QEvent::KeyPress)
+		{
+			auto *key = static_cast<QKeyEvent *>(event);
+			if (key->key() == Qt::Key_F10 && key->modifiers() == Qt::NoModifier && !key->isAutoRepeat())
+			{
+				activate(true);
+				return false; // never eaten: a user binding to F10 must still fire
+			}
+			if (key->key() == Qt::Key_Alt)
+				// Qt normalizes the modifier bit of the pressed modifier key
+				// itself out of the event, so both 0 and AltModifier mean a
+				// bare Alt. Any extra held modifier (Ctrl+Alt, Alt+Shift) is
+				// visible in the mask and rejects the candidate.
+				_altAlone = key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::AltModifier;
+			else if (_altAlone)
+				// Any other key inside the chord — mnemonic letters exactly like
+				// a second modifier (Alt+Shift must never open the menu) —
+				// cancels the bare-Alt candidate.
+				_altAlone = false;
+		}
+		else if (event->type() == QEvent::KeyRelease)
+		{
+			auto *key = static_cast<QKeyEvent *>(event);
+			if (key->key() == Qt::Key_Alt)
+			{
+				const bool alone = _altAlone && !key->isAutoRepeat();
+				_altAlone = false;
+				if (alone)
+					activate(false);
+			}
+		}
+		return false;
+	}
+
+private:
+	bool _altAlone = false;
+};
+
+// The restart-applied dialog font of IDD_PREFERENCE_SUB_GENERAL. In the
+// original the configured HFONT belongs to every dialog; Qt has no dialog
+// class font that actually propagates, so the filter applies the configured
+// font to each dialog at polish time — children inherit it, the editor, the
+// menus, the tabs and the documents keep their own fonts untouched, and a
+// dialog widget with an explicitly set font is never overridden.
+class DialogFontFilter final : public QObject
+{
+public:
+	explicit DialogFontFilter(const QFont &font, QObject *parent) : QObject(parent), _font(font) { }
+
+	bool eventFilter(QObject *object, QEvent *event) override
+	{
+		if (event->type() == QEvent::Polish)
+			if (auto *dialog = qobject_cast<QDialog *>(object))
+				if (!dialog->testAttribute(Qt::WA_SetFont))
+					dialog->setFont(_font);
+		return false;
+	}
+
+private:
+	QFont _font;
+};
+
 class PreviewWindow final : public QMainWindow
 {
 public:
@@ -1351,6 +1440,19 @@ private:
 	UserDefineEditor *_userDefineEditor = nullptr;
 	QWidget *multiEditingPage(QWidget *parent);
 	void addPreferencesMenu();
+	// IDD_PREFERENCE_SUB_GENERAL runtime side: the user-controlled visibility
+	// of the menu bar, its right quick commands and the status bar, plus the
+	// Alt/F10 menu access while the bar is hidden.
+	bool menuShouldBeHidden() const;
+	void applyMenuVisibility();
+	void applyStatusBarVisibility();
+	void applyRightShortcutsVisibility();
+	void menuAccessKey(bool f10);
+	void endTransientMenu();
+	MenuAccessFilter _menuAccess;
+	bool _menuTransient = false;
+	QMetaObject::Connection _transientHideWatch;
+	QElapsedTimer _menuActivationGuard;
 	QString contextMenuPath() const;
 	void loadEditorContextMenu();
 	void openEditorContextMenuForEditing();
@@ -4561,6 +4663,111 @@ void PreviewWindow::showStyleConfigurator(const QString &preselectGlobalStyle)
 	dialog.exec();
 }
 
+// menuShouldBeHidden of the port: the bar is user-hidden by the preference
+// exactly like NPPM_ISMENUHIDDEN of the original, and the special view modes
+// hide it on top of that — fullscreen captures its own copy and post-it does
+// the same, so while either mode owns the window the bar belongs to the mode.
+bool PreviewWindow::menuShouldBeHidden() const
+{
+	return _preferences.value(hideMenuBarKey, false).toBool()
+		|| _special.fullScreen || _special.postIt || _special.distractionFree;
+}
+
+void PreviewWindow::applyMenuVisibility()
+{
+	// Never re-show the bar while a special mode owns it: the mode restores
+	// what it captured on exit, exactly like the original.
+	if (_special.fullScreen || _special.postIt || _special.distractionFree)
+		return;
+	menuBar()->setVisible(!_preferences.value(hideMenuBarKey, false).toBool());
+}
+
+void PreviewWindow::applyStatusBarVisibility()
+{
+	if (_special.postIt)
+		return;
+	statusBar()->setVisible(!_preferences.value(hideStatusBarKey, false).toBool());
+}
+
+void PreviewWindow::applyRightShortcutsVisibility()
+{
+	// The corner widget carries the upstream right quick commands ＋ ▼ ✕.
+	// Unlike the destructive RemoveMenu of the original — where bringing them
+	// back inside the session was impossible and the original honestly asks
+	// for a restart — the Qt corner widget hides and reappears live, and the
+	// checkbox therefore restores the commands immediately in both directions.
+	if (auto *corner = menuBar()->cornerWidget(Qt::TopRightCorner))
+		corner->setVisible(!_preferences.value(hideRightShortcutsKey, false).toBool());
+}
+
+// The transient half of WM_ENTERMENULOOP/WM_EXITMENULOOP: activation shows
+// the bar when it is hidden and opens the first menu exactly where the bar
+// item sits, so arrow keys, mnemonics and the mouse all work in the real
+// menu tree. When the menu interaction ends with no popup left, the bar
+// returns to the hidden state the configuration asks for.
+void PreviewWindow::menuAccessKey(bool f10)
+{
+	Q_UNUSED(f10);
+	if (!isVisible() || menuBar()->actions().isEmpty())
+		return;
+	// The platform menu system re-delivers the activating key while the popup
+	// grab settles — the same press can arrive several times inside a few
+	// milliseconds. Only a genuinely later press is the user's toggle-off.
+	if (_menuActivationGuard.isValid() && _menuActivationGuard.elapsed() < 300)
+		return;
+	_menuActivationGuard.start();
+	auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+	if (popup)
+	{
+		// A second F10 inside the menu loop is the original's exit key: close
+		// the loop, the aboutToHide chain returns the bar to its state.
+		popup->close();
+		return;
+	}
+	const bool wasHidden = menuBar()->isHidden();
+	if (wasHidden)
+	{
+		_menuTransient = true;
+		menuBar()->show();
+	}
+	auto *first = menuBar()->actions().constFirst();
+	auto *menu = first ? first->menu() : nullptr;
+	if (!menu)
+	{
+		endTransientMenu();
+		return;
+	}
+	// Left/Right navigation swaps one popup for the next inside the same
+	// loop: only a genuinely empty popup state after the event turn means the
+	// loop exited — selection, Escape or a click outside alike. Exactly one
+	// watcher at a time: repeated activations replace it.
+	if (_transientHideWatch)
+		disconnect(_transientHideWatch);
+	_transientHideWatch = connect(menu, &QMenu::aboutToHide, this, [this] {
+		QTimer::singleShot(0, this, [this] {
+			if (!QApplication::activePopupWidget())
+				endTransientMenu();
+		});
+	});
+	// The popup opens on the next event turn: a just-reshown bar has no valid
+	// item geometry inside the key press itself, and a popup positioned from a
+	// stale rectangle is dismissed by the platform before it ever appears.
+	QTimer::singleShot(0, this, [this, menu, first] {
+		if (menuBar()->isHidden() || !menuBar()->actions().contains(first))
+			return;
+		menu->popup(menuBar()->mapToGlobal(menuBar()->actionGeometry(first).bottomLeft()));
+	});
+}
+
+void PreviewWindow::endTransientMenu()
+{
+	if (!_menuTransient)
+		return;
+	_menuTransient = false;
+	if (menuShouldBeHidden())
+		menuBar()->hide();
+}
+
 void PreviewWindow::addPreferencesMenu()
 {
 	onCommand(IDM_LANGSTYLE_CONFIG_DLG, [this] { showStyleConfigurator(); });
@@ -4611,6 +4818,73 @@ void PreviewWindow::addPreferencesMenu()
 		languages->setCurrentIndex(qMax(0, languages->findData(_preferences.value(NppUiLanguage::setting, QString()))));
 		generalLayout->addWidget(languageLabel);
 		generalLayout->addWidget(languages);
+		// IDD_PREFERENCE_SUB_GENERAL below the localization combo: the Menu
+		// group (hide the bar — Alt/F10 keeps reaching it — and hide the right
+		// quick commands ＋ ▼ ✕), the Status Bar group and the restart-applied
+		// Dialog Font pair. Every visibility checkbox applies live exactly like
+		// the NPPM_HIDEMENU/NPPM_HIDESTATUSBAR broadcasts of the original and
+		// persists through the same QSettings the startup reads.
+		auto *menuGroup = new QGroupBox(NppUiLanguage::dialog("Preference/Global", IDC_MENU_GB_STATIC), general);
+		auto *menuColumn = new QVBoxLayout(menuGroup);
+		auto *hideMenu = new QCheckBox(NppUiLanguage::dialog("Preference/Global", IDC_CHECK_HIDEMENUBAR), menuGroup);
+		hideMenu->setObjectName(QStringLiteral("hideMenuBar"));
+		hideMenu->setChecked(_preferences.value(hideMenuBarKey, false).toBool());
+		menuColumn->addWidget(hideMenu);
+		auto *hideRight = new QCheckBox(NppUiLanguage::dialog("Preference/Global", IDC_CHECK_HIDERIGHTSHORTCUTSOFMENUBAR), menuGroup);
+		hideRight->setObjectName(QStringLiteral("hideMenuRightShortcuts"));
+		hideRight->setChecked(_preferences.value(hideRightShortcutsKey, false).toBool());
+		menuColumn->addWidget(hideRight);
+		generalLayout->addWidget(menuGroup);
+		connect(hideMenu, &QCheckBox::toggled, general, [this](bool checked) {
+			_preferences.setValue(hideMenuBarKey, checked);
+			applyMenuVisibility();
+		});
+		connect(hideRight, &QCheckBox::toggled, general, [this](bool checked) {
+			_preferences.setValue(hideRightShortcutsKey, checked);
+			applyRightShortcutsVisibility();
+		});
+		auto *statusGroup = new QGroupBox(NppUiLanguage::dialog("Preference/Global", IDC_STATUSBAR_GB_STATIC), general);
+		auto *statusColumn = new QVBoxLayout(statusGroup);
+		auto *hideStatus = new QCheckBox(NppUiLanguage::dialog("Preference/Global", IDC_CHECK_HIDESTATUSBAR), statusGroup);
+		hideStatus->setObjectName(QStringLiteral("hideStatusBar"));
+		hideStatus->setChecked(_preferences.value(hideStatusBarKey, false).toBool());
+		statusColumn->addWidget(hideStatus);
+		generalLayout->addWidget(statusGroup);
+		connect(hideStatus, &QCheckBox::toggled, general, [this](bool checked) {
+			_preferences.setValue(hideStatusBarKey, checked);
+			applyStatusBarVisibility();
+		});
+		// Dialog Font: applied after a restart like the original — the pair is
+		// persisted here and read once at startup. The default is the system
+		// font of the desktop (empty name); a family missing on this Linux
+		// machine falls back to the system font instead of a substitution.
+		auto *fontGroup = new QGroupBox(NppUiLanguage::dialog("Preference/Global", IDC_DIALOG_FONT_GB_STATIC), general);
+		auto *fontForm = new QFormLayout(fontGroup);
+		auto *fontSize = new QComboBox(fontGroup);
+		fontSize->setObjectName(QStringLiteral("dialogFontSize"));
+		for (int size : {8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24})
+			fontSize->addItem(QString::number(size), size);
+		const int configuredSize = _preferences.value(dialogFontSizeKey, 0).toInt();
+		fontSize->setCurrentIndex(qMax(0, fontSize->findData(configuredSize ? configuredSize : QApplication::font("QDialog").pointSize())));
+		auto *fontName = new QComboBox(fontGroup);
+		fontName->setObjectName(QStringLiteral("dialogFontName"));
+		fontName->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+		fontName->setMinimumContentsLength(18);
+		const auto families = QFontDatabase::families();
+		for (const auto &family : families)
+			fontName->addItem(family);
+		const QString configuredName = _preferences.value(dialogFontNameKey).toString();
+		fontName->setCurrentIndex(qMax(0, fontName->findText(!configuredName.isEmpty() && families.contains(configuredName)
+			? configuredName : QApplication::font("QDialog").family())));
+		fontForm->addRow(new QLabel(NppUiLanguage::dialog("Preference/Global", IDC_STATIC_DIALOG_FONT_SIZE), fontGroup), fontSize);
+		fontForm->addRow(new QLabel(NppUiLanguage::dialog("Preference/Global", IDC_STATIC_DIALOG_FONT_NAME), fontGroup), fontName);
+		generalLayout->addWidget(fontGroup);
+		connect(fontSize, &QComboBox::currentIndexChanged, general, [this, fontSize] {
+			_preferences.setValue(dialogFontSizeKey, fontSize->currentData().toInt());
+		});
+		connect(fontName, &QComboBox::currentIndexChanged, general, [this, fontName] {
+			_preferences.setValue(dialogFontNameKey, fontName->currentText());
+		});
 		generalLayout->addStretch();
 		// IDC_COMBO_LOCALIZATION/CBN_SELCHANGE of the original: English stays the
 		// permanent basic language inside every lookup, the selection persists,
@@ -10084,7 +10358,11 @@ void PreviewWindow::fullScreenToggle()
 		if (!_special.postIt)
 		{
 			// Hide the menu and the toolbars, remembering what was visible.
-			_special.menuWasVisible = !menuBar()->isHidden();
+			// The capture is the user's configured visibility rather than the
+			// momentary widget state: a transiently Alt/F10-shown bar in a
+			// hidden-menu configuration must still come back hidden, exactly
+			// the answer the configuration of the original would give.
+			_special.menuWasVisible = !_preferences.value(hideMenuBarKey, false).toBool();
 			if (_special.menuWasVisible)
 				menuBar()->hide();
 			_special.visibleToolbars.clear();
@@ -10192,14 +10470,17 @@ void PreviewWindow::postItToggle()
 		// from the whole widget's and belongs to each view separately.
 		for (int i = 0; i < static_cast<int>(_views.size()); ++i)
 			_special.tabWasVisible[i] = _views[i]->tabBar()->isVisible();
-		_special.statusWasVisible = !statusBar()->isHidden();
+		// _beforeSpecialView._isStatusbarShown = nppGUI._statusBarShow of the
+		// original: the capture is the configured visibility, never the
+		// momentary widget state.
+		_special.statusWasVisible = !_preferences.value(hideStatusBarKey, false).toBool();
 		if (_special.statusWasVisible)
 			statusBar()->hide();
 		for (auto *view : _views)
 			view->tabBar()->hide();
 		if (!_special.fullScreen)
 		{
-			_special.menuWasVisible = !menuBar()->isHidden();
+			_special.menuWasVisible = !_preferences.value(hideMenuBarKey, false).toBool();
 			if (_special.menuWasVisible)
 				menuBar()->hide();
 			_special.visibleToolbars.clear();
@@ -11745,6 +12026,16 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 				selectView(view);
 	});
 
+	// The GUIConfig startup state of the original: hidden menu bar, hidden
+	// right quick commands and hidden status bar are applied before the first
+	// show, and the Alt/F10 access filter starts watching immediately — with
+	// the bar hidden it is the only menu access, exactly like the original.
+	_menuAccess.activate = [this](bool f10) { menuAccessKey(f10); };
+	qApp->installEventFilter(&_menuAccess);
+	applyMenuVisibility();
+	applyStatusBarVisibility();
+	applyRightShortcutsVisibility();
+
 	resize(qMin(screen()->availableGeometry().width(), qMax(810, menuBar()->sizeHint().width() + 12)), 550);
 }
 }
@@ -11770,6 +12061,18 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 	QApplication app(argc, argv);
 	if (QGuiApplication::desktopFileName().isEmpty())
 		QGuiApplication::setDesktopFileName(QStringLiteral("notepad-plus-plus"));
+	{
+		// Dialog Font of the General page, applied once at startup exactly like
+		// the original's restart requirement. The safe Linux fallback: an empty
+		// choice or a family this machine does not have leaves the system font
+		// in place instead of silently substituting a lookalike, and the size
+		// is clamped to the original's 8..24 combo range.
+		const QSettings startupSettings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+		const QString family = startupSettings.value(dialogFontNameKey).toString();
+		const int size = startupSettings.value(dialogFontSizeKey, 0).toInt();
+		if (!family.isEmpty() && size >= 8 && size <= 24 && QFontDatabase::families().contains(family))
+			app.installEventFilter(new DialogFontFilter(QFont(family, size), &app));
+	}
 	QLocale::setDefault(regionalFormats);
 	app.setLayoutDirection(language.value("rtl").toBool() ? Qt::RightToLeft : Qt::LeftToRight);
 	qtPlatformLanguage().install(locale);

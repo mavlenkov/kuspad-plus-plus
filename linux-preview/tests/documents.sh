@@ -414,6 +414,32 @@ if [[ $probe == preferences-language || $probe == file-language || $probe == doc
     fi
     exit 0
 fi
+if [[ $probe == general-preferences ]]; then
+    runp() {
+        local cfg="$1" stage="$2" language="$3"
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_GENERAL_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/npp-linux-preview" -multiInst -nosession second.txt unicode.txt
+    }
+    fresh() { local d; d=$(mktemp -d -p "$case_dir" cfg.XXXXXX); mkdir -m 700 -p "$d/notepad-plus-plus"; printf '%s' "$d"; }
+    for language in english russian; do
+        runp "$(fresh)" ui "$language"
+    done
+    # Seeded hidden profile: the persisted configuration of the ui stage, as
+    # if the user had checked every Hide box in the real dialog.
+    hiddencfg=$(fresh)
+    cat > "$hiddencfg/notepad-plus-plus/linux-preview.ini" <<'INI'
+[Interface]
+HideMenuBar=true
+HideMenuRightShortcuts=true
+HideStatusBar=true
+INI
+    runp "$hiddencfg" persist english
+    fontcfg=$(fresh)
+    runp "$fontcfg" fontset english
+    runp "$fontcfg" fontverify english
+    runp "$(fresh)" modes english
+    exit 0
+fi
 if [[ $probe == ui-language ]]; then
     unset NPP_UI_LANGUAGE LANGUAGE
     # UTF-16LE fixture with exactly two "fn" occurrences: the count check of the
