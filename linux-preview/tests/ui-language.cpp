@@ -226,11 +226,34 @@ void verify(QMainWindow &window, const Labels &labels)
 			// same shortcuts — and triggering one command fires exactly one slot.
 			if (integrity)
 			{
-				QHash<int, QString> shortcutsAfter;
+				// Per-id verification against the pre-switch snapshot: a command
+				// that disappeared from the action tree or lost/changed its
+				// binding fails individually and by name — never silently.
+				QStringList broken;
+				for (auto it = shortcutsBefore.constBegin(); it != shortcutsBefore.constEnd(); ++it)
+				{
+					QString after;
+					bool present = false;
+					for (auto *action : window.findChildren<QAction *>())
+						if (action->data().toInt() == it.key())
+						{
+							present = true;
+							after = action->shortcut().toString();
+							break;
+						}
+					if (!present)
+						broken.append(QStringLiteral("id %1 vanished").arg(it.key()));
+					else if (after != it.value())
+						broken.append(QStringLiteral("id %1 changed %2->%3").arg(it.key()).arg(it.value(), after));
+				}
+				int extra = 0;
 				for (auto *action : window.findChildren<QAction *>())
-					if (action->data().toInt() > 0)
-						shortcutsAfter.insert(action->data().toInt(), action->shortcut().toString());
-				check(shortcutsAfter == shortcutsBefore, "every binding survives the language switches");
+					if (action->data().toInt() > 0 && !shortcutsBefore.contains(action->data().toInt()))
+						++extra;
+				if (extra)
+					broken.append(QStringLiteral("%1 commands appeared").arg(extra));
+				if (!broken.isEmpty())
+					qFatal("Interface language: bindings broken by the switches: %s", qPrintable(broken.join(u';')));
 				// The focus sits in the clone view after the split: count both
 				// tab widgets — the new tab may land in either.
 				auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));

@@ -1703,10 +1703,33 @@ namespace {
 // application translator — reloaded here on every switch so dialogs created
 // afterwards speak the new language. Regional formats never move: the default
 // QLocale captured at startup is restored over any language-driven change.
+// ki18n-free selective shadow for the English target: KDE translations reach
+// widgets through the Qt translator chain, and a non-empty answer stops the
+// lookup — returning the unchanged source text for the observed KDE catalog
+// contexts restores English no matter which KDE catalogs were initialized
+// (and frozen) earlier in the session, without touching Qt's own contexts.
+class KdeSourceTextTranslator final : public QTranslator
+{
+public:
+	QString translate(const char *context, const char *sourceText, const char *disambiguation = nullptr, int n = -1) const override
+	{
+		if (!context || !sourceText)
+			return {};
+		static const char *exact[] = {"KStandardGuiItem", "KStandardActions", "KBookmark", "KBookmarkMenu", "KLineEdit", "KMessageWidget", "go back", "go forward", "home page"};
+		for (const auto *name : exact)
+			if (std::strcmp(context, name) == 0)
+				return QString::fromUtf8(sourceText);
+		if (std::strncmp(context, "Solid::", 7) == 0 || std::strncmp(context, "KIO::", 5) == 0 || std::strncmp(context, "KFile", 5) == 0)
+			return QString::fromUtf8(sourceText);
+		return {};
+	}
+};
+
 struct QtPlatformLanguage
 {
 	QTranslator translator;
 	bool installed = false;
+	QVector<QTranslator *> kde;
 
 	static QString platformLocale(const QString &locale)
 	{
@@ -1719,6 +1742,57 @@ struct QtPlatformLanguage
 		qputenv("LANGUAGE", platform == "en_US" ? QByteArray("en_US") : platform.toLatin1() + ":en_US");
 	}
 
+	// Optional KDE Qt-catalogs (<domain>_qt.qm) of the target language, located
+	// through the standard data paths — present only when KDE Frameworks
+	// translations are installed, never a hard dependency and never a write.
+	static QString kdeCatalog(const char *catalog, const QString &locale)
+	{
+		const QString name = QLocale(locale).name();
+		const QString shortName = name.section(u'_', 0, 0);
+		for (const QString &language : {name, shortName})
+		{
+			if (language.isEmpty() || language == QLatin1String("en") || language == QLatin1String("en_US"))
+				continue;
+			const QString path = QStandardPaths::locate(QStandardPaths::GenericDataLocation,
+				QStringLiteral("locale/%1/LC_MESSAGES/%2.qm").arg(language, QString::fromLatin1(catalog)));
+			if (!path.isEmpty())
+				return path;
+		}
+		return {};
+	}
+
+	void updateKde(const QString &locale)
+	{
+		for (auto *item : kde)
+		{
+			QCoreApplication::removeTranslator(item);
+			delete item;
+		}
+		kde.clear();
+		const auto install = [this](QTranslator *item) {
+			if (QCoreApplication::installTranslator(item))
+				kde.append(item);
+			else
+				delete item;
+		};
+		if (locale.isEmpty() || QLocale(locale).language() == QLocale::English)
+		{
+			install(new KdeSourceTextTranslator);
+			return;
+		}
+		for (const char *catalog : {"kwidgetsaddons6_qt", "kconfig6_qt"})
+		{
+			const QString path = kdeCatalog(catalog, locale);
+			if (path.isEmpty())
+				continue;
+			auto *item = new QTranslator;
+			if (item->load(path))
+				install(item);
+			else
+				delete item;
+		}
+	}
+
 	void install(const QString &locale)
 	{
 		if (installed)
@@ -1728,6 +1802,7 @@ struct QtPlatformLanguage
 		}
 		if (!locale.isEmpty() && translator.load(QLocale(locale), QStringLiteral("qtbase"), QStringLiteral("_"), QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
 			installed = QCoreApplication::installTranslator(&translator);
+		updateKde(locale);
 	}
 };
 

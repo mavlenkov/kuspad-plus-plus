@@ -160,25 +160,68 @@ void verifyLiveSwitch()
 			const QStringList after = kdeButtons();
 			if (after.isEmpty())
 				qFatal("The post-switch native KDE chooser did not display a KFileWidget");
-			// The ki18n division of labour measured on this platform, pinned as
-			// verified evidence: catalogs first loaded after the switch (kio's
-			// file-widget strings) follow the rewritten LANGUAGE chain, while
-			// the catalogs initialized at platform-theme load (kwidgetsaddons —
-			// the standard Cancel/Open buttons) are cached per catalog for the
-			// process lifetime and stay in the startup language. No application
-			// code can reinitialize them — a documented system limitation.
+			// The live switch must reach the KDE platform surface completely:
+			// the kio file-widget strings and the kwidgetsaddons standard
+			// buttons of the chooser, plus the standard buttons of a new
+			// QMessageBox — all in Russian now.
 			if (!after.contains(QStringLiteral("Открыть")))
 				qFatal("The kio catalog did not follow the live switch: %s", qPrintable(after.join(", ")));
-			if (!after.contains(QStringLiteral("Cancel")))
-				qFatal("ki18n per-catalog caching changed on this platform — re-verify the documented limitation: %s", qPrintable(after.join(", ")));
+			if (!after.contains(QStringLiteral("Отмена")))
+				qFatal("The KDE standard buttons did not follow the live switch: %s", qPrintable(after.join(", ")));
 			QMessageBox box(QMessageBox::Question, {}, {}, QMessageBox::Ok | QMessageBox::Cancel);
-			if (NppUiLanguage::plainCaption(box.button(QMessageBox::Cancel)->text()) != QStringLiteral("Cancel"))
-				qFatal("The platform-theme standard button is not the frozen startup-language one: %s",
-					qPrintable(box.button(QMessageBox::Cancel)->text()));
-			std::printf("PASS live EN->RU switch on KDE: menus follow, kio catalog follows, kwidgetsaddons freeze evidenced (%s)\n",
-				qPrintable(after.join(", ")));
+			if (NppUiLanguage::plainCaption(box.button(QMessageBox::Cancel)->text()) != QStringLiteral("Отмена"))
+				qFatal("QMessageBox standard Cancel after EN->RU: %s", qPrintable(box.button(QMessageBox::Cancel)->text()));
 			second.reject();
-			qApp->quit();
+			QApplication::processEvents();
+			std::printf("PASS live EN->RU switch on KDE: chooser and QMessageBox buttons in Russian (%s)\n", qPrintable(after.join(", ")));
+
+			// The reverse RU->EN switch through the same Preferences path: no
+			// Russian may shine through on either surface afterwards.
+			QMainWindow *window = nullptr;
+			for (auto *top : QApplication::topLevelWidgets())
+				if (auto *main = qobject_cast<QMainWindow *>(top))
+					window = main;
+			QAction *preference = nullptr;
+			for (auto *action : window->findChildren<QAction *>())
+				if (action->data().toInt() == IDM_SETTING_PREFERENCE && action->isEnabled())
+					preference = action;
+			QTimer::singleShot(100, [window] {
+				auto *back = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+				if (!back)
+					qFatal("Preferences did not reopen for the reverse switch");
+				back->findChild<QListWidget *>()->setCurrentRow(0);
+				auto *combo = back->findChild<QComboBox *>("uiLanguage");
+				if (!combo)
+					qFatal("language selector missing for the reverse switch");
+				const int english = combo->findData(QStringLiteral("english"));
+				if (english < 0)
+					qFatal("english not selectable for the reverse switch");
+				combo->setCurrentIndex(english);
+				QApplication::processEvents();
+				if (window->menuBar()->actions().first()->text() != QStringLiteral("&File"))
+					qFatal("reverse switch did not retranslate the menu bar: %s", qPrintable(window->menuBar()->actions().first()->text()));
+				back->accept();
+				QTimer::singleShot(150, [] {
+					QFileDialog third;
+					third.open();
+					QApplication::processEvents();
+					const QStringList reverted = kdeButtons();
+					if (reverted.isEmpty())
+						qFatal("The post-reverse native KDE chooser did not display a KFileWidget");
+					if (!reverted.contains(QStringLiteral("Cancel")) || !reverted.contains(QStringLiteral("Open")))
+						qFatal("Russian shines through after RU->EN in the chooser: %s", qPrintable(reverted.join(", ")));
+					for (const auto &button : reverted)
+						if (button.contains(QStringLiteral("Отмена")) || button.contains(QStringLiteral("Открыть")))
+							qFatal("Russian button survives RU->EN: %s", qPrintable(reverted.join(", ")));
+					QMessageBox box(QMessageBox::Question, {}, {}, QMessageBox::Ok | QMessageBox::Cancel);
+					if (NppUiLanguage::plainCaption(box.button(QMessageBox::Cancel)->text()) != QStringLiteral("Cancel"))
+						qFatal("QMessageBox standard Cancel after RU->EN: %s", qPrintable(box.button(QMessageBox::Cancel)->text()));
+					std::printf("PASS live RU->EN switch on KDE: chooser and QMessageBox buttons back in English (%s)\n", qPrintable(reverted.join(", ")));
+					third.reject();
+					qApp->quit();
+				});
+			});
+			preference->trigger();
 		});
 	});
 	preference->trigger();
