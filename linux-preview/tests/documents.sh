@@ -417,8 +417,10 @@ fi
 if [[ $probe == general-preferences ]]; then
     runp() {
         local cfg="$1" stage="$2" language="$3"
+        shift 3
+        [[ $# -gt 0 ]] || set -- second.txt unicode.txt
         timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_GENERAL_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -multiInst -nosession second.txt unicode.txt
+            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
     }
     fresh() { local d; d=$(mktemp -d -p "$case_dir" cfg.XXXXXX); mkdir -m 700 -p "$d/notepad-plus-plus"; printf '%s' "$d"; }
     for language in english russian; do
@@ -471,6 +473,40 @@ INI
     runp "$boguscfg" fontverify-bogus english
     # Live visibility changes inside the special modes, both directions.
     runp "$(fresh)" modes-live english
+    # Fast independent F10 presses toggle the loop; copies of one press don't.
+    togglecfg=$(fresh)
+    cat > "$togglecfg/notepad-plus-plus/linux-preview.ini" <<'INI'
+[Interface]
+HideMenuBar=true
+INI
+    runp "$togglecfg" f10-toggle english
+    # A Scintilla-only F10 binding in a trusted shortcuts.xml: VK delivery.
+    printf 'ÐÐµÑÐ²ÑÐ¹
+' > cyrillic.txt
+    scicfg=$(fresh)
+    cat > "$scicfg/notepad-plus-plus/shortcuts.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus>
+	<ScintillaKeys>
+		<ScintillaKey ScintID="2306" menuCmdID="0" Ctrl="no" Alt="no" Shift="no" Key="121" />
+	</ScintillaKeys>
+</NotepadPlus>
+XML
+    scihash=$(sha256sum "$scicfg/notepad-plus-plus/shortcuts.xml" | cut -d' ' -f1)
+    printf '[Interface]
+HideMenuBar=true
+[run]
+shortcutsTrustedHash=%s
+' "$scihash" > "$scicfg/notepad-plus-plus/linux-preview.ini"
+    runp "$scicfg" scintilla-f10 english cyrillic.txt
+    # Invalid ini font sizes: applied and displayed system value must agree.
+    for bad in 99 13; do
+        badcfg=$(fresh)
+        printf '[Interface]
+DialogFontSize=%s
+' "$bad" > "$badcfg/notepad-plus-plus/linux-preview.ini"
+        runp "$badcfg" font-invalid english
+    done
     exit 0
 fi
 if [[ $probe == ui-language ]]; then

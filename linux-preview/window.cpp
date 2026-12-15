@@ -417,6 +417,16 @@ constexpr auto hideStatusBarKey = "Interface/HideStatusBar";
 constexpr auto dialogFontNameKey = "Interface/DialogFontName";
 constexpr auto dialogFontSizeKey = "Interface/DialogFontSize";
 
+// The size list of the original's IDC_COMBO_DLG_FONT_SIZE inside its 8..24
+// clamp. A hand-edited ini value outside the list is invalid input: the
+// startup application and the page display must agree on the system size
+// instead of applying one thing and showing another.
+inline const QVector<int> &dialogFontSizeChoices()
+{
+	static const QVector<int> sizes{8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24};
+	return sizes;
+}
+
 std::optional<timespec> modifiedFromStamp(const QString &stamp)
 {
 	// diskStamp records the original mtime at open/save, including for recovered buffers.
@@ -984,6 +994,21 @@ protected:
 					break;
 			}
 		}
+		// Scintilla key bindings are VK-based (shortcuts.xml of the original,
+		// SCI_ASSIGNCMDKEY packed into 16 bits), while the Qt backend hands
+		// every unmapped key to the core as the raw Qt code — Qt::Key_F10 is
+		// 0x01000037 where Windows delivers 0x79, so a user binding of an
+		// F-key never matches. The press is re-dispatched in VK form exactly
+		// once, but only for the keys neither side translates to an SCK code
+		// already: those agree on both ends and need nothing.
+		if (const int vk = NppShortcutMapper::vkForQtKey(key->key());
+			vk && vk != key->key() && NppShortcutMapper::scintillaKeyCode(vk) == vk)
+		{
+			QKeyEvent rerouted(key->type(), vk, key->modifiers(), key->text(), key->isAutoRepeat(), key->count());
+			ScintillaEditBase::keyPressEvent(&rerouted);
+			key->accept();
+			return;
+		}
 		ScintillaEditBase::keyPressEvent(key);
 	}
 
@@ -1085,7 +1110,20 @@ public:
 				return true;
 			if (key->key() == Qt::Key_F10 && key->modifiers() == Qt::NoModifier && !key->isAutoRepeat())
 			{
-				activate(true);
+				// The platform menu system re-delivers the activating press
+				// while the popup grab settles — copies of the SAME press
+				// arrive without an intervening release, and only those must
+				// be ignored: a physically independent second press is always
+				// preceded by the release of the first one, however quickly
+				// the user types, so the toggle-off is never swallowed. A
+				// press without any release for a whole second is no longer
+				// credible as a copy — focus theft can eat a release, and a
+				// genuinely held key would have auto-repeated instead.
+				const bool redelivery = _f10AwaitingRelease && _f10PressClock.elapsed() < 1000;
+				_f10AwaitingRelease = true;
+				_f10PressClock.start();
+				if (!redelivery)
+					activate(true);
 				return false; // never eaten: a user binding to F10 must still fire
 			}
 			if (key->key() == Qt::Key_Alt)
@@ -1103,6 +1141,8 @@ public:
 		else if (event->type() == QEvent::KeyRelease)
 		{
 			auto *key = static_cast<QKeyEvent *>(event);
+			if (key->key() == Qt::Key_F10)
+				_f10AwaitingRelease = false;
 			if (key->key() == Qt::Key_Alt)
 			{
 				const bool alone = _altAlone && !key->isAutoRepeat();
@@ -1116,6 +1156,8 @@ public:
 
 private:
 	bool _altAlone = false;
+	bool _f10AwaitingRelease = false;
+	QElapsedTimer _f10PressClock;
 };
 
 // The restart-applied dialog font of IDD_PREFERENCE_SUB_GENERAL. In the
@@ -1457,7 +1499,6 @@ private:
 	MenuAccessFilter _menuAccess;
 	bool _menuTransient = false;
 	QMetaObject::Connection _transientHideWatch;
-	QElapsedTimer _menuActivationGuard;
 	QString contextMenuPath() const;
 	void loadEditorContextMenu();
 	void openEditorContextMenuForEditing();
@@ -4758,19 +4799,22 @@ void PreviewWindow::menuAccessKey(bool f10)
 		return;
 	if (auto *alien = QApplication::activePopupWidget(); alien && !isMenuLoopPopup(alien))
 		return;
-	// The platform menu system re-delivers the activating key while the popup
-	// grab settles — the same press can arrive several times inside a few
-	// milliseconds. Only a genuinely later press is the user's toggle-off.
-	if (_menuActivationGuard.isValid() && _menuActivationGuard.elapsed() < 300)
-		return;
 	// A user-assigned F10 belongs to its command exactly like an accelerator
-	// of the original winning over the menu activation: the bindings live on
-	// the actions themselves, so a collision means the menu stays closed.
+	// of the original winning over the menu activation. Menu command bindings
+	// live on the actions themselves; Scintilla-only bindings live in the
+	// Scintilla key table of the port, where the VK form of F10 is 0x79 —
+	// either collision means the menu stays closed and the key reaches its
+	// real owner exactly once.
 	if (f10)
+	{
 		for (auto *action : findChildren<QAction *>())
 			if (action->isEnabled() && action->shortcuts().contains(QKeySequence(Qt::Key_F10)))
 				return;
-	_menuActivationGuard.start();
+		for (const auto &command : std::as_const(_scintillaCommands))
+			for (const auto &stroke : command.keys)
+				if (stroke.key == 0x79 && !stroke.ctrl && !stroke.alt && !stroke.shift)
+					return;
+	}
 	auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
 	if (popup)
 	{
@@ -4961,10 +5005,26 @@ void PreviewWindow::addPreferencesMenu()
 		auto *fontForm = new QFormLayout(fontGroup);
 		auto *fontSize = new QComboBox(fontGroup);
 		fontSize->setObjectName(QStringLiteral("dialogFontSize"));
-		for (int size : {8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24})
+		for (int size : dialogFontSizeChoices())
 			fontSize->addItem(QString::number(size), size);
 		const int configuredSize = _preferences.value(dialogFontSizeKey, 0).toInt();
-		fontSize->setCurrentIndex(qMax(0, fontSize->findData(configuredSize ? configuredSize : QApplication::font("QDialog").pointSize())));
+		// What is displayed is what the next restart applies: an invalid or
+		// unrepresentable ini value falls back to the system size in both
+		// places instead of showing a lie.
+		const int systemSize = QApplication::font("QDialog").pointSize();
+		const int displaySize = dialogFontSizeChoices().contains(configuredSize) ? configuredSize : systemSize;
+		int displayIndex = fontSize->findData(displaySize);
+		if (displayIndex < 0)
+		{
+			// A system size outside the list itself: the nearest entry stands
+			// for it, so the pair never shows a value unrelated to the truth.
+			int best = 0;
+			for (int i = 0; i < fontSize->count(); ++i)
+				if (qAbs(fontSize->itemData(i).toInt() - displaySize) < qAbs(fontSize->itemData(best).toInt() - displaySize))
+					best = i;
+			displayIndex = best;
+		}
+		fontSize->setCurrentIndex(displayIndex);
 		auto *fontName = new QComboBox(fontGroup);
 		fontName->setObjectName(QStringLiteral("dialogFontName"));
 		fontName->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -12176,7 +12236,7 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 			if (!configuredFamily.isEmpty() && QFontDatabase::families().contains(configuredFamily))
 				family = configuredFamily;
 			int size = system.pointSize();
-			if (configuredSize >= 8 && configuredSize <= 24)
+			if (dialogFontSizeChoices().contains(configuredSize))
 				size = configuredSize;
 			app.installEventFilter(new DialogFontFilter(QFont(family, size), &app));
 		}

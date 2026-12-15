@@ -700,6 +700,94 @@ void stageModesLive(QMainWindow &window)
 	});
 }
 
+// Two physically independent fast F10 presses toggle the loop closed — the
+// re-delivery protection must distinguish copies of one press (no release in
+// between) from a real second press, however quickly it follows.
+void stageF10Toggle(QMainWindow &window)
+{
+	check(window.menuBar()->isHidden(), "menu hidden in the toggle profile");
+	key(focused(&window), Qt::Key_F10);
+	qApp->processEvents();
+	check(popupOpen(), "first F10 opens the loop");
+	// The second press immediately after the popup appeared — far inside the
+	// old 300 ms guard window — is a genuine toggle-off.
+	key(focused(&window), Qt::Key_F10);
+	qApp->processEvents();
+	check(!popupOpen(), "fast independent second F10 closes the loop");
+	QTimer::singleShot(400, [&window] {
+		check(!popupOpen() && window.menuBar()->isHidden(), "nothing reopens after the toggle close");
+
+		// Copies of one press arrive WITHOUT an intervening release: they
+		// must neither open a second loop nor close the one just opened.
+		keyPressOnly(focused(&window), Qt::Key_F10);
+		keyPressOnly(focused(&window), Qt::Key_F10);
+		qApp->processEvents();
+		check(popupOpen(), "re-delivered copies of one press open the loop exactly once");
+		keyReleaseOnly(focused(&window), Qt::Key_F10);
+		qApp->processEvents();
+		check(popupOpen(), "the release of the copied press keeps the loop open");
+		key(focused(&window), Qt::Key_F10);
+		qApp->processEvents();
+		check(!popupOpen(), "the next genuine press closes the loop");
+		std::puts("PASS fast double F10 toggles, re-delivered copies suppressed");
+		std::fflush(stdout);
+		std::exit(0);
+	});
+}
+
+// A Scintilla-only binding of F10 in shortcuts.xml: the key reaches Scintilla
+// in VK form exactly once — one SCI_CHARRIGHT over Cyrillic text moves the
+// caret by one character (two bytes in UTF-8) — and never opens the menu.
+void stageScintillaF10(QMainWindow &window)
+{
+	check(window.menuBar()->isHidden(), "menu hidden in the scintilla key profile");
+	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
+	check(editor, "editor exists");
+	check(editor->send(SCI_GETLENGTH) > 0, "document loaded");
+	window.activateWindow();
+	editor->setFocus();
+	qApp->processEvents();
+	editor->send(SCI_GOTOPOS, 0);
+	qApp->processEvents();
+	check(editor->send(SCI_GETCURRENTPOS) == 0, "caret at the start");
+	key(editor, Qt::Key_F10);
+	qApp->processEvents();
+	check(!popupOpen() && window.menuBar()->isHidden(), "scintilla-bound F10 never opens the menu loop");
+	const auto pos = editor->send(SCI_GETCURRENTPOS);
+	if (pos != 2)
+		qFatal("General preferences: exactly one SCI_CHARRIGHT over one Cyrillic character: position 2, got %lld", static_cast<long long>(pos));
+	// A second press is a second command — proof the delivery is repeatable
+	// and not a one-shot side effect.
+	key(editor, Qt::Key_F10);
+	qApp->processEvents();
+	check(editor->send(SCI_GETCURRENTPOS) == 4, "second press repeats the command exactly once more");
+	std::puts("PASS Scintilla-only F10 binding delivered in VK form exactly once, menu untouched");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// An invalid ini font size: the applied font and the displayed pair agree on
+// the correct system value instead of diverging.
+void stageFontInvalid(QMainWindow &window)
+{
+	QDialog probe;
+	probe.ensurePolished();
+	const QFont system = QApplication::font("QDialog");
+	check(probe.font().pointSize() == system.pointSize(), "invalid ini size applies the system size");
+	check(probe.font().family() == system.family(), "invalid ini size keeps the system family");
+	openPreferencesPage(window, [&](QDialog *dialog) {
+		auto *size = dialog->findChild<QComboBox *>("dialogFontSize");
+		check(size, "size combo exists");
+		if (size->currentData().toInt() != probe.font().pointSize())
+			qFatal("General preferences: displayed size %d != applied system size %d",
+				size->currentData().toInt(), probe.font().pointSize());
+	});
+	std::puts("PASS invalid ini size: applied and displayed system value agree");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -717,6 +805,9 @@ void verify(QMainWindow &window)
 	else if (stage == "fontverify-name") stageFontVerifyName(window);
 	else if (stage == "fontverify-bogus") stageFontVerifyBogus(window);
 	else if (stage == "modes-live") stageModesLive(window);
+	else if (stage == "f10-toggle") stageF10Toggle(window);
+	else if (stage == "scintilla-f10") stageScintillaF10(window);
+	else if (stage == "font-invalid") stageFontInvalid(window);
 	else qFatal("General preferences: unknown stage %s", stage.toUtf8().constData());
 	// No fallback exit here: the interactive stages finish asynchronously
 	// inside their own timers, and exiting early would skip them silently.
