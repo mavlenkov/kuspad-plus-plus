@@ -417,10 +417,11 @@ constexpr auto hideStatusBarKey = "Interface/HideStatusBar";
 constexpr auto dialogFontNameKey = "Interface/DialogFontName";
 constexpr auto dialogFontSizeKey = "Interface/DialogFontSize";
 
-// The size list of the original's IDC_COMBO_DLG_FONT_SIZE inside its 8..24
-// clamp. A hand-edited ini value outside the list is invalid input: the
-// startup application and the page display must agree on the system size
-// instead of applying one thing and showing another.
+// The pickable size list of the original's IDC_COMBO_DLG_FONT_SIZE. The
+// valid ini range is the original's 8..24 clamp: values outside it are
+// invalid input and fall back to the system size, while valid values off
+// the pickable list still apply — the page displays them truthfully by
+// inserting the real value into the combo.
 inline const QVector<int> &dialogFontSizeChoices()
 {
 	static const QVector<int> sizes{8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24};
@@ -999,10 +1000,15 @@ protected:
 		// every unmapped key to the core as the raw Qt code — Qt::Key_F10 is
 		// 0x01000037 where Windows delivers 0x79, so a user binding of an
 		// F-key never matches. The press is re-dispatched in VK form exactly
-		// once, but only for the keys neither side translates to an SCK code
-		// already: those agree on both ends and need nothing.
+		// once, and ONLY the function keys are re-dispatched: they are the
+		// keys neither side translates to anything useful. Punctuation and
+		// the keypad keep the established Qt delivery — the punctuation VKs
+		// are layout-dependent aliases whose raw Qt codes already match the
+		// assigned punctuation bindings, and re-writing them broke the zoom
+		// keys of the default map.
 		if (const int vk = NppShortcutMapper::vkForQtKey(key->key());
-			vk && vk != key->key() && NppShortcutMapper::scintillaKeyCode(vk) == vk)
+			vk && vk != key->key() && key->key() >= Qt::Key_F1 && key->key() <= Qt::Key_F24
+			&& NppShortcutMapper::scintillaKeyCode(vk) == vk)
 		{
 			QKeyEvent rerouted(key->type(), vk, key->modifiers(), key->text(), key->isAutoRepeat(), key->count());
 			ScintillaEditBase::keyPressEvent(&rerouted);
@@ -4818,8 +4824,17 @@ void PreviewWindow::menuAccessKey(bool f10)
 	auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
 	if (popup)
 	{
-		// A second F10 inside the menu loop is the original's exit key: close
-		// the loop, the aboutToHide chain returns the bar to its state.
+		// A second F10 inside the menu loop is the original's exit key. The
+		// active popup may be a SUBMENU deep in the chain while the user
+		// expectation — and the original's menu loop end — is the whole loop:
+		// close the root menu of the chain, the children hide with it and the
+		// aboutToHide chain returns the bar to its state and the focus to the
+		// editor.
+		while (auto *parent = qobject_cast<QMenu *>(popup->parentWidget()))
+			if (isMenuLoopPopup(parent))
+				popup = parent;
+			else
+				break;
 		popup->close();
 		return;
 	}
@@ -5010,19 +5025,21 @@ void PreviewWindow::addPreferencesMenu()
 		const int configuredSize = _preferences.value(dialogFontSizeKey, 0).toInt();
 		// What is displayed is what the next restart applies: an invalid or
 		// unrepresentable ini value falls back to the system size in both
-		// places instead of showing a lie.
+		// places instead of showing a lie. The fallback happens BEFORE the
+		// change signal is connected, so merely opening the page never
+		// rewrites the stored setting.
 		const int systemSize = QApplication::font("QDialog").pointSize();
-		const int displaySize = dialogFontSizeChoices().contains(configuredSize) ? configuredSize : systemSize;
+		const bool sizeValid = configuredSize >= 8 && configuredSize <= 24;
+		const int displaySize = sizeValid ? configuredSize : systemSize;
 		int displayIndex = fontSize->findData(displaySize);
 		if (displayIndex < 0)
 		{
-			// A system size outside the list itself: the nearest entry stands
-			// for it, so the pair never shows a value unrelated to the truth.
-			int best = 0;
-			for (int i = 0; i < fontSize->count(); ++i)
-				if (qAbs(fontSize->itemData(i).toInt() - displaySize) < qAbs(fontSize->itemData(best).toInt() - displaySize))
-					best = i;
-			displayIndex = best;
+			// The effective size itself is outside the factory list — a 13 pt
+			// desktop font above all: the truth must be visible, so the combo
+			// gains the real value as an extra item rather than displaying a
+			// neighbour that was never applied.
+			fontSize->addItem(QString::number(displaySize), displaySize);
+			displayIndex = fontSize->count() - 1;
 		}
 		fontSize->setCurrentIndex(displayIndex);
 		auto *fontName = new QComboBox(fontGroup);
@@ -12236,7 +12253,7 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 			if (!configuredFamily.isEmpty() && QFontDatabase::families().contains(configuredFamily))
 				family = configuredFamily;
 			int size = system.pointSize();
-			if (dialogFontSizeChoices().contains(configuredSize))
+			if (configuredSize >= 8 && configuredSize <= 24)
 				size = configuredSize;
 			app.installEventFilter(new DialogFontFilter(QFont(family, size), &app));
 		}

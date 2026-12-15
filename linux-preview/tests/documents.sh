@@ -499,7 +499,8 @@ HideMenuBar=true
 shortcutsTrustedHash=%s
 ' "$scihash" > "$scicfg/notepad-plus-plus/linux-preview.ini"
     runp "$scicfg" scintilla-f10 english cyrillic.txt
-    # Invalid ini font sizes: applied and displayed system value must agree.
+    # ini font sizes: invalid 99 falls back to the system size, valid unlisted
+    # 13 applies — displayed truth and settings integrity in both.
     for bad in 99 13; do
         badcfg=$(fresh)
         printf '[Interface]
@@ -507,6 +508,15 @@ DialogFontSize=%s
 ' "$bad" > "$badcfg/notepad-plus-plus/linux-preview.ini"
         runp "$badcfg" font-invalid english
     done
+    # Zoom punctuation keys survive the F-key VK re-dispatch.
+    runp "$(fresh)" zoom-keys english
+    # F10 deep inside a submenu closes the whole transient chain.
+    subcfg=$(fresh)
+    cat > "$subcfg/notepad-plus-plus/linux-preview.ini" <<'INI'
+[Interface]
+HideMenuBar=true
+INI
+    runp "$subcfg" f10-submenu english
     exit 0
 fi
 if [[ $probe == ui-language ]]; then

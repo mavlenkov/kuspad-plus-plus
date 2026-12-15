@@ -767,25 +767,103 @@ void stageScintillaF10(QMainWindow &window)
 	std::exit(0);
 }
 
-// An invalid ini font size: the applied font and the displayed pair agree on
-// the correct system value instead of diverging.
+// ini font sizes: invalid values fall back to the system size, valid ones off
+// the pickable list still apply — and in every case the displayed pair IS the
+// applied truth, the stored setting never rewritten by merely opening the page.
 void stageFontInvalid(QMainWindow &window)
 {
+	const int ini = settings().value("Interface/DialogFontSize").toInt();
+	const bool valid = ini >= 8 && ini <= 24;
 	QDialog probe;
 	probe.ensurePolished();
 	const QFont system = QApplication::font("QDialog");
-	check(probe.font().pointSize() == system.pointSize(), "invalid ini size applies the system size");
-	check(probe.font().family() == system.family(), "invalid ini size keeps the system family");
+	const int expected = valid ? ini : system.pointSize();
+	if (probe.font().pointSize() != expected)
+		qFatal("General preferences: ini %d applied as %d, expected %d", ini, probe.font().pointSize(), expected);
 	openPreferencesPage(window, [&](QDialog *dialog) {
 		auto *size = dialog->findChild<QComboBox *>("dialogFontSize");
 		check(size, "size combo exists");
-		if (size->currentData().toInt() != probe.font().pointSize())
-			qFatal("General preferences: displayed size %d != applied system size %d",
-				size->currentData().toInt(), probe.font().pointSize());
+		if (size->currentData().toInt() != expected)
+			qFatal("General preferences: displayed size %d != applied size %d", size->currentData().toInt(), expected);
+		check(size->findData(expected) >= 0, "the applied size is a real combo item, inserted when unlisted");
 	});
-	std::puts("PASS invalid ini size: applied and displayed system value agree");
+	// Merely opening and closing the page must not rewrite the stored value:
+	// the invalid ini entry survives exactly as the user wrote it.
+	if (settings().value("Interface/DialogFontSize").toInt() != ini)
+		qFatal("General preferences: ini size %d rewritten to %d without user input",
+			ini, settings().value("Interface/DialogFontSize").toInt());
+	std::puts("PASS ini size validation: applied and displayed agree, settings uncorrupted");
 	std::fflush(stdout);
 	std::exit(0);
+}
+
+// Ctrl+minus and Ctrl+KP_Subtract keep their default zoom bindings — the VK
+// re-dispatch of the function keys must never rewrite punctuation delivery.
+void stageZoomKeys(QMainWindow &window)
+{
+	auto *editor = qobject_cast<ScintillaEditBase *>(window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"))->currentWidget());
+	check(editor, "editor exists");
+	window.activateWindow();
+	editor->setFocus();
+	qApp->processEvents();
+	check(editor->send(SCI_GETZOOM) == 0, "zoom starts at zero");
+	keyPressOnly(editor, Qt::Key_Minus, Qt::ControlModifier);
+	keyReleaseOnly(editor, Qt::Key_Minus, Qt::ControlModifier);
+	qApp->processEvents();
+	check(editor->send(SCI_GETZOOM) == -1, "Ctrl+minus zooms out once");
+	keyPressOnly(editor, Qt::Key_Minus, Qt::ControlModifier | Qt::KeypadModifier);
+	keyReleaseOnly(editor, Qt::Key_Minus, Qt::ControlModifier | Qt::KeypadModifier);
+	qApp->processEvents();
+	check(editor->send(SCI_GETZOOM) == -2, "Ctrl+keypad-minus zooms out once more");
+	keyPressOnly(editor, Qt::Key_Plus, Qt::ControlModifier);
+	keyReleaseOnly(editor, Qt::Key_Plus, Qt::ControlModifier);
+	qApp->processEvents();
+	check(editor->send(SCI_GETZOOM) == -1, "Ctrl+plus zooms back in");
+	std::puts("PASS Ctrl+minus/keypad-minus/plus zoom bindings intact");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// F10 deep inside a submenu chain of the transient loop closes the WHOLE
+// loop: every popup hides, the bar re-hides, the focus returns to the editor.
+void stageF10InSubmenu(QMainWindow &window)
+{
+	check(window.menuBar()->isHidden(), "menu hidden in the submenu profile");
+	key(focused(&window), Qt::Key_F10);
+	qApp->processEvents();
+	auto *root = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+	check(root, "loop open");
+	QAction *withSub = nullptr;
+	for (auto *item : root->actions())
+		if (item->menu() && item->isEnabled())
+		{
+			withSub = item;
+			break;
+		}
+	check(withSub, "submenu item found");
+	root->setActiveAction(withSub);
+	qApp->processEvents();
+	key(root, Qt::Key_Right);
+	qApp->processEvents();
+	check(withSub->menu()->isVisible(), "submenu chain open");
+	// F10 aimed at the submenu itself — the deepest point of the chain.
+	key(withSub->menu(), Qt::Key_F10);
+	qApp->processEvents();
+	check(!popupOpen(), "F10 inside the submenu closes the whole chain");
+	QTimer::singleShot(400, [&window] {
+		check(window.menuBar()->isHidden(), "bar re-hidden after the chain close");
+		auto *editor = qobject_cast<ScintillaEditBase *>(window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"))->currentWidget());
+		const auto lengthBefore = editor->send(SCI_GETLENGTH);
+		QKeyEvent typeA(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+		QApplication::sendEvent(focused(editor), &typeA);
+		qApp->processEvents();
+		check(editor->send(SCI_GETLENGTH) == lengthBefore + 1, "focus returned to the editor after the chain close");
+		editor->send(SCI_UNDO);
+		qApp->processEvents();
+		std::puts("PASS F10 inside submenu closes the chain, bar hidden, focus returned");
+		std::fflush(stdout);
+		std::exit(0);
+	});
 }
 
 void verify(QMainWindow &window)
@@ -808,6 +886,8 @@ void verify(QMainWindow &window)
 	else if (stage == "f10-toggle") stageF10Toggle(window);
 	else if (stage == "scintilla-f10") stageScintillaF10(window);
 	else if (stage == "font-invalid") stageFontInvalid(window);
+	else if (stage == "zoom-keys") stageZoomKeys(window);
+	else if (stage == "f10-submenu") stageF10InSubmenu(window);
 	else qFatal("General preferences: unknown stage %s", stage.toUtf8().constData());
 	// No fallback exit here: the interactive stages finish asynchronously
 	// inside their own timers, and exiting early would skip them silently.
