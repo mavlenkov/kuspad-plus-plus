@@ -351,6 +351,355 @@ void stageModes(QMainWindow &window)
 	std::exit(0);
 }
 
+// The root menu bar entry whose popup is currently open, or -1.
+int openRootMenu(QMainWindow &window)
+{
+	auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+	if (!popup)
+		return -1;
+	const auto actions = window.menuBar()->actions();
+	for (int i = 0; i < actions.size(); ++i)
+		if (actions.at(i)->menu() == popup)
+			return i;
+	return -2; // a popup that is no root menu of the bar
+}
+
+// Modal and alien refusal: F10/Alt inside the modal Preferences dialog and
+// inside an alien popup never open the menu loop, and a user binding of F10
+// wins over the menu activation exactly like an original accelerator.
+void stageModalGuard(QMainWindow &window)
+{
+	check(window.menuBar()->isHidden(), "menu hidden at startup in the guard profile");
+
+	// 1. Inside the modal dialog the menu access keys belong to the dialog.
+	openPreferencesPage(window, [&](QDialog *dialog) {
+		key(dialog, Qt::Key_F10);
+		qApp->processEvents();
+		check(!popupOpen() && window.menuBar()->isHidden(), "F10 inside the modal dialog opens no menu loop");
+		keyPressOnly(dialog, Qt::Key_Alt, Qt::AltModifier);
+		keyReleaseOnly(dialog, Qt::Key_Alt, Qt::NoModifier);
+		qApp->processEvents();
+		check(!popupOpen() && window.menuBar()->isHidden(), "bare Alt inside the modal dialog opens no menu loop");
+	});
+	QTimer::singleShot(300, [&window] {
+		check(window.menuBar()->isHidden(), "bar still hidden after the dialog closed");
+
+		// 2. An alien popup — anything but a root menu of the bar — owns its keys.
+		QMenu alien;
+		alien.addAction(QStringLiteral("alien"));
+		alien.popup(window.mapToGlobal(QPoint(30, 30)));
+		qApp->processEvents();
+		check(QApplication::activePopupWidget() == &alien, "alien popup active");
+		key(&alien, Qt::Key_F10);
+		qApp->processEvents();
+		check(QApplication::activePopupWidget() == &alien || !popupOpen(), "F10 never replaces an alien popup with the menu loop");
+		check(window.menuBar()->isHidden(), "alien popup keeps the bar hidden");
+		key(&alien, Qt::Key_Escape);
+		qApp->processEvents();
+		check(!popupOpen(), "alien popup closed");
+
+		// 3. A user-bound F10 belongs to its command: no menu activation at
+		// all, and the binding fires — the original accelerator behaviour.
+		QAction *victim = nullptr;
+		for (auto *item : window.findChildren<QAction *>())
+			if (item->data().toInt() == IDM_FILE_NEW && item->isEnabled())
+				victim = item;
+		check(victim, "IDM_FILE_NEW action exists");
+		const auto original = victim->shortcuts();
+		victim->setShortcut(QKeySequence(Qt::Key_F10));
+		qApp->processEvents();
+		auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+		const int before = tabs->count();
+		window.activateWindow();
+		tabs->currentWidget()->setFocus();
+		qApp->processEvents();
+		key(focused(&window), Qt::Key_F10);
+		qApp->processEvents();
+		check(!popupOpen() && window.menuBar()->isHidden(), "user-bound F10 opens no menu loop");
+		check(tabs->count() == before + 1, "user-bound F10 fires its command");
+		victim->setShortcuts(original);
+		qApp->processEvents();
+
+		// 4. With the binding gone the same key opens the loop again.
+		key(focused(&window), Qt::Key_F10);
+		qApp->processEvents();
+		check(popupOpen(), "unbound F10 opens the loop again");
+		closePopup();
+		std::puts("PASS modal/alien refusal and user-bound F10 precedence");
+		std::fflush(stdout);
+		std::exit(0);
+	});
+}
+
+// Root navigation inside the transient loop after a fullscreen round-trip —
+// the acceptance sequence. Left/Right hop across root menus, submenu input
+// stays Qt's own, selection and Escape close the loop with the bar hidden
+// again and focus back in the editor.
+void stageNavigation(QMainWindow &window)
+{
+	check(window.menuBar()->isHidden(), "menu hidden at startup in the navigation profile");
+	// The exact acceptance composition: hidden menu, fullscreen in and out.
+	command(window, IDM_VIEW_FULLSCREENTOGGLE);
+	qApp->processEvents();
+	command(window, IDM_VIEW_FULLSCREENTOGGLE);
+	qApp->processEvents();
+	check(window.menuBar()->isHidden(), "menu still hidden after the fullscreen round-trip");
+	window.activateWindow();
+	if (auto *tabs0 = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")))
+		if (tabs0->currentWidget())
+			tabs0->currentWidget()->setFocus();
+	qApp->processEvents();
+
+	key(focused(&window), Qt::Key_F10);
+	qApp->processEvents();
+	check(openRootMenu(window) == 0, "F10 opens the first root menu");
+
+	auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+	key(popup, Qt::Key_Right);
+	qApp->processEvents();
+	check(openRootMenu(window) == 1, "Right hops to the second root menu");
+	key(qobject_cast<QMenu *>(QApplication::activePopupWidget()), Qt::Key_Right);
+	qApp->processEvents();
+	check(openRootMenu(window) == 2, "Right hops to the third root menu");
+	key(qobject_cast<QMenu *>(QApplication::activePopupWidget()), Qt::Key_Left);
+	qApp->processEvents();
+	check(openRootMenu(window) == 1, "Left hops back to the second root menu");
+	const int last = window.menuBar()->actions().size() - 1;
+	key(qobject_cast<QMenu *>(QApplication::activePopupWidget()), Qt::Key_Left);
+	key(qobject_cast<QMenu *>(QApplication::activePopupWidget()), Qt::Key_Left);
+	qApp->processEvents();
+	check(openRootMenu(window) == last, "Left wraps around to the last root menu");
+
+	// Submenu input is Qt's own: Right on a highlighted item carrying a
+	// submenu opens the submenu instead of hopping. Find a root menu with a
+	// submenu item — the first root menu always has one in this menu set.
+	key(qobject_cast<QMenu *>(QApplication::activePopupWidget()), Qt::Key_Escape);
+	qApp->processEvents();
+	QTimer::singleShot(400, [&window] {
+		key(focused(&window), Qt::Key_F10);
+		qApp->processEvents();
+		check(openRootMenu(window) == 0, "loop reopened at the first root menu");
+		auto *root = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+		QAction *withSub = nullptr;
+		for (auto *item : root->actions())
+			if (item->menu() && item->isEnabled())
+			{
+				withSub = item;
+				break;
+			}
+		check(withSub, "first root menu has a submenu item");
+		root->setActiveAction(withSub);
+		qApp->processEvents();
+		key(root, Qt::Key_Right);
+		qApp->processEvents();
+		check(withSub->menu()->isVisible(), "Right on a submenu item opens the submenu, no hop");
+		// Left inside the submenu chain closes the submenu — Qt's own again.
+		key(withSub->menu(), Qt::Key_Left);
+		qApp->processEvents();
+		check(!withSub->menu()->isVisible() && root->isVisible(), "Left closes the submenu back to the root");
+		// The highlight stays on the submenu parent after the close, so Right
+		// would re-enter it — exactly like the original. Move the highlight to
+		// a leaf item first: the hop belongs to the leaf positions.
+		QAction *leaf = nullptr;
+		for (auto *item : root->actions())
+			if (!item->menu() && !item->isSeparator() && item->isEnabled())
+			{
+				leaf = item;
+				break;
+			}
+		check(leaf, "first root menu has a leaf item");
+		root->setActiveAction(leaf);
+		qApp->processEvents();
+		key(root, Qt::Key_Right);
+		qApp->processEvents();
+		check(openRootMenu(window) == 1, "Right on a leaf item hops across the root menus");
+
+		// Escape closes the loop: the bar re-hides and the focus returns to
+		// the editor — proven by real typed input afterwards.
+		key(qobject_cast<QMenu *>(QApplication::activePopupWidget()), Qt::Key_Escape);
+		qApp->processEvents();
+		check(!popupOpen(), "Escape closes the whole loop");
+		QTimer::singleShot(400, [&window] {
+			check(window.menuBar()->isHidden(), "bar re-hidden after Escape");
+			auto *editor = qobject_cast<ScintillaEditBase *>(window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"))->currentWidget());
+			check(editor, "editor exists");
+			const auto lengthBefore = editor->send(SCI_GETLENGTH);
+			QKeyEvent typeA(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+			QApplication::sendEvent(focused(editor), &typeA);
+			qApp->processEvents();
+			check(editor->send(SCI_GETLENGTH) == lengthBefore + 1, "focus returned to the editor after the loop");
+			editor->send(SCI_UNDO);
+			qApp->processEvents();
+
+			// Activation by F10 twice toggles the loop closed — no slot
+			// multiplication: a single watcher follows the hops.
+			key(focused(&window), Qt::Key_F10);
+			qApp->processEvents();
+			check(popupOpen(), "loop reopened for the toggle check");
+			key(qobject_cast<QMenu *>(QApplication::activePopupWidget()), Qt::Key_Right);
+			qApp->processEvents();
+			QTimer::singleShot(500, [&window] {
+				key(focused(&window), Qt::Key_F10);
+				qApp->processEvents();
+				check(!popupOpen(), "second F10 inside the loop closes it after a hop");
+				QTimer::singleShot(400, [&window] {
+					check(window.menuBar()->isHidden(), "bar re-hidden after the toggle close");
+					std::puts("PASS root navigation, submenu behaviour, close paths and focus return");
+					std::fflush(stdout);
+					std::exit(0);
+				});
+			});
+		});
+	});
+}
+
+// Independent dialog font halves: only the size written through the real
+// combo — the family key must stay absent from the profile.
+void stageFontSetSize(QMainWindow &window)
+{
+	openPreferencesPage(window, [&](QDialog *dialog) {
+		auto *size = dialog->findChild<QComboBox *>("dialogFontSize");
+		const int index14 = size->findData(14);
+		check(index14 >= 0, "size 14 listed");
+		size->setCurrentIndex(index14);
+		qApp->processEvents();
+	});
+	check(settings().value("Interface/DialogFontSize").toInt() == 14, "size persisted alone");
+	check(!settings().contains("Interface/DialogFontName"), "family key untouched when only the size changes");
+	std::puts("PASS size-only font persisted independently");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+void stageFontVerifySize(QMainWindow &window)
+{
+	QDialog dialog;
+	dialog.ensurePolished();
+	const QFont system = QApplication::font("QDialog");
+	check(dialog.font().pointSize() == 14, "size-only choice applies after restart");
+	check(dialog.font().family() == system.family(), "size-only choice keeps the system family");
+	std::puts("PASS restart font: configured size with system family");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+void stageFontSetName(QMainWindow &window)
+{
+	openPreferencesPage(window, [&](QDialog *dialog) {
+		auto *name = dialog->findChild<QComboBox *>("dialogFontName");
+		const QString system = QApplication::font().family();
+		int chosen = -1;
+		for (int i = 0; i < name->count() && chosen < 0; ++i)
+			if (!name->itemText(i).isEmpty() && name->itemText(i) != system)
+				chosen = i;
+		check(chosen >= 0, "a non-system family exists");
+		name->setCurrentIndex(chosen);
+		qApp->processEvents();
+	});
+	check(!settings().value("Interface/DialogFontName").toString().isEmpty(), "family persisted alone");
+	check(!settings().contains("Interface/DialogFontSize"), "size key untouched when only the family changes");
+	std::puts("PASS family-only font persisted independently");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+void stageFontVerifyName(QMainWindow &window)
+{
+	const QString family = settings().value("Interface/DialogFontName").toString();
+	QDialog dialog;
+	dialog.ensurePolished();
+	const QFont system = QApplication::font("QDialog");
+	check(dialog.font().family() == family, "family-only choice applies after restart");
+	check(dialog.font().pointSize() == system.pointSize(), "family-only choice keeps the system size");
+	std::puts("PASS restart font: configured family with system size");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// A family that does not exist on this machine degrades to the system family
+// while the configured size still applies — the safe Linux fallback.
+void stageFontVerifyBogus(QMainWindow &window)
+{
+	QDialog dialog;
+	dialog.ensurePolished();
+	const QFont system = QApplication::font("QDialog");
+	check(dialog.font().pointSize() == 12, "configured size survives a missing family");
+	check(dialog.font().family() == system.family(), "missing family falls back to the system family");
+	std::puts("PASS restart font: missing family fallback keeps the size");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// Live visibility changes INSIDE the special modes win over the entry state
+// in both directions — the exit restore follows the current configuration.
+void stageModesLive(QMainWindow &window)
+{
+	check(window.menuBar()->isVisible() && window.statusBar()->isVisible(), "everything visible at the start");
+	command(window, IDM_VIEW_FULLSCREENTOGGLE);
+	qApp->processEvents();
+	check(window.menuBar()->isHidden(), "fullscreen hides the menu");
+	// Hide the menu by preference INSIDE the mode: the mode keeps owning the
+	// chrome (the bar does not reappear mid-mode), the choice persists.
+	openPreferencesPage(window, [&](QDialog *dialog) {
+		dialog->findChild<QCheckBox *>("hideMenuBar")->click();
+		qApp->processEvents();
+		check(window.menuBar()->isHidden(), "mode still owns the hidden bar after the live toggle");
+	});
+	QTimer::singleShot(300, [&window] {
+		check(settings().value("Interface/HideMenuBar", false).toBool(), "choice persisted inside the mode");
+		command(window, IDM_VIEW_FULLSCREENTOGGLE);
+		qApp->processEvents();
+		check(window.menuBar()->isHidden(), "fullscreen exit keeps the NEW hidden state — not the stale visible capture");
+
+		// The reverse direction inside the mode: show again, exit, visible.
+		command(window, IDM_VIEW_FULLSCREENTOGGLE);
+		qApp->processEvents();
+		openPreferencesPage(window, [&](QDialog *dialog) {
+			dialog->findChild<QCheckBox *>("hideMenuBar")->click();
+			qApp->processEvents();
+		});
+		QTimer::singleShot(300, [&window] {
+			check(!settings().value("Interface/HideMenuBar", true).toBool(), "reverse choice persisted inside the mode");
+			command(window, IDM_VIEW_FULLSCREENTOGGLE);
+			qApp->processEvents();
+			check(window.menuBar()->isVisible(), "fullscreen exit restores the NEW visible state");
+
+			// Post-it and the status bar, both directions nested with
+			// fullscreen: hide the status inside the nested composition.
+			command(window, IDM_VIEW_FULLSCREENTOGGLE);
+			qApp->processEvents();
+			command(window, IDM_VIEW_POSTIT);
+			qApp->processEvents();
+			openPreferencesPage(window, [&](QDialog *dialog) {
+				dialog->findChild<QCheckBox *>("hideStatusBar")->click();
+				dialog->findChild<QCheckBox *>("hideMenuBar")->click();
+				qApp->processEvents();
+			});
+			QTimer::singleShot(300, [&window] {
+				command(window, IDM_VIEW_POSTIT);
+				qApp->processEvents();
+				command(window, IDM_VIEW_FULLSCREENTOGGLE);
+				qApp->processEvents();
+				check(window.statusBar()->isHidden(), "nested exit keeps the NEW hidden status bar");
+				check(window.menuBar()->isHidden(), "nested exit keeps the NEW hidden menu");
+				// And back to fully visible without a restart.
+				openPreferencesPage(window, [](QDialog *dialog) {
+					dialog->findChild<QCheckBox *>("hideStatusBar")->click();
+					dialog->findChild<QCheckBox *>("hideMenuBar")->click();
+					qApp->processEvents();
+				});
+				QTimer::singleShot(300, [&window] {
+					check(window.menuBar()->isVisible() && window.statusBar()->isVisible(),
+						"everything restored live without a restart");
+					std::puts("PASS in-mode visibility changes win in both directions, nested modes included");
+					std::fflush(stdout);
+					std::exit(0);
+				});
+			});
+		});
+	});
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -360,6 +709,14 @@ void verify(QMainWindow &window)
 	else if (stage == "fontset") stageFontSet(window);
 	else if (stage == "fontverify") stageFontVerify(window);
 	else if (stage == "modes") stageModes(window);
+	else if (stage == "modal-guard") stageModalGuard(window);
+	else if (stage == "navigation") stageNavigation(window);
+	else if (stage == "fontset-size") stageFontSetSize(window);
+	else if (stage == "fontverify-size") stageFontVerifySize(window);
+	else if (stage == "fontset-name") stageFontSetName(window);
+	else if (stage == "fontverify-name") stageFontVerifyName(window);
+	else if (stage == "fontverify-bogus") stageFontVerifyBogus(window);
+	else if (stage == "modes-live") stageModesLive(window);
 	else qFatal("General preferences: unknown stage %s", stage.toUtf8().constData());
 	// No fallback exit here: the interactive stages finish asynchronously
 	// inside their own timers, and exiting early would skip them silently.

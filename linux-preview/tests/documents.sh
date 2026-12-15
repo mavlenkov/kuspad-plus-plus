@@ -438,6 +438,39 @@ INI
     runp "$fontcfg" fontset english
     runp "$fontcfg" fontverify english
     runp "$(fresh)" modes english
+    # Modal/alien refusal, user-bound F10 precedence, root navigation — each on
+    # its own seeded hidden profile because the persist stage restores the
+    # visibility of the shared one at its end.
+    guardcfg=$(fresh)
+    cat > "$guardcfg/notepad-plus-plus/linux-preview.ini" <<'INI'
+[Interface]
+HideMenuBar=true
+INI
+    runp "$guardcfg" modal-guard english
+    navcfg=$(fresh)
+    cat > "$navcfg/notepad-plus-plus/linux-preview.ini" <<'INI'
+[Interface]
+HideMenuBar=true
+INI
+    runp "$navcfg" navigation english
+    # Independent font halves: size-only and family-only profiles, each written
+    # through the real controls and verified after the restart.
+    sizecfg=$(fresh)
+    runp "$sizecfg" fontset-size english
+    runp "$sizecfg" fontverify-size english
+    namecfg=$(fresh)
+    runp "$namecfg" fontset-name english
+    runp "$namecfg" fontverify-name english
+    # A vanished family degrades to the system family, the size survives.
+    boguscfg=$(fresh)
+    cat > "$boguscfg/notepad-plus-plus/linux-preview.ini" <<'INI'
+[Interface]
+DialogFontName=NoSuchFamilyAnywhere123
+DialogFontSize=12
+INI
+    runp "$boguscfg" fontverify-bogus english
+    # Live visibility changes inside the special modes, both directions.
+    runp "$(fresh)" modes-live english
     exit 0
 fi
 if [[ $probe == ui-language ]]; then

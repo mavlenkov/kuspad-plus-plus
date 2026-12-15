@@ -1071,6 +1071,7 @@ class MenuAccessFilter final : public QObject
 {
 public:
 	std::function<void(bool f10)> activate;
+	std::function<bool(int key)> navigate;
 
 	bool eventFilter(QObject *, QEvent *event) override
 	{
@@ -1079,6 +1080,9 @@ public:
 		if (event->type() == QEvent::KeyPress)
 		{
 			auto *key = static_cast<QKeyEvent *>(event);
+			if (navigate && (key->key() == Qt::Key_Left || key->key() == Qt::Key_Right)
+				&& key->modifiers() == Qt::NoModifier && !key->isAutoRepeat() && navigate(key->key()))
+				return true;
 			if (key->key() == Qt::Key_F10 && key->modifiers() == Qt::NoModifier && !key->isAutoRepeat())
 			{
 				activate(true);
@@ -1227,8 +1231,6 @@ private:
 		bool fullScreen = false;
 		bool postIt = false;
 		bool distractionFree = false;
-		bool menuWasVisible = true;
-		bool statusWasVisible = true;
 		std::array<bool, 2> tabWasVisible{true, true};
 		bool framelessWas = false;
 		bool alwaysOnTopWas = false;
@@ -1448,6 +1450,9 @@ private:
 	void applyStatusBarVisibility();
 	void applyRightShortcutsVisibility();
 	void menuAccessKey(bool f10);
+	bool isMenuLoopPopup(QWidget *widget) const;
+	bool menuHop(int key);
+	void watchLoopMenu(QMenu *menu);
 	void endTransientMenu();
 	MenuAccessFilter _menuAccess;
 	bool _menuTransient = false;
@@ -4705,16 +4710,66 @@ void PreviewWindow::applyRightShortcutsVisibility()
 // item sits, so arrow keys, mnemonics and the mouse all work in the real
 // menu tree. When the menu interaction ends with no popup left, the bar
 // returns to the hidden state the configuration asks for.
+// True when the widget belongs to the menu loop of the main menu bar: a root
+// menu of the bar or a submenu chain hanging off one. Alien popups — context
+// menus, completers, anything else — are not the loop.
+bool PreviewWindow::isMenuLoopPopup(QWidget *widget) const
+{
+	for (auto *menu = qobject_cast<QMenu *>(widget); menu; )
+	{
+		for (auto *action : menuBar()->actions())
+			if (action->menu() == menu)
+				return true;
+		auto *parentMenu = qobject_cast<QMenu *>(menu->parentWidget());
+		if (parentMenu == menu)
+			break;
+		menu = parentMenu;
+	}
+	return false;
+}
+
+// Left/Right navigation swaps one popup for the next inside the same loop,
+// so the end-of-loop watcher follows the CURRENT root menu instead of the
+// one the loop started with: only a genuinely empty popup state after the
+// event turn means the loop exited — selection, Escape or a click outside
+// alike. Exactly one watcher at a time: repeated activations replace it.
+void PreviewWindow::watchLoopMenu(QMenu *menu)
+{
+	if (_transientHideWatch)
+		disconnect(_transientHideWatch);
+	_transientHideWatch = connect(menu, &QMenu::aboutToHide, this, [this] {
+		QTimer::singleShot(0, this, [this] {
+			if (!QApplication::activePopupWidget())
+				endTransientMenu();
+		});
+	});
+}
+
 void PreviewWindow::menuAccessKey(bool f10)
 {
-	Q_UNUSED(f10);
 	if (!isVisible() || menuBar()->actions().isEmpty())
+		return;
+	// The key belongs to whoever owns the input now: a modal dialog — the
+	// unsaved-changes warning above all — keeps its keyboard focus exactly
+	// like the original, where a modal dialog box swallows the menu loop
+	// activation whole. The same goes for an alien popup: the menu access key
+	// never interrupts a context menu or another application's grab.
+	if (QApplication::activeModalWidget())
+		return;
+	if (auto *alien = QApplication::activePopupWidget(); alien && !isMenuLoopPopup(alien))
 		return;
 	// The platform menu system re-delivers the activating key while the popup
 	// grab settles — the same press can arrive several times inside a few
 	// milliseconds. Only a genuinely later press is the user's toggle-off.
 	if (_menuActivationGuard.isValid() && _menuActivationGuard.elapsed() < 300)
 		return;
+	// A user-assigned F10 belongs to its command exactly like an accelerator
+	// of the original winning over the menu activation: the bindings live on
+	// the actions themselves, so a collision means the menu stays closed.
+	if (f10)
+		for (auto *action : findChildren<QAction *>())
+			if (action->isEnabled() && action->shortcuts().contains(QKeySequence(Qt::Key_F10)))
+				return;
 	_menuActivationGuard.start();
 	auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
 	if (popup)
@@ -4737,26 +4792,65 @@ void PreviewWindow::menuAccessKey(bool f10)
 		endTransientMenu();
 		return;
 	}
-	// Left/Right navigation swaps one popup for the next inside the same
-	// loop: only a genuinely empty popup state after the event turn means the
-	// loop exited — selection, Escape or a click outside alike. Exactly one
-	// watcher at a time: repeated activations replace it.
-	if (_transientHideWatch)
-		disconnect(_transientHideWatch);
-	_transientHideWatch = connect(menu, &QMenu::aboutToHide, this, [this] {
-		QTimer::singleShot(0, this, [this] {
-			if (!QApplication::activePopupWidget())
-				endTransientMenu();
-		});
-	});
+	watchLoopMenu(menu);
 	// The popup opens on the next event turn: a just-reshown bar has no valid
 	// item geometry inside the key press itself, and a popup positioned from a
-	// stale rectangle is dismissed by the platform before it ever appears.
+	// stale rectangle is dismissed by the platform before it ever appears. The
+	// refusal conditions are re-checked at fire time — a modal warning or an
+	// alien popup that appeared in between keeps the keyboard untouched.
 	QTimer::singleShot(0, this, [this, menu, first] {
-		if (menuBar()->isHidden() || !menuBar()->actions().contains(first))
+		if (menuBar()->isHidden() || !menuBar()->actions().contains(first)
+			|| QApplication::activeModalWidget()
+			|| (QApplication::activePopupWidget() && !isMenuLoopPopup(QApplication::activePopupWidget())))
 			return;
 		menu->popup(menuBar()->mapToGlobal(menuBar()->actionGeometry(first).bottomLeft()));
 	});
+}
+
+// Left/Right at the root level of the menu loop hops to the neighbouring root
+// menu exactly like the Windows menu bar of the original. Qt leaves popups
+// opened without the bar itself isolated, so the hop is done here: it applies
+// only when exactly one visible menu exists and it is a ROOT menu of the bar
+// (a submenu chain open anywhere means the keys belong to Qt's own submenu
+// navigation), and Right on an item with a closed submenu still opens that
+// submenu first — the original's order.
+bool PreviewWindow::menuHop(int key)
+{
+	if (key != Qt::Key_Left && key != Qt::Key_Right)
+		return false;
+	QMenu *visible = nullptr;
+	int count = 0;
+	for (auto *widget : QApplication::topLevelWidgets())
+		if (auto *menu = qobject_cast<QMenu *>(widget); menu && menu->isVisible() && !menu->isHidden())
+		{
+			++count;
+			visible = menu;
+		}
+	if (count != 1 || !visible)
+		return false;
+	QAction *current = nullptr;
+	const auto actions = menuBar()->actions();
+	for (auto *action : actions)
+		if (action->menu() == visible)
+		{
+			current = action;
+			break;
+		}
+	if (!current)
+		return false;
+	if (key == Qt::Key_Right)
+		if (auto *item = visible->activeAction(); item && item->menu())
+			return false; // Qt opens the submenu, exactly like the original
+	const int index = actions.indexOf(current);
+	const int neighbour = (index + (key == Qt::Key_Right ? 1 : -1) + actions.size()) % actions.size();
+	auto *target = actions.at(neighbour);
+	auto *menu = target ? target->menu() : nullptr;
+	if (!menu)
+		return false;
+	visible->close();
+	menu->popup(menuBar()->mapToGlobal(menuBar()->actionGeometry(target).bottomLeft()));
+	watchLoopMenu(menu);
+	return true;
 }
 
 void PreviewWindow::endTransientMenu()
@@ -4766,6 +4860,11 @@ void PreviewWindow::endTransientMenu()
 	_menuTransient = false;
 	if (menuShouldBeHidden())
 		menuBar()->hide();
+	// WM_EXITMENULOOP of the original returns the input focus to the editing
+	// view — the hidden bar must never keep it.
+	if (!QApplication::activeModalWidget() && !QApplication::activePopupWidget())
+		if (auto *page = currentDocument())
+			page->setFocus();
 }
 
 void PreviewWindow::addPreferencesMenu()
@@ -10357,14 +10456,10 @@ void PreviewWindow::fullScreenToggle()
 		captureWindowSnapshot(_special.normalSnapshot);
 		if (!_special.postIt)
 		{
-			// Hide the menu and the toolbars, remembering what was visible.
-			// The capture is the user's configured visibility rather than the
-			// momentary widget state: a transiently Alt/F10-shown bar in a
-			// hidden-menu configuration must still come back hidden, exactly
-			// the answer the configuration of the original would give.
-			_special.menuWasVisible = !_preferences.value(hideMenuBarKey, false).toBool();
-			if (_special.menuWasVisible)
-				menuBar()->hide();
+			// Hide the menu and the toolbars. Nothing is captured for the
+			// menu: the restore at exit reads the CURRENT configured
+			// visibility, so a change applied inside the mode is honoured.
+			menuBar()->hide();
 			_special.visibleToolbars.clear();
 			for (auto *bar : findChildren<QToolBar *>())
 				if (!bar->isHidden() && !bar->objectName().contains("restore", Qt::CaseInsensitive))
@@ -10381,8 +10476,11 @@ void PreviewWindow::fullScreenToggle()
 		restoreWindowSnapshot(_special.normalSnapshot);
 		if (!_special.postIt)
 		{
-			if (_special.menuWasVisible)
-				menuBar()->show();
+			// The restore is the CURRENT configured visibility, not the entry
+			// capture: toggling the General setting inside the mode must win
+			// in both directions — exactly what the live NPPM_HIDEMENU
+			// broadcast of the original would leave behind.
+			menuBar()->setVisible(!_preferences.value(hideMenuBarKey, false).toBool());
 			for (const auto &bar : _special.visibleToolbars)
 				if (bar)
 					bar->show();
@@ -10470,19 +10568,17 @@ void PreviewWindow::postItToggle()
 		// from the whole widget's and belongs to each view separately.
 		for (int i = 0; i < static_cast<int>(_views.size()); ++i)
 			_special.tabWasVisible[i] = _views[i]->tabBar()->isVisible();
-		// _beforeSpecialView._isStatusbarShown = nppGUI._statusBarShow of the
-		// original: the capture is the configured visibility, never the
-		// momentary widget state.
-		_special.statusWasVisible = !_preferences.value(hideStatusBarKey, false).toBool();
-		if (_special.statusWasVisible)
+		// Nothing is captured for the status bar either: the exit restore
+		// reads the CURRENT configured visibility — the preference already
+		// answers exactly what _beforeSpecialView._isStatusbarShown =
+		// nppGUI._statusBarShow captured in the original.
+		if (!_preferences.value(hideStatusBarKey, false).toBool())
 			statusBar()->hide();
 		for (auto *view : _views)
 			view->tabBar()->hide();
 		if (!_special.fullScreen)
 		{
-			_special.menuWasVisible = !_preferences.value(hideMenuBarKey, false).toBool();
-			if (_special.menuWasVisible)
-				menuBar()->hide();
+			menuBar()->hide();
 			_special.visibleToolbars.clear();
 			for (auto *bar : findChildren<QToolBar *>())
 				if (!bar->isHidden())
@@ -10515,15 +10611,13 @@ void PreviewWindow::postItToggle()
 	{
 		if (!_special.fullScreen)
 		{
-			if (_special.menuWasVisible)
-				menuBar()->show();
+			menuBar()->setVisible(!_preferences.value(hideMenuBarKey, false).toBool());
 			for (const auto &bar : _special.visibleToolbars)
 				if (bar)
 					bar->show();
 			_special.visibleToolbars.clear();
 		}
-		if (_special.statusWasVisible)
-			statusBar()->show();
+		statusBar()->setVisible(!_preferences.value(hideStatusBarKey, false).toBool());
 		for (int i = 0; i < static_cast<int>(_views.size()); ++i)
 			_views[i]->tabBar()->setVisible(_special.tabWasVisible[i]);
 		// The frame and the geometry come back BEFORE the pin: toggling the
@@ -12031,6 +12125,7 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 	// show, and the Alt/F10 access filter starts watching immediately — with
 	// the bar hidden it is the only menu access, exactly like the original.
 	_menuAccess.activate = [this](bool f10) { menuAccessKey(f10); };
+	_menuAccess.navigate = [this](int key) { return menuHop(key); };
 	qApp->installEventFilter(&_menuAccess);
 	applyMenuVisibility();
 	applyStatusBarVisibility();
@@ -12063,15 +12158,28 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 		QGuiApplication::setDesktopFileName(QStringLiteral("notepad-plus-plus"));
 	{
 		// Dialog Font of the General page, applied once at startup exactly like
-		// the original's restart requirement. The safe Linux fallback: an empty
-		// choice or a family this machine does not have leaves the system font
-		// in place instead of silently substituting a lookalike, and the size
-		// is clamped to the original's 8..24 combo range.
+		// the original's restart requirement. Family and size are independent
+		// settings like the original's DEFAULT_DLG_FONT pair: each unconfigured
+		// half comes from the system dialog font, so changing only the size or
+		// only the family is honoured in full. The safe Linux fallback: a
+		// family this machine no longer has degrades to the system family
+		// instead of silently substituting a lookalike — the configured size
+		// still applies — and the size is clamped to the original's 8..24
+		// combo range.
 		const QSettings startupSettings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
-		const QString family = startupSettings.value(dialogFontNameKey).toString();
-		const int size = startupSettings.value(dialogFontSizeKey, 0).toInt();
-		if (!family.isEmpty() && size >= 8 && size <= 24 && QFontDatabase::families().contains(family))
+		const QString configuredFamily = startupSettings.value(dialogFontNameKey).toString();
+		const int configuredSize = startupSettings.value(dialogFontSizeKey, 0).toInt();
+		if (!configuredFamily.isEmpty() || configuredSize)
+		{
+			const QFont system = QApplication::font("QDialog");
+			QString family = system.family();
+			if (!configuredFamily.isEmpty() && QFontDatabase::families().contains(configuredFamily))
+				family = configuredFamily;
+			int size = system.pointSize();
+			if (configuredSize >= 8 && configuredSize <= 24)
+				size = configuredSize;
 			app.installEventFilter(new DialogFontFilter(QFont(family, size), &app));
+		}
 	}
 	QLocale::setDefault(regionalFormats);
 	app.setLayoutDirection(language.value("rtl").toBool() ? Qt::RightToLeft : Qt::LeftToRight);
