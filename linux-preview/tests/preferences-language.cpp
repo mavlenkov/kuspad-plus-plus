@@ -292,7 +292,6 @@ void verify(QDialog &dialog)
 			const auto *languages = stack->currentWidget()->findChild<QComboBox *>("uiLanguage");
 			if (!languages || !languages->isVisible() || languages->itemText(0) != port("preferences.system-language"))
 				qFatal("Missing translated system-language choice for %s", qPrintable(language));
-			captions.append(port("preferences.language-restart"));
 		}
 		if (QLatin1String(section) == QLatin1String("MultiInstance"))
 		{

@@ -412,6 +412,10 @@ if [[ $probe == preferences-language || $probe == file-language || $probe == doc
 fi
 if [[ $probe == ui-language ]]; then
     unset NPP_UI_LANGUAGE LANGUAGE
+    # UTF-16LE fixture with exactly two "fn" occurrences: the count check of the
+    # probe still passes, while the integrity scenario edits and saves a document
+    # in a non-trivial encoding through the live switch.
+    python3 -c 'import sys; open("livetest.txt", "wb").write(b"\xff\xfe" + "alpha fn beta\ngamma fn delta\nomega\n".encode("utf-16-le"))'
     for expected in german russian welsh arabic english; do
         case $expected in
             german) choice=russian ;;
@@ -422,8 +426,10 @@ if [[ $probe == ui-language ]]; then
         esac
         locale_name=de_DE.UTF-8
         [[ $expected != english ]] || locale_name=en_US.UTF-8
-        timeout 30s "${probe_env[@]}" LC_ALL="$locale_name" PREVIEW_EXPECT_LANGUAGE="$expected" \
-            PREVIEW_SELECT_LANGUAGE="$choice" "$preview/work/npp-linux-preview" -nosession --demo
+        integrity_env=()
+        [[ $expected != german ]] || integrity_env=(PREVIEW_INTEGRITY=1)
+        timeout 30s "${probe_env[@]}" LC_ALL="$locale_name" PREVIEW_EXPECT_LANGUAGE="$expected" "${integrity_env[@]}" \
+            PREVIEW_SELECT_LANGUAGE="$choice" "$preview/work/npp-linux-preview" -nosession livetest.txt
     done
     exit 0
 fi

@@ -1271,6 +1271,7 @@ private:
 	DocumentPage *findFile(const QString &path, const DocumentPage *except = nullptr) const;
 	void updatePosition(const DocumentPage *page);
 	void updateCaption(DocumentPage *page, bool dirty);
+	void retranslateUi();
 	void updateWindowTitle(DocumentPage *page);
 	void updateContentTitle(DocumentPage *page);
 	bool tabNameInUse(const QString &title) const;
@@ -1691,6 +1692,42 @@ void PreviewWindow::updatePosition(const DocumentPage *page)
 	if (_navigation)
 		_navigation->refresh();
 	_editorStatus->refresh(*page);
+}
+
+// reloadLang of the original for the running window: changeMenuLang on the
+// menu bar, the dock captions, the untitled tab labels and window title, the
+// status bar panes. Editor context menus are filled per show from the same
+// command captions, so they follow automatically; every dialog created after
+// the switch reads the new catalog at construction, exactly like the
+// changeDlgLang-on-create model of the original.
+void PreviewWindow::retranslateUi()
+{
+	_menus.retranslate();
+	if (_characterPanel)
+		_characterPanel->setWindowTitle(NppUiLanguage::panel("AsciiInsertion", "PanelTitle"));
+	if (_clipboardHistory)
+		_clipboardHistory->setWindowTitle(NppUiLanguage::panel("ClipboardHistory", "PanelTitle"));
+	if (_documentList)
+		_documentList->setWindowTitle(NppUiLanguage::panel("DocList", "PanelTitle"));
+	if (_workspace)
+		_workspace->setWindowTitle(NppUiLanguage::panel("FolderAsWorkspace", "PanelTitle"));
+	if (_documentMap)
+		_documentMap->setWindowTitle(NppUiLanguage::panel("DocumentMap", "PanelTitle"));
+	if (_functionList)
+		_functionList->setWindowTitle(NppUiLanguage::panel("FunctionList", "PanelTitle"));
+	if (_results)
+		_results->setWindowTitle(NppUiLanguage::misc("find-result-caption"));
+	if (_userDefineDock)
+		_userDefineDock->setWindowTitle(NppUiLanguage::attribute("UserDefine", "title", QStringLiteral("User Defined Language v2.1")));
+	for (int i = 0; i < 3; ++i)
+		if (_projects[i])
+			_projects[i]->setWindowTitle(NppUiLanguage::panel("ProjectManager", "PanelTitle") + u' ' + QString::number(i + 1));
+	const auto &language = NppUiLanguage::catalog().languages.value(NppUiLanguage::catalog().id).toObject();
+	qApp->setLayoutDirection(language.value("rtl").toBool() ? Qt::RightToLeft : Qt::LeftToRight);
+	for (auto *page : uniqueDocuments())
+		updateCaption(page, page->isDirty());
+	if (auto *page = currentDocument())
+		updateActiveInfo(page);
 }
 
 void PreviewWindow::updateCaption(DocumentPage *page, bool dirty)
@@ -4402,13 +4439,31 @@ void PreviewWindow::addPreferencesMenu()
 		dialog.setWindowTitle(NppUiLanguage::attribute("Preference", "title", "Preferences"));
 		auto *layout = new QGridLayout(&dialog);
 		auto *categories = new QListWidget(&dialog);
-		for (const char *section : {"Preference/Global", "Preference/Tabbar", "Preference/Scintillas", "Preference/Scintillas2", "Preference/MarginsBorderEdge", "Preference/NewDoc", "Preference/DefaultDir", "Preference/RecentFilesHistory", "Preference/Indentation", "Preference/Highlighting",
-			"Preference/Searching", "Preference/Backup", "Preference/MultiInstance", "Preference/Print", "Preference/AutoCompletion", "Preference/Delimiter", "Preference/Performance", "Preference/Cloud", "Preference/SearchEngine", "Preference/MISC"})
-			categories->addItem(NppUiLanguage::attribute(section, "title"));
 		categories->setMaximumWidth(190);
 		layout->addWidget(categories, 0, 0);
 		auto *pages = new QStackedWidget(&dialog);
 		layout->addWidget(pages, 0, 1);
+		connect(categories, &QListWidget::currentRowChanged, pages, &QStackedWidget::setCurrentIndex);
+		auto *close = new QPushButton(&dialog);
+		connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+		layout->addWidget(close, 1, 1, Qt::AlignRight);
+		// changePreferenceDlgLang of the original: the dialog stays open and is
+		// re-read in the new language in place. Only the content widgets are
+		// recreated — categories/pages/close survive, so their connections are
+		// never duplicated, and the current row is restored around the rebuild.
+		std::function<void()> rebuild = [&] {
+			const int row = categories->currentRow();
+			while (auto *stale = pages->widget(0))
+			{
+				pages->removeWidget(stale);
+				stale->deleteLater();
+			}
+			categories->clear();
+			close->setText(NppUiLanguage::dialog("Preference", IDC_BUTTON_CLOSE));
+			dialog.setWindowTitle(NppUiLanguage::attribute("Preference", "title", "Preferences"));
+			for (const char *section : {"Preference/Global", "Preference/Tabbar", "Preference/Scintillas", "Preference/Scintillas2", "Preference/MarginsBorderEdge", "Preference/NewDoc", "Preference/DefaultDir", "Preference/RecentFilesHistory", "Preference/Indentation", "Preference/Highlighting",
+				"Preference/Searching", "Preference/Backup", "Preference/MultiInstance", "Preference/Print", "Preference/AutoCompletion", "Preference/Delimiter", "Preference/Performance", "Preference/Cloud", "Preference/SearchEngine", "Preference/MISC"})
+				categories->addItem(NppUiLanguage::attribute(section, "title"));
 		auto *general = new QWidget(pages);
 		auto *generalLayout = new QVBoxLayout(general);
 		auto *languageLabel = new QLabel(NppUiLanguage::dialog("Preference/Global", IDC_LOCALIZATION_GB_STATIC), general);
@@ -4424,12 +4479,20 @@ void PreviewWindow::addPreferencesMenu()
 		languages->setCurrentIndex(qMax(0, languages->findData(_preferences.value(NppUiLanguage::setting, QString()))));
 		generalLayout->addWidget(languageLabel);
 		generalLayout->addWidget(languages);
-		auto *restart = new QLabel(NppUiLanguage::port("preferences.language-restart"), general);
-		restart->setWordWrap(true);
-		generalLayout->addWidget(restart);
 		generalLayout->addStretch();
-		connect(languages, &QComboBox::currentIndexChanged, general, [this, languages] {
+		// IDC_COMBO_LOCALIZATION/CBN_SELCHANGE of the original: English stays the
+		// permanent basic language inside every lookup, the selection persists,
+		// the running window retranslates like NPPM_INTERNAL_RELOADNATIVELANG and
+		// this very dialog is rebuilt in place like changePreferenceDlgLang —
+		// the open page and every edited value survive because the widgets are
+		// recreated around the persistent QSettings they write to.
+		connect(languages, &QComboBox::currentIndexChanged, general, [this, languages, &rebuild] {
 			_preferences.setValue(NppUiLanguage::setting, languages->currentData().toString());
+			if (NppUiLanguage::switchTo(languages->currentData().toString()))
+			{
+				retranslateUi();
+				rebuild();
+			}
 		});
 		pages->addWidget(general);
 		pages->addWidget(_tabPreferences->page(pages));
@@ -4968,11 +5031,9 @@ void PreviewWindow::addPreferencesMenu()
 		});
 		miscLayout->addStretch();
 		pages->addWidget(misc);
-		connect(categories, &QListWidget::currentRowChanged, pages, &QStackedWidget::setCurrentIndex);
-		categories->setCurrentRow(_preferencePage < 0 ? pages->indexOf(misc) : _preferencePage);
-		auto *close = new QPushButton(NppUiLanguage::dialog("Preference", IDC_BUTTON_CLOSE), &dialog);
-		connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
-		layout->addWidget(close, 1, 1, Qt::AlignRight);
+			categories->setCurrentRow(row >= 0 && row < categories->count() ? row : (_preferencePage < 0 ? pages->indexOf(misc) : qMin(_preferencePage, categories->count() - 1)));
+		};
+		rebuild();
 		dialog.exec();
 		_preferencePage = categories->currentRow();
 	});

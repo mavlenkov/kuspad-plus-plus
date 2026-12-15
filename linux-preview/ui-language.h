@@ -26,7 +26,8 @@ inline QJsonObject read(const QString &name)
 
 struct Catalog
 {
-	QJsonObject languages, english, selected;
+	QJsonObject languages, codes, english, selected;
+	QStringList systemUiLanguages;
 	QString id;
 	bool ready = false;
 
@@ -43,30 +44,41 @@ struct Catalog
 			return;
 		const auto index = read("languages");
 		languages = index.value("languages").toObject();
-		const auto codes = index.value("codes").toObject();
+		codes = index.value("codes").toObject();
 		const QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
-		const auto requested = qEnvironmentVariable("NPP_UI_LANGUAGE", prefs.value(setting).toString());
+		// Snapshot before the process overrides LANGUAGE for the platform theme:
+		// the system choice of the localization combo must mean the user's
+		// desktop, not the language already selected in the application.
+		systemUiLanguages = QLocale::system().uiLanguages();
+		apply(qEnvironmentVariable("NPP_UI_LANGUAGE", prefs.value(setting).toString()));
+	}
+
+	// Resolution of the LocalizationSwitcher of the original: an explicit name
+	// wins verbatim, an empty request follows the system uiLanguages chain,
+	// and everything falls back to English. Used both at startup and for the
+	// live IDC_COMBO_LOCALIZATION switch.
+	QString resolve(const QString &requested) const
+	{
 		if (languages.contains(requested))
-			id = requested;
-		else
+			return requested;
+		const auto candidates = requested.isEmpty() ? systemUiLanguages : QStringList{requested};
+		for (QString tag : candidates)
 		{
-			const auto candidates = requested.isEmpty() ? QLocale::system().uiLanguages() : QStringList{requested};
-			for (QString tag : candidates)
-			{
-				tag = tag.toLower().replace('_', '-');
-				const QString territory = QLocale(tag).name().toLower().replace('_', '-');
-				for (const auto &code : {tag, territory, tag.section('-', 0, 0)})
-					if (languages.contains(codes.value(code).toString()))
-					{
-						id = codes.value(code).toString();
-						break;
-					}
-				if (!id.isEmpty())
-					break;
-			}
+			tag = tag.toLower().replace('_', '-');
+			const QString territory = QLocale(tag).name().toLower().replace('_', '-');
+			for (const auto &code : {tag, territory, tag.section('-', 0, 0)})
+				if (languages.contains(codes.value(code).toString()))
+					return codes.value(code).toString();
 		}
-		if (id.isEmpty())
-			id = "english";
+		return QStringLiteral("english");
+	}
+
+	// switchToLang of the original, with English kept as the permanent basic
+	// language exactly like the two-step CBN_SELCHANGE sequence: every lookup
+	// falls back to the English catalog before the compiled-in fallback text.
+	void apply(const QString &requested)
+	{
+		id = resolve(requested);
 		english = read("english");
 		selected = id == "english" ? english : read(id);
 		ready = !selected.isEmpty() && !english.isEmpty();
@@ -83,6 +95,17 @@ inline const Catalog &catalog(const QString &executable = {})
 {
 	static const Catalog current(executable);
 	return current;
+}
+
+// NPPM_INTERNAL_RELOADNATIVELANG, catalog side: re-read the selected language
+// in place. The static object identity is preserved, so every later lookup —
+// including dialogs created after the switch — sees the new language at once.
+inline bool switchTo(const QString &requested)
+{
+	auto &current = const_cast<Catalog &>(catalog());
+	const QString before = current.id;
+	current.apply(requested);
+	return current.ready && current.id != before;
 }
 
 inline QString menu(const char *section, const QString &key, const QString &fallback = {})

@@ -5,6 +5,8 @@
 #include <QKeySequence>
 #include <QMenu>
 #include <QMenuBar>
+#include <QPointer>
+#include <QSet>
 
 #include "../PowerEditor/src/menuCmdID.h"
 #include "ui-language.h"
@@ -33,6 +35,7 @@ public:
 	QString englishCommandName(int id) const { return _englishLabels.value(id); }
 	QList<QKeySequence> defaultBindings(int id) const { return _bindings.value(id); }
 	bool hasShortcutOverride(int id) const { return _shortcutOverrides.contains(id); }
+	void retranslate();
 	void setShortcutOverride(int id, const QList<QKeySequence> &bindings);
 	void clearShortcutOverride(int id);
 
@@ -52,6 +55,24 @@ private:
 	QHash<int, QString> _englishLabels;
 	QHash<QString, int> _englishCommandIds;
 	QVector<int> _commandOrder;
+	// Live retranslation state: the raw upstream English labels (mnemonics and
+	// ellipses intact) are the compiled-in fallback of every lookup, folder
+	// titles are re-read through their Entries/SubEntries key, and only the
+	// commands already activated get their shortcuts re-applied — re-applying
+	// bindings to inactive entries would reserve them in the editor, which the
+	// construction path deliberately avoids.
+	QHash<int, QString> _rawEnglishLabels;
+	QHash<int, QString> _categoryKeys;
+	QHash<int, QString> _categoryEnglish;
+	QSet<int> _activated;
+	struct Folder
+	{
+		QPointer<QMenu> menu;
+		QString key;
+		QString english;
+		int depth = 0;
+	};
+	QVector<Folder> _folders;
 	QMenu *_windowMenu = nullptr;
 	QMenu *_pluginsMenu = nullptr;
 	QMenu *_documentListMenu = nullptr;
@@ -80,12 +101,13 @@ inline UpstreamMenu::UpstreamMenu(QMenuBar *bar) : QObject(bar), _bar(bar)
 	right->setNativeMenuBar(false);
 	bar->setCornerWidget(right, Qt::TopRightCorner);
 	QList<QMenu *> parents;
-	QStringList menuLabels, englishLabels;
+	QStringList menuLabels, englishLabels, folderKeys;
 	for (const auto &entry : entries)
 	{
 		parents.resize(entry.depth);
 		menuLabels.resize(entry.depth);
 		englishLabels.resize(entry.depth);
+		folderKeys.resize(entry.depth);
 		const auto englishLabel = QString::fromUtf8(entry.label);
 		auto label = englishLabel;
 		if (entry.kind == Kind::Command || entry.kind == Kind::RecentCommand)
@@ -105,6 +127,9 @@ inline UpstreamMenu::UpstreamMenu(QMenuBar *bar) : QObject(bar), _bar(bar)
 				parents.append(menu);
 				menuLabels.append(label);
 				englishLabels.append(englishLabel);
+				folderKeys.append(QString::fromLatin1(entry.folderKey));
+				if (*entry.folderKey)
+					_folders.append({menu, QString::fromLatin1(entry.folderKey), englishLabel, entry.depth});
 				if (entry.kind == Kind::Window)
 					_windowMenu = menu;
 				if (entry.depth == 0 && std::string_view(entry.folderKey) == "Plugins")
@@ -131,7 +156,10 @@ inline UpstreamMenu::UpstreamMenu(QMenuBar *bar) : QObject(bar), _bar(bar)
 				_commands.insert(entry.id, action);
 				_baseLabels.insert(entry.id, label);
 				_englishLabels.insert(entry.id, purge(englishLabel));
+				_rawEnglishLabels.insert(entry.id, englishLabel);
 				_categories.insert(entry.id, menuLabels.isEmpty() ? QString() : NppUiLanguage::plainCaption(menuLabels.first()));
+				_categoryKeys.insert(entry.id, folderKeys.isEmpty() ? QString() : folderKeys.first());
+				_categoryEnglish.insert(entry.id, englishLabels.isEmpty() ? QString() : englishLabels.first());
 				if (!englishLabels.isEmpty())
 				{
 					const QString key = purge(englishLabels.first()).toCaseFolded() + u'\n' + purge(englishLabel).toCaseFolded();
@@ -224,6 +252,7 @@ inline QAction *UpstreamMenu::activate(int id)
 	auto *action = command(id);
 	if (action)
 	{
+		_activated.insert(id);
 		applyShortcut(id);
 		// Menu-owned shortcuts alone do not reach the shortcut map reliably
 		// (and never while the menu bar is hidden in fullscreen/post-it):
@@ -234,4 +263,34 @@ inline QAction *UpstreamMenu::activate(int id)
 		action->setEnabled(true);
 	}
 	return action;
+}
+
+// changeMenuLang of the original: every menu and command caption is re-read
+// from the freshly loaded catalog. Actions, shortcuts, check states, slots
+// and the menu objects themselves are untouched — only the texts move — so a
+// repeated switch cannot multiply connections and no binding is ever lost.
+inline void UpstreamMenu::retranslate()
+{
+	for (const auto &folder : std::as_const(_folders))
+		if (folder.menu)
+			folder.menu->setTitle(NppUiLanguage::menu(folder.depth ? "SubEntries" : "Entries", folder.key, folder.english));
+	for (const int id : _commandOrder)
+	{
+		auto *action = _commands.value(id);
+		if (!action)
+			continue;
+		const QString rawEnglish = _rawEnglishLabels.value(id);
+		const QString label = NppUiLanguage::menu("Commands", QString::number(id), rawEnglish);
+		_baseLabels.insert(id, label);
+		const QString topKey = _categoryKeys.value(id);
+		if (!topKey.isEmpty())
+			_categories.insert(id, NppUiLanguage::plainCaption(NppUiLanguage::menu("Entries", topKey, _categoryEnglish.value(id))));
+		if (_activated.contains(id))
+			applyShortcut(id);
+		else
+		{
+			const QString legend = _defaultLegends.value(id);
+			action->setText(legend.isEmpty() ? label : label + '\t' + legend);
+		}
+	}
 }

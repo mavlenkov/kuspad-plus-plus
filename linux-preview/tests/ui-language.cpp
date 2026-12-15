@@ -1,4 +1,6 @@
 #include "menuCmdID.h"
+#include "ui-language.h"
+#include "ScintillaEditBase.h"
 
 #include <QAction>
 #include <QApplication>
@@ -10,6 +12,8 @@
 #include <QMenuBar>
 #include <QPushButton>
 #include <QTabBar>
+#include <QTabWidget>
+#include <QStatusBar>
 #include <QTimer>
 #include <cstdio>
 
@@ -26,6 +30,49 @@ constexpr Labels cases[] = {
 	{"welsh", "&Ffeil", "Newid", "Find in Projects", "Cyfrif", "Count: 2 matches"},
 	{"arabic", "&ملف", "استبدال", "Find in Projects", "مجمو&ع", "المجموع: 2 تطابق."}
 };
+
+struct PreferenceLabels
+{
+	const char *language, *title, *global;
+};
+
+// Dialog/Preference title and the Global sub-dialog title of the upstream
+// nativeLang files — the live rebuild of the open Preferences dialog must
+// reproduce exactly these after a switch.
+constexpr PreferenceLabels preferenceCases[] = {
+	{"german", "Optionen", "Allgemein"},
+	{"russian", "Настройки", "Основные"},
+	{"english", "Preferences", "General"},
+	{"welsh", "Dewisiadau", "Cyffredin"},
+	{"arabic", "تفضيلات", "عام"}
+};
+
+const Labels *labelsFor(const QByteArray &language)
+{
+	for (const auto &entry : cases)
+		if (QByteArray(entry.language) == language)
+			return &entry;
+	return nullptr;
+}
+
+const PreferenceLabels *preferenceFor(const QByteArray &language)
+{
+	for (const auto &entry : preferenceCases)
+		if (QByteArray(entry.language) == language)
+			return &entry;
+	return nullptr;
+}
+
+// The language the selection of this run resolves to: explicit names map
+// verbatim, the empty system choice resolves through the de_DE locale.
+QByteArray targetLanguage(const QByteArray &expected)
+{
+	if (expected == "german") return "russian";
+	if (expected == "russian") return "welsh";
+	if (expected == "welsh") return "arabic";
+	if (expected == "arabic") return "german";
+	return "english";
+}
 
 void check(bool ok, const char *message)
 {
@@ -67,24 +114,139 @@ void verify(QMainWindow &window, const Labels &labels)
 		qFatal("Expected '%s', received '%s'", labels.result, qPrintable(message));
 	dialog->reject();
 
-	if (qEnvironmentVariableIsSet("PREVIEW_SELECT_LANGUAGE"))
+	if (!qEnvironmentVariableIsSet("PREVIEW_SELECT_LANGUAGE"))
 	{
-		const QString select = qEnvironmentVariable("PREVIEW_SELECT_LANGUAGE");
-		QTimer::singleShot(0, [select] {
-			auto *preferences = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-			check(preferences, "Preferences opens from the translated Settings menu");
-			preferences->findChild<QListWidget *>()->setCurrentRow(0);
-			auto *list = preferences->findChild<QComboBox *>("uiLanguage");
-			check(list && list->isVisible(), "the General page has a language selector");
-			const int index = list->findData(select);
-			check(index >= 0, "the catalog or system language is selectable");
-			list->setCurrentIndex(index);
-			preferences->accept();
-		});
-		command(window, IDM_SETTING_PREFERENCE);
+		std::printf("PASS %s menus, Replace tabs, counted search and language preference\n", labels.language);
+		qApp->quit();
+		return;
 	}
-	std::printf("PASS %s menus, Replace tabs, counted search and language preference\n", labels.language);
-	qApp->quit();
+	const QString select = qEnvironmentVariable("PREVIEW_SELECT_LANGUAGE");
+	const bool integrity = qgetenv("PREVIEW_INTEGRITY") == "1";
+	const QByteArray target = targetLanguage(labels.language);
+	const Labels *targetMenu = labelsFor(target);
+	const PreferenceLabels *targetPreference = preferenceFor(target);
+	check(targetMenu && targetPreference, "expectations exist for the switch target language");
+
+	// The switch happens in the middle of real work: a dirty document in a
+	// non-trivial encoding with undo history and a selection, cloned into the
+	// second view. Nothing of it may be lost or reset by the retranslation.
+	ScintillaEditBase *editor = nullptr;
+	QString editedContent;
+	if (integrity)
+	{
+		auto *mainTabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+		check(mainTabs, "main tab widget for the integrity setup");
+		editor = qobject_cast<ScintillaEditBase *>(mainTabs->currentWidget());
+		check(editor, "editor for the integrity setup");
+		editor->setFocus();
+		editor->send(SCI_REPLACESEL, 0, sptr_t("XYZ"));
+		check(editor->send(SCI_GETMODIFY) && editor->send(SCI_CANUNDO), "dirty document with undo history before the switch");
+		command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+		check(window.findChild<QTabWidget *>(QStringLiteral("subDocumentTabs")), "cloned into the second view before the switch");
+		editor->send(SCI_SETSEL, 0, 3);
+		editedContent = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
+	}
+
+	// Snapshot of every shortcut before the switch: the retranslation must not
+	// gain, lose or alter a single binding.
+	QHash<int, QString> shortcutsBefore;
+	if (integrity)
+		for (auto *action : window.findChildren<QAction *>())
+			if (action->data().toInt() > 0)
+				shortcutsBefore.insert(action->data().toInt(), action->shortcut().toString());
+
+	QTimer::singleShot(0, [&window, select, target, targetMenu, targetPreference, integrity, editor, editedContent, shortcutsBefore, labels] {
+		auto *preferences = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		check(preferences, "Preferences opens from the translated Settings menu");
+		preferences->findChild<QListWidget *>()->setCurrentRow(0);
+		auto *list = preferences->findChild<QComboBox *>("uiLanguage");
+		check(list && list->isVisible(), "the General page has a language selector");
+		const int index = list->findData(select);
+		check(index >= 0, "the catalog or system language is selectable");
+		if (integrity)
+		{
+			// Several consecutive switches: an intermediate language first —
+			// the final one afterwards. Repeated rebuilds must not multiply
+			// slots nor lose anything.
+			const int intermediate = list->findData(QStringLiteral("english"));
+			check(intermediate >= 0 && intermediate != index, "intermediate language for the repeated switch");
+			list->setCurrentIndex(intermediate);
+			check(window.menuBar()->actions().first()->text() == QLatin1String("&File"), "intermediate switch retranslates live");
+			// The rebuild replaces the selector itself; the stale one is still
+			// pending its deferred deletion, so let it die before re-fetching.
+			qApp->processEvents();
+			list = preferences->findChild<QComboBox *>("uiLanguage");
+			check(list, "selector re-created by the rebuild");
+		}
+		list->setCurrentIndex(index);
+
+		// The IDC_COMBO_LOCALIZATION moment of the original, verified while the
+		// dialog is still open: the menu bar already speaks the new language,
+		// the Preferences title and its rebuilt category list follow, the page
+		// row survives the in-place rebuild.
+		if (window.menuBar()->actions().first()->text() != QString::fromUtf8(targetMenu->file))
+			qFatal("Interface language: main menu retranslated live while Preferences is open — caption '%s' expected '%s' catalog '%s' combo '%s' idx %d",
+				qPrintable(window.menuBar()->actions().first()->text()), targetMenu->file,
+				qPrintable(NppUiLanguage::catalog().id), qPrintable(list->currentData().toString()), list->currentIndex());
+		check(preferences->windowTitle() == QString::fromUtf8(targetPreference->title), "Preferences title retranslated live");
+		auto *categories = preferences->findChild<QListWidget *>();
+		check(categories && categories->item(0)->text() == QString::fromUtf8(targetPreference->global), "rebuilt category list in the new language");
+		check(categories->currentRow() == 0, "the current page survives the rebuild");
+		check(preferences->findChild<QComboBox *>("uiLanguage"), "the rebuilt General page still has the selector");
+		preferences->accept();
+
+		QTimer::singleShot(150, [&window, target, targetMenu, integrity, editor, editedContent, shortcutsBefore, labels] {
+			// Menus keep every command and binding: same action count, same ids,
+			// same shortcuts — and triggering one command fires exactly one slot.
+			if (integrity)
+			{
+				QHash<int, QString> shortcutsAfter;
+				for (auto *action : window.findChildren<QAction *>())
+					if (action->data().toInt() > 0)
+						shortcutsAfter.insert(action->data().toInt(), action->shortcut().toString());
+				check(shortcutsAfter == shortcutsBefore, "every binding survives the language switches");
+				// The focus sits in the clone view after the split: count both
+				// tab widgets — the new tab may land in either.
+				auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+				auto *subTabs = window.findChild<QTabWidget *>(QStringLiteral("subDocumentTabs"));
+				check(tabs && subTabs, "tab widgets for the slot check");
+				const auto totalTabs = [&] { return tabs->count() + subTabs->count(); };
+				const int before = totalTabs();
+				command(window, IDM_FILE_NEW);
+				check(totalTabs() == before + 1, "one trigger creates exactly one tab — no multiplied slots");
+				command(window, IDM_FILE_CLOSE);
+				check(totalTabs() == before, "the scratch tab closes again");
+
+				// The work in progress is untouched: content, dirtiness, undo
+				// depth, selection and both views of the clone.
+				check(editor && editor->send(SCI_GETMODIFY), "document still dirty after the switch");
+				check(editor->send(SCI_CANUNDO), "undo history survives the switch");
+				const QString now = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
+				check(now == editedContent, "document bytes unchanged by the switch");
+				check(editor->send(SCI_GETSELECTIONSTART) == 0 && editor->send(SCI_GETSELECTIONEND) == 3, "selection survives the switch");
+				check(window.findChild<QTabWidget *>(QStringLiteral("subDocumentTabs")), "the second view survives the switch");
+
+				// Saving writes the file and reports in the new language.
+				command(window, IDM_FILE_SAVE);
+				check(!editor->send(SCI_GETMODIFY), "save after the switch succeeds");
+				const QString message = window.statusBar()->currentMessage();
+				if (target == "russian")
+					check(message.contains(QStringLiteral("Файл сохранён")), "save confirmation in Russian on the status bar");
+			}
+			// The status bar panes speak the new language: the position pane of
+			// the upstream statusbar-Ln-Col string.
+			if (target == "russian")
+			{
+				QString paneText;
+				for (auto *pane : window.statusBar()->findChildren<QLabel *>())
+					paneText += pane->text() + u'|';
+				check(paneText.contains(QStringLiteral("Стр:")) || paneText.contains(QStringLiteral("Кол:")), "status bar position pane in Russian");
+			}
+			std::printf("PASS %s menus, Replace tabs, counted search and live language switch\n", labels.language);
+			qApp->quit();
+		});
+	});
+	command(window, IDM_SETTING_PREFERENCE);
 }
 
 void schedule()
