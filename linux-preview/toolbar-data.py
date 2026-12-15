@@ -39,6 +39,9 @@ def generate(data_path, qrc_path):
             aliases[alias] = f'":/toolbar/{alias}"'
         return aliases[alias]
 
+    # ToolBarButtonUnit columns: 0 cmd, 1 fluent light, 2 its disabled, 3
+    # filled light, 4 its disabled, 5 fluent dark, 6 its disabled, 7 filled
+    # dark, 8 its disabled, 9 the classic standard bitmap.
     rows = []
     for line in body.splitlines():
         if not line.strip():
@@ -49,12 +52,19 @@ def generate(data_path, qrc_path):
         columns = [value.strip() for value in match[1].split(",")]
         if len(columns) != 10:
             raise ValueError(f"Expected ten fields in toolbar row: {line}")
-        command, dark, disabled, standard = (columns[i] for i in (0, 5, 6, 9))
+        command = columns[0]
         if command == "0":
-            rows.append("{0, nullptr, nullptr, nullptr},")
+            rows.append("{0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr},")
         else:
-            dark_disabled = "nullptr" if disabled == dark else icon(disabled)
-            rows.append(f"{{{command}, {icon(standard)}, {icon(dark)}, {dark_disabled}}},")
+            def keyed(index):
+                key = columns[index]
+                base = columns[index - 1]
+                return "nullptr" if key == base and index in (2, 4, 6, 8) else icon(key)
+            fluent, fluent_dis = icon(columns[1]), keyed(2)
+            filled, filled_dis = icon(columns[3]), keyed(4)
+            dark, dark_dis = icon(columns[5]), keyed(6)
+            dark2, dark2_dis = icon(columns[7]), keyed(8)
+            rows.append(f"{{{command}, {icon(columns[9])}, {fluent}, {fluent_dis}, {filled}, {filled_dis}, {dark}, {dark_dis}, {dark2}, {dark2_dis}}},")
     if not rows:
         raise ValueError("Empty toolbar")
     ET.indent(root, space="    ")

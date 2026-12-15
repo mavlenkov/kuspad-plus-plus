@@ -51,6 +51,8 @@
 #include <QFontDatabase>
 #include <QFutureWatcher>
 #include <QGridLayout>
+#include <QColorDialog>
+#include <QRadioButton>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -414,6 +416,11 @@ constexpr auto dropOpenFiles = NppDefaultDir::dropFolderKey;
 constexpr auto hideMenuBarKey = "Interface/HideMenuBar";
 constexpr auto hideRightShortcutsKey = "Interface/HideMenuRightShortcuts";
 constexpr auto hideStatusBarKey = "Interface/HideStatusBar";
+constexpr auto hideToolBarKey = "Interface/HideToolBar";
+constexpr auto toolBarIconSetKey = "Interface/ToolBarIconSet";
+constexpr auto toolBarMonoKey = "Interface/ToolBarColorMono";
+constexpr auto toolBarColorKey = "Interface/ToolBarColorChoice";
+constexpr auto toolBarCustomColorKey = "Interface/ToolBarCustomColor";
 constexpr auto dialogFontNameKey = "Interface/DialogFontName";
 constexpr auto dialogFontSizeKey = "Interface/DialogFontSize";
 
@@ -1284,7 +1291,6 @@ private:
 		bool alwaysOnTopWas = false;
 		bool secondViewWasOn = false;
 		QList<QPointer<QDockWidget>> visibleDocks;
-		QList<QPointer<QToolBar>> visibleToolbars;
 		struct GeoSnapshot {
 			// The frame rect and the maximized state live separately: a blob
 			// captured from a maximized window stores the MAXIMIZED rect, and
@@ -1497,6 +1503,10 @@ private:
 	void applyMenuVisibility();
 	void applyStatusBarVisibility();
 	void applyRightShortcutsVisibility();
+	EditorToolBar::Visuals toolBarVisuals() const;
+	void updateToolbarColorableState(QWidget *page);
+	void applyToolBarVisuals();
+	void applyToolBarVisibility();
 	void menuAccessKey(bool f10);
 	bool isMenuLoopPopup(QWidget *widget) const;
 	bool menuHop(int key);
@@ -4752,6 +4762,55 @@ void PreviewWindow::applyRightShortcutsVisibility()
 		corner->setVisible(!_preferences.value(hideRightShortcutsKey, false).toBool());
 }
 
+// NPPM_INTERNAL_CHANGETOOLBARCOLORABLESTATE of the original: the Standard
+// icon set ships multicolour bitmaps nothing recolors, so the whole
+// colorization half — both groups and every radio inside — disables; the
+// picker button is enabled only for the Custom choice of a recolorable set.
+void PreviewWindow::updateToolbarColorableState(QWidget *page)
+{
+	if (!page)
+		return;
+	const bool recolorable = toolBarVisuals().iconSet != 4;
+	const bool custom = toolBarVisuals().color == 9;
+	for (const char *name : {"toolbarColorizationGroup", "toolbarColorChoiceGroup"})
+		if (auto *group = page->findChild<QGroupBox *>(QString::fromUtf8(name)))
+			group->setEnabled(recolorable);
+	if (auto *picker = page->findChild<QPushButton *>(QStringLiteral("toolbarCustomColorButton")))
+		picker->setEnabled(recolorable && custom);
+}
+
+// The persisted visual configuration of the toolbar page: every value
+// validated against the original's enum ranges, anything out of range is
+// the factory default exactly like a missing GUIConfig attribute.
+EditorToolBar::Visuals PreviewWindow::toolBarVisuals() const
+{
+	EditorToolBar::Visuals visuals;
+	const int set = _preferences.value(toolBarIconSetKey, 4).toInt();
+	visuals.iconSet = set >= 0 && set <= 4 ? set : 4;
+	visuals.mono = _preferences.value(toolBarMonoKey, false).toBool();
+	const int color = _preferences.value(toolBarColorKey, 0).toInt();
+	visuals.color = color >= 0 && color <= 9 ? color : 0;
+	visuals.customColor = static_cast<QRgb>(_preferences.value(toolBarCustomColorKey, 0).toLongLong()) & 0xFFFFFF;
+	return visuals;
+}
+
+void PreviewWindow::applyToolBarVisuals()
+{
+	if (auto *bar = findChild<QToolBar *>(QStringLiteral("editorToolBar")))
+		static_cast<EditorToolBar *>(bar)->applyVisuals(toolBarVisuals());
+}
+
+void PreviewWindow::applyToolBarVisibility()
+{
+	// Same ownership rule as the menu: while a special mode hides the chrome
+	// the bar belongs to the mode, and the exit restore reads the CURRENT
+	// configured visibility instead of a stale entry capture.
+	if (_special.fullScreen || _special.postIt || _special.distractionFree)
+		return;
+	if (auto *bar = findChild<QToolBar *>(QStringLiteral("editorToolBar")))
+		bar->setVisible(!_preferences.value(hideToolBarKey, false).toBool());
+}
+
 // The transient half of WM_ENTERMENULOOP/WM_EXITMENULOOP: activation shows
 // the bar when it is hidden and opens the first menu exactly where the bar
 // item sits, so arrow keys, mnemonics and the mouse all work in the real
@@ -4958,7 +5017,7 @@ void PreviewWindow::addPreferencesMenu()
 			categories->clear();
 			close->setText(NppUiLanguage::dialog("Preference", IDC_BUTTON_CLOSE));
 			dialog.setWindowTitle(NppUiLanguage::attribute("Preference", "title", "Preferences"));
-			for (const char *section : {"Preference/Global", "Preference/Tabbar", "Preference/Scintillas", "Preference/Scintillas2", "Preference/MarginsBorderEdge", "Preference/NewDoc", "Preference/DefaultDir", "Preference/RecentFilesHistory", "Preference/Indentation", "Preference/Highlighting",
+			for (const char *section : {"Preference/Global", "Preference/Toolbar", "Preference/Tabbar", "Preference/Scintillas", "Preference/Scintillas2", "Preference/MarginsBorderEdge", "Preference/NewDoc", "Preference/DefaultDir", "Preference/RecentFilesHistory", "Preference/Indentation", "Preference/Highlighting",
 				"Preference/Searching", "Preference/Backup", "Preference/MultiInstance", "Preference/Print", "Preference/AutoCompletion", "Preference/Delimiter", "Preference/Performance", "Preference/Cloud", "Preference/SearchEngine", "Preference/MISC"})
 				categories->addItem(NppUiLanguage::attribute(section, "title"));
 		auto *general = new QWidget(pages);
@@ -5077,6 +5136,162 @@ void PreviewWindow::addPreferencesMenu()
 			}
 		});
 		pages->addWidget(general);
+		// IDD_PREFERENCE_SUB_TOOLBAR: Hide, the five icon set radios of the
+		// original toolBarStatusType order, the Complete/Partial colorization
+		// pair and the color choice group — seven fixed colors, Default,
+		// System Accent with the "(?)" tooltip and Custom with its picker.
+		// Everything applies live like the NPPM_INTERNAL_TOOLBAR* messages and
+		// persists through the same QSettings; the Standard set disables the
+		// whole colorization half exactly like
+		// NPPM_INTERNAL_CHANGETOOLBARCOLORABLESTATE.
+		auto *toolbarPage = new QWidget(pages);
+		auto *toolbarLayout = new QVBoxLayout(toolbarPage);
+		const auto tbLabel = [](int id) { return NppUiLanguage::dialog("Preference/Toolbar", id); };
+		auto *hideToolbar = new QCheckBox(tbLabel(IDC_CHECK_HIDE), toolbarPage);
+		hideToolbar->setObjectName(QStringLiteral("toolbarHide"));
+		hideToolbar->setChecked(_preferences.value(hideToolBarKey, false).toBool());
+		toolbarLayout->addWidget(hideToolbar);
+		auto *iconSetGroup = new QGroupBox(toolbarPage);
+		auto *iconSetColumn = new QVBoxLayout(iconSetGroup);
+		struct SetRadio { const char *name; int id; int set; };
+		const SetRadio setRadios[]{
+			{"toolbarSetFluentSmall", IDC_RADIO_SMALLICON, 0},
+			{"toolbarSetFluentLarge", IDC_RADIO_BIGICON, 1},
+			{"toolbarSetFilledSmall", IDC_RADIO_SMALLICON2, 2},
+			{"toolbarSetFilledLarge", IDC_RADIO_BIGICON2, 3},
+			{"toolbarSetStandard", IDC_RADIO_STANDARD, 4},
+		};
+		const int configuredSet = toolBarVisuals().iconSet;
+		for (const auto &row : setRadios)
+		{
+			auto *radio = new QRadioButton(tbLabel(row.id), iconSetGroup);
+			radio->setObjectName(QString::fromUtf8(row.name));
+			radio->setChecked(configuredSet == row.set);
+			iconSetColumn->addWidget(radio);
+			connect(radio, &QRadioButton::toggled, toolbarPage, [this, row, toolbarPage](bool checked) {
+				if (!checked)
+					return;
+				_preferences.setValue(toolBarIconSetKey, row.set);
+				applyToolBarVisuals();
+				// NPPM_INTERNAL_CHANGETOOLBARCOLORABLESTATE of the original:
+				// the Standard set has no recolorable icons at all, so the
+				// whole colorization half disables with it.
+				updateToolbarColorableState(toolbarPage);
+			});
+		}
+		toolbarLayout->addWidget(iconSetGroup);
+		auto *colorRow = new QHBoxLayout;
+		auto *colorizationGroup = new QGroupBox(tbLabel(IDC_TOOLBAR_GB_COLORIZATION), toolbarPage);
+		colorizationGroup->setObjectName(QStringLiteral("toolbarColorizationGroup"));
+		auto *colorizationColumn = new QVBoxLayout(colorizationGroup);
+		auto *complete = new QRadioButton(tbLabel(IDC_RADIO_COMPLETE), colorizationGroup);
+		complete->setObjectName(QStringLiteral("toolbarColorComplete"));
+		auto *partial = new QRadioButton(tbLabel(IDC_RADIO_PARTIAL), colorizationGroup);
+		partial->setObjectName(QStringLiteral("toolbarColorPartial"));
+		const bool configuredMono = toolBarVisuals().mono;
+		complete->setChecked(configuredMono);
+		partial->setChecked(!configuredMono);
+		colorizationColumn->addWidget(complete);
+		colorizationColumn->addWidget(partial);
+		auto *choiceGroup = new QGroupBox(tbLabel(IDC_TOOLBAR_GB_COLORCHOICE), toolbarPage);
+		choiceGroup->setObjectName(QStringLiteral("toolbarColorChoiceGroup"));
+		auto *choiceGrid = new QGridLayout(choiceGroup);
+		struct ColorRadio { const char *name; int id; int color; };
+		const ColorRadio fixedRadios[]{
+			{"toolbarColorRed", IDC_RADIO_RED, 1}, {"toolbarColorGreen", IDC_RADIO_GREEN, 2},
+			{"toolbarColorBlue", IDC_RADIO_BLUE, 3}, {"toolbarColorPurple", IDC_RADIO_PURPLE, 4},
+			{"toolbarColorCyan", IDC_RADIO_CYAN, 5}, {"toolbarColorOlive", IDC_RADIO_OLIVE, 6},
+			{"toolbarColorYellow", IDC_RADIO_YELLOW, 7},
+		};
+		const int configuredColor = toolBarVisuals().color;
+		int gridRow = 0;
+		for (const auto &row : fixedRadios)
+		{
+			auto *radio = new QRadioButton(tbLabel(row.id), choiceGroup);
+			radio->setObjectName(QString::fromUtf8(row.name));
+			radio->setChecked(configuredColor == row.color);
+			choiceGrid->addWidget(radio, gridRow++, 0);
+			connect(radio, &QRadioButton::toggled, toolbarPage, [this, row, toolbarPage](bool checked) {
+				if (!checked)
+					return;
+				_preferences.setValue(toolBarColorKey, row.color);
+				applyToolBarVisuals();
+				updateToolbarColorableState(toolbarPage);
+			});
+		}
+		struct ColorRadio specialRadios[]{
+			{"toolbarColorDefault", IDC_RADIO_DEFAULTCOLOR, 0},
+			{"toolbarColorAccent", IDC_RADIO_ACCENTCOLOR, 8},
+			{"toolbarColorCustom", IDC_RADIO_CUSTOMCOLOR, 9},
+		};
+		gridRow = 0;
+		for (const auto &row : specialRadios)
+		{
+			auto *radio = new QRadioButton(tbLabel(row.id), choiceGroup);
+			radio->setObjectName(QString::fromUtf8(row.name));
+			radio->setChecked(configuredColor == row.color);
+			choiceGrid->addWidget(radio, gridRow++, 1);
+			connect(radio, &QRadioButton::toggled, toolbarPage, [this, row, toolbarPage](bool checked) {
+				if (!checked)
+					return;
+				_preferences.setValue(toolBarColorKey, row.color);
+				applyToolBarVisuals();
+				updateToolbarColorableState(toolbarPage);
+			});
+		}
+		// The "(?)" accent tip of IDD_ACCENT_TIP_STATIC.
+		auto *tip = new QLabel(QStringLiteral("(?)"), choiceGroup);
+		tip->setObjectName(QStringLiteral("toolbarAccentTip"));
+		tip->setToolTip(NppUiLanguage::misc("toolbar-accent-tip"));
+		choiceGrid->addWidget(tip, 1, 2);
+		// The colour picker of the original: a small swatch button left of the
+		// Custom row — enabled only for the Custom choice on a fluent set.
+		auto *picker = new QPushButton(choiceGroup);
+		picker->setObjectName(QStringLiteral("toolbarCustomColorButton"));
+		picker->setFixedSize(26, 26);
+		choiceGrid->addWidget(picker, 2, 2);
+		colorRow->addWidget(colorizationGroup);
+		colorRow->addWidget(choiceGroup);
+		toolbarLayout->addLayout(colorRow);
+		toolbarLayout->addStretch();
+		const auto refreshPickerSwatch = [this, picker] {
+			QRgb rgb = static_cast<QRgb>(_preferences.value(toolBarCustomColorKey, 0).toLongLong()) & 0xFFFFFF;
+			if (!rgb)
+				rgb = EditorToolBar::accentColorPublic(palette().color(QPalette::Window).lightness() < 128);
+			picker->setStyleSheet(QStringLiteral("background-color: #%1").arg(rgb & 0xFFFFFF, 6, 16, QLatin1Char('0')));
+		};
+		refreshPickerSwatch();
+		connect(picker, &QPushButton::clicked, toolbarPage, [this, refreshPickerSwatch] {
+			QRgb current = static_cast<QRgb>(_preferences.value(toolBarCustomColorKey, 0).toLongLong()) & 0xFFFFFF;
+			const QColor initial = current ? QColor::fromRgb(current) : palette().color(QPalette::Highlight);
+			// The ColourPicker dialog of the original: OK applies the picked
+			// colour at once, Cancel leaves everything exactly as it was.
+			const QColor chosen = QColorDialog::getColor(initial, nullptr, {}, QColorDialog::DontUseNativeDialog);
+			if (!chosen.isValid())
+				return;
+			const QRgb rgb = chosen.rgb() & 0xFFFFFF;
+			_preferences.setValue(toolBarCustomColorKey, static_cast<long long>(rgb));
+			applyToolBarVisuals();
+			refreshPickerSwatch();
+		});
+		connect(complete, &QRadioButton::toggled, toolbarPage, [this](bool checked) {
+			if (!checked)
+				return;
+			_preferences.setValue(toolBarMonoKey, true);
+			applyToolBarVisuals();
+		});
+		connect(partial, &QRadioButton::toggled, toolbarPage, [this](bool checked) {
+			if (!checked)
+				return;
+			_preferences.setValue(toolBarMonoKey, false);
+			applyToolBarVisuals();
+		});
+		connect(hideToolbar, &QCheckBox::toggled, toolbarPage, [this](bool checked) {
+			_preferences.setValue(hideToolBarKey, checked);
+			applyToolBarVisibility();
+		});
+		updateToolbarColorableState(toolbarPage);
+		pages->addWidget(toolbarPage);
 		pages->addWidget(_tabPreferences->page(pages));
 		// IDD_PREFERENCE_SUB_EDITING: every control applies live to both views
 		// and their clones like the NPPM_INTERNAL_* broadcasts of the original.
@@ -10533,17 +10748,14 @@ void PreviewWindow::fullScreenToggle()
 		captureWindowSnapshot(_special.normalSnapshot);
 		if (!_special.postIt)
 		{
-			// Hide the menu and the toolbars. Nothing is captured for the
-			// menu: the restore at exit reads the CURRENT configured
-			// visibility, so a change applied inside the mode is honoured.
+			// Hide the menu and the toolbars. Nothing is captured for them:
+			// the restore at exit reads the CURRENT configured visibility,
+			// so a change applied inside the mode is honoured in both
+			// directions exactly like the live NPPM_HIDETOOLBAR broadcast.
 			menuBar()->hide();
-			_special.visibleToolbars.clear();
 			for (auto *bar : findChildren<QToolBar *>())
-				if (!bar->isHidden() && !bar->objectName().contains("restore", Qt::CaseInsensitive))
-				{
-					_special.visibleToolbars.append(bar);
+				if (!bar->objectName().contains("restore", Qt::CaseInsensitive))
 					bar->hide();
-				}
 		}
 		showFullScreen();
 		_special.fullScreen = true;
@@ -10558,10 +10770,8 @@ void PreviewWindow::fullScreenToggle()
 			// in both directions — exactly what the live NPPM_HIDEMENU
 			// broadcast of the original would leave behind.
 			menuBar()->setVisible(!_preferences.value(hideMenuBarKey, false).toBool());
-			for (const auto &bar : _special.visibleToolbars)
-				if (bar)
-					bar->show();
-			_special.visibleToolbars.clear();
+			if (auto *bar = findChild<QToolBar *>(QStringLiteral("editorToolBar")))
+				bar->setVisible(!_preferences.value(hideToolBarKey, false).toBool());
 		}
 		_special.fullScreen = false;
 	}
@@ -10656,13 +10866,9 @@ void PreviewWindow::postItToggle()
 		if (!_special.fullScreen)
 		{
 			menuBar()->hide();
-			_special.visibleToolbars.clear();
 			for (auto *bar : findChildren<QToolBar *>())
-				if (!bar->isHidden())
-				{
-					_special.visibleToolbars.append(bar);
+				if (!bar->objectName().contains("restore", Qt::CaseInsensitive))
 					bar->hide();
-				}
 		}
 		// The original turns the window into WS_POPUP: no caption, no frame.
 		// Toggling the flag re-creates the native window, so the geometry is
@@ -10689,10 +10895,8 @@ void PreviewWindow::postItToggle()
 		if (!_special.fullScreen)
 		{
 			menuBar()->setVisible(!_preferences.value(hideMenuBarKey, false).toBool());
-			for (const auto &bar : _special.visibleToolbars)
-				if (bar)
-					bar->show();
-			_special.visibleToolbars.clear();
+			if (auto *bar = findChild<QToolBar *>(QStringLiteral("editorToolBar")))
+				bar->setVisible(!_preferences.value(hideToolBarKey, false).toBool());
 		}
 		statusBar()->setVisible(!_preferences.value(hideStatusBarKey, false).toBool());
 		for (int i = 0; i < static_cast<int>(_views.size()); ++i)
@@ -12207,6 +12411,8 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 	applyMenuVisibility();
 	applyStatusBarVisibility();
 	applyRightShortcutsVisibility();
+	applyToolBarVisuals();
+	applyToolBarVisibility();
 
 	resize(qMin(screen()->availableGeometry().width(), qMax(810, menuBar()->sizeHint().width() + 12)), 550);
 }

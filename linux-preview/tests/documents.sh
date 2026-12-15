@@ -519,6 +519,38 @@ INI
     runp "$subcfg" f10-submenu english
     exit 0
 fi
+if [[ $probe == toolbar-preferences ]]; then
+    runp() {
+        local cfg="$1" stage="$2" language="$3"
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_TOOLBAR_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/npp-linux-preview" -multiInst -nosession second.txt unicode.txt
+    }
+    fresh() { local d; d=$(mktemp -d -p "$case_dir" cfg.XXXXXX); mkdir -m 700 -p "$d/notepad-plus-plus"; printf '%s' "$d"; }
+    # Page composition in both languages: exact captions, factory defaults,
+    # the Standard-disabled colorization of the original.
+    for language in english russian; do
+        runp "$(fresh)" ui "$language"
+    done
+    # Live switching of every set, sizes and recoloring with real pixels.
+    runp "$(fresh)" sets english
+    # Live Hide, the in-mode toggles of fullscreen and post-it at the exits,
+    # commands unduplicated while hidden.
+    runp "$(fresh)" hide-modes english
+    # The picker dialog: Cancel keeps everything exactly as it was.
+    runp "$(fresh)" picker-cancel english
+    # Seeded visual configuration applied at startup: hidden large toolbar
+    # with complete purple recoloring.
+    restartcfg=$(fresh)
+    cat > "$restartcfg/notepad-plus-plus/linux-preview.ini" <<'INI'
+[Interface]
+HideToolBar=true
+ToolBarIconSet=1
+ToolBarColorMono=true
+ToolBarColorChoice=4
+INI
+    runp "$restartcfg" restart english
+    exit 0
+fi
 if [[ $probe == ui-language ]]; then
     unset NPP_UI_LANGUAGE LANGUAGE
     # UTF-16LE fixture with exactly two "fn" occurrences: the count check of the

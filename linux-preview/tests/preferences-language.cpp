@@ -126,13 +126,22 @@ QStringList visibleCaptions(QWidget *page)
 		if (!widget->isVisible())
 			continue;
 		if (auto *group = qobject_cast<QGroupBox *>(widget))
-			captions.append(group->title());
+		{
+			if (!group->title().isEmpty())
+				captions.append(group->title());
+		}
 		else if (auto *box = qobject_cast<QCheckBox *>(widget))
-			captions.append(box->text());
+		{
+			if (!box->text().isEmpty())
+				captions.append(box->text());
+		}
 		else if (auto *radio = qobject_cast<QRadioButton *>(widget); radio && !radio->text().isEmpty())
 			captions.append(radio->text());
 		else if (auto *button = qobject_cast<QPushButton *>(widget))
-			captions.append(button->text());
+		{
+			if (!button->text().isEmpty())
+				captions.append(button->text());
+		}
 		else if (auto *label = qobject_cast<QLabel *>(widget))
 		{
 			// The live date-time preview carries a changing formatted value,
@@ -245,6 +254,7 @@ void verify(QDialog &dialog)
 	struct Category { const char *section; QList<int> ids; };
 	const Category pages[] = {
 		{"Global", {6123, 6131, 6122, 6132, 6133, 6134, 7165, 7166, 7168}},
+		{"Toolbar", {6102, 6103, 6104, 6129, 6130, 6105, 6011, 6012, 6013, 6014, 6015, 6016, 6017, 6018, 6019, 6020, 6021, 6022, 6023, 6024}},
 		{"Tabbar", {6125, 6108, 6126, 6109, 6110, 6112, 6115, 6135, 6111}},
 		{"Scintillas", {6651, 6652, 6653, 6654, 6655, 6216, 6217, 6219, 6221, 6222, 6227, 6228, 6229, 6230, 6215, 6245, 6246, 6239, 6214, 6225, 6236, 6234, 6266, 6280}},
 		{"Scintillas2", {6521, 6522, 6523, 6247, 6248, 6249, 6250, 6252, 6260, 6254, 6255, 6256, 6258, 6259}},
@@ -406,6 +416,10 @@ void verify(QDialog &dialog)
 			captions.append(QStringLiteral("..."));
 		if (QLatin1String(section) == QLatin1String("Performance"))
 			// The fixed "(?)" hint button of the original rc.
+			captions.append(QStringLiteral("(?)"));
+		if (QLatin1String(section) == QLatin1String("Toolbar"))
+			// The "(?)" accent tip of IDD_ACCENT_TIP_STATIC: fixed rc text,
+			// its explanation travels in the tooltip instead.
 			captions.append(QStringLiteral("(?)"));
 		captions.sort();
 		const auto actual = visibleCaptions(stack->currentWidget());

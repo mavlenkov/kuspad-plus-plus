@@ -1,0 +1,358 @@
+// Behavioural probe of IDD_PREFERENCE_SUB_TOOLBAR in the port: Hide, the five
+// icon sets with their two sizes, complete/partial colorization with real
+// pixel checks, the fixed colors, Default, System Accent, Custom with the
+// picker cancel, persistence across restarts and the special-mode interplay.
+#include "menuCmdID.h"
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QColorDialog>
+#include <QDialog>
+#include <QGroupBox>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QListWidget>
+#include <QMainWindow>
+#include <QPixmap>
+#include <QTabWidget>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QSettings>
+#include <QToolBar>
+#include <QTimer>
+#include <cstdio>
+#include <functional>
+
+namespace
+{
+
+void check(bool ok, const char *message)
+{
+	if (!ok)
+		qFatal("Toolbar preferences: %s", message);
+}
+
+QSettings settings()
+{
+	return QSettings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+}
+
+void command(QMainWindow &window, int id)
+{
+	for (auto *item : window.findChildren<QAction *>())
+		if (item->data().toInt() == id && item->isEnabled())
+		{
+			item->trigger();
+			return;
+		}
+	qFatal("Toolbar preferences: missing command %d", id);
+}
+
+QToolBar *toolbar(QMainWindow &window)
+{
+	auto *bar = window.findChild<QToolBar *>(QStringLiteral("editorToolBar"));
+	check(bar, "editor toolbar exists");
+	return bar;
+}
+
+QAction *saveAction(QMainWindow &window)
+{
+	for (auto *item : window.findChildren<QAction *>())
+		if (item->data().toInt() == IDM_FILE_SAVE)
+			return item;
+	qFatal("Toolbar preferences: save action missing");
+	return nullptr;
+}
+
+void openPreferencesAtToolbar(QMainWindow &window, const std::function<void(QDialog *)> &body)
+{
+	QTimer::singleShot(0, [body] {
+		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		check(dialog, "Preferences opens");
+		dialog->findChild<QListWidget *>()->setCurrentRow(1); // Toolbar follows General
+		qApp->processEvents();
+		body(dialog);
+		dialog->accept();
+		qApp->processEvents();
+	});
+	command(window, IDM_SETTING_PREFERENCE);
+}
+
+// Semi-transparent pixels survive the premultiplied round trip of the pixmap
+// cache with a few units of channel rounding — the tolerance comparison of
+// the original's own recolor is the honest check.
+int coloredPixels(const QPixmap &pixmap, QRgb rgb)
+{
+	const QImage image = pixmap.toImage().convertToFormat(QImage::Format_ARGB32);
+	const int tr = qRed(rgb), tg = qGreen(rgb), tb = qBlue(rgb);
+	int count = 0;
+	for (int y = 0; y < image.height(); ++y)
+		for (int x = 0; x < image.width(); ++x)
+		{
+			const QRgb pixel = image.pixel(x, y);
+			if (qAlpha(pixel) >= 32 && qAbs(qRed(pixel) - tr) <= 8 && qAbs(qGreen(pixel) - tg) <= 8 && qAbs(qBlue(pixel) - tb) <= 8)
+				++count;
+		}
+	return count;
+}
+
+int visiblePixels(const QPixmap &pixmap)
+{
+	const QImage image = pixmap.toImage().convertToFormat(QImage::Format_ARGB32);
+	int count = 0;
+	for (int y = 0; y < image.height(); ++y)
+		for (int x = 0; x < image.width(); ++x)
+			if (qAlpha(image.pixel(x, y)) >= 32)
+				++count;
+	return count;
+}
+
+// Page composition in both languages, factory defaults, the Standard-enabled
+// state of the original NPPM_INTERNAL_CHANGETOOLBARCOLORABLESTATE.
+void stageUi(QMainWindow &window)
+{
+	check(toolbar(window)->isVisible(), "toolbar visible in a clean profile");
+	openPreferencesAtToolbar(window, [&](QDialog *dialog) {
+		const char *controls[]{
+			"toolbarHide", "toolbarSetFluentSmall", "toolbarSetFluentLarge", "toolbarSetFilledSmall",
+			"toolbarSetFilledLarge", "toolbarSetStandard", "toolbarColorComplete", "toolbarColorPartial",
+			"toolbarColorRed", "toolbarColorGreen", "toolbarColorBlue", "toolbarColorPurple",
+			"toolbarColorCyan", "toolbarColorOlive", "toolbarColorYellow",
+			"toolbarColorDefault", "toolbarColorAccent", "toolbarColorCustom",
+			"toolbarCustomColorButton", "toolbarAccentTip",
+		};
+		for (const char *name : controls)
+			check(dialog->findChild<QWidget *>(QString::fromUtf8(name)), name);
+		check(!dialog->findChild<QCheckBox *>("toolbarHide")->isChecked(), "factory Hide unchecked");
+		check(dialog->findChild<QRadioButton *>("toolbarSetStandard")->isChecked(), "factory Standard icons checked");
+		check(dialog->findChild<QRadioButton *>("toolbarColorPartial")->isChecked(), "factory Partial checked");
+		check(dialog->findChild<QRadioButton *>("toolbarColorDefault")->isChecked(), "factory Default color checked");
+		// Standard ships multicolour bitmaps: the whole recolor half disabled.
+		check(!dialog->findChild<QGroupBox *>("toolbarColorizationGroup")->isEnabled(), "colorization disabled on Standard");
+		check(!dialog->findChild<QGroupBox *>("toolbarColorChoiceGroup")->isEnabled(), "color choice disabled on Standard");
+		check(!dialog->findChild<QPushButton *>("toolbarCustomColorButton")->isEnabled(), "picker disabled on Standard");
+		const bool russian = qEnvironmentVariable("NPP_UI_LANGUAGE") == QStringLiteral("russian");
+		const QString hide = dialog->findChild<QCheckBox *>("toolbarHide")->text();
+		check(hide == (russian ? QStringLiteral("Скрыть") : QStringLiteral("Hide")), "exact Hide caption");
+		const QString accent = dialog->findChild<QRadioButton *>("toolbarColorAccent")->text();
+		check(accent == (russian ? QStringLiteral("Системный") : QStringLiteral("System Accent")), "exact accent caption");
+		check(!dialog->findChild<QLabel *>("toolbarAccentTip")->toolTip().isEmpty(), "accent tip carries the tooltip");
+	});
+	std::printf("PASS %s toolbar page composition, factory defaults and enabled states\n", qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// Every set switch changes what is on screen: sizes 16/32, distinct images
+// per set, real recoloring pixels, persistence of every key.
+void stageSets(QMainWindow &window)
+{
+	openPreferencesAtToolbar(window, [&](QDialog *dialog) {
+		QPixmap baseline;
+		const struct { const char *name; int key; int expectSize; } sets[]{
+			{"toolbarSetFluentSmall", 0, 16}, {"toolbarSetFluentLarge", 1, 32},
+			{"toolbarSetFilledSmall", 2, 16}, {"toolbarSetFilledLarge", 3, 32},
+			{"toolbarSetStandard", 4, 16},
+		};
+		for (const auto &row : sets)
+		{
+			dialog->findChild<QRadioButton *>(row.name)->click();
+			qApp->processEvents();
+			check(settings().value("Interface/ToolBarIconSet").toInt() == row.key, "icon set persisted");
+			check(toolbar(window)->iconSize().width() == row.expectSize, "icon size follows the set");
+			const QPixmap pixmap = saveAction(window)->icon().pixmap(row.expectSize, row.expectSize);
+			check(visiblePixels(pixmap) > 20, "the set renders real icons");
+			if (row.key == 0)
+				baseline = pixmap;
+			else if (!baseline.isNull())
+			{
+				if (pixmap.toImage() == baseline.toImage())
+					qFatal("set %s renders the baseline image (%dx%d, %d visible)", row.name,
+						pixmap.width(), pixmap.height(), visiblePixels(pixmap));
+			}
+		}
+		// Back to fluent small for the color checks: enablement follows live.
+		dialog->findChild<QRadioButton *>("toolbarSetFluentSmall")->click();
+		qApp->processEvents();
+		check(dialog->findChild<QGroupBox *>("toolbarColorizationGroup")->isEnabled(), "colorization enabled on fluent");
+		check(dialog->findChild<QGroupBox *>("toolbarColorChoiceGroup")->isEnabled(), "color choice enabled on fluent");
+
+		// Complete + Red: EVERY visible pixel of the monochrome repaint is red.
+		dialog->findChild<QRadioButton *>("toolbarColorComplete")->click();
+		dialog->findChild<QRadioButton *>("toolbarColorRed")->click();
+		qApp->processEvents();
+		check(settings().value("Interface/ToolBarColorMono").toBool(), "mono persisted");
+		check(settings().value("Interface/ToolBarColorChoice").toInt() == 1, "red persisted");
+		{
+			const QPixmap pixmap = saveAction(window)->icon().pixmap(16, 16);
+			const int red = coloredPixels(pixmap, qRgb(0xE8, 0x11, 0x23));
+			const int visible = visiblePixels(pixmap);
+			check(red > 20 && red == visible, "complete red recolors every visible pixel");
+		}
+		// Partial + Red: only the blue accents turn red — the dark strokes stay.
+		dialog->findChild<QRadioButton *>("toolbarColorPartial")->click();
+		qApp->processEvents();
+		{
+			const QPixmap pixmap = saveAction(window)->icon().pixmap(16, 16);
+			const int red = coloredPixels(pixmap, qRgb(0xE8, 0x11, 0x23));
+			const int visible = visiblePixels(pixmap);
+			check(red > 0 && red < visible, "partial red recolors only the accent pixels");
+		}
+		// Default + Partial: the factory blue survives intact.
+		dialog->findChild<QRadioButton *>("toolbarColorDefault")->click();
+		qApp->processEvents();
+		{
+			const QPixmap pixmap = saveAction(window)->icon().pixmap(16, 16);
+			check(coloredPixels(pixmap, qRgb(0xE8, 0x11, 0x23)) == 0, "default partial carries no recolor");
+		}
+		// System Accent: the resolved colour is never the fixed red.
+		dialog->findChild<QRadioButton *>("toolbarColorAccent")->click();
+		qApp->processEvents();
+		{
+			const QPixmap pixmap = saveAction(window)->icon().pixmap(16, 16);
+			check(coloredPixels(pixmap, qRgb(0xE8, 0x11, 0x23)) == 0, "accent does not fall back to a fixed color");
+			check(visiblePixels(pixmap) > 20, "accent renders real icons");
+		}
+		// Custom with the seeded green: every pixel of complete custom is green.
+		settings().setValue("Interface/ToolBarCustomColor", 0x008000);
+		dialog->findChild<QRadioButton *>("toolbarColorCustom")->click();
+		dialog->findChild<QRadioButton *>("toolbarColorComplete")->click();
+		qApp->processEvents();
+		check(dialog->findChild<QPushButton *>("toolbarCustomColorButton")->isEnabled(), "picker enabled for custom");
+		{
+			const QPixmap pixmap = saveAction(window)->icon().pixmap(16, 16);
+			const int green = coloredPixels(pixmap, qRgb(0x00, 0x80, 0x00));
+			check(green > 20 && green == visiblePixels(pixmap), "complete custom recolors every pixel to the custom color");
+		}
+	});
+	std::puts("PASS icon sets, sizes, recoloring pixels and persistence");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// Hide applies live, survives the special modes with the in-mode toggle
+// honoured in both directions, and the menu/toolbar/shortcut trio stays in
+// sync — commands never duplicated.
+void stageHideModes(QMainWindow &window)
+{
+	check(toolbar(window)->isVisible(), "toolbar visible at start");
+	openPreferencesAtToolbar(window, [&](QDialog *dialog) {
+		dialog->findChild<QCheckBox *>("toolbarHide")->click();
+		qApp->processEvents();
+		check(toolbar(window)->isHidden(), "Hide hides the toolbar live");
+	});
+	check(settings().value("Interface/HideToolBar").toBool(), "hide persisted");
+	// Inside fullscreen the mode owns the chrome; the exit must honour the
+	// in-mode toggle instead of a stale capture.
+	command(window, IDM_VIEW_FULLSCREENTOGGLE);
+	qApp->processEvents();
+	check(toolbar(window)->isHidden(), "toolbar hidden inside fullscreen");
+	openPreferencesAtToolbar(window, [&](QDialog *dialog) {
+		dialog->findChild<QCheckBox *>("toolbarHide")->click();
+		qApp->processEvents();
+		check(toolbar(window)->isHidden(), "mode still owns the chrome after the in-mode toggle");
+	});
+	QTimer::singleShot(300, [&window] {
+		command(window, IDM_VIEW_FULLSCREENTOGGLE);
+		qApp->processEvents();
+		check(toolbar(window)->isVisible(), "fullscreen exit honours the in-mode unhide");
+		// Reverse direction through post-it: hide inside, hidden after.
+		command(window, IDM_VIEW_POSTIT);
+		qApp->processEvents();
+		openPreferencesAtToolbar(window, [&](QDialog *dialog) {
+			dialog->findChild<QCheckBox *>("toolbarHide")->click();
+			qApp->processEvents();
+		});
+		QTimer::singleShot(300, [&window] {
+			command(window, IDM_VIEW_POSTIT);
+			qApp->processEvents();
+			check(toolbar(window)->isHidden(), "post-it exit honours the in-mode hide");
+			// The command still works exactly once through the hidden toolbar:
+			// menus and shortcuts are unaffected by the visual configuration.
+			auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+			const int before = tabs->count();
+			command(window, IDM_FILE_NEW);
+			qApp->processEvents();
+			check(tabs->count() == before + 1, "commands fire exactly once with the toolbar hidden");
+			std::puts("PASS live hide, in-mode toggles honoured at mode exits, commands unduplicated");
+			std::fflush(stdout);
+			std::exit(0);
+		});
+	});
+}
+
+// The picker dialog: Cancel changes nothing, the swatch and the icons keep
+// the previously applied color exactly like the original ColourPicker.
+void stagePickerCancel(QMainWindow &window)
+{
+	settings().setValue("Interface/ToolBarCustomColor", 0x008000);
+	openPreferencesAtToolbar(window, [&](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>("toolbarSetFluentSmall")->click();
+		dialog->findChild<QRadioButton *>("toolbarColorCustom")->click();
+		dialog->findChild<QRadioButton *>("toolbarColorComplete")->click();
+		qApp->processEvents();
+		const QPixmap beforePixmap = saveAction(window)->icon().pixmap(16, 16);
+		// Clicking the picker opens the color dialog on the next turn; the
+		// probe rejects it — the Cancel path of the original ColourPicker.
+		QTimer::singleShot(0, [] {
+			for (auto *widget : QApplication::topLevelWidgets())
+				if (auto *colors = qobject_cast<QColorDialog *>(widget))
+				{
+					colors->reject();
+					return;
+				}
+			qFatal("Toolbar preferences: the color dialog did not open");
+		});
+		dialog->findChild<QPushButton *>("toolbarCustomColorButton")->click();
+		qApp->processEvents();
+		QCoreApplication::processEvents();
+		check(settings().value("Interface/ToolBarCustomColor").toLongLong() == 0x008000, "cancel keeps the stored custom color");
+		const QPixmap afterPixmap = saveAction(window)->icon().pixmap(16, 16);
+		check(afterPixmap.toImage() == beforePixmap.toImage(), "cancel leaves the rendered icons untouched");
+	});
+	std::puts("PASS picker cancel preserves the color, the swatch and the icons");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// Seeded visual configuration at startup: everything applied before the
+// first show, sizes and pixels verify the restart path.
+void stageRestart(QMainWindow &window)
+{
+	check(toolbar(window)->isHidden(), "seeded hide applies at startup");
+	check(toolbar(window)->iconSize().width() == 32, "seeded large size applies at startup");
+	const QPixmap pixmap = saveAction(window)->icon().pixmap(32, 32);
+	const int purple = coloredPixels(pixmap, qRgb(0xB1, 0x46, 0xC2));
+	check(purple > 20 && purple == visiblePixels(pixmap), "seeded complete purple applies at startup");
+	std::puts("PASS seeded visual configuration applies at startup");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+void verify(QMainWindow &window)
+{
+	setbuf(stdout, nullptr);
+	const auto stage = qEnvironmentVariable("PREVIEW_TOOLBAR_STAGE");
+	if (stage == "ui") stageUi(window);
+	else if (stage == "sets") stageSets(window);
+	else if (stage == "hide-modes") stageHideModes(window);
+	else if (stage == "picker-cancel") stagePickerCancel(window);
+	else if (stage == "restart") stageRestart(window);
+	else qFatal("Toolbar preferences: unknown stage %s", stage.toUtf8().constData());
+}
+
+void schedule()
+{
+	QTimer::singleShot(1500, [] {
+		for (auto *widget : QApplication::topLevelWidgets())
+			if (auto *main = qobject_cast<QMainWindow *>(widget))
+			{
+				verify(*main);
+				return;
+			}
+		qFatal("Toolbar preferences: no window");
+	});
+}
+
+}
+Q_COREAPP_STARTUP_FUNCTION(schedule)
