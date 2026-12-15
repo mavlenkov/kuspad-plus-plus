@@ -60,6 +60,24 @@ public:
 		updateIcons();
 	}
 
+	// NPPM_INTERNAL_RELOADNATIVELANG for the toolbar: the menu retranslation
+	// only replaces the action texts — tool tips and the accessible names of
+	// the buttons are copies made at construction and need the same refresh.
+	void refreshCaptions()
+	{
+		setWindowTitle(NppUiLanguage::attribute("Preference/Toolbar", "title"));
+		setAccessibleName(NppUiLanguage::plainCaption(windowTitle()));
+		for (auto *action : actions())
+		{
+			if (!action->data().toInt())
+				continue;
+			const auto label = NppUiLanguage::plainCaption(action->text().section('\t', 0, 0));
+			action->setToolTip(label);
+			if (auto *button = qobject_cast<QToolButton *>(widgetForAction(action)))
+				button->setAccessibleName(label);
+		}
+	}
+
 protected:
 	void changeEvent(QEvent *event) override
 	{

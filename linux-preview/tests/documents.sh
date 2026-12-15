@@ -356,6 +356,10 @@ if [[ $probe == platform-language ]]; then
         timeout 20s env HOME="$case_dir/home" "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop" \
             NPP_UI_LANGUAGE="$language" "$preview/work/npp-linux-preview" -nosession second.txt
     done
+    # The live EN→RU switch on the same private KDE session: a native chooser
+    # is opened before and after the in-place language switch.
+    timeout 25s env HOME="$case_dir/home" "${probe_env[@]}" LC_ALL=en_US.UTF-8 LANGUAGE=en_US         NPP_UI_LANGUAGE=english PREVIEW_PLATFORM_LIVE=first-use "$preview/work/npp-linux-preview" -nosession second.txt
+    timeout 25s env HOME="$case_dir/home" "${probe_env[@]}" LC_ALL=en_US.UTF-8 LANGUAGE=en_US         NPP_UI_LANGUAGE=english PREVIEW_PLATFORM_LIVE=after-open "$preview/work/npp-linux-preview" -nosession second.txt
     exit 0
 fi
 if [[ $probe == new-document ]]; then

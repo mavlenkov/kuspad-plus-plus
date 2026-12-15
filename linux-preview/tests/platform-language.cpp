@@ -3,11 +3,14 @@
 #include "ScintillaEditBase.h"
 #include <QAction>
 #include <QApplication>
+#include <QComboBox>
 #include <QFileDialog>
+#include <QListWidget>
 #include <QJsonArray>
 #include <QKeyEvent>
 #include <QLibraryInfo>
 #include <QMainWindow>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QPluginLoader>
 #include <QPointer>
@@ -66,6 +69,121 @@ void verifyDirtyReload()
 	qFatal("File > Reload is unavailable");
 }
 
+QStringList kdeButtons()
+{
+	for (auto *top : QApplication::topLevelWidgets())
+		if (top->isVisible())
+			for (auto *part : top->findChildren<QWidget *>())
+				if (part->inherits("KFileWidget"))
+				{
+					QStringList buttons;
+					for (auto *button : top->findChildren<QPushButton *>())
+						if (button->isVisible())
+							buttons.append(NppUiLanguage::plainCaption(button->text()));
+					return buttons;
+				}
+	return {};
+}
+
+// Live-switch investigation: the chooser is opened once in the startup
+// language, closed, the interface language is switched through the real
+// Preferences combo and a NEW chooser is opened — the buttons show whether
+// KDE's in-process translation catalogs follow the process-language chain
+// or were cached at first use.
+void verifyLiveSwitch()
+{
+	const bool afterOpen = qgetenv("PREVIEW_PLATFORM_LIVE") == "after-open";
+	if (afterOpen)
+	{
+		QFileDialog first;
+		first.open();
+		QApplication::processEvents();
+		const QStringList before = kdeButtons();
+		if (before.isEmpty())
+			qFatal("The first native KDE chooser did not display a KFileWidget");
+		if (!before.contains(QStringLiteral("Open")) || !before.contains(QStringLiteral("Cancel")))
+			qFatal("The pre-switch native KDE chooser is not in the startup English: %s", qPrintable(before.join(", ")));
+		first.reject();
+		QApplication::processEvents();
+	}
+
+	QMainWindow *window = nullptr;
+	for (auto *top : QApplication::topLevelWidgets())
+		if (auto *main = qobject_cast<QMainWindow *>(top))
+			window = main;
+	if (!window)
+		qFatal("Missing editor window for the live switch");
+	QAction *preference = nullptr;
+	for (auto *action : window->findChildren<QAction *>())
+		if (action->data().toInt() == IDM_SETTING_PREFERENCE && action->isEnabled())
+			preference = action;
+	if (!preference)
+		qFatal("Settings > Preferences unavailable");
+	// The timer is armed before the trigger: the modal dialog does not return.
+	QTimer::singleShot(100, [window] {
+		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		if (!dialog)
+			qFatal("Preferences did not open for the live switch");
+		dialog->findChild<QListWidget *>()->setCurrentRow(0);
+		auto *combo = dialog->findChild<QComboBox *>("uiLanguage");
+		if (!combo)
+			qFatal("language selector missing");
+		const int index = combo->findData(QStringLiteral("russian"));
+		if (index < 0)
+			qFatal("russian not selectable");
+		// The probe runs share one HOME: an earlier run may have persisted the
+		// target language already, and setCurrentIndex stays silent when the
+		// value does not change. Switch away first, then to the target — the
+		// rebuild replaces the combo, so it is re-fetched in between.
+		if (combo->currentData().toString() == QStringLiteral("russian"))
+		{
+			const int english = combo->findData(QStringLiteral("english"));
+			if (english < 0)
+				qFatal("english not selectable for the pre-switch");
+			combo->setCurrentIndex(english);
+			QApplication::processEvents();
+			combo = dialog->findChild<QComboBox *>("uiLanguage");
+			if (!combo)
+				qFatal("language selector missing after the rebuild");
+		}
+		combo->setCurrentIndex(combo->findData(QStringLiteral("russian")));
+		QApplication::processEvents();
+		if (window->menuBar()->actions().first()->text() != QStringLiteral("&Файл"))
+			qFatal("live switch did not retranslate the menu bar: [%s] catalog [%s] combo-data [%s] idx %d",
+				qPrintable(window->menuBar()->actions().first()->text()), qPrintable(NppUiLanguage::catalog().id),
+				qPrintable(combo->currentData().toString()), combo->currentIndex());
+		dialog->accept();
+		QTimer::singleShot(150, [] {
+			QFileDialog second;
+			second.open();
+			QApplication::processEvents();
+			const QStringList after = kdeButtons();
+			if (after.isEmpty())
+				qFatal("The post-switch native KDE chooser did not display a KFileWidget");
+			// The ki18n division of labour measured on this platform, pinned as
+			// verified evidence: catalogs first loaded after the switch (kio's
+			// file-widget strings) follow the rewritten LANGUAGE chain, while
+			// the catalogs initialized at platform-theme load (kwidgetsaddons —
+			// the standard Cancel/Open buttons) are cached per catalog for the
+			// process lifetime and stay in the startup language. No application
+			// code can reinitialize them — a documented system limitation.
+			if (!after.contains(QStringLiteral("Открыть")))
+				qFatal("The kio catalog did not follow the live switch: %s", qPrintable(after.join(", ")));
+			if (!after.contains(QStringLiteral("Cancel")))
+				qFatal("ki18n per-catalog caching changed on this platform — re-verify the documented limitation: %s", qPrintable(after.join(", ")));
+			QMessageBox box(QMessageBox::Question, {}, {}, QMessageBox::Ok | QMessageBox::Cancel);
+			if (NppUiLanguage::plainCaption(box.button(QMessageBox::Cancel)->text()) != QStringLiteral("Cancel"))
+				qFatal("The platform-theme standard button is not the frozen startup-language one: %s",
+					qPrintable(box.button(QMessageBox::Cancel)->text()));
+			std::printf("PASS live EN->RU switch on KDE: menus follow, kio catalog follows, kwidgetsaddons freeze evidenced (%s)\n",
+				qPrintable(after.join(", ")));
+			second.reject();
+			qApp->quit();
+		});
+	});
+	preference->trigger();
+}
+
 void verify()
 {
 	if (!hasKdeTranslations())
@@ -74,11 +192,17 @@ void verify()
 		qApp->quit();
 		return;
 	}
+	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_LIVE"))
+	{
+		verifyLiveSwitch();
+		return;
+	}
 	const bool ru = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian";
 	const QString cancel = ru ? "Отмена" : "Cancel", open = ru ? "Открыть" : "Open";
 	QMessageBox box(QMessageBox::Question, {}, {}, QMessageBox::Ok | QMessageBox::Cancel);
 	if (NppUiLanguage::plainCaption(box.button(QMessageBox::Cancel)->text()) != cancel)
-		qFatal("Wrong standard Cancel button: %s", qPrintable(box.button(QMessageBox::Cancel)->text()));
+		qFatal("Wrong standard Cancel button: %s (run language %s, expected %s)", qPrintable(box.button(QMessageBox::Cancel)->text()),
+			qgetenv("NPP_UI_LANGUAGE").constData(), qPrintable(cancel));
 
 	verifyDirtyReload();
 	QFileDialog chooser;

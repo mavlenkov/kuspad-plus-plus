@@ -48,8 +48,38 @@ struct Catalog
 		const QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
 		// Snapshot before the process overrides LANGUAGE for the platform theme:
 		// the system choice of the localization combo must mean the user's
-		// desktop, not the language already selected in the application.
-		systemUiLanguages = QLocale::system().uiLanguages();
+		// desktop, not the language already selected in the application. Parsed
+		// straight from the environment because QLocale::system().uiLanguages()
+		// caches its answer process-wide at first use — calling it here, before
+		// the override, would freeze Qt and KDE's ki18n to the pre-override
+		// chain for the whole session and the platform buttons would ignore the
+		// application language even at startup.
+		systemUiLanguages = [](const QByteArray &language) {
+			QStringList result;
+			const auto add = [&result](QByteArray value) {
+				// locale syntax language[_territory][.codeset][@modifier]
+				const int cut = value.indexOf('.');
+				if (cut >= 0)
+					value.truncate(cut);
+				const int modifier = value.indexOf('@');
+				if (modifier >= 0)
+					value.truncate(modifier);
+				if (!value.isEmpty() && value != "C" && value != "POSIX")
+					result.append(QString::fromLatin1(value));
+			};
+			for (const auto &entry : language.split(':'))
+				add(entry);
+			for (const char *variable : {"LC_ALL", "LC_MESSAGES", "LANG"})
+			{
+				const QByteArray value = qgetenv(variable);
+				if (!value.isEmpty())
+				{
+					add(value);
+					break;
+				}
+			}
+			return result;
+		}(qgetenv("LANGUAGE"));
 		apply(qEnvironmentVariable("NPP_UI_LANGUAGE", prefs.value(setting).toString()));
 	}
 

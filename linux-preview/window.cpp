@@ -1694,6 +1694,52 @@ void PreviewWindow::updatePosition(const DocumentPage *page)
 	_editorStatus->refresh(*page);
 }
 
+namespace {
+
+// The platform-language side of a nativeLang switch. At startup KDE's platform
+// theme reads LANGUAGE while QApplication is constructed and KIO re-reads it
+// when a native chooser is opened; the out-of-process Run picker inherits it
+// at spawn. Qt's own standard buttons come from the qtbase catalog of the
+// application translator — reloaded here on every switch so dialogs created
+// afterwards speak the new language. Regional formats never move: the default
+// QLocale captured at startup is restored over any language-driven change.
+struct QtPlatformLanguage
+{
+	QTranslator translator;
+	bool installed = false;
+
+	static QString platformLocale(const QString &locale)
+	{
+		return locale.isEmpty() ? QStringLiteral("en_US") : QLocale(locale).name();
+	}
+
+	void applyEnvironment(const QString &locale) const
+	{
+		const auto platform = platformLocale(locale);
+		qputenv("LANGUAGE", platform == "en_US" ? QByteArray("en_US") : platform.toLatin1() + ":en_US");
+	}
+
+	void install(const QString &locale)
+	{
+		if (installed)
+		{
+			QCoreApplication::removeTranslator(&translator);
+			installed = false;
+		}
+		if (!locale.isEmpty() && translator.load(QLocale(locale), QStringLiteral("qtbase"), QStringLiteral("_"), QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
+			installed = QCoreApplication::installTranslator(&translator);
+	}
+};
+
+QtPlatformLanguage &qtPlatformLanguage()
+{
+	// Deliberately leaked: translators must outlive every dialog of the process.
+	static auto *instance = new QtPlatformLanguage;
+	return *instance;
+}
+
+}
+
 // reloadLang of the original for the running window: changeMenuLang on the
 // menu bar, the dock captions, the untitled tab labels and window title, the
 // status bar panes. Editor context menus are filled per show from the same
@@ -1702,7 +1748,18 @@ void PreviewWindow::updatePosition(const DocumentPage *page)
 // changeDlgLang-on-create model of the original.
 void PreviewWindow::retranslateUi()
 {
+	// reloadContextMenuFromXmlTree of the original: the user's contextMenu.xml
+	// is re-read (never written), so TranslateID folder translations resolve in
+	// the new language while every custom ItemNameAs/FolderName of the user
+	// survives verbatim. Qt standard buttons and the platform language chain
+	// follow for every dialog created after the switch.
+	loadEditorContextMenu();
+	const auto qtLocale = NppUiLanguage::catalog().languages.value(NppUiLanguage::catalog().id).toObject().value("locale").toString();
+	qtPlatformLanguage().applyEnvironment(qtLocale);
+	qtPlatformLanguage().install(qtLocale);
 	_menus.retranslate();
+	if (auto *toolBar = findChild<QToolBar *>(QStringLiteral("editorToolBar")))
+		static_cast<EditorToolBar *>(toolBar)->refreshCaptions(); // the only object with this name
 	if (_characterPanel)
 		_characterPanel->setWindowTitle(NppUiLanguage::panel("AsciiInsertion", "PanelTitle"));
 	if (_clipboardHistory)
@@ -11634,16 +11691,13 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 	const auto locale = language.value("locale").toString();
 	// KDE's platform theme loads button translations while QApplication is constructed.
 	// KIO also reads LANGUAGE when the user opens the native file chooser.
-	const auto platformLocale = locale.isEmpty() ? QStringLiteral("en_US") : QLocale(locale).name();
-	qputenv("LANGUAGE", platformLocale == "en_US" ? QByteArray("en_US") : platformLocale.toLatin1() + ":en_US");
+	qtPlatformLanguage().applyEnvironment(locale);
 	QApplication app(argc, argv);
 	if (QGuiApplication::desktopFileName().isEmpty())
 		QGuiApplication::setDesktopFileName(QStringLiteral("notepad-plus-plus"));
 	QLocale::setDefault(regionalFormats);
 	app.setLayoutDirection(language.value("rtl").toBool() ? Qt::RightToLeft : Qt::LeftToRight);
-	QTranslator qtBase;
-	if (!locale.isEmpty() && qtBase.load(QLocale(locale), "qtbase", "_", QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
-		app.installTranslator(&qtBase);
+	qtPlatformLanguage().install(locale);
 	auto loadAppIcon = []() {
 		QImageReader reader(QStringLiteral(":/app/npp.ico"));
 		QMap<int, QImage> best;

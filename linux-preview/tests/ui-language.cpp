@@ -5,7 +5,12 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QDialog>
+#include <QMenu>
+#include <QMessageBox>
+#include <QToolBar>
+#include <QToolButton>
 #include <QLabel>
 #include <QListWidget>
 #include <QMainWindow>
@@ -145,6 +150,27 @@ void verify(QMainWindow &window, const Labels &labels)
 		check(window.findChild<QTabWidget *>(QStringLiteral("subDocumentTabs")), "cloned into the second view before the switch");
 		editor->send(SCI_SETSEL, 0, 3);
 		editedContent = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
+
+		// Baseline in the startup (German) language, before any switch and before
+		// the modal Preferences grabs the input: the toolbar's copy of the Save
+		// caption and the TranslateID folder of the editor context menu.
+		QString saveTip;
+		for (auto *action : window.findChildren<QAction *>())
+			if (action->data().toInt() == IDM_FILE_SAVE)
+				saveTip = action->toolTip();
+		check(saveTip == QStringLiteral("Speichern"), "Save tool tip in the startup language");
+		QContextMenuEvent popup(QContextMenuEvent::Keyboard, QPoint(10, 10), editor->mapToGlobal(QPoint(10, 10)));
+		QApplication::sendEvent(editor, &popup);
+		qApp->processEvents();
+		auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+		check(menu && menu->objectName() == QLatin1String("editorContextMenu"), "editor context menu opens before the switch");
+		QString folderTitle;
+		for (auto *sub : menu->findChildren<QMenu *>(QStringLiteral("editorContextSubMenu")))
+			if (folderTitle.isEmpty() && !sub->title().isEmpty())
+				folderTitle = sub->title();
+		check(folderTitle == QStringLiteral("Alle Treffer hervorheben"), "TranslateID folder in the startup language");
+		menu->hide();
+		qApp->processEvents();
 	}
 
 	// Snapshot of every shortcut before the switch: the retranslation must not
@@ -226,12 +252,126 @@ void verify(QMainWindow &window, const Labels &labels)
 				check(editor->send(SCI_GETSELECTIONSTART) == 0 && editor->send(SCI_GETSELECTIONEND) == 3, "selection survives the switch");
 				check(window.findChild<QTabWidget *>(QStringLiteral("subDocumentTabs")), "the second view survives the switch");
 
+				// The live retranslation of the running window reaches the
+				// toolbar copies, the TranslateID folders of the editor context
+				// menu and the Qt standard buttons of newly created dialogs.
+				if (target == "russian")
+				{
+					QString saveTip;
+					for (auto *action : window.findChildren<QAction *>())
+						if (action->data().toInt() == IDM_FILE_SAVE)
+							saveTip = action->toolTip();
+					check(saveTip == QStringLiteral("Сохранить"), "Save tool tip retranslated live");
+					auto *toolBar = window.findChild<QToolBar *>(QStringLiteral("editorToolBar"));
+					check(toolBar, "editor toolbar present");
+					bool namedButton = false;
+					for (auto *button : toolBar->findChildren<QToolButton *>())
+						if (button->accessibleName() == QStringLiteral("Сохранить"))
+							namedButton = true;
+					check(namedButton, "toolbar button accessible name retranslated live");
+					check(!toolBar->windowTitle().isEmpty() && toolBar->windowTitle() != QStringLiteral("Toolbar"), "toolbar caption follows the catalog");
+
+					if (editor)
+					{
+						QContextMenuEvent popup(QContextMenuEvent::Keyboard, QPoint(10, 10), editor->mapToGlobal(QPoint(10, 10)));
+						QApplication::sendEvent(editor, &popup);
+						qApp->processEvents();
+						auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+						check(menu && menu->objectName() == QLatin1String("editorContextMenu"), "editor context menu reopens after the switch");
+						QString folderTitle;
+						for (auto *sub : menu->findChildren<QMenu *>(QStringLiteral("editorContextSubMenu")))
+							if (folderTitle.isEmpty() && !sub->title().isEmpty())
+								folderTitle = sub->title();
+						check(folderTitle == QStringLiteral("Пометить все Совпадения"), "TranslateID folder retranslated live");
+						menu->hide();
+						qApp->processEvents();
+					}
+
+					QMessageBox box(QMessageBox::Question, {}, {}, QMessageBox::Ok | QMessageBox::Cancel, &window);
+					auto *cancelButton = box.button(QMessageBox::Cancel);
+					check(cancelButton && NppUiLanguage::plainCaption(cancelButton->text()) == QStringLiteral("Отмена"),
+						"Qt standard Cancel button of a new dialog in Russian");
+				}
 				// Saving writes the file and reports in the new language.
 				command(window, IDM_FILE_SAVE);
 				check(!editor->send(SCI_GETMODIFY), "save after the switch succeeds");
 				const QString message = window.statusBar()->currentMessage();
 				if (target == "russian")
+				{
 					check(message.contains(QStringLiteral("Файл сохранён")), "save confirmation in Russian on the status bar");
+					std::printf("PASS %s menus, Replace tabs, counted search and live language switch\n", labels.language);
+
+					// The reverse direction RU→EN through the same Preferences
+					// path: every retranslated surface switches back. The timer
+					// is armed before the trigger because exec() of the modal
+					// dialog does not return until it closes.
+					QTimer::singleShot(100, [&window, editor] {
+						auto *back = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+						check(back, "Preferences reopens in the new language");
+						back->findChild<QListWidget *>()->setCurrentRow(0);
+						auto *combo = back->findChild<QComboBox *>("uiLanguage");
+						check(combo, "language selector after reopening");
+						const int englishIndex = combo->findData(QStringLiteral("english"));
+						check(englishIndex >= 0, "english selectable for the reverse switch");
+						combo->setCurrentIndex(englishIndex);
+						check(window.menuBar()->actions().first()->text() == QLatin1String("&File"), "reverse switch retranslates the menu bar");
+						back->accept();
+						QTimer::singleShot(150, [&window, editor] {
+							QString saveTip;
+							for (auto *action : window.findChildren<QAction *>())
+								if (action->data().toInt() == IDM_FILE_SAVE)
+									saveTip = action->toolTip();
+							check(saveTip == QLatin1String("Save"), "Save tool tip retranslated back to English");
+							auto *toolBar = window.findChild<QToolBar *>(QStringLiteral("editorToolBar"));
+							bool namedButton = false;
+							for (auto *button : toolBar->findChildren<QToolButton *>())
+								if (button->accessibleName() == QLatin1String("Save"))
+									namedButton = true;
+							check(namedButton, "toolbar button accessible name retranslated back");
+							if (editor)
+							{
+								QContextMenuEvent popup(QContextMenuEvent::Keyboard, QPoint(10, 10), editor->mapToGlobal(QPoint(10, 10)));
+								QApplication::sendEvent(editor, &popup);
+								qApp->processEvents();
+								auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+								check(menu, "editor context menu reopens after the reverse switch");
+								QString folderTitle;
+								for (auto *sub : menu->findChildren<QMenu *>(QStringLiteral("editorContextSubMenu")))
+									if (folderTitle.isEmpty() && !sub->title().isEmpty())
+										folderTitle = sub->title();
+								check(folderTitle == QLatin1String("Style all occurrences of token"), "TranslateID folder retranslated back to English");
+								menu->hide();
+								qApp->processEvents();
+							}
+							QMessageBox box(QMessageBox::Question, {}, {}, QMessageBox::Ok | QMessageBox::Cancel, &window);
+							auto *cancelButton = box.button(QMessageBox::Cancel);
+							check(cancelButton && NppUiLanguage::plainCaption(cancelButton->text()) == QLatin1String("Cancel"),
+								"Qt standard Cancel button back in English");
+							// The probe chain of documents.sh expects this run to
+							// PERSIST the target language for the next launch:
+							// restore it through the same combo — a third live
+							// switch in the same session.
+							QTimer::singleShot(100, [&window] {
+								auto *restore = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+								check(restore, "Preferences reopens for the restore switch");
+								restore->findChild<QListWidget *>()->setCurrentRow(0);
+								auto *combo = restore->findChild<QComboBox *>("uiLanguage");
+								check(combo, "language selector for the restore switch");
+								const int russianIndex = combo->findData(QStringLiteral("russian"));
+								check(russianIndex >= 0, "russian selectable for the restore switch");
+								combo->setCurrentIndex(russianIndex);
+								check(window.menuBar()->actions().first()->text() == QStringLiteral("&Файл"),
+									"third consecutive switch retranslates the menu bar");
+								restore->accept();
+								std::printf("PASS reverse switch RU->EN: menus, toolbar, context folders, standard buttons\n");
+								qApp->quit();
+							});
+							command(window, IDM_SETTING_PREFERENCE);
+						});
+					});
+					command(window, IDM_SETTING_PREFERENCE);
+					return;
+				}
 			}
 			// The status bar panes speak the new language: the position pane of
 			// the upstream statusbar-Ln-Col string.
