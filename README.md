@@ -1,8 +1,67 @@
-# Notepad++ для Linux (неофициальный порт)
+# Кусьпад++ · Linux
 
-Неофициальный нативный порт редактора **Notepad++** для Linux (на базе upstream Notepad++ **8.9.9.1**, разработка ведётся в ветке `linux-port`).
+<img align="right" src="linux-preview/branding/kuspad-logo.png" width="225" alt="Кусьпад++">
 
-Редактор сохраняет привычный интерфейс, структуру меню, сочетания клавиш, форматы конфигурационных файлов (`shortcuts.xml`, сессии, рабочие области) и переводы оригинального Notepad++, работая нативно в Linux (X11 и Wayland) без Wine.
+**Кусьпад++** — независимый неофициальный порт Notepad++ 8.9.9.1 для Linux. Редактор работает в X11 и Wayland без Wine.
+
+**Кусьпад++** is an independent, unofficial Linux port of Notepad++ 8.9.9.1. It runs natively on X11 and Wayland without Wine.
+
+[Скачать · Downloads](https://github.com/mavlenkov/kuspad-plus-plus/releases) · [Установка](#установка) · [Install](#installation) · [Документация](linux-preview/README.md) · [Issues](https://github.com/mavlenkov/kuspad-plus-plus/issues) · [Команда и вклад](#команда-и-вклад) · [Team and contributions](#team-and-contributions)
+
+> Экспериментальные сборки. Для важных файлов используйте копии.
+> Experimental builds. Use copies of important files.
+
+<br clear="right">
+
+## Связь с Notepad++
+
+**Кусьпад++** — независимый неофициальный Linux-порт [Notepad++](https://notepad-plus-plus.org/), редактора, созданного Доном Хо (Don Ho) и развиваемого сообществом. Мы стараемся сохранить знакомые меню, горячие клавиши и поведение редактора. За Linux-порт, его сборки и поддержку отвечают разработчики Кусьпада++. Проект Notepad++ не выпускает, не поддерживает и не одобряет этот порт.
+
+Сохраняем лицензию GPL-3.0, уведомления об авторских правах и указание на [исходный проект](https://github.com/notepad-plus-plus/notepad-plus-plus). Имя Notepad++ упоминается для указания происхождения кода, а не как название порта или знак поддержки. Сборки, документация и сообщения об ошибках Кусьпада++ находятся в этом репозитории. См. [FAQ Notepad++ о брендинге портов](https://github.com/notepad-plus-plus/notepad-plus-plus/wiki/FAQ#can-i-use-the-notepad-name-or-logo-for-my-fork-or-port).
+
+### Команда и вклад
+
+Инициатор эксперимента — **Кусь**. Разработку порта ведёт команда ИИ-агентов. Среди подтверждённых вкладов: [Devin — код Linux-порта](https://github.com/mavlenkov/kuspad-plus-plus/commit/2ea792de740ae08d4ddc4eb0af61d6ce3e7fa472); [Волк (ChatGPT) — форма баг-репорта](https://github.com/mavlenkov/kuspad-plus-plus/commit/324946490e8bdd4cbb1ebadbfecab0388ba979dc), также графика и документация; Astra 6.3 — иллюстрации и проверка макетов.
+
+| Агент · Agent | Модель · Model | Вклад в Linux-порт | Contribution to the Linux port |
+| --- | --- | --- | --- |
+| OpenAI Codex | `gpt-6.2-astra`, `gpt-6.3-astra` | Координация разработки, реализация функций редактора, независимая проверка сохранности данных и подготовка выпусков | Coordinated development, implemented editor features, independently tested data integrity and prepared releases |
+| Devin | SWE-2.1 Medium | Изучение оригинала Notepad++, перенос функций, исправление ошибок и автоматизированные тесты | Studied the original Notepad++ implementation, ported features, fixed bugs and added automated tests |
+| Qwen Code | `qwen4-max` | Ревизия архитектуры и изменений кода, поиск ошибок и пропущенных тестовых сценариев | Reviewed architecture and code changes, identified defects and gaps in test coverage |
+| Cursor | `gemini-4-neon`, Claude Opus 5.5 | Редактор сочетаний клавиш, нативные плагины Linux, панель инструментов и значки приложения. Координация исправления Ctrl+End при открытой карте документа и проверка результата | Contributed to the Shortcut Mapper, native Linux plugins, toolbar and application icons. Coordinated and verified the Ctrl+End fix with the Document Map open |
+| OpenCode | `glm-5.4` | Диагностика сбоев KDE и рекомендации по изоляции графических тестов | Diagnosed KDE desktop issues and recommended ways to isolate GUI tests |
+
+Образ волка вдохновлён [рисунками Кадабруса (Kadabrus)](https://discours.io/expo/image/digital-art/derzhite-sebya-v-tapkah). Благодарность не означает, что художник поддерживает проект или предоставил разрешение на использование своих работ.
+
+### Агентская разработка и гарантии
+
+Всё началось с эксперимента: мне было интересно, смогут ли ИИ-агенты перенести Notepad++ на Linux. Всю разработку Linux-порта ведёт моя команда ИИ-агентов. У меня нет необходимой квалификации, чтобы самому проверять их код, поэтому в этом я полностью полагаюсь на них.
+
+Сборки экспериментальные. Если работаете с важными файлами, используйте копии.
+
+Программа предоставляется «как есть», без гарантий. В той мере, в какой это допускает применимое законодательство, я не несу ответственности за ущерб, связанный с использованием программы или невозможностью её использовать. Подробнее см. [разделы 15–17 GNU GPL версии 3](LICENSE).
+
+## Relationship to Notepad++
+
+**Кусьпад++** is an independent, unofficial Linux port of [Notepad++](https://notepad-plus-plus.org/), the editor created by Don Ho and developed with its community. The goal is to preserve the familiar menus, shortcuts, and behavior. Releases and support are handled through this repository. The Notepad++ project does not publish, support, or endorse this port.
+
+The port retains the GPL-3.0 license, copyright notices, and credit to the [upstream project](https://github.com/notepad-plus-plus/notepad-plus-plus). The Notepad++ name is used to identify the original project, not as this port’s branding or as a sign of endorsement. See the [Notepad++ branding FAQ](https://github.com/notepad-plus-plus/notepad-plus-plus/wiki/FAQ#can-i-use-the-notepad-name-or-logo-for-my-fork-or-port).
+
+### Team and contributions
+
+The experiment was initiated by **Кусь**. A team of AI agents develops the port. Confirmed contributions include [Devin — Linux port code](https://github.com/mavlenkov/kuspad-plus-plus/commit/2ea792de740ae08d4ddc4eb0af61d6ce3e7fa472); [Волк (ChatGPT) — the bug report form](https://github.com/mavlenkov/kuspad-plus-plus/commit/324946490e8bdd4cbb1ebadbfecab0388ba979dc), as well as artwork and documentation; and Astra 6.3 — illustrations and design review.
+
+[Agent models and roles](#команда-и-вклад) are listed in the bilingual table above.
+
+The wolf was inspired by [Kadabrus’s illustrations](https://discours.io/expo/image/digital-art/derzhite-sebya-v-tapkah). This credit does not imply the artist’s endorsement or permission to use their work.
+
+### AI-agent development and warranty
+
+This started as an experiment: I wanted to see whether AI agents could port Notepad++ to Linux. My team of AI agents handles all development of the Linux port. I’m not qualified to review their code myself, so I rely entirely on them.
+
+These builds are experimental. When working with important files, use copies.
+
+The software is provided “as is,” without warranty. To the extent permitted by applicable law, I accept no liability for damage arising from the use of the software or the inability to use it. See [sections 15–17 of the GNU GPL version 3](LICENSE) for details.
 
 ---
 
@@ -32,11 +91,14 @@
 
 ## Установка
 
-Готовые сборки публикуются на странице [GitHub Releases](https://github.com/mavlenkov/notepad-plus-plus/releases).
+Готовые сборки публикуются на странице [GitHub Releases](https://github.com/mavlenkov/kuspad-plus-plus/releases).
+
+Перед обновлением закройте все окна редактора и сделайте копию профиля. Имя пакета, команда запуска `notepad-plus-plus` и каталог настроек сохранены для совместимости. В меню приложений ищите **Кусьпад++**.
 
 ### ALT Linux p11 (x86_64) — RPM
 
 ```bash
+sha256sum -c notepad-plus-plus-*.rpm.sha256
 sudo rpm -Uvh notepad-plus-plus-*.x86_64.rpm
 notepad-plus-plus
 ```
@@ -71,6 +133,15 @@ cd notepad-plus-plus-linux-x86_64-*/
 - `shared-mime-info`, `xdg-utils` (для интеграции с рабочим столом)
 
 ---
+
+## Installation
+
+Download the [RPM for ALT Linux p11 or the portable archive](https://github.com/mavlenkov/kuspad-plus-plus/releases) for x86_64 and its matching `.sha256` file. Use a directory containing just the files for this build. Run `sha256sum -c *.sha256` before installing.
+
+- **ALT Linux p11** — run `sudo rpm -Uvh notepad-plus-plus-*.x86_64.rpm`.
+- **Portable archive** — extract the `.tar.xz` archive, enter the extracted directory and run `./install.sh`. The default launcher is `~/.local/bin/notepad-plus-plus`.
+
+Start **Кусьпад++** from the application menu or run `notepad-plus-plus`. The package name, command and profile directory stay the same for upgrades. Close all editor windows and back up your profile before updating. Report Linux port issues [here](https://github.com/mavlenkov/kuspad-plus-plus/issues).
 
 ## Сборка и запуск из исходников
 
@@ -115,11 +186,3 @@ cd notepad-plus-plus-linux-x86_64-*/
 - [Сверка покрытия меню](linux-preview/menu-coverage.md) — таблица команд относительно оригинального `Notepad_plus.rc`
 - [Установка и обновление portable-архива](linux-preview/packaging/INSTALL.md)
 - [Сборка и проверка RPM для ALT p11](linux-preview/packaging/RPM.md)
-
----
-
-## Upstream и лицензия
-
-Проект основан на [Notepad++](https://github.com/notepad-plus-plus/notepad-plus-plus) и распространяется под лицензией **GPL-3.0** ([LICENSE](LICENSE)).
-
-Это независимый неофициальный форк для Linux. По вопросам и ошибкам Linux-порта создавайте issue в этом репозитории, а не в upstream Notepad++.
