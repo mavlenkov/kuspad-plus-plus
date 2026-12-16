@@ -142,6 +142,7 @@
 #include "absent-files.h"
 #include "backup-on-save.h"
 #include "indentation-preferences.h"
+#include "language-menu-preferences.h"
 #include "folding.h"
 #include "languages.h"
 #include "user-defined-editor.h"
@@ -613,6 +614,7 @@ public:
 	std::function<bool()> stylingSuppressed;
 	std::function<bool()> completionSuppressed;
 	std::function<void()> applyWordChars;
+	std::function<void()> applyLexerExtras;
 	// An empty document cannot represent positions, folds or bookmarks from the session.
 	std::optional<NppSession::File> deferredView;
 
@@ -735,6 +737,10 @@ public:
 		// setup on every buffer switch.
 		if (applyWordChars)
 			applyWordChars();
+		// setSqlLexer of the original applies the configured
+		// sql.backslash.escapes on every lexer (re)install.
+		if (applyLexerExtras)
+			applyLexerExtras();
 		return true;
 	}
 
@@ -1439,6 +1445,10 @@ private:
 	EditorSplitter *_splitter;
 	std::unique_ptr<TabPreferences> _tabPreferences;
 	int _preferencePage = -1;
+	// The compact layout applies on the next launch only, exactly like the
+	// warning of the original says — within the running session the menu is
+	// restructured in the arrangement it started with.
+	bool _languageMenuCompactSession = true;
 	NppNavigation *_navigation = nullptr;
 	ColumnDialog *_columnDialog = nullptr;
 	QHash<int, NppHash::HashFromTextDialog *> _hashTextDialogs;
@@ -1812,6 +1822,8 @@ private:
 	void updateReadOnlyActions(DocumentPage *page);
 	void applyReadOnly(DocumentPage *page);
 	void applyMarginsToAll();
+	void restructureLanguageMenu();
+	void applySqlBackslashToAll();
 	void applyMarginsTo(DocumentPage &page);
 	void setUserReadOnly(DocumentPage *page, bool enabled);
 	void setDiskReadOnly(DocumentPage *page, bool enabled);
@@ -3590,6 +3602,11 @@ void PreviewWindow::preparePage(DocumentPage &page)
 	NppIndentation::apply(page, page.doc->language, _preferences);
 	page.applyIndentation = [this, &page] { NppIndentation::apply(page, page.doc->language, _preferences); };
 	page.applyWordChars = [this, &page] { NppDelimiter::applyWordChars(page, _preferences); };
+	page.applyLexerExtras = [this, &page] {
+		if (page.doc->language == IDM_LANG_SQL)
+			page.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("sql.backslash.escapes"),
+				NppLanguageMenu::sqlBackslashEscape(_preferences) ? "1" : "0");
+	};
 	page.applyWordChars();
 	// SC_DOCUMENTOPTION_STYLES_NONE of the original is fixed at document
 	// creation together with the large flag: later preference changes do not
@@ -5198,7 +5215,7 @@ void PreviewWindow::addPreferencesMenu()
 			categories->clear();
 			close->setText(NppUiLanguage::dialog("Preference", IDC_BUTTON_CLOSE));
 			dialog.setWindowTitle(NppUiLanguage::attribute("Preference", "title", "Preferences"));
-			for (const char *section : {"Preference/Global", "Preference/Toolbar", "Preference/Tabbar", "Preference/Scintillas", "Preference/Scintillas2", "Preference/MarginsBorderEdge", "Preference/NewDoc", "Preference/DefaultDir", "Preference/RecentFilesHistory", "Preference/Indentation", "Preference/Highlighting",
+			for (const char *section : {"Preference/Global", "Preference/Toolbar", "Preference/Tabbar", "Preference/Scintillas", "Preference/Scintillas2", "Preference/MarginsBorderEdge", "Preference/NewDoc", "Preference/DefaultDir", "Preference/RecentFilesHistory", "Preference/Language", "Preference/Indentation", "Preference/Highlighting",
 				"Preference/Searching", "Preference/Backup", "Preference/MultiInstance", "Preference/Print", "Preference/AutoCompletion", "Preference/Delimiter", "Preference/Performance", "Preference/Cloud", "Preference/SearchEngine", "Preference/MISC"})
 				categories->addItem(NppUiLanguage::attribute(section, "title"));
 		auto *general = new QWidget(pages);
@@ -5541,6 +5558,14 @@ void PreviewWindow::addPreferencesMenu()
 		// (enabled exactly by the upstream useDefaultTab rule) and the global
 		// Auto-indent radio group. Every change applies immediately, like the
 		// NPPM_INTERNAL_SET_TAB_SETTINGS broadcast of the original.
+		// IDD_PREFERENCE_SUB_LANGUAGE, placed before Indentation exactly like the
+		// category order of the original dialog. Menu moves restructure the live
+		// menu bar immediately (the DeleteMenu/InsertMenu pair of the original)
+		// while the compact checkbox itself only applies on the next launch.
+		pages->addWidget(NppLanguageMenu::page(pages, _preferences,
+			[this](int id) { return _menus.command(id); },
+			[this] { restructureLanguageMenu(); },
+			[this](bool) { applySqlBackslashToAll(); }));
 		const auto indentLabel = [](int id) { return NppUiLanguage::dialog("Preference/Indentation", id); };
 		auto *indentPage = new QWidget(pages);
 		auto *indentLayout = new QHBoxLayout(indentPage);
@@ -9945,6 +9970,38 @@ void PreviewWindow::applyMarginsTo(DocumentPage &page)
 		_menus.command(id)->setEnabled(historyLive);
 }
 
+void PreviewWindow::restructureLanguageMenu()
+{
+	auto *text = _menus.command(IDM_LANG_TEXT);
+	auto *menu = text ? qobject_cast<QMenu *>(text->parentWidget()) : nullptr;
+	if (!menu)
+		menu = text ? qobject_cast<QMenu *>(text->parent()) : nullptr;
+	if (!menu)
+		return;
+	const auto excludedIds = NppLanguageMenu::excluded(_preferences);
+	NppLanguageMenu::restructure(menu, [this](int id) { return _menus.command(id); },
+		_languageMenuCompactSession, excludedIds);
+	// The original deletes the entry outright; hiding the shared action is the
+	// same visible outcome and keeps the command alive for a later restore.
+	text->setVisible(!excludedIds.contains(IDM_LANG_TEXT));
+}
+
+void PreviewWindow::applySqlBackslashToAll()
+{
+	// NPPM_INTERNAL_SQLBACKSLASHESCAPE of the original: every open SQL buffer
+	// of both views gets the property — clones share the document but each
+	// view owns its lexer state. The original re-runs defineDocType for the
+	// visible buffer so the restyle is immediate rather than waiting for a
+	// repaint; SCI_COLOURISE is the direct equivalent here.
+	const bool on = NppLanguageMenu::sqlBackslashEscape(_preferences);
+	for (auto *page : allPages()) {
+		if (page->doc->language == IDM_LANG_SQL) {
+			page->sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("sql.backslash.escapes"), on ? "1" : "0");
+			page->send(SCI_COLOURISE, 0, -1);
+		}
+	}
+}
+
 void PreviewWindow::applyMarginsToAll()
 {
 	// The NPPM_INTERNAL_* broadcasts of the original dialog: every open editor
@@ -12555,6 +12612,11 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 	setAcceptDrops(true);
 	_recentFiles = new RecentFiles(_menus, _preferences, [this](const QStringList &paths) { openPaths(paths); });
 	addLanguageActions();
+	// init() of the original: one of the two static language-menu layouts is
+	// removed at startup and the excluded commands are deleted from whichever
+	// arrangement stays. Within the session only the exclusion set may move.
+	_languageMenuCompactSession = NppLanguageMenu::compact(_preferences);
+	restructureLanguageMenu();
 	_navigation = new NppNavigation(this, _menus, [this] { return currentDocument(); }, [this] {
 		auto *page = currentDocument();
 		return !page || NppPerformance::allowed(_preferences, page->doc->largeFile, NppPerformance::allowBraceMatchKey);

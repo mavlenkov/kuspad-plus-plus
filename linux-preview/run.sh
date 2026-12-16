@@ -48,6 +48,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
     menu_data="$work/menu-data.inc"
     generate_table "$preview/menu-data.py" "$menu_data"
     generate_table "$preview/menu-data.py" "$work/tab-context.inc" --tab-context
+    generate_table "$preview/menu-data.py" "$work/language-menu-order.inc" --lang-order
     generate_table "$preview/context-menu-data.py" "$work/context-menu.inc" "$repo/PowerEditor/src/MISC/Common/NppConstants.h"
     generate_table "$preview/language-data.py" "$work/language-data.inc"
     generate_table "$preview/view-data.py" "$work/view-data.inc"
@@ -95,7 +96,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
         "$preview/default-viewer.h" -nt "$bridge" || "$preview/find-file-paths.h" -nt "$bridge" ||
         "$preview/log-monitor.h" -nt "$bridge" || "$preview/encodings.h" -nt "$bridge" ||
         "$preview/encoding-detect.cpp" -nt "$bridge" || "$detector" -nt "$bridge" ||
-        "$preview/session-store.h" -nt "$bridge" || "$preview/session-file.h" -nt "$bridge" || "$preview/session-view.h" -nt "$bridge" || "$preview/backup-on-save.h" -nt "$bridge" || "$preview/indentation-preferences.h" -nt "$bridge" ||
+        "$preview/session-store.h" -nt "$bridge" || "$preview/session-file.h" -nt "$bridge" || "$preview/session-view.h" -nt "$bridge" || "$preview/backup-on-save.h" -nt "$bridge" || "$preview/indentation-preferences.h" -nt "$bridge" || "$preview/language-menu-preferences.h" -nt "$bridge" || "$work/language-menu-order.inc" -nt "$bridge" ||
         "$preview/search-results.h" -nt "$bridge" || "$preview/view-options.h" -nt "$bridge" || "$work/view-data.inc" -nt "$bridge" ||
         "$preview/bookmarks.h" -nt "$bridge" || "$preview/editor-status.h" -nt "$bridge" || "$preview/folding.h" -nt "$bridge" || "$preview/recent-files.h" -nt "$bridge" || "$repo/PowerEditor/src/rgba_icons.h" -nt "$bridge" ||
         "$preview/navigation.h" -nt "$bridge" || "$preview/editor-toolbar.h" -nt "$bridge" || "$work/toolbar-data.inc" -nt "$bridge" || "$preview/edit-commands.h" -nt "$bridge" ||

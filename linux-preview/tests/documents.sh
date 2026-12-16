@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 || $probe == margins ]]; then
+if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 || $probe == margins ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -1696,6 +1696,45 @@ if [[ $probe == system-readonly ]]; then
     exit 0
 fi
 
+if [[ $probe == language-menu ]]; then
+    printf "SELECT * FROM records WHERE name = 'x';
+" > demo.sql
+    lm_env() {
+        local cfg="$1"
+        mkdir -m 700 -p "$cfg/notepad-plus-plus"
+    }
+    lm_run() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_LM_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+    }
+    # Page composition and exact EN/RU labels on factory profiles.
+    for language in english russian; do
+        uicfg="$case_dir/lm-uicfg-$language"
+        lm_env "$uicfg"
+        lm_run "$uicfg" ui "$language"
+    done
+    # Moves live-update the menu and persist across a restart of the profile.
+    movecfg="$case_dir/lm-movecfg"
+    lm_env "$movecfg"
+    lm_run "$movecfg" move english demo.sql
+    lm_run "$movecfg" move-restart english demo.sql
+    # The compact checkbox warns and applies only on the next launch, in both
+    # localizations; the second start of the same profile replays the exact
+    # flat static layout of the resource.
+    for language in english russian; do
+        compactcfg="$case_dir/lm-compactcfg-$language"
+        lm_env "$compactcfg"
+        lm_run "$compactcfg" compact-toggle "$language"
+    done
+    lm_run "$case_dir/lm-compactcfg-english" flat-restart english
+    # sql.backslash.escapes live highlighting effect through the real lexer.
+    sqlcfg="$case_dir/lm-sqlcfg"
+    lm_env "$sqlcfg"
+    lm_run "$sqlcfg" sql english demo.sql
+    exit 0
+fi
 if [[ $probe == indentation ]]; then
     cat > sample.cpp <<'CPP'
 int main()
