@@ -85,13 +85,69 @@ inline QList<int> allCommands()
 // groups simply never appearing. Actions are shared with the rest of the
 // application and never destroyed — only their placement moves, mirroring
 // DeleteMenu/InsertMenu of the original.
-inline void restructure(QMenu *langMenu, const std::function<QAction *(int)> &actionFor, bool compactMode, const QSet<int> &excludedIds)
+//
+// Ownership, unlike the first iteration of this port: QMenu::addAction(text)
+// parents every generated QAction to the menu it first lands in, so the
+// stock compact layout makes the letter submenus the owners of their language
+// actions. Deleting an emptied submenu — even a re-created lookalike — would
+// destroy those actions with it and leave dangling entries in the command
+// table. Therefore restructure() reparents every language action to the
+// top-level language menu once, and letter submenus are never deleted at all:
+// emptied groups are only unlinked from the menu and kept in the caller-owned
+// pool (bounded by the alphabet, destroyed together with the menu that owns
+// them as children).
+inline void reparentActions(QMenu *langMenu, const std::function<QAction *(int)> &actionFor)
+{
+	for (int id : languageMenuFlatOrder)
+		if (auto *action = actionFor(id))
+			action->setParent(langMenu);
+	if (auto *text = actionFor(IDM_LANG_TEXT))
+		text->setParent(langMenu);
+}
+
+// Case-sensitive ordering of lstrcmp used by the original restore scan.
+inline bool lessCs(const QString &a, const QString &b)
+{
+	return QString::compare(a, b, Qt::CaseSensitive) < 0;
+}
+
+// getNameStrFromCmd of the original strips every '&' mnemonic and truncates
+// the tabbed shortcut legend — the list boxes show plain language names even
+// when a localization decorates the menu entry with an accelerator.
+inline QString itemName(QAction *action)
+{
+	QString name = action ? action->text() : QString();
+	if (const int tab = name.indexOf(u'\t'); tab >= 0)
+		name.truncate(tab);
+	return NppUiLanguage::plainCaption(name);
+}
+
+// The first separator of the language menu — the one right below
+// "None (Normal Text)" in the stock layout, which survives every move.
+inline int headSeparator(const QList<QAction *> &actions)
+{
+	for (int i = 0; i < actions.size(); ++i)
+		if (actions.at(i)->isSeparator())
+			return i;
+	return -1;
+}
+
+inline QString entryName(QAction *action)
+{
+	if (auto *sub = action->menu())
+		return sub->title();
+	return itemName(action);
+}
+
+inline void restructure(QMenu *langMenu, const std::function<QAction *(int)> &actionFor, bool compactMode, const QSet<int> &excludedIds,
+	QHash<char, QMenu *> &pool)
 {
 	if (!langMenu)
 		return;
 	auto *text = actionFor(IDM_LANG_TEXT);
 	if (!text)
 		return;
+	reparentActions(langMenu, actionFor);
 
 	// Locate the section: the separator right after "None (Normal Text)" up to
 	// the next separator (the tail before the user-defined-language entries).
@@ -120,9 +176,9 @@ inline void restructure(QMenu *langMenu, const std::function<QAction *(int)> &ac
 	if (!headSep || !tailSep)
 		return;
 
-	// Detach every language action and every letter submenu currently sitting
-	// in the section, keeping the submenu objects for reuse in compact mode.
-	QHash<char, QMenu *> letterMenus;
+	// Detach every language action and unlink every letter submenu currently
+	// sitting in the section; the submenu objects themselves are harvested
+	// into the pool for reuse instead of being destroyed.
 	const auto current = langMenu->actions();
 	bool inside = false;
 	for (auto *action : current)
@@ -138,18 +194,31 @@ inline void restructure(QMenu *langMenu, const std::function<QAction *(int)> &ac
 			continue;
 		if (auto *sub = action->menu())
 		{
+			// Every member leaves the group: an excluded command must not
+			// survive the rebuild inside it, and the replay below re-inserts
+			// the live ones in exact resource order. The actions themselves
+			// are already parented to the language menu, so detaching is safe.
 			for (auto *child : sub->actions())
 				sub->removeAction(child);
 			langMenu->removeAction(action);
 			const QString title = sub->title();
 			if (title.size() == 1 && title.at(0).isLetter())
-				letterMenus.insert(title.at(0).toUpper().toLatin1(), sub);
-			else
-				delete sub; // not a letter group — never happens for the stock layout
+			{
+				if (!sub->parent())
+					sub->setParent(langMenu);
+				pool.insert(title.at(0).toUpper().toLatin1(), sub);
+			}
 			continue;
 		}
 		langMenu->removeAction(action);
 	}
+
+	// "None (Normal Text)" is part of the exclusion pool of the original:
+	// excluded means deleted from the menu outright, not hidden.
+	if (excludedIds.contains(IDM_LANG_TEXT))
+		langMenu->removeAction(text);
+	else if (!langMenu->actions().contains(text))
+		langMenu->insertAction(headSep, text);
 
 	if (!compactMode)
 	{
@@ -163,7 +232,6 @@ inline void restructure(QMenu *langMenu, const std::function<QAction *(int)> &ac
 	}
 	else
 	{
-		QHash<char, QMenu *> used;
 		for (const auto &entry : languageMenuCompactOrder)
 		{
 			if (excludedIds.contains(entry.command))
@@ -176,23 +244,131 @@ inline void restructure(QMenu *langMenu, const std::function<QAction *(int)> &ac
 				langMenu->insertAction(tailSep, action);
 				continue;
 			}
-			QMenu *group = used.value(entry.letter);
+			QMenu *group = pool.value(entry.letter);
+			const bool fresh = !group || !langMenu->actions().contains(group->menuAction());
 			if (!group)
 			{
-				group = letterMenus.take(entry.letter);
-				if (!group)
-					group = new QMenu(QString(QChar(entry.letter)), langMenu);
-				group->setTitle(QString(QChar(entry.letter)));
-				langMenu->insertMenu(tailSep, group);
-				used.insert(entry.letter, group);
+				group = new QMenu(QString(QChar(entry.letter)), langMenu);
+				pool.insert(entry.letter, group);
 			}
 			group->addAction(action);
+			if (fresh)
+			{
+				// First member of this letter in resource order: the group
+				// itself takes the position, later members join it in place.
+				langMenu->insertMenu(tailSep, group);
+			}
 		}
-		// Excluded last members of a letter group leave it empty — the original
-		// destroys such submenus; groups never inserted are simply dropped here.
-		for (auto *stale : letterMenus)
-			delete stale;
 	}
+}
+
+// The live DeleteMenu half of the original move logic: the command disappears
+// from wherever it currently sits; in the compact arrangement a letter group
+// left empty by the removal is unlinked from the menu exactly like the
+// RemoveMenu/DestroyMenu scan of the original — except that the submenu object
+// itself survives in the pool, because Qt unlike Win32 makes it the owner of
+// the actions created inside it.
+inline void detachLanguage(QMenu *langMenu, QAction *action, bool compactMode, QHash<char, QMenu *> &pool)
+{
+	if (!langMenu || !action)
+		return;
+	if (langMenu->actions().contains(action))
+		langMenu->removeAction(action);
+	else
+		for (auto *group : pool)
+			if (group->actions().contains(action))
+			{
+				group->removeAction(action);
+				break;
+			}
+	if (!compactMode)
+		return;
+	for (auto *entry : langMenu->actions())
+	{
+		auto *sub = entry->menu();
+		if (!sub || sub->title().size() != 1 || !sub->title().at(0).isLetter())
+			continue;
+		if (sub->actions().isEmpty())
+		{
+			pool.insert(sub->title().at(0).toUpper().toLatin1(), sub);
+			langMenu->removeAction(entry);
+			break;
+		}
+	}
+}
+
+// The live InsertMenu half, preferenceDlg.cpp IDC_BUTTON_RESTORE: starting
+// after the first separator the scan walks the existing entries and stops at
+// the next separator or at the first entry sorting after the restored name
+// (case-sensitive lstrcmp). In the compact arrangement a letter submenu whose
+// caption starts with the same first letter is entered instead, and when no
+// such group exists a fresh one is created at the scanned position — which is
+// how the loose XML/YAML/KIX entries of the static layout come back as real
+// X/Y/K letter groups. Where the original's scan inside a letter group is
+// derailed by an upstream indexing slip (it keeps reading the outer menu and
+// effectively lands at position 0/1), the port follows the documented intent
+// "Search in it instead" and inserts alphabetically inside the group.
+inline void insertRestored(QMenu *langMenu, QAction *action, const QString &name, bool compactMode, QHash<char, QMenu *> &pool)
+{
+	if (!langMenu || !action)
+		return;
+	const auto actions = langMenu->actions();
+	const int head = headSeparator(actions);
+	if (head < 0)
+		return;
+	const QChar firstLetter = name.isEmpty() ? QChar() : name.at(0).toUpper();
+
+	const auto insertInside = [](QMenu *group, QAction *act, const QString &inserted) {
+		const auto children = group->actions();
+		for (auto *child : children)
+		{
+			if (child->isSeparator())
+				break;
+			if (lessCs(inserted, itemName(child)))
+			{
+				group->insertAction(child, act);
+				return;
+			}
+		}
+		group->addAction(act);
+	};
+
+	int stop = actions.size();
+	for (int x = head + 1; x < actions.size(); ++x)
+	{
+		auto *entry = actions.at(x);
+		const QString text = entryName(entry);
+		if (auto *sub = entry->menu(); sub && !text.isEmpty() && text.at(0).toUpper() == firstLetter)
+		{
+			insertInside(sub, action, name);
+			return;
+		}
+		if (entry->isSeparator() || lessCs(name, text))
+		{
+			stop = x;
+			break;
+		}
+	}
+	QAction *before = stop < actions.size() ? actions.at(stop) : nullptr;
+	if (!compactMode)
+	{
+		langMenu->insertAction(before, action);
+		return;
+	}
+	// No letter group was entered: create or revive one at the scanned
+	// position and seed it with the restored entry as its first member.
+	const char letter = firstLetter.toUpper().toLatin1();
+	QMenu *group = pool.value(letter);
+	if (!group)
+	{
+		group = new QMenu(QString(firstLetter.toUpper()), langMenu);
+		pool.insert(letter, group);
+	}
+	group->setTitle(QString(firstLetter.toUpper()));
+	if (!langMenu->actions().contains(group->menuAction()))
+		langMenu->insertMenu(before, group);
+	if (!group->actions().contains(action))
+		insertInside(group, action, name);
 }
 
 struct Item
@@ -217,10 +393,7 @@ inline QList<Item> sortedItems(const std::function<QAction *(int)> &actionFor, c
 		auto *action = actionFor(id);
 		if (!action)
 			continue;
-		QString name = action->text();
-		if (const int tab = name.indexOf(u'\t'); tab >= 0)
-			name.truncate(tab);
-		result.append({id, name});
+		result.append({id, itemName(action)});
 	}
 	std::stable_sort(result.begin(), result.end(), lessThan);
 	return result;
@@ -231,13 +404,14 @@ namespace NppLanguageMenu
 {
 // The dialog page of IDD_PREFERENCE_SUB_LANGUAGE. actionFor resolves the menu
 // action of a language command (the original reads the names straight off the
-// menu, so localization is inherited the same way); applyMenu re-runs the
-// restructure of the live menu bar after every move, and applySql rebroadcasts
+// menu, so localization is inherited the same way); applyMove performs the
+// live DeleteMenu/InsertMenu of the moved command on the menu bar exactly like
+// the original button handler, and applySql rebroadcasts
 // the sql.backslash.escapes property to the open SQL documents like
 // NPPM_INTERNAL_SQLBACKSLASHESCAPE.
 inline QWidget *page(QWidget *parent, QSettings &prefs,
 	const std::function<QAction *(int)> &actionFor,
-	const std::function<void()> &applyMenu,
+	const std::function<void(int, bool)> &applyMove,
 	const std::function<void(bool)> &applySql)
 {
 	const auto label = [](int id) { return NppUiLanguage::dialog("Preference/Language", id); };
@@ -296,10 +470,7 @@ inline QWidget *page(QWidget *parent, QSettings &prefs,
 		auto list = sortedItems(actionFor, excludedIds, wantExcluded);
 		if (auto *text = actionFor(IDM_LANG_TEXT); text && excludedIds.contains(IDM_LANG_TEXT) == wantExcluded)
 		{
-			QString name = text->text();
-			if (const int tab = name.indexOf(u'\t'); tab >= 0)
-				name.truncate(tab);
-			list.append({IDM_LANG_TEXT, name});
+			list.append({IDM_LANG_TEXT, itemName(text)});
 			std::stable_sort(list.begin(), list.end(), lessThan);
 		}
 		return list;
@@ -346,7 +517,7 @@ inline QWidget *page(QWidget *parent, QSettings &prefs,
 	QObject::connect(available, &QListWidget::itemSelectionChanged, available, [syncButtons, available] { syncButtons(available); });
 	QObject::connect(disabled, &QListWidget::itemSelectionChanged, disabled, [syncButtons, disabled] { syncButtons(disabled); });
 
-	const auto move = [&prefs, available, disabled, remove, restore, applyMenu](QListWidget *from, QListWidget *to, QPushButton *enable, QPushButton *disable) {
+	const auto move = [&prefs, available, disabled, remove, restore, applyMove](QListWidget *from, QListWidget *to, QPushButton *enable, QPushButton *disable) {
 		auto *row = from->currentItem();
 		if (!row)
 			return;
@@ -366,7 +537,7 @@ inline QWidget *page(QWidget *parent, QSettings &prefs,
 		from->setCurrentItem(nullptr);
 		enable->setEnabled(true);
 		disable->setEnabled(false);
-		applyMenu();
+		applyMove(command, from == available);
 	};
 	QObject::connect(remove, &QPushButton::clicked, page, [move, available, disabled, restore, remove] {
 		move(available, disabled, restore, remove);

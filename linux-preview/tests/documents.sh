@@ -1733,6 +1733,25 @@ if [[ $probe == language-menu ]]; then
     sqlcfg="$case_dir/lm-sqlcfg"
     lm_env "$sqlcfg"
     lm_run "$sqlcfg" sql english demo.sql
+    # Letter-group ownership lifecycle: emptying a group neither destroys the
+    # commands inside it nor loses their usability, loose XML/YAML restore as
+    # real letter groups, a fully hidden group starts absent yet revivable.
+    groupcfg="$case_dir/lm-groupcfg"
+    lm_env "$groupcfg"
+    lm_run "$groupcfg" group english demo.sql
+    xmlcfg="$case_dir/lm-xmlcfg"
+    lm_env "$xmlcfg"
+    lm_run "$xmlcfg" xml-group english
+    hiddencfg="$case_dir/lm-hiddencfg"
+    lm_env "$hiddencfg"
+    lm_run "$hiddencfg" hidden-seed english
+    lm_run "$hiddencfg" hidden-verify english demo.sql
+    # Live locale switch with an exclusion in force, started in both languages.
+    for language in english russian; do
+        localecfg="$case_dir/lm-localecfg-$language"
+        lm_env "$localecfg"
+        lm_run "$localecfg" locale "$language"
+    done
     exit 0
 fi
 if [[ $probe == indentation ]]; then

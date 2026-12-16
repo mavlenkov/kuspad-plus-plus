@@ -8,6 +8,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
 #include <QGroupBox>
 #include <QLabel>
@@ -269,8 +270,8 @@ void stageMove(QMainWindow &window)
 		remove.click();
 		pump(30);
 	});
-	check(!commandAction(window, IDM_LANG_TEXT)->isVisible(), "excluded None hidden in the menu");
-	std::puts("PASS None (Normal Text) exclusion hides the entry");
+	check(!menu->actions().contains(commandAction(window, IDM_LANG_TEXT)), "excluded None removed from the menu outright");
+	std::puts("PASS None (Normal Text) exclusion removes the entry");
 }
 
 void stageMoveRestart(QMainWindow &window)
@@ -279,7 +280,7 @@ void stageMoveRestart(QMainWindow &window)
 	// still in force — SQL visible again, None hidden, lists reflect the state.
 	auto *menu = languageMenu(window);
 	check(placement(menu, commandAction(window, IDM_LANG_SQL)).second == QStringLiteral("S"), "SQL restore persisted across the restart");
-	check(!commandAction(window, IDM_LANG_TEXT)->isVisible(), "None exclusion persisted across the restart");
+	check(!menu->actions().contains(commandAction(window, IDM_LANG_TEXT)), "None exclusion persisted across the restart");
 	preferences(window, categoryTitle(), [&](QWidget &dialog) {
 		auto &disabled = control<QListWidget>(dialog, "langMenuDisabledList");
 		auto &available = control<QListWidget>(dialog, "langMenuAvailableList");
@@ -385,6 +386,216 @@ void stageSql(QMainWindow &window)
 	std::puts("PASS sql.backslash.escapes live effect on highlighting both ways");
 }
 
+// Move helper driving the real preferences UI: selects the row in the given
+// box and clicks the direction button belonging to it.
+void moveRow(QMainWindow &window, const QString &name, bool exclude)
+{
+	preferences(window, categoryTitle(), [&](QWidget &dialog) {
+		auto &available = control<QListWidget>(dialog, "langMenuAvailableList");
+		auto &disabled = control<QListWidget>(dialog, "langMenuDisabledList");
+		auto &remove = control<QPushButton>(dialog, "langMenuRemoveButton");
+		auto &restore = control<QPushButton>(dialog, "langMenuRestoreButton");
+		auto &box = exclude ? available : disabled;
+		auto &button = exclude ? remove : restore;
+		auto *row = findRow(box, name);
+		check(row != nullptr, qPrintable(QStringLiteral("row %1 on the %2 side").arg(name).arg(exclude ? "available" : "disabled")));
+		box.setCurrentItem(row);
+		pump(10);
+		check(button.isEnabled(), "direction button awake for the row");
+		button.click();
+		pump(30);
+	});
+}
+
+void switchUiLanguage(QMainWindow &window, const QString &target)
+{
+	// IDC_COMBO_LOCALIZATION of the General page: the live retranslation path.
+	const QString general = russian() ? QStringLiteral("Основные") : QStringLiteral("General");
+	preferences(window, general, [&](QWidget &dialog) {
+		auto *combo = dialog.findChild<QComboBox *>("uiLanguage");
+		check(combo != nullptr, "localization combo present");
+		int index = -1;
+		for (int i = 0; i < combo->count(); ++i)
+			if (combo->itemData(i).toString() == target)
+				index = i;
+		check(index >= 0, qPrintable(QStringLiteral("catalog %1 offered").arg(target)));
+		combo->setCurrentIndex(index);
+		pump(120);
+	});
+}
+
+void stageGroup(QMainWindow &window)
+{
+	// The dangling-ownership scenario of the independent review: emptying a
+	// letter group must neither destroy the commands inside it nor lose their
+	// bindings — the restored entry is triggered for real afterwards.
+	auto *menu = languageMenu(window);
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->currentWidget(), "editor open");
+	auto *page = static_cast<ScintillaEditBase *>(tabs->currentWidget());
+	check(letterGroups(menu).contains(QStringLiteral("D")), "D group present at start");
+	check(letterGroups(menu).contains(QStringLiteral("O")), "O group present at start");
+
+	moveRow(window, QStringLiteral("Diff"), true);
+	moveRow(window, QStringLiteral("D"), true);
+	check(!letterGroups(menu).contains(QStringLiteral("D")), "emptied D group unlinked from the menu");
+	check(letterGroups(menu).join(QString()) == QStringLiteral("ABCEFGHIJLMNOPRSTV"),
+		qPrintable(QStringLiteral("other groups intact, got %1").arg(letterGroups(menu).join(QString()))));
+	check(placement(menu, commandAction(window, IDM_LANG_D)).first < 0, "D removed");
+	check(placement(menu, commandAction(window, IDM_LANG_DIFF)).first < 0, "Diff removed");
+
+	// Restore only Diff: the D group is recreated at its alphabetically correct
+	// slot with Diff as the single member.
+	moveRow(window, QStringLiteral("Diff"), false);
+	check(letterGroups(menu).join(QString()) == QStringLiteral("ABCDEFGHIJLMNOPRSTV"),
+		qPrintable(QStringLiteral("D group revived in place, got %1").arg(letterGroups(menu).join(QString()))));
+	const auto diff = placement(menu, commandAction(window, IDM_LANG_DIFF));
+	check(diff.second == QStringLiteral("D"), "restored Diff inside the revived D group");
+	check(placement(menu, commandAction(window, IDM_LANG_D)).first < 0, "D still excluded");
+	QMenu *groupD = nullptr;
+	for (auto *entry : menu->actions())
+		if (auto *sub = entry->menu(); sub && sub->title() == QStringLiteral("D"))
+			groupD = sub;
+	check(groupD && groupD->actions().size() == 1, "revived D group holds exactly one member");
+
+	// Real use of the restored binding: triggering the menu entry lexes the
+	// open SQL document as Diff — proof the action and its slot survived.
+	check(page->send(SCI_GETLEXER) == SCLEX_SQL, "document starts as SQL");
+	auto *diffAction = commandAction(window, IDM_LANG_DIFF);
+	check(diffAction && diffAction->isEnabled(), "restored Diff action alive and enabled");
+	diffAction->trigger();
+	pump(80);
+	check(page->send(SCI_GETLEXER) == SCLEX_DIFF, qPrintable(QStringLiteral("restored Diff actually applied, lexer %1").arg(page->send(SCI_GETLEXER))));
+
+	// Restore the second member: both sit inside the group in alphabetical
+	// order (D before Diff, case-sensitive lstrcmp of the original scan).
+	moveRow(window, QStringLiteral("D"), false);
+	check(groupD->actions().size() == 2, "both members back inside the D group");
+	check(commandAction(window, IDM_LANG_D) && groupD->actions().indexOf(commandAction(window, IDM_LANG_D)) == 0
+		&& groupD->actions().indexOf(commandAction(window, IDM_LANG_DIFF)) == 1, "alphabetical order inside the revived group");
+	std::puts("PASS emptied letter group revives without losing the restored command");
+
+	// The exact review scenario: Objective-C and OScript empty the O group,
+	// both come back and Objective-C really fires.
+	moveRow(window, QStringLiteral("Objective-C"), true);
+	moveRow(window, QStringLiteral("OScript"), true);
+	check(!letterGroups(menu).contains(QStringLiteral("O")), "emptied O group unlinked");
+	moveRow(window, QStringLiteral("OScript"), false);
+	moveRow(window, QStringLiteral("Objective-C"), false);
+	const auto objc = placement(menu, commandAction(window, IDM_LANG_OBJC));
+	check(objc.second == QStringLiteral("O"), "Objective-C back inside the revived O group");
+	auto *objcAction = commandAction(window, IDM_LANG_OBJC);
+	check(objcAction && objcAction->isEnabled(), "Objective-C action alive after its group died");
+	objcAction->trigger();
+	pump(80);
+	check(page->send(SCI_GETLEXER) != SCLEX_DIFF, qPrintable(QStringLiteral("Objective-C really applied, lexer %1").arg(page->send(SCI_GETLEXER))));
+	std::puts("PASS Objective-C/OScript group destruction keeps every command usable");
+}
+
+void stageXmlGroup(QMainWindow &window)
+{
+	// Loose entries of the static compact layout form real letter groups when
+	// restored live, exactly like the original InsertMenu path — and unrelated
+	// moves afterwards do not lose the created groups.
+	auto *menu = languageMenu(window);
+	check(placement(menu, commandAction(window, IDM_LANG_XML)).second.isEmpty(), "XML starts loose");
+	moveRow(window, QStringLiteral("XML"), true);
+	moveRow(window, QStringLiteral("XML"), false);
+	const auto xml = placement(menu, commandAction(window, IDM_LANG_XML));
+	check(xml.second == QStringLiteral("X"), qPrintable(QStringLiteral("restored XML forms the X group, got '%1'").arg(xml.second)));
+	moveRow(window, QStringLiteral("YAML"), true);
+	moveRow(window, QStringLiteral("YAML"), false);
+	check(placement(menu, commandAction(window, IDM_LANG_YAML)).second == QStringLiteral("Y"), "restored YAML forms the Y group");
+
+	// Repeated unrelated changes preserve the dynamically created groups.
+	moveRow(window, QStringLiteral("SQL"), true);
+	check(placement(menu, commandAction(window, IDM_LANG_XML)).second == QStringLiteral("X"), "X group survives an unrelated exclusion");
+	moveRow(window, QStringLiteral("SQL"), false);
+	check(placement(menu, commandAction(window, IDM_LANG_XML)).second == QStringLiteral("X"), "X group survives an unrelated restore");
+	check(placement(menu, commandAction(window, IDM_LANG_YAML)).second == QStringLiteral("Y"), "Y group survives too");
+	check(placement(menu, commandAction(window, IDM_LANG_SQL)).second == QStringLiteral("S"), "SQL back inside its own group");
+	std::puts("PASS loose XML/YAML restore as letter groups and survive later moves");
+}
+
+void stageHiddenSeed(QMainWindow &window)
+{
+	// First launch of the profile: empty the D group completely and quit —
+	// the restart verification runs on the persisted state.
+	check(letterGroups(languageMenu(window)).contains(QStringLiteral("D")), "D group present before seeding");
+	moveRow(window, QStringLiteral("Diff"), true);
+	moveRow(window, QStringLiteral("D"), true);
+	moveRow(window, QStringLiteral("Scheme"), true);
+	check(!letterGroups(languageMenu(window)).contains(QStringLiteral("D")), "group emptied before quitting");
+	std::puts("PASS hidden group seed");
+}
+
+void stageHiddenVerify(QMainWindow &window)
+{
+	// Restart with a fully excluded letter group in the profile: the group is
+	// absent, the rest of the compact layout is the exact resource order, the
+	// excluded commands are gone from the menu but still detected by extension.
+	auto *menu = languageMenu(window);
+	check(letterGroups(menu).join(QString()) == QStringLiteral("ABCEFGHIJLMNOPRSTV"),
+		qPrintable(QStringLiteral("startup without the hidden group, got %1").arg(letterGroups(menu).join(QString()))));
+	check(placement(menu, commandAction(window, IDM_LANG_D)).first < 0, "D absent from the start menu");
+	check(placement(menu, commandAction(window, IDM_LANG_DIFF)).first < 0, "Diff absent from the start menu");
+	// Partial exclusion inside a surviving group: Scheme is gone from the S
+	// group after the restart while its siblings keep their places.
+	check(placement(menu, commandAction(window, IDM_LANG_SCHEME)).first < 0, "excluded Scheme absent after the restart");
+	const auto bash = placement(menu, commandAction(window, IDM_LANG_BASH));
+	check(bash.second == QStringLiteral("S"), "Bash still inside the S group after the restart");
+	// The actions themselves are alive — only unlinked.
+	check(commandAction(window, IDM_LANG_D) != nullptr, "D action object survives the exclusion");
+	check(commandAction(window, IDM_LANG_DIFF) != nullptr, "Diff action object survives the exclusion");
+	preferences(window, categoryTitle(), [&](QWidget &dialog) {
+		auto &disabled = control<QListWidget>(dialog, "langMenuDisabledList");
+		check(disabled.count() == 3, "hidden languages on the disabled side after restart");
+	});
+	// Live revival still works on such a profile: restore Diff and use it.
+	moveRow(window, QStringLiteral("Diff"), false);
+	check(placement(menu, commandAction(window, IDM_LANG_DIFF)).second == QStringLiteral("D"), "Diff revived inside a recreated D group");
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	auto *page = static_cast<ScintillaEditBase *>(tabs->currentWidget());
+	const auto before = page->send(SCI_GETLEXER);
+	commandAction(window, IDM_LANG_DIFF)->trigger();
+	pump(80);
+	check(page->send(SCI_GETLEXER) == SCLEX_DIFF, qPrintable(QStringLiteral("revived Diff applicable on a hidden-group profile, lexer %1 vs %2").arg(page->send(SCI_GETLEXER)).arg(before)));
+	std::puts("PASS startup with a fully hidden group keeps layout, detection and revival");
+}
+
+void stageLocale(QMainWindow &window)
+{
+	// Live localization switch with an exclusion in force: the menu structure
+	// and the hidden entry survive the retranslation, the lists of the rebuilt
+	// dialog carry plain names without mnemonic ampersands in both languages.
+	auto *menu = languageMenu(window);
+	moveRow(window, QStringLiteral("SQL"), true);
+	check(placement(menu, commandAction(window, IDM_LANG_SQL)).first < 0, "SQL excluded before the switch");
+	const QString groupsBefore = letterGroups(menu).join(QString());
+	const bool toRussian = !russian();
+	switchUiLanguage(window, toRussian ? QStringLiteral("russian") : QStringLiteral("english"));
+	pump(120);
+	check(placement(menu, commandAction(window, IDM_LANG_SQL)).first < 0, "exclusion survives the live locale switch");
+	check(letterGroups(menu).join(QString()) == groupsBefore, "letter groups survive the live locale switch");
+	// The dialog now speaks the TARGET language — address the category by it.
+	const QString switchedCategory = toRussian ? QStringLiteral("Синтаксисы") : QStringLiteral("Language");
+	preferences(window, switchedCategory, [&](QWidget &dialog) {
+		auto &available = control<QListWidget>(dialog, "langMenuAvailableList");
+		auto &disabled = control<QListWidget>(dialog, "langMenuDisabledList");
+		check(disabled.count() == 1, "exclusion reflected in the rebuilt dialog");
+		bool clean = true;
+		for (int i = 0; i < available.count(); ++i)
+			if (available.item(i)->text().contains(u'&'))
+				clean = false;
+		for (int i = 0; i < disabled.count(); ++i)
+			if (disabled.item(i)->text().contains(u'&'))
+				clean = false;
+		check(clean, "list names carry no mnemonic ampersands");
+		check(available.count() + disabled.count() == 94, qPrintable(QStringLiteral("pool size survives the switch, got %1").arg(available.count() + disabled.count())));
+	});
+	std::printf("PASS %s live locale switch preserves the restructured menu\n", russian() ? "Russian-started" : "English-started");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -395,6 +606,11 @@ void verify(QMainWindow &window)
 	else if (s == "compact-toggle") stageCompactToggle(window);
 	else if (s == "flat-restart") stageFlatRestart(window);
 	else if (s == "sql") stageSql(window);
+	else if (s == "group") stageGroup(window);
+	else if (s == "xml-group") stageXmlGroup(window);
+	else if (s == "hidden-seed") stageHiddenSeed(window);
+	else if (s == "hidden-verify") stageHiddenVerify(window);
+	else if (s == "locale") stageLocale(window);
 	else qFatal("LanguageMenu: unknown stage");
 	std::fflush(stdout);
 	std::exit(0);

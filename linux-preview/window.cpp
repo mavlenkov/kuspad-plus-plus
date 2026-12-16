@@ -1449,6 +1449,11 @@ private:
 	// warning of the original says — within the running session the menu is
 	// restructured in the arrangement it started with.
 	bool _languageMenuCompactSession = true;
+	// Emptied letter submenus of the compact language menu are never destroyed
+	// — they own the actions created inside them — but only unlinked and kept
+	// here for reuse; the pool is bounded by the alphabet and its members are
+	// children of the language menu, so they die together with the window.
+	QHash<char, QMenu *> _languageLetterGroups;
 	NppNavigation *_navigation = nullptr;
 	ColumnDialog *_columnDialog = nullptr;
 	QHash<int, NppHash::HashFromTextDialog *> _hashTextDialogs;
@@ -1823,6 +1828,7 @@ private:
 	void applyReadOnly(DocumentPage *page);
 	void applyMarginsToAll();
 	void restructureLanguageMenu();
+	void moveLanguageInMenu(int command, bool nowExcluded);
 	void applySqlBackslashToAll();
 	void applyMarginsTo(DocumentPage &page);
 	void setUserReadOnly(DocumentPage *page, bool enabled);
@@ -5564,7 +5570,7 @@ void PreviewWindow::addPreferencesMenu()
 		// while the compact checkbox itself only applies on the next launch.
 		pages->addWidget(NppLanguageMenu::page(pages, _preferences,
 			[this](int id) { return _menus.command(id); },
-			[this] { restructureLanguageMenu(); },
+			[this](int command, bool nowExcluded) { moveLanguageInMenu(command, nowExcluded); },
 			[this](bool) { applySqlBackslashToAll(); }));
 		const auto indentLabel = [](int id) { return NppUiLanguage::dialog("Preference/Indentation", id); };
 		auto *indentPage = new QWidget(pages);
@@ -9980,10 +9986,22 @@ void PreviewWindow::restructureLanguageMenu()
 		return;
 	const auto excludedIds = NppLanguageMenu::excluded(_preferences);
 	NppLanguageMenu::restructure(menu, [this](int id) { return _menus.command(id); },
-		_languageMenuCompactSession, excludedIds);
-	// The original deletes the entry outright; hiding the shared action is the
-	// same visible outcome and keeps the command alive for a later restore.
-	text->setVisible(!excludedIds.contains(IDM_LANG_TEXT));
+		_languageMenuCompactSession, excludedIds, _languageLetterGroups);
+}
+
+void PreviewWindow::moveLanguageInMenu(int command, bool nowExcluded)
+{
+	auto *text = _menus.command(IDM_LANG_TEXT);
+	auto *menu = text ? qobject_cast<QMenu *>(text->parent()) : nullptr;
+	if (!menu)
+		return;
+	auto *action = _menus.command(command);
+	if (!action)
+		return;
+	if (nowExcluded)
+		NppLanguageMenu::detachLanguage(menu, action, _languageMenuCompactSession, _languageLetterGroups);
+	else
+		NppLanguageMenu::insertRestored(menu, action, NppLanguageMenu::itemName(action), _languageMenuCompactSession, _languageLetterGroups);
 }
 
 void PreviewWindow::applySqlBackslashToAll()
