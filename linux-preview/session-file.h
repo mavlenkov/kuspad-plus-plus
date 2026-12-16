@@ -300,13 +300,18 @@ inline QString parse(QXmlStreamReader &xml, Document &output)
 }
 }
 
+inline QString readContent(const QByteArray &bytes, Document &output)
+{
+	QXmlStreamReader xml(bytes);
+	return Detail::parse(xml, output);
+}
+
 inline QString read(const QString &sessionPath, Document &output)
 {
 	QFile file(sessionPath);
 	if (!file.open(QIODevice::ReadOnly))
 		return file.errorString();
-	QXmlStreamReader xml(&file);
-	return Detail::parse(xml, output);
+	return readContent(file.readAll(), output);
 }
 
 inline QString write(const QString &sessionPath, const Document &session)

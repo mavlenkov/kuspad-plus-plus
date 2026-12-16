@@ -13,6 +13,8 @@
 // abstract socket. Nothing is ever passed through a shell.
 
 #include <cerrno>
+#include <chrono>
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 
@@ -70,7 +72,7 @@ namespace detail
 {
 inline int abstractSocket(const QByteArray &name, bool server)
 {
-	const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | (server ? SOCK_NONBLOCK : 0), 0);
+	const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 	if (fd < 0)
 		return -1;
 	sockaddr_un address{};
@@ -79,11 +81,21 @@ inline int abstractSocket(const QByteArray &name, bool server)
 	const int length = qMin<int>(name.size(), sizeof(address.sun_path) - 2);
 	std::memcpy(address.sun_path + 1, name.constData(), length);
 	const auto total = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + length);
-	const bool ok = server ? ::bind(fd, reinterpret_cast<sockaddr *>(&address), total) == 0 && ::listen(fd, 64) == 0
-		: ::connect(fd, reinterpret_cast<sockaddr *>(&address), total) == 0;
+	bool ok = false;
+	if (server)
+		ok = ::bind(fd, reinterpret_cast<sockaddr *>(&address), total) == 0 && ::listen(fd, 64) == 0;
+	else
+	{
+		// Non-blocking connect: a frozen peer with a saturated backlog may
+		// otherwise park this syscall for good. EINPROGRESS is success-in-
+		// progress — the sender completes it against its monotonic deadline.
+		ok = ::connect(fd, reinterpret_cast<sockaddr *>(&address), total) == 0 || errno == EINPROGRESS;
+	}
 	if (!ok)
 	{
+		const int error = errno;
 		::close(fd);
+		errno = error;
 		return -1;
 	}
 	return fd;
@@ -164,57 +176,88 @@ enum class Handoff { Delivered, NoServer, Failed, SentUnconfirmed };
 // theoretical unstall race.
 inline Handoff send(const QByteArray &name, const QByteArray &cwd, const QList<QByteArray> &args, int timeoutMs = 5000)
 {
+	// One monotonic deadline spans connect + write + acknowledgement: no
+	// single phase may consume the budget of the others, and no blocking
+	// primitive is used anywhere — a frozen or overloaded peer can never
+	// park this process inside a syscall. Exactly-once rule: bytes that
+	// fully left this process are never written to any socket again, so a
+	// revived peer can never execute a second copy of the same request.
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+	const auto remaining = [&]() -> int {
+		const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+		return left > 0 ? static_cast<int>(left) : 0;
+	};
+	const auto waitFor = [&](int fd, short events) -> int {
+		for (;;)
+		{
+			const int budget = remaining();
+			if (budget <= 0)
+				return 0;
+			// One slice covers the rest of the budget: a poll timeout IS the
+			// deadline here, never a reason to give up early — the peer owns
+			// the whole bounded window for its acknowledgement.
+			pollfd wait{fd, events, 0};
+			const int ready = ::poll(&wait, 1, budget);
+			if (ready < 0 && errno == EINTR)
+				continue;
+			return ready;
+		}
+	};
 	const int fd = detail::abstractSocket(name, false);
 	if (fd < 0)
 		return errno == ECONNREFUSED || errno == ENOENT ? Handoff::NoServer : Handoff::Failed;
+	const auto finish = [&](Handoff result) {
+		::close(fd);
+		return result;
+	};
+	// abstractSocket connect is instantaneous on a unix socket in practice,
+	// but a saturated listen backlog of a frozen peer is exactly the case
+	// where the kernel may park even that — so the socket is non-blocking
+	// here and connect completion is polled inside the shared deadline.
+	if (::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK) != 0)
+		return finish(Handoff::Failed);
+	// Complete the non-blocking connect first: writability alone only means
+	// the kernel finished the handshake attempt — the outcome lives here.
+	if (waitFor(fd, POLLOUT) <= 0)
+		return finish(Handoff::Failed);
+	int connectError = 0;
+	socklen_t connectErrorLength = sizeof(connectError);
+	if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &connectError, &connectErrorLength) != 0)
+		return finish(Handoff::Failed);
+	if (connectError != 0)
+		return finish(connectError == ECONNREFUSED || connectError == ENOENT ? Handoff::NoServer : Handoff::Failed);
 	const QByteArray message = detail::encode(cwd, args);
 	size_t sent = 0;
-	const qint64 writeDeadline = QDateTime::currentMSecsSinceEpoch() + timeoutMs;
 	while (sent < static_cast<size_t>(message.size()))
 	{
-		if (QDateTime::currentMSecsSinceEpoch() > writeDeadline)
-		{
-			::close(fd);
-			return Handoff::Failed;
-		}
+		if (waitFor(fd, POLLOUT) <= 0)
+			return finish(Handoff::Failed); // partial writes never execute at the receiver
 		const auto written = ::send(fd, message.constData() + sent, message.size() - sent, MSG_NOSIGNAL);
 		if (written <= 0)
 		{
-			if (written < 0 && errno == EINTR)
+			if (written < 0 && (errno == EINTR))
 				continue;
-			::close(fd);
-			return Handoff::Failed;
+			if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+				continue;
+			return finish(Handoff::Failed);
 		}
 		sent += written;
 	}
 	::shutdown(fd, SHUT_WR);
-	const qint64 deadline = QDateTime::currentMSecsSinceEpoch() + timeoutMs;
 	for (;;)
 	{
-		const qint64 remaining = deadline - QDateTime::currentMSecsSinceEpoch();
-		if (remaining <= 0)
-			break;
-		pollfd wait{fd, POLLIN, 0};
-		const int ready = ::poll(&wait, 1, static_cast<int>(qMin<qint64>(remaining, 1000)));
-		if (ready < 0 && errno == EINTR)
-			continue;
-		if (ready <= 0)
-			continue;
+		if (waitFor(fd, POLLIN) <= 0)
+			return finish(Handoff::SentUnconfirmed);
 		char answer = 0;
 		const auto received = ::recv(fd, &answer, 1, 0);
 		if (received == 1 && answer == '1')
-		{
-			::close(fd);
-			return Handoff::Delivered;
-		}
-		if (received == 0 || (received < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
-		{
-			::close(fd);
-			return Handoff::SentUnconfirmed; // the peer died after the request fully arrived
-		}
+			return finish(Handoff::Delivered);
+		if (received == 0)
+			return finish(Handoff::SentUnconfirmed); // the peer died after the request fully arrived
+		if (received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+			continue;
+		return finish(Handoff::SentUnconfirmed);
 	}
-	::close(fd);
-	return Handoff::SentUnconfirmed;
 }
 
 // The first-instance side: one listener inside the Qt event loop. Each
@@ -295,9 +338,17 @@ private:
 		const bool valid = received == 0 && detail::decode(message, cwd, args);
 		if (valid)
 		{
-			QTimer::singleShot(0, this, [this, cwd, args] { _handler(cwd, args); });
+			// The ownership protocol of the handoff: the acknowledgement goes
+			// FIRST, and only its successful transmission queues the execution.
+			// A sender that already gave up and closed makes this send fail —
+			// the request is then dropped here exactly as it must be, because
+			// that sender is already opening its files itself. A successfully
+			// sent acknowledgement means the byte now travels to a live sender
+			// which will exit — processing the request here is then the one
+			// and only execution of it.
 			const char answer = '1';
-			::send(connection, &answer, 1, MSG_NOSIGNAL);
+			if (::send(connection, &answer, 1, MSG_NOSIGNAL) == 1)
+				QTimer::singleShot(0, this, [this, cwd, args] { _handler(cwd, args); });
 		}
 		drop(connection);
 	}

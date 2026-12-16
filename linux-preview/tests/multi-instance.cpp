@@ -77,6 +77,18 @@ void tick()
 	if (QFile::exists(dismissTrigger))
 		if (auto *modal = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
 			modal->done(QDialog::Accepted);
+	// The absent-files question of a session load answered exactly like the
+	// user pressing its Yes button — never a synthetic accept of whatever
+	// happens to be modal, only this exact dialog.
+	const QString absentYesTrigger = base + "/absent-yes-" + pid;
+	if (QFile::exists(absentYesTrigger))
+		if (auto *modal = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+			if (modal->objectName() == QLatin1String("sessionAbsentFilesQuestion"))
+				if (auto *yes = modal->button(QMessageBox::Yes))
+				{
+					QFile::remove(absentYesTrigger);
+					yes->click();
+				}
 	const QString prefsTrigger = base + "/prefs-" + pid;
 	if (QFile::exists(prefsTrigger))
 	{

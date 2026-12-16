@@ -1382,10 +1382,10 @@ public:
 	void openWorkspace(const QStringList &directories, bool replace);
 	void finishStartup();
 	bool startSession(bool bypass, bool demo, bool monitorOnOpen);
-	bool loadSessionFile(const QString &path, bool *complete = nullptr);
+	bool loadSessionFile(const QString &path, bool *complete = nullptr, QByteArray *contentHash = nullptr);
 	void openSessionInteractively(const QString &path);
 	bool writeLoadedSessionBack();
-	void trackLoadedSession(const QString &path);
+	void trackLoadedSession(const QString &path, const QByteArray &contentHash);
 	// Notepad_plus_Window.cpp:93 of the original: the nosession mark starts
 	// from this process's own command line, before any handoff can reassign it.
 	void setCommandLineNoSession(bool on) { _forwardedNoSession = on; }
@@ -1877,7 +1877,7 @@ private:
 	bool snapshot(bool includeChanges, QString &error, const QSet<DocumentState *> *discarded = nullptr);
 	void periodicSnapshot();
 	void saveSessionFile();
-	void collectSessionFile(NppSession::Document &session) const;
+	void collectSessionFile(NppSession::Document &session, bool forWriteback = false) const;
 	NppSession::File sessionFileInfo(DocumentPage *page) const;
 	void applySessionFile(DocumentPage *page, const NppSession::File &entry);
 };
@@ -2895,7 +2895,7 @@ void PreviewWindow::saveSessionFile()
 		showFileError(NppUiLanguage::port("session.save-failed"), error, path);
 }
 
-void PreviewWindow::collectSessionFile(NppSession::Document &session) const
+void PreviewWindow::collectSessionFile(NppSession::Document &session, bool forWriteback) const
 {
 	session.activeView = _tabs == _views[1] ? 1 : 0;
 	for (int group = 0; group < 2; ++group)
@@ -2905,8 +2905,18 @@ void PreviewWindow::collectSessionFile(NppSession::Document &session) const
 		for (int i = 0; i < tabs->count(); ++i)
 		{
 			auto *page = static_cast<DocumentPage *>(tabs->widget(i));
-			if (page->doc->source != Source::File || !QFileInfo(page->doc->path).isFile() ||
-				(page->doc->unavailable && NppFileStatus::inspect(page->doc->path).state != NppFileStatus::State::Present))
+			if (page->doc->source != Source::File)
+				continue;
+			// The explicit Save Session dialog keeps the established export
+			// semantics verified by absent-files.py: entries whose file is not
+			// on disk right now are left out. The automatic writeback of a
+			// loaded session is writeSession of the original instead — it
+			// records every open file document without re-checking the disk:
+			// a placeholder the user explicitly chose to keep (the absent-
+			// entries answer) MUST survive it, because dropping it here would
+			// silently destroy the reference the user just preserved.
+			if (!forWriteback && (!QFileInfo(page->doc->path).isFile() ||
+				(page->doc->unavailable && NppFileStatus::inspect(page->doc->path).state != NppFileStatus::State::Present)))
 				continue;
 			if (i <= tabs->currentIndex())
 				view.activeIndex = view.files.size();
@@ -2948,8 +2958,9 @@ void PreviewWindow::openSessionInteractively(const QString &path)
 		return;
 	}
 	bool complete = false;
-	if (loadSessionFile(path, &complete) && complete && empty && mode == NppInstance::SessionInInstance)
-		trackLoadedSession(path);
+	QByteArray contentHash;
+	if (loadSessionFile(path, &complete, &contentHash) && complete && empty && mode == NppInstance::SessionInInstance)
+		trackLoadedSession(path, contentHash);
 }
 
 void PreviewWindow::receiveHandoff(const QByteArray &cwd, const QList<QByteArray> &rawArgs)
@@ -2975,8 +2986,9 @@ void PreviewWindow::receiveHandoff(const QByteArray &cwd, const QList<QByteArray
 	if (input.openSession && resolved.size() == 1)
 	{
 		bool complete = false;
-		if (loadSessionFile(resolved.first(), &complete) && complete && NppInstance::mode(_preferences) == NppInstance::SessionInInstance)
-			trackLoadedSession(resolved.first());
+		QByteArray contentHash;
+		if (loadSessionFile(resolved.first(), &complete, &contentHash) && complete && NppInstance::mode(_preferences) == NppInstance::SessionInInstance)
+			trackLoadedSession(resolved.first(), contentHash);
 	}
 	else if (input.foldersAsWorkspace)
 		openWorkspace(resolved, false);
@@ -3002,17 +3014,31 @@ void PreviewWindow::receiveHandoff(const QByteArray &cwd, const QList<QByteArray
 	activateWindow();
 }
 
-bool PreviewWindow::loadSessionFile(const QString &path, bool *complete)
+bool PreviewWindow::loadSessionFile(const QString &path, bool *complete, QByteArray *contentHash)
 {
 	if (complete)
 		*complete = false;
 	NppSession::Document session;
-	const auto error = NppSession::read(path, session);
+	// The writeback identity must be the exact bytes this parse consumes —
+	// anything read later can already be someone else's edit: the absent-file
+	// question alone gives the user or another program plenty of time to
+	// replace the file on disk while loading is still in progress.
+	QFile input(path);
+	if (!input.open(QIODevice::ReadOnly))
+	{
+		showFileError(NppUiLanguage::message("SessionFileInvalidError", "title"), input.errorString(), path);
+		return false;
+	}
+	const QByteArray bytes = input.readAll();
+	input.close();
+	const auto error = NppSession::readContent(bytes, session);
 	if (!error.isEmpty())
 	{
 		showFileError(NppUiLanguage::message("SessionFileInvalidError", "title"), error, path);
 		return false;
 	}
+	if (contentHash)
+		*contentHash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
 	auto *previous = currentDocument();
 	const bool wasRestoring = _restoring;
 	_restoring = true;
@@ -9550,17 +9576,17 @@ void PreviewWindow::changeEvent(QEvent *event)
 // multiInstOnSession choice carries "save session automatically on exit" —
 // a session file loaded into an otherwise empty instance is updated with the
 // final state of the tabs it started, silently like the original.
-void PreviewWindow::trackLoadedSession(const QString &path)
+void PreviewWindow::trackLoadedSession(const QString &path, const QByteArray &contentHash)
 {
 	// The identity of the writeback target is the CONTENT that was actually
-	// read — never size+mtime metadata, which a same-size replacement or a
-	// restored timestamp defeats trivially. Only bytes hashed here may later
-	// be replaced; anything else on disk belongs to someone else.
-	QFile file(path);
-	if (!file.open(QIODevice::ReadOnly))
+	// parsed — captured at read time, before any dialog of the load itself
+	// could give the world a chance to replace the file. Only those exact
+	// bytes may later be replaced; anything else on disk belongs to someone
+	// else.
+	if (contentHash.isEmpty())
 		return;
 	_loadedSessionFile = path;
-	_loadedSessionHash = QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256);
+	_loadedSessionHash = contentHash;
 }
 
 // writeSession back to the loaded session file of the original — with the
@@ -9576,15 +9602,18 @@ bool PreviewWindow::writeLoadedSessionBack()
 {
 	if (_loadedSessionFile.isEmpty())
 		return true;
-	QFile file(_loadedSessionFile);
-	if (!file.exists())
+	if (!QFile::exists(_loadedSessionFile))
 		return true;
+	NppSession::Document session;
+	collectSessionFile(session, true);
+	// The identity check belongs as close to the commit as physically
+	// possible: collecting the session above takes time, and a replacement
+	// landing in that window must still win the file.
+	QFile file(_loadedSessionFile);
 	if (!file.open(QIODevice::ReadOnly)
 		|| QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256) != _loadedSessionHash)
 		return true;
 	file.close();
-	NppSession::Document session;
-	collectSessionFile(session);
 	if (const auto error = NppSession::write(_loadedSessionFile, session); !error.isEmpty())
 	{
 		showFileError(NppUiLanguage::commandCaption(IDM_FILE_SAVESESSION), error, _loadedSessionFile);
@@ -13192,13 +13221,20 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 	for (int i = 1; i < argc; ++i)
 		rawArguments.append(QByteArray(argv[i]));
 	const QByteArray rawCwd = QFile::encodeName(QDir::currentPath());
+	// Exactly-once bookkeeping: the moment this request's bytes fully left
+	// the process they may already belong to the running instance — they are
+	// never written to any socket again, no matter how the rest unfolds.
+	bool payloadSent = false, nobodyAnswered = false;
 	if (mayForward)
 	{
 		// One attempt before any window exists: the common case of an already
 		// running instance exits here. When nobody listens yet this may be a
 		// simultaneous-startup race, which the bind below resolves decisively.
-		if (NppInstance::send(instanceSocket, rawCwd, rawArguments) == NppInstance::Handoff::Delivered)
+		const auto first = NppInstance::send(instanceSocket, rawCwd, rawArguments);
+		if (first == NppInstance::Handoff::Delivered)
 			return 0;
+		payloadSent = first == NppInstance::Handoff::SentUnconfirmed;
+		nobodyAnswered = first == NppInstance::Handoff::NoServer;
 	}
 	PreviewWindow window(track, editorGone, forget, exportSpellings, load, restore, save, search, matches, stats, sort, fileLoader);
 	window.setCommandLineNoSession(noSession);
@@ -13209,23 +13245,42 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 	if (!demo)
 		instanceServer = std::make_unique<NppInstance::Server>(instanceSocket,
 			[&window](const QByteArray &cwd, const QList<QByteArray> &args) { window.receiveHandoff(cwd, args); });
-	if (mayForward && instanceServer && !instanceServer->listening())
+	if (mayForward && instanceServer && !instanceServer->listening() && !payloadSent && nobodyAnswered)
 	{
-		// Someone else won the bind race while this process was starting: the
-		// handoff target does exist after all — deliver and leave, unless the
-		// channel stays broken, in which case continuing as a full instance is
-		// the documented safe side. Retrying is only valid while nothing was
-		// transmitted: a request whose bytes fully left this process belongs
-		// to the winner already, and sending it again could execute it twice.
-		for (int attempt = 0; attempt < 10; ++attempt)
+		// Someone else won the bind race while this process was starting and
+		// nothing was transmitted yet: deliver and leave. The retry is only
+		// legitimate exactly because no byte ever left this process — after a
+		// completed write the ownership protocol of the receiver decides, and
+		// re-sending would be the classic duplicated execution.
+		const auto retryDeadline = QDateTime::currentMSecsSinceEpoch() + 6000;
+		for (;;)
 		{
-			const auto result = NppInstance::send(instanceSocket, rawCwd, rawArguments);
+			// The remaining budget is handed to the exchange itself: the total
+			// wait — every connect, write and read of every attempt together —
+			// stays inside one monotonic bound. Only a nobody-answered outcome
+			// is worth another attempt at all: a peer that accepted the connect
+			// but never confirmed is catatonic, and writing to it again would
+			// just stall inside the same frozen buffers.
+			const qint64 left = retryDeadline - QDateTime::currentMSecsSinceEpoch();
+			if (left <= 0)
+				break;
+			const auto result = NppInstance::send(instanceSocket, rawCwd, rawArguments, static_cast<int>(left));
 			if (result == NppInstance::Handoff::Delivered)
 				return 0;
-			if (result == NppInstance::Handoff::SentUnconfirmed)
+			if (result != NppInstance::Handoff::NoServer)
 				break;
 			QThread::msleep(200);
 		}
+	}
+	if (mayForward && instanceServer && !instanceServer->listening())
+	{
+		// The channel belongs to a peer that provably cannot confirm: either
+		// it is frozen (its acknowledgement never came inside the bound, so
+		// its ownership protocol will drop the queued copy the moment it
+		// revives — the send fails against the long-closed channel) or it is
+		// dead without releasing the name yet. Continuing as a full instance
+		// is therefore both exactly-once and never a silent loss. This
+		// instance simply cannot serve as the handoff target itself.
 		instanceServer.reset();
 		std::fprintf(stderr, "npp-linux-preview: the running instance did not accept the handoff; continuing as a separate instance\n");
 	}
@@ -13239,8 +13294,9 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 		// is allowed only for exactly one file, and only a completely read
 		// session may ever be written back automatically on exit.
 		bool complete = false;
-		if (window.loadSessionFile(paths.first(), &complete) && complete && instanceMode == NppInstance::SessionInInstance)
-			window.trackLoadedSession(paths.first());
+		QByteArray contentHash;
+		if (window.loadSessionFile(paths.first(), &complete, &contentHash) && complete && instanceMode == NppInstance::SessionInInstance)
+			window.trackLoadedSession(paths.first(), contentHash);
 	}
 	else if (openSession)
 		window.openPaths(paths, monitor);

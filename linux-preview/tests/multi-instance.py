@@ -802,6 +802,220 @@ def exercise(root, env):
     finally:
         cleanup(case, instances)
 
+    # ---- scenario sigstop: a frozen first instance never produces a second execution ----
+    import signal as _signal
+    case = root / "sigstop"
+    case.mkdir()
+    profile = Profile(case / "profileS", env)
+    file_a = profile.directory / "a.txt"
+    file_a.write_bytes(b"a\n")
+    file_b = profile.directory / "b.txt"
+    file_b.write_bytes(b"b\n")
+    instances = []
+    stopped = None
+    try:
+        primary = start(case, profile, file_a)
+        instances.append(primary)
+        wait_report(primary)
+        stopped = primary.pid
+        _signal = __import__("signal")
+        import os as _os2
+        _os2.kill(stopped, _signal.SIGSTOP)
+        began = time.monotonic()
+        second = start(case, profile, file_b)
+        instances.append(second)
+        # bounded: no acknowledgement can ever come from a frozen peer, so
+        # the sender becomes a full running instance after the single
+        # ownership timeout — never 10x30s, never a retransmission. The
+        # request itself is not lost: it opens locally, exactly once.
+        def second_opened():
+            return second.report() is not None and str(file_b) in second.report().paths()
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not second_opened():
+            time.sleep(0.2)
+        elapsed = time.monotonic() - began
+        # lower bound too: the frozen peer owns its whole acknowledgement
+        # window — giving up early would be the premature-abandon defect
+        check(second_opened() and 4 < elapsed < 20,
+              f"frozen-peer handoff is bounded ({elapsed:.1f}s) and opens locally exactly once")
+        _os2.kill(stopped, _signal.SIGCONT)
+        stopped = None
+        # the revived peer must DROP the queued copy: its acknowledgement
+        # send fails against the long-closed channel — exactly-once
+        time.sleep(4.0)
+        rep = primary.report()
+        check(rep is None or str(file_b) not in rep.paths(),
+              "revived first instance drops the unacknowledged request — no duplicate execution")
+    finally:
+        if stopped is not None:
+            try:
+                import os as _os3, signal as _sig3
+                _os3.kill(stopped, _sig3.SIGCONT)
+            except OSError:
+                pass
+        cleanup(case, instances)
+
+    # ---- scenario biglist: a large forwarded command line stays bounded and exactly-once ----
+    case = root / "biglist"
+    case.mkdir()
+    profile = Profile(case / "profileB", env)
+    first_file = profile.directory / "seed.txt"
+    first_file.write_bytes(b"seed\n")
+    many = []
+    for i in range(60):
+        f = profile.directory / f"file {i:02d} большой.txt"
+        f.write_bytes(f"content {i}\n".encode())
+        many.append(f)
+    instances = []
+    try:
+        primary = start(case, profile, first_file)
+        instances.append(primary)
+        wait_report(primary)
+        began = time.monotonic()
+        sender = start(case, profile, *many)
+        rc = sender.proc.wait(timeout=30)
+        elapsed = time.monotonic() - began
+        check(rc == 0 and elapsed < 10,
+              f"60-file handoff stays bounded ({elapsed:.1f}s)")
+        def all_opened():
+            rep = primary.report()
+            return rep is not None and all(str(f) in rep.paths() for f in many)
+        wait_for(all_opened, 60, "all 60 forwarded files opened")
+        rep = primary.report()
+        check(rep is not None and len(rep.paths()) == len(set(rep.paths())),
+              "60-file handoff executed exactly once — no duplicated documents")
+    finally:
+        cleanup(case, instances)
+
+    # ---- scenario bigwrite: a payload larger than the socket buffer against a frozen peer ----
+    case = root / "bigwrite"
+    case.mkdir()
+    profile = Profile(case / "profileW", env)
+    file_a = profile.directory / "a.txt"
+    file_a.write_bytes(b"a\n")
+    deep = profile.directory
+    for part in ("глубокий-каталог-" + "я" * 45, "ещё-глубже-" + "ё" * 45):
+        deep = deep / part
+    deep.mkdir(parents=True)
+    big_file = deep / ("файл-с-очень-длинным-именем-" + "ж" * 45 + ".txt")
+    big_file.write_bytes(b"big\n")
+    # repetitions of one deep path: the wire payload far exceeds the ~233K
+    # socket buffer measured on this host, yet dedup keeps exactly one tab
+    encoded = sum(len(os.fsencode(str(big_file))) + 4 for _ in range(650))
+    copies = max(650, (240000 // (len(os.fsencode(str(big_file))) + 4)) + 20)
+    encoded = sum(len(os.fsencode(str(big_file))) + 4 for _ in range(copies))
+    instances = []
+    stopped = None
+    try:
+        primary = start(case, profile, file_a)
+        instances.append(primary)
+        wait_report(primary)
+        stopped = primary.pid
+        import os as _os2, signal as _signal2
+        _os2.kill(stopped, _signal2.SIGSTOP)
+        began = time.monotonic()
+        second = start(case, profile, *([big_file] * copies))
+        instances.append(second)
+        # the write stalls against the frozen peer once the buffer fills —
+        # the monotonic deadline must still bound the whole exchange
+        def second_opened():
+            return second.report() is not None and str(big_file) in second.report().paths()
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline and not second_opened():
+            time.sleep(0.3)
+        elapsed = time.monotonic() - began
+        check(second_opened() and 4 < elapsed < 25,
+              f"over-buffer payload ({encoded} bytes) against a frozen peer stays bounded ({elapsed:.1f}s)")
+        rep = second.report()
+        check(rep is not None and rep.paths().count(str(big_file)) == 1,
+              "over-buffer payload opens exactly one document locally — dedup inside one command line")
+        _os2.kill(stopped, _signal2.SIGCONT)
+        stopped = None
+        time.sleep(4.0)
+        rep = primary.report()
+        check(rep is None or str(big_file) not in rep.paths(),
+              "over-buffer partial writes never execute at the revived peer — exactly-once holds")
+    finally:
+        if stopped is not None:
+            try:
+                import os as _os3, signal as _sig3
+                _os3.kill(stopped, _sig3.SIGCONT)
+            except OSError:
+                pass
+        cleanup(case, instances)
+
+    # ---- scenario writeback-placeholder: kept absent entries survive the writeback ----
+    case = root / "writebackkeep"
+    case.mkdir()
+    profile = Profile(case / "profileK", env)
+    profile.write_ini("[MultiInstance]\nMode=1\n[Backup]\nKeepSessionAbsentFileEntries=true\n")
+    present = profile.directory / "present.txt"
+    present.write_bytes(b"here\n")
+    gone = profile.directory / "gone.txt"
+    gone.write_bytes(b"gone\n")
+    missing = profile.directory / "missing-disk" / "gone.txt"
+    instances = []
+    try:
+        seeder = start(case, profile, present, gone)
+        instances.append(seeder)
+        wait_report(seeder)
+        (case / f"quit-{seeder.pid}").write_text("q")
+        seeder.proc.wait(timeout=25)
+        instances.remove(seeder)
+        bundle = profile.directory / "keep.xml"
+        shutil.copy(profile.session / "session.xml", bundle)
+        shutil.rmtree(profile.session)
+        gone.unlink()
+        content = bundle.read_bytes().replace(str(gone).encode(), str(missing).encode())
+        assert str(missing).encode() in content
+        bundle.write_bytes(content)
+        for stale in case.glob("*.report"):
+            stale.unlink()
+        # positive control: Yes kept the absent entry — the writeback must
+        # carry BOTH references, the placeholder is not an incomplete read
+        loader = start(case, profile, "-nosession", "-openSession", bundle)
+        instances.append(loader)
+        (case / f"absent-yes-{loader.pid}").write_text("y")
+        wait_report(loader)
+        wait_for(lambda: loader.report() is not None and str(present) in loader.report().paths(),
+                 20, "placeholder session loaded with the question answered Yes")
+        wait_for(lambda: loader.report() is not None and str(missing) in loader.report().paths(),
+                 15, "both tabs present — the placeholder for the absent file included")
+        time.sleep(1.0)
+        (case / f"quit-{loader.pid}").write_text("q")
+        loader.proc.wait(timeout=25)
+        instances.remove(loader)
+        written = bundle.read_bytes()
+        check(str(present).encode() in written and str(missing).encode() in written,
+              "writeback: a kept absent placeholder survives — both references in the XML")
+
+        # defect 3: external bytes written DURING the load question are never clobbered
+        profile2 = Profile(case / "profileK2", env)
+        profile2.write_ini("[MultiInstance]\nMode=1\n[Backup]\nKeepSessionAbsentFileEntries=true\n")
+        bundle2 = profile2.directory / "keep2.xml"
+        shutil.copy(bundle, bundle2)
+        original2 = bundle2.read_bytes()
+        loader2 = start(case, profile2, "-nosession", "-openSession", bundle2)
+        instances.append(loader2)
+        # wait for the question to appear: the load is inside the modal ask
+        trigger = case / f"absent-yes-{loader2.pid}"
+        time.sleep(4.0)
+        # the user (or another program) edits the XML while the question is open
+        external = b"<!-- external during load -->" + original2
+        bundle2.write_bytes(external)
+        trigger.write_text("y")
+        wait_report(loader2)
+        wait_for(lambda: loader2.report() is not None and str(present) in loader2.report().paths(),
+                 20, "second loader finished the load after Yes")
+        time.sleep(1.0)
+        (case / f"quit-{loader2.pid}").write_text("q")
+        loader2.proc.wait(timeout=25)
+        instances.remove(loader2)
+        check(bundle2.read_bytes() == external,
+              "writeback: external edit written during the load question is never clobbered")
+    finally:
+        cleanup(case, instances)
+
     if failures:
         raise RuntimeError(f"{len(failures)} multi-instance checks failed: {failures}")
     print("PASS multi-instance: mono handoff, activation, repeat-open, cwd/unicode resolution, dirty preservation, recovery, explicit keys, separate profiles, race, server death, preference modes")
