@@ -1017,10 +1017,10 @@ if [[ $probe == binary-clipboard ]]; then
         # Cross-process proof on the real X11 clipboard: writer then reader.
         export QT_QPA_PLATFORM=xcb
         # Writer stays alive in the background holding the X11 selection.
-        NPP_BINCLIP_WRITE=1 timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE=english "$preview/work/npp-linux-preview" -nosession second.txt unicode.txt cp932bc.txt &
+        NPP_BINCLIP_WRITE=1 timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE=english "$preview/work/npp-linux-preview" -multiInst -nosession second.txt unicode.txt cp932bc.txt &
         writer_pid=$!
         sleep 8
-        timeout 60s "${probe_env[@]}" NPP_BINCLIP_READ=1 NPP_UI_LANGUAGE=english "$preview/work/npp-linux-preview" -nosession second.txt unicode.txt cp932bc.txt
+        timeout 60s "${probe_env[@]}" NPP_BINCLIP_READ=1 NPP_UI_LANGUAGE=english "$preview/work/npp-linux-preview" -multiInst -nosession second.txt unicode.txt cp932bc.txt
         kill "$writer_pid" 2>/dev/null || true
         wait "$writer_pid" 2>/dev/null || true
     else
@@ -1223,12 +1223,15 @@ EOFREG
     timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/runprof-regular" NPP_UI_LANGUAGE=english \
         PREVIEW_RUN_STAGE=regular "$preview/work/npp-linux-preview" -nosession "документы probe/файл тест.txt"
     # Two real instances of one profile saving through their own dialogs.
+    # Explicit -multiInst: the port defaults to mono-instance routing like the
+    # original, so without the flag the second launch would forward into the
+    # first instead of being the independent peer this scenario needs.
     rm -rf runprof-pair && mkdir -p runprof-pair/notepad-plus-plus
     timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/runprof-pair" NPP_UI_LANGUAGE=english \
-        PREVIEW_RUN_STAGE=pair-a "$preview/work/npp-linux-preview" -nosession "документы probe/файл тест.txt" &
+        PREVIEW_RUN_STAGE=pair-a "$preview/work/npp-linux-preview" -multiInst -nosession "документы probe/файл тест.txt" &
     pair_a=$!
     timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/runprof-pair" NPP_UI_LANGUAGE=english \
-        PREVIEW_RUN_STAGE=pair-b "$preview/work/npp-linux-preview" -nosession "документы probe/файл тест.txt" &
+        PREVIEW_RUN_STAGE=pair-b "$preview/work/npp-linux-preview" -multiInst -nosession "документы probe/файл тест.txt" &
     pair_b=$!
     rc_a=0; rc_b=0
     wait "$pair_a" || rc_a=$?
@@ -1337,10 +1340,10 @@ data = data.replace(b"</NotepadPlus>", b'<ThirdParty owner="retain-me"/></Notepa
 path.write_bytes(data)
 PYRACE
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$racecfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=race-first \
-            NPP_STYLE_RACE_DIR="$racedir" "$preview/work/npp-linux-preview" -nosession sample.cpp >"$racedir/first.log" 2>&1 &
+            NPP_STYLE_RACE_DIR="$racedir" "$preview/work/npp-linux-preview" -multiInst -nosession sample.cpp >"$racedir/first.log" 2>&1 &
         first_pid=$!
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$racecfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=race-second \
-            NPP_STYLE_RACE_DIR="$racedir" "$preview/work/npp-linux-preview" -nosession sample.cpp >"$racedir/second.log" 2>&1 &
+            NPP_STYLE_RACE_DIR="$racedir" "$preview/work/npp-linux-preview" -multiInst -nosession sample.cpp >"$racedir/second.log" 2>&1 &
         second_pid=$!
         set +e
         wait "$second_pid"
