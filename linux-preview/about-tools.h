@@ -188,6 +188,7 @@ public:
 		// the active dark or light theme by themselves.
 		const QString teamAnchor = NppUiLanguage::port("about.team-anchor");
 		const QString home = NppUiLanguage::port("about.link-home");
+		const QString repo = NppUiLanguage::port("about.link-repo");
 		const QString docs = NppUiLanguage::port("about.link-docs");
 		const QString report = NppUiLanguage::port("about.link-report");
 		const QString discussions = NppUiLanguage::port("about.link-discussions");
@@ -204,7 +205,10 @@ public:
 			return QStringLiteral("<a href=\"%1\"%2>%3</a>").arg(url, linkStyle, caption.toHtmlEscaped());
 		};
 		const QString teamUrl = QLatin1String(portHomeUrl) + QStringLiteral("#") + teamAnchor;
+		// "Repository" sits explicitly next to "Home" as required; both lead to
+		// the same project page, which is the repository front page.
 		const QString linksHtml = anchor(QLatin1String(portHomeUrl), home) + QStringLiteral(" · ")
+			+ anchor(QLatin1String(portHomeUrl), repo) + QStringLiteral(" · ")
 			+ anchor(QLatin1String(portDocsUrl), docs) + QStringLiteral(" · ")
 			+ anchor(QLatin1String(portReportUrl), report) + QStringLiteral(" · ")
 			+ anchor(QLatin1String(portIssuesUrl), discussions) + QStringLiteral(" · ")

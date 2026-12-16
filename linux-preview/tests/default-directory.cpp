@@ -214,7 +214,7 @@ void stageUi(QMainWindow &window)
 		auto &drop = control<QCheckBox>(dialog, "dropFolderOpenFiles");
 		const QString wantFollow = russian ? QStringLiteral("Директория текущего документа") : QStringLiteral("Follow current document");
 		const QString wantRemember = russian ? QStringLiteral("Запоминать последнюю используемую директорию") : QStringLiteral("Remember last used directory");
-		const QString wantDrop = russian ? QStringLiteral("Открывать все файлы папки при перетаскивании в окно Notepad++")
+		const QString wantDrop = russian ? QStringLiteral("Открывать все файлы папки при перетаскивании в окно Кусьпад++")
 			: QStringLiteral("Open all files of folder instead of launching Folder as Workspace on folder dropping");
 		const QString wantGroup = russian ? QStringLiteral("Директория Сохранения и Открытия Файла") : QStringLiteral("Default Open/Save file Directory");
 		check(follow.text() == wantFollow && remember.text() == wantRemember, "exact localized radio labels");

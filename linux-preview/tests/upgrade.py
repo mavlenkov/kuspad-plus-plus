@@ -94,7 +94,9 @@ def build_parent_package():
     packaging script from a local clone. No network, no version substitution:
     the resulting artifact is a real build of the real previous revision."""
     parent = git("rev-parse", "HEAD~1")
-    describe = git("describe", "--tags", "--always", parent)
+    # Same pinned identity as every other consumer — never a release tag.
+    describe = subprocess.run(["bash", str(preview / "version-describe.sh"), str(preview.parent), parent],
+                              check=True, capture_output=True, text=True).stdout.strip()
     expected = work / "packages" / f"notepad-plus-plus-linux-x86_64-{describe}.tar.xz"
     if expected.exists() and delivered(expected):
         verify_pair(expected)

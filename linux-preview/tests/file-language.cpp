@@ -62,7 +62,7 @@ void verify(QMainWindow &window)
 	QTimer::singleShot(0, [&] {
 		auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
 		require(box && box->windowTitle() == (ru ? "Перезагрузка" : "Reload"), "reload caption");
-		require(box->text().contains(ru ? "изменения" : "changes made in Notepad++"), "reload question");
+		require(box->text().contains(ru ? "изменения" : "changes made in Кусьпад++"), "reload question");
 		box->button(QMessageBox::No)->click();
 	});
 	command(window, IDM_FILE_RELOAD);

@@ -319,8 +319,8 @@ void verifyCustom(QMainWindow &window, bool ru, bool restart)
 		bool warningSeen = false;
 		const QString expectedTitle = ru ? QStringLiteral("Редактирование contextMenu") : QStringLiteral("Editing contextMenu");
 		const QString expectedMessage = ru
-			? QStringLiteral("Редактирование contextMenu.xml позволяет настроить свое всплывающее контекстное меню в Notepad++.\nВы должны перезапустить Notepad++, чтобы изменения вступили в силу.")
-			: QStringLiteral("Editing contextMenu.xml allows you to modify your Notepad++ popup context menu.\nYou have to restart your Notepad++ to take effect after modifying contextMenu.xml.");
+			? QStringLiteral("Редактирование contextMenu.xml позволяет настроить свое всплывающее контекстное меню в Кусьпад++.\nВы должны перезапустить Кусьпад++, чтобы изменения вступили в силу.")
+			: QStringLiteral("Editing contextMenu.xml allows you to modify your Кусьпад++ popup context menu.\nYou have to restart your Кусьпад++ to take effect after modifying contextMenu.xml.");
 		QTimer watcher;
 		int warnings = 0;
 		QObject::connect(&watcher, &QTimer::timeout, [&] {

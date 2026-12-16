@@ -316,7 +316,7 @@ void stageCompactToggle(QMainWindow &window)
 	});
 	watcher.stop();
 	check(sawWarning, "compact toggle shows the warning");
-	const QString wantText = russian() ? QStringLiteral("Этот параметр будет изменен при следующем запуске Notepad++.")
+	const QString wantText = russian() ? QStringLiteral("Этот параметр будет изменен при следующем запуске Кусьпад++.")
 		: QStringLiteral("This option will be changed on the next launch.");
 	const QString wantTitle = russian() ? QStringLiteral("Компактное меню Синтаксисов") : QStringLiteral("Compact Language Menu");
 	check(warningText == wantText, qPrintable("exact warning text: " + warningText));

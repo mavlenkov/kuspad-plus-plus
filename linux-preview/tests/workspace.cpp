@@ -370,7 +370,7 @@ void verifyDrops(QMainWindow &w, QDockWidget &dock, QTreeWidget &tree, QTabWidge
 		check(dirs.size() == 1, "localized Default Directory category");
 		list->setCurrentItem(dirs.first());
 		for (auto *option : dialog->findChildren<QCheckBox *>())
-			if (option->isVisible() && option->text() == QStringLiteral("Открывать все файлы папки при перетаскивании в окно Notepad++"))
+			if (option->isVisible() && option->text() == QStringLiteral("Открывать все файлы папки при перетаскивании в окно Кусьпад++"))
 			{
 				check(!option->isChecked(), "fresh profile uses Folder as Workspace for dropped directories");
 				option->click();

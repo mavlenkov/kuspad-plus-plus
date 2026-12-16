@@ -251,6 +251,14 @@ void aboutDialogBasics(QMainWindow &window)
 	auto *links = inside<QLabel>(dialog, "linksLabel");
 	const QString html = links->text();
 	check(html.contains(QLatin1String("https://github.com/mavlenkov/kuspad-plus-plus")), "port home link present");
+	// The explicit Repository caption sits immediately after Home, both anchored
+	// to the same project page.
+	const bool ru = qgetenv("NPP_UI_LANGUAGE") != "english";
+	const QString repoCaption = ru ? QString::fromUtf8("Репозиторий") : QStringLiteral("Repository");
+	const QString homeCaption = ru ? QString::fromUtf8("Главная") : QStringLiteral("Home");
+	check(html.contains(repoCaption), "explicit repository caption present");
+	check(html.indexOf(repoCaption) > html.indexOf(homeCaption) && html.indexOf(repoCaption) - html.indexOf(homeCaption) < 200,
+		"repository caption directly follows home");
 	check(html.contains(QLatin1String("/blob/linux-port/linux-preview/README.md")), "documentation link present");
 	check(html.contains(QLatin1String("/issues/new?template=1-bug.yml")), "bug report link present");
 	check(html.contains(QString::fromUtf8("команда-и-вклад")) || html.contains(QLatin1String("team-and-contributions")), "team section anchor present");

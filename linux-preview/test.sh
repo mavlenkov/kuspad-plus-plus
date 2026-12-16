@@ -114,6 +114,7 @@ python3 -B "$preview/tests/run-native-lifecycle.py"
 "$preview/tests/documents.sh" manual-session
 python3 -B "$preview/tests/menu-audit.py" --check
 python3 -B "$preview/tests/menu-parity.py"
+python3 -B "$preview/tests/app-icon.py"
 python3 -B "$preview/tests/sessions.py"
 python3 -B "$preview/tests/absent-files.py"
 python3 -B "$preview/tests/rename.py"

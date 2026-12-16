@@ -13201,7 +13201,14 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 			icon.addPixmap(QPixmap::fromImage(img));
 		return icon.isNull() ? QIcon(QStringLiteral(":/app/npp.ico")) : icon;
 	};
-	app.setWindowIcon(QIcon::fromTheme(QStringLiteral("notepad-plus-plus"), loadAppIcon()));
+	// The embedded approved artwork is the primary icon, not a fallback: a
+	// theme lookup would gladly pick a stale chameleon of an older system-wide
+	// installation from /usr/share/icons/hicolor, and the portable build must
+	// never present itself with the wrong product image. The hicolor files of
+	// the package keep their technical notepad-plus-plus name for the desktop
+	// contract — the window icon simply no longer depends on what happens to
+	// be installed there.
+	app.setWindowIcon(loadAppIcon());
 	const auto input = parseCommandLineArgs(app.arguments().mid(1));
 	const auto &paths = input.paths;
 	const bool demo = input.demo, noSession = input.noSession, openSession = input.openSession, monitor = input.monitor,

@@ -4,6 +4,7 @@
   "about.credits": "Experiment initiated by Кусь. Development: a team of AI agents. Original Notepad++: Don Ho and the community. Wolf image: inspired by the drawings of Kadabrus.",
   "about.ai-note": "AI agents handle all development of this experimental port. The repository owner is not qualified to review the code independently and relies entirely on them. For warranty and liability terms, see the README and sections 15–17 of the GNU GPL version 3.",
   "about.link-home": "Home",
+  "about.link-repo": "Repository",
   "about.link-docs": "Documentation",
   "about.link-report": "Report a Bug",
   "about.link-discussions": "Discussions (Issues)",

@@ -35,6 +35,39 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
     else
         mv -- "$tab_icons.new" "$tab_icons"
     fi
+    # Revision identity: one source of truth in version-describe.sh, pinned to
+    # the upstream version tag so the port's own release tags
+    # (vX.Y.Z.W-linux-preview.NNN) can never become the describe base — a
+    # GitHub clone carrying them must still produce v8.9.9.1-<count>-g<hash>.
+    # Regenerated on EVERY build invocation with content comparison: a bare
+    # commit moving HEAD without any source edit must refresh the embedded
+    # describe, and the -nt guards below key off these files' mtimes.
+    upstream=$(sed -nE 's/^#define VERSION_PRODUCT_VALUE L"([0-9.]+).*/\1/p' "$repo/PowerEditor/src/resource.h")
+    describe=$("$preview/version-describe.sh" "$repo")
+    buildcount=$(printf '%s' "$describe" | sed -nE 's/^.*-([0-9]+)-g[0-9a-f]+(-dirty)?$/\1/p')
+    sciver=$(sed -E 's/^([0-9])([0-9])([0-9]).*/\1.\2.\3/' "$repo/scintilla/version.txt")
+    lexver=$(sed -E 's/^([0-9])([0-9])([0-9]).*/\1.\2.\3/' "$repo/lexilla/version.txt")
+    verinc="$work/bridge-version.inc"
+    {
+        printf '#define NPP_VERSION_TEXT "%s (%s)"\n' "$upstream" "$describe"
+        printf '#define NPP_UPSTREAM_VERSION "%s"\n' "$upstream"
+        printf '#define NPP_DESCRIBE_TEXT "%s"\n' "$describe"
+        printf '#define NPP_BUILD_COUNT "%s"\n' "$buildcount"
+        printf '#define NPP_SCINTILLA_TEXT "%s"\n' "$sciver"
+        printf '#define NPP_LEXILLA_TEXT "%s"\n' "$lexver"
+    } > "$verinc.new"
+    if cmp -s -- "$verinc.new" "$verinc"; then rm -- "$verinc.new"; else mv -- "$verinc.new" "$verinc"; fi
+    {
+        printf 'pub const VERSION_TEXT: &str = "%s (%s)";\n' "$upstream" "$describe"
+        printf 'pub const UPSTREAM_VERSION: &str = "%s";\n' "$upstream"
+        printf 'pub const DESCRIBE_TEXT: &str = "%s";\n' "$describe"
+        printf 'pub const BUILD_COUNT: &str = "%s";\n' "$buildcount"
+    } > "$work/version.rs.new"
+    if cmp -s -- "$work/version.rs.new" "$work/version.rs"; then
+        rm -- "$work/version.rs.new"
+    else
+        mv -- "$work/version.rs.new" "$work/version.rs"
+    fi
     generate_table() {
         local generator=$1 table=$2
         shift 2
@@ -117,21 +150,6 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
             export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:+$PKG_CONFIG_PATH:}$work/pkgconfig"
         fi
         pkg-config --cflags --libs gio-unix-2.0 > "$work/gio.flags"
-        upstream=$(sed -nE 's/^#define VERSION_PRODUCT_VALUE L"([0-9.]+).*/\1/p' "$repo/PowerEditor/src/resource.h")
-        describe=$(git -C "$repo" describe --tags --always --dirty 2>/dev/null || echo unknown)
-        sciver=$(sed -E 's/^([0-9])([0-9])([0-9]).*/\1.\2.\3/' "$repo/scintilla/version.txt")
-        lexver=$(sed -E 's/^([0-9])([0-9])([0-9]).*/\1.\2.\3/' "$repo/lexilla/version.txt")
-        verinc="$work/bridge-version.inc"
-        buildcount=$(printf '%s' "$describe" | sed -nE 's/^.*-([0-9]+)-g[0-9a-f]+(-dirty)?$/\1/p')
-        {
-            printf '#define NPP_VERSION_TEXT "%s (%s)"\n' "$upstream" "$describe"
-            printf '#define NPP_UPSTREAM_VERSION "%s"\n' "$upstream"
-            printf '#define NPP_DESCRIBE_TEXT "%s"\n' "$describe"
-            printf '#define NPP_BUILD_COUNT "%s"\n' "$buildcount"
-            printf '#define NPP_SCINTILLA_TEXT "%s"\n' "$sciver"
-            printf '#define NPP_LEXILLA_TEXT "%s"\n' "$lexver"
-        } > "$verinc.new"
-        if cmp -s -- "$verinc.new" "$verinc"; then rm -- "$verinc.new"; else mv -- "$verinc.new" "$verinc"; fi
         c++ -std=c++17 -O1 -fPIC -shared -Wl,-z,defs -DSCINTILLA_QT=1 -DSCI_OWNREGEX \
             -include cstdint -include cstring -include "$verinc" \
             -I"$repo/scintilla/qt/ScintillaEditBase" -I"$repo/scintilla/include" \
@@ -198,20 +216,6 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
         touch -- "$started"
         sed -nE 's/^#define ((SCI_|SCFIND_|SC_CP_|SC_EOL_)[A-Z0-9_]+)[[:blank:]]+(0x[[:xdigit:]]+|[0-9]+)[[:space:]]*$/pub const \1: u32 = \3;/p' \
             "$scih" "$boosth" > "$work/messages.rs"
-        upstream=$(sed -nE 's/^#define VERSION_PRODUCT_VALUE L"([0-9.]+).*/\1/p' "$repo/PowerEditor/src/resource.h")
-        describe=$(git -C "$repo" describe --tags --always --dirty 2>/dev/null || echo unknown)
-        buildcount=$(printf '%s' "$describe" | sed -nE 's/^.*-([0-9]+)-g[0-9a-f]+(-dirty)?$/\1/p')
-        {
-            printf 'pub const VERSION_TEXT: &str = "%s (%s)";\n' "$upstream" "$describe"
-            printf 'pub const UPSTREAM_VERSION: &str = "%s";\n' "$upstream"
-            printf 'pub const DESCRIBE_TEXT: &str = "%s";\n' "$describe"
-            printf 'pub const BUILD_COUNT: &str = "%s";\n' "$buildcount"
-        } > "$work/version.rs.new"
-        if cmp -s -- "$work/version.rs.new" "$work/version.rs"; then
-            rm -- "$work/version.rs.new"
-        else
-            mv -- "$work/version.rs.new" "$work/version.rs"
-        fi
         touch -r "$started" -- "$work/messages.rs" "$work/version.rs"
         PREVIEW_BUILD_DIR="$work" rustc --edition=2024 "$preview/main.rs" \
             -L "native=$work" -L "native=$engines" -l dylib=preview-window \

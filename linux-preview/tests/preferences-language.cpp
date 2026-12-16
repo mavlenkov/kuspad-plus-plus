@@ -37,12 +37,22 @@ struct Page
 };
 using Pages = QHash<QString, Page>;
 
+// The runtime catalogs substitute the application self-name at generation
+// time (apply_brand in ui-language-data.py covers the dialog group the
+// Preferences are read from); the reference expectations re-based here pass
+// through the identical rule, so the comparison stays byte-exact against the
+// captions the application actually shows — same substitution, not a looser one.
+QString branded(QString caption)
+{
+	return caption.replace(QLatin1String("Notepad++"), QString::fromUtf8("Кусьпад++"));
+}
+
 void readItem(QXmlStreamReader &xml, Page &page)
 {
 	const auto attrs = xml.attributes();
 	const auto caption = attrs.value("name").toString();
 	if (!caption.isEmpty())
-		page.items.insert(attrs.value("id").toInt(), caption);
+		page.items.insert(attrs.value("id").toInt(), branded(caption));
 	xml.skipCurrentElement();
 }
 
@@ -56,7 +66,7 @@ void readCombo(QXmlStreamReader &xml, Page &page)
 		{
 			const auto value = xml.attributes().value("name");
 			if (!value.isEmpty())
-				captions[index] = value.toString();
+				captions[index] = branded(value.toString());
 			++index;
 		}
 		xml.skipCurrentElement();
@@ -77,7 +87,7 @@ void readPreferences(const QDir &tests, const QString &language, Pages &pages)
 			continue;
 		const auto title = xml.attributes().value("title").toString();
 		if (!title.isEmpty())
-			pages[QString()].title = title;
+			pages[QString()].title = branded(title);
 		while (xml.readNextStartElement())
 		{
 			if (xml.name() == u"Item")
@@ -88,7 +98,7 @@ void readPreferences(const QDir &tests, const QString &language, Pages &pages)
 			auto &page = pages[xml.name().toString()];
 			const auto pageTitle = xml.attributes().value("title").toString();
 			if (!pageTitle.isEmpty())
-				page.title = pageTitle;
+				page.title = branded(pageTitle);
 			while (xml.readNextStartElement())
 			{
 				if (xml.name() == u"Item")

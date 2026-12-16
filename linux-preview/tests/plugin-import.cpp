@@ -289,9 +289,9 @@ void firstRun(QMainWindow &window)
 	triggerImport(window);
 	check(readBytes(target) == sourceBytes, "confirmed import copies the exact module bytes");
 	check(!QFileInfo::exists(marker), "confirmed import still does not dlopen the module in this process");
-	const QString expectedRestartTitle = russian ? QStringLiteral("Необходимо перезапустить Notepad++") : QStringLiteral("Notepad++ needs to be relaunched");
-	const QString expectedRestartText = russian ? QStringLiteral("Для установки загруженных плагинов, необходимо перезапустить Notepad++.")
-		: QStringLiteral("You have to restart Notepad++ to load plugins you installed.");
+	const QString expectedRestartTitle = russian ? QStringLiteral("Необходимо перезапустить Кусьпад++") : QStringLiteral("Кусьпад++ needs to be relaunched");
+	const QString expectedRestartText = russian ? QStringLiteral("Для установки загруженных плагинов, необходимо перезапустить Кусьпад++.")
+		: QStringLiteral("You have to restart Кусьпад++ to load plugins you installed.");
 	check(restartTitle == expectedRestartTitle && restartText == expectedRestartText,
 		"restart notification exactly follows NeedToRestartToLoadPlugins nativeLang");
 

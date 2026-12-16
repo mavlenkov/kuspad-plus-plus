@@ -187,8 +187,8 @@ void stageUi(QMainWindow &window)
 			? QStringLiteral("Результаты поиска: все совпадения в строке отображать одной записью если это возможно")
 			: QStringLiteral("Search Result window: show only one entry per found line if possible")), "exact one-entry caption");
 		check(mono.text() == (russian
-			? QStringLiteral("Моноширинный шрифт в окне поиска (необходим перезапуск Notepad++)")
-			: QStringLiteral("Use monospaced font in Find dialog (Need to restart Notepad++)")), "exact monospaced caption");
+			? QStringLiteral("Моноширинный шрифт в окне поиска (необходим перезапуск Кусьпад++)")
+			: QStringLiteral("Use monospaced font in Find dialog (Need to restart Кусьпад++)")), "exact monospaced caption");
 		// The (?) tooltips carry the substituted maximums of the original.
 		check(inSelQuestion.toolTip().contains(QStringLiteral("1024")), "in-selection tooltip carries the maximum");
 		check(fillQuestion.toolTip().contains(QStringLiteral("16383")), "fill-find-what tooltip carries FINDREPLACE_MAXLENGTH - 1");

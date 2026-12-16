@@ -49,11 +49,12 @@ def delivered(tarball):
 
 
 def describe_head():
-    out = subprocess.run(["git", "describe", "--tags", "--always"],
-                         cwd=preview.parent, check=True, capture_output=True, text=True)
-    dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"],
-                           cwd=preview.parent, check=True, capture_output=True, text=True).stdout.strip()
-    return out.stdout.strip(), bool(dirty)
+    # Same pinned-to-upstream-tag identity as run.sh and the package builder —
+    # the port's own release tags must not leak into artifact names.
+    out = subprocess.run(["bash", str(preview / "version-describe.sh"), str(preview.parent)],
+                         check=True, capture_output=True, text=True).stdout.strip()
+    dirty = out.endswith("-dirty")
+    return (out[: -len("-dirty")] if dirty else out), dirty
 
 
 def build_package():

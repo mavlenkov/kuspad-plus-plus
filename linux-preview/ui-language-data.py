@@ -125,8 +125,23 @@ def apply_brand(language, data):
     russian = language == "russian"
     for command, captions in BRAND_MENU_CAPTIONS.items():
         result[f"menu/Commands/{command}"] = captions["ru" if russian else "en"]
+    # Keys whose text genuinely speaks about the upstream project rather than
+    # this application: the User Defined Languages collection entry leads to
+    # the upstream community catalogue, and the XP updater lines describe the
+    # Windows-only upstream updater and its download page (unreachable in the
+    # port, kept verbatim for reference). Everything else in the user-facing
+    # catalog groups — menus, preference dialog captions, message boxes, tool
+    # tips — addresses the user about THIS application, so the self-name is
+    # substituted at generation time; the upstream nativeLang XML stays
+    # byte-exact on disk.
+    factual_upstream = {
+        "menu/Commands/46301",
+        "message/XpUpdaterProblem/title",
+        "message/XpUpdaterProblem/message",
+    }
+    branded_groups = ("menu/", "dialog/", "message/", "misc/", "panel/")
     for identifier, value in result.items():
-        if identifier.startswith("menu/") and identifier != "menu/Commands/46301" and "Notepad++" in value:
+        if identifier.startswith(branded_groups) and identifier not in factual_upstream and "Notepad++" in value:
             result[identifier] = value.replace("Notepad++", "Кусьпад++")
     return result
 

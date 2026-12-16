@@ -27,7 +27,11 @@ out="$preview/work/packages"
 mkdir -p -- "$out"
 
 srcdir=${1:-$repo}
-version=$(git -C "$srcdir" describe --tags --always --dirty 2>/dev/null || git -C "$srcdir" rev-parse --short HEAD)
+# Revision identity comes from the shared pin-to-upstream-tag logic: a clone
+# carrying the port's own release tags must still name artifacts
+# v8.9.9.1-<count>-g<hash>, or build-rpm.sh refuses the tarball.
+version=$(bash "$preview/version-describe.sh" "$srcdir")
+[[ -n "$version" && "$version" != unknown ]] || version=$(git -C "$srcdir" rev-parse --short HEAD)
 name="notepad-plus-plus-linux-x86_64-$version"
 
 scratch=$(mktemp -d -- "$out/build.XXXXXX")
@@ -90,58 +94,7 @@ ln -sfn "../lib/notepad-plus-plus/npp-linux-preview" "$root/bin/notepad-plus-plu
 # 256px image into small taskbar/menu slots. The hicolor file NAME stays
 # notepad-plus-plus on purpose: it is the technical icon key the unchanged
 # .desktop file and StartupWMClass contract already refer to.
-python3 - "$scratch/tree/linux-preview/branding/kuspad.ico" "$root/share/icons/hicolor" <<'PYEOF'
-import os, struct, sys, zlib
-
-def png_chunk(tag, payload):
-    return struct.pack('>I', len(payload)) + tag + payload + struct.pack('>I', zlib.crc32(tag + payload) & 0xffffffff)
-
-def dib32_to_png(chunk, width, height):
-    hdr_size = struct.unpack_from('<I', chunk, 0)[0]
-    bpp, compression = struct.unpack_from('<HI', chunk, 14)
-    if hdr_size < 40 or bpp != 32 or compression != 0:
-        return None
-    row_bytes = width * 4
-    px_offset = hdr_size
-    if len(chunk) < px_offset + row_bytes * height:
-        return None
-    raw = bytearray()
-    for y in range(height - 1, -1, -1):
-        raw.append(0)
-        start = px_offset + y * row_bytes
-        row = chunk[start:start + row_bytes]
-        for x in range(0, row_bytes, 4):
-            b, g, r, a = row[x], row[x + 1], row[x + 2], row[x + 3]
-            raw.extend((r, g, b, a))
-    ihdr = struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)
-    return b'\x89PNG\r\n\x1a\n' + png_chunk(b'IHDR', ihdr) + png_chunk(b'IDAT', zlib.compress(bytes(raw), 9)) + png_chunk(b'IEND', b'')
-
-data = open(sys.argv[1], 'rb').read()
-out_root = sys.argv[2]
-count = struct.unpack_from('<H', data, 4)[0]
-extracted = {}
-for i in range(count):
-    w, h, _colors, _res, _planes, bpp, size, offset = struct.unpack_from('<BBBBHHII', data, 6 + i * 16)
-    w = 256 if w == 0 else w
-    h = 256 if h == 0 else h
-    if w != h or bpp < 32:
-        continue
-    chunk = data[offset:offset + size]
-    if chunk[:8] == b'\x89PNG\r\n\x1a\n':
-        png = chunk
-    else:
-        png = dib32_to_png(chunk, w, h)
-    if png is not None:
-        extracted[w] = png
-
-for expected in (16, 32, 48, 64, 128, 256):
-    if expected not in extracted:
-        raise SystemExit(f'missing {expected}x{expected} 32-bit layer in kuspad.ico')
-    dst_dir = os.path.join(out_root, f'{expected}x{expected}', 'apps')
-    os.makedirs(dst_dir, exist_ok=True)
-    with open(os.path.join(dst_dir, 'notepad-plus-plus.png'), 'wb') as out:
-        out.write(extracted[expected])
-PYEOF
+python3 "$scratch/tree/linux-preview/packaging/ico-extract.py" "$scratch/tree/linux-preview/branding/kuspad.ico" "$root/share/icons/hicolor"
 
 install -m 0644 "$scratch/tree/linux-preview/packaging/notepad-plus-plus.desktop" "$root/share/applications/notepad-plus-plus.desktop"
 install -m 0644 "$scratch/tree/linux-preview/packaging/notepad-plus-plus.xml" "$root/share/mime/packages/notepad-plus-plus.xml" 2>/dev/null || true
