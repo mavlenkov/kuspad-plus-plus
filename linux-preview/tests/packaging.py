@@ -144,11 +144,23 @@ def install_isolated(tarball, root):
     # License metadata contract: the RPM/tarball promise GPL-3.0-or-later, so the
     # upstream GPLv3 text MUST ship byte-exact — a silent skip of this install
     # step once shipped a license-less payload behind a true License tag.
-    installed_license = target / "share/doc/notepad-plus-plus/LICENSE"
-    assert installed_license.exists(), "upstream LICENSE installed in the payload"
-    reference_license = (preview.parent / "LICENSE").read_bytes()
-    assert installed_license.read_bytes() == reference_license, "installed LICENSE byte-exact with the repository LICENSE"
-    assert b"Version 3, 29 June 2007" in reference_license, "repository LICENSE is GPLv3, matching the GPL-3.0-or-later tag"
+    doc = target / "share/doc/notepad-plus-plus"
+    attributions = {
+        "LICENSE": preview.parent / "LICENSE",
+        "License-scintilla.txt": preview.parent / "scintilla/License.txt",
+        "License-lexilla.txt": preview.parent / "lexilla/License.txt",
+        # Boost Software License 1.0 of the embedded Boost.Regex; the only
+        # in-tree copy rides with the scintilla unit tests.
+        "License-boostregex.txt": preview.parent / "scintilla/test/unit/LICENSE_1_0.txt",
+    }
+    for installed_name, source in attributions.items():
+        installed = doc / installed_name
+        assert installed.exists(), f"{installed_name} installed in the payload"
+        reference = source.read_bytes()
+        assert installed.read_bytes() == reference, f"installed {installed_name} byte-exact with {source.relative_to(preview.parent)}"
+    assert b"Version 3, 29 June 2007" in (doc / "LICENSE").read_bytes(), "repository LICENSE is GPLv3, matching the GPL-3.0-or-later tag"
+    assert b"Boost Software License" in (doc / "License-boostregex.txt").read_bytes(), "boostregex attribution is the Boost license"
+    assert b"Neil Hodgson" in (doc / "License-scintilla.txt").read_bytes(), "scintilla attribution carries the copyright"
     for sz in (16, 32, 48, 64, 128, 256):
         icon = target / f"share/icons/hicolor/{sz}x{sz}/apps/notepad-plus-plus.png"
         assert icon.exists(), f"missing {sz}x{sz} icon"
@@ -604,9 +616,17 @@ def static_metadata():
           "URL and technical names coherent with the .desktop contract", flush=True)
 
 
+# The exact artifact pair validated by build_package inside the first
+# sessions.main run, handed to the deep-session reinstall below — never a
+# newest-by-mtime guess, which a concurrent publisher could silently swap.
+verified_pair = {}
+
+
 def exercise(root, env):
     static_metadata()
     tarball = build_package()
+    verified_pair["tarball"] = tarball
+    verified_pair["digest"] = verify_pair(tarball)
     target, binary, inner = install_isolated(tarball, root / "install-root")
     foreign_protection(inner, root)
     verify_uninstall(inner, target)
@@ -624,9 +644,13 @@ if __name__ == "__main__":
     scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="pkg-", dir=scratch) as temp:
         root = Path(temp)
-        packages = work / "packages"
-        tarball = sorted(packages.glob("notepad-plus-plus-linux-x86_64-*.tar.xz"),
-                         key=lambda p: p.stat().st_mtime)[-1]
+        # The exact pair the first half of this very run built and verified —
+        # re-verified by hash right before the reinstall: the newest artifact
+        # by mtime may belong to a concurrent publisher and is never a substitute.
+        tarball = verified_pair.get("tarball")
+        assert tarball is not None and tarball.exists(), "deep session uses the exact verified pair of this run"
+        assert verify_pair(tarball) == verified_pair["digest"], \
+            "verified pair bytes unchanged since validation — refusing a swapped artifact"
         _, binary, _ = install_isolated(tarball, root / "install-root")
         sessions.main(sessions.exercise, preview / "tests/sessions.cpp",
                       work / "packaging-session-run", binary=binary)

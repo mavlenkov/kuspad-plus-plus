@@ -103,6 +103,15 @@ install -m 0644 "$scratch/tree/linux-preview/plugins/xmltools/README.md" "$root/
 # License tag of the package is a promise this file must back up — a silent
 # skip would ship a license-less binary with false metadata.
 install -m 0644 "$scratch/tree/LICENSE" "$root/share/doc/notepad-plus-plus/LICENSE"
+# Attribution of the bundled editor engines, byte-exact and equally mandatory:
+# the binaries of Scintilla and Lexilla link into every package, and the
+# embedded Boost.Regex of scintilla/include/BoostRegexSearch.h carries the
+# Boost Software License 1.0 referenced by the boostregex headers (in-tree
+# text at scintilla/test/unit/LICENSE_1_0.txt). Distinct file names keep the
+# upstream LICENSE and XMLTOOLS.md company without collisions.
+install -m 0644 "$scratch/tree/scintilla/License.txt" "$root/share/doc/notepad-plus-plus/License-scintilla.txt"
+install -m 0644 "$scratch/tree/lexilla/License.txt" "$root/share/doc/notepad-plus-plus/License-lexilla.txt"
+install -m 0644 "$scratch/tree/scintilla/test/unit/LICENSE_1_0.txt" "$root/share/doc/notepad-plus-plus/License-boostregex.txt"
 install -m 0755 "$scratch/tree/linux-preview/packaging/install.sh" "$root/install.sh"
 install -m 0755 "$scratch/tree/linux-preview/packaging/uninstall.sh" "$root/uninstall.sh"
 install -m 0644 "$scratch/tree/linux-preview/packaging/INSTALL.md" "$root/share/doc/notepad-plus-plus/INSTALL.md"
