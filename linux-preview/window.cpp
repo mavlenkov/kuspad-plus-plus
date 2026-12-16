@@ -1124,11 +1124,6 @@ struct RunUserCommand
 	}
 };
 
-static int vkFromQtKey(int qt)
-{
-	return NppShortcutMapper::vkForQtKey(qt);
-}
-
 // Empirically verified on the real widget: QKeySequenceEdit preserves the
 // shift bit of shifted characters, but DROPS the keypad bit (Ctrl+KP_Plus
 // comes out as Ctrl+Key_Plus) and carries no scan code. This filter only
@@ -1186,10 +1181,9 @@ inline void strokeOfSequenceEdit(const QKeySequenceEdit *edit, const KeySequence
 	bool keypad = (combined & int(Qt::KeypadModifier)) != 0;
 	quint32 scan = 0;
 	const int qtKey = combined & ~int(Qt::KeyboardModifierMask);
-	if (capture && capture->key == qtKey && capture->ctrl == ctrl && capture->alt == alt)
+	if (capture && capture->key == qtKey && capture->ctrl == ctrl && capture->alt == alt && capture->shift == shift)
 	{
 		keypad = capture->keypad;
-		shift = capture->shift;
 		scan = capture->scan;
 	}
 	vk = NppShortcutMapper::vkForQtKey(qtKey, keypad, shift, scan);
@@ -6678,6 +6672,7 @@ void PreviewWindow::saveCurrentMacro()
 	auto *layout = new QFormLayout(&dialog);
 	auto *nameEdit = new QLineEdit(&dialog);
 	auto *keyEdit = new QKeySequenceEdit(&dialog);
+	keyEdit->setMaximumSequenceLength(1);
 	auto *macroCapture = new KeySequenceCaptureFilter;
 	keyEdit->installEventFilter(macroCapture);
 	macroCapture->setParent(keyEdit);
@@ -8674,6 +8669,7 @@ void PreviewWindow::showRunDialog()
 		name->setObjectName(QStringLiteral("runName"));
 		auto *keys = new QKeySequenceEdit(&saveDialog);
 		keys->setObjectName(QStringLiteral("runKeys"));
+		keys->setMaximumSequenceLength(1);
 		auto *runCapture = new KeySequenceCaptureFilter;
 		keys->installEventFilter(runCapture);
 		runCapture->setParent(keys);

@@ -301,12 +301,13 @@ void saveThroughDialog(QMainWindow &window, const QString &cmdline, const QStrin
 // the events carry the keypad bit and the scan code exactly like real X11 /
 // Wayland delivery, exercising the capture path QKeySequenceEdit alone loses.
 void saveThroughDialogPhysical(QMainWindow &window, const QString &cmdline, const QString &name,
-	int qtKey, Qt::KeyboardModifiers modifiers, quint32 scan = 0)
+	int qtKey, Qt::KeyboardModifiers modifiers, quint32 scan = 0,
+	int qtKey2 = 0, Qt::KeyboardModifiers modifiers2 = Qt::NoModifier, quint32 scan2 = 0)
 {
-	QTimer::singleShot(0, &window, [cmdline, name, qtKey, modifiers, scan] {
+	QTimer::singleShot(0, &window, [cmdline, name, qtKey, modifiers, scan, qtKey2, modifiers2, scan2] {
 		auto *dialog = runDialog();
 		inside<QComboBox>(dialog, "runCombo")->lineEdit()->setText(cmdline);
-		QTimer::singleShot(0, dialog, [dialog, name, qtKey, modifiers, scan] {
+		QTimer::singleShot(0, dialog, [dialog, name, qtKey, modifiers, scan, qtKey2, modifiers2, scan2] {
 			for (int attempt = 0; attempt < 60; ++attempt)
 			{
 				QApplication::processEvents();
@@ -322,6 +323,21 @@ void saveThroughDialogPhysical(QMainWindow &window, const QString &cmdline, cons
 						QKeyEvent release(QEvent::KeyRelease, qtKey, modifiers, scan, 0, 0);
 						QApplication::sendEvent(edit, &release);
 						QApplication::processEvents();
+						if (qtKey2)
+						{
+							// The confirmed regression pressed the second
+							// combination about 260 ms later.
+							QThread::msleep(260);
+							QKeyEvent press2(QEvent::KeyPress, qtKey2, modifiers2, scan2, 0, 0);
+							QApplication::sendEvent(edit, &press2);
+							QKeyEvent release2(QEvent::KeyRelease, qtKey2, modifiers2, scan2, 0, 0);
+							QApplication::sendEvent(edit, &release2);
+							QApplication::processEvents();
+						}
+						// What the user sees is what must be stored.
+						if (edit->keySequence().count() > 1)
+							qFatal("Run: the edit shows %d sequence elements — exactly one shortcut is the contract",
+								edit->keySequence().count());
 						active->accept();
 						return;
 					}
@@ -1378,6 +1394,42 @@ void verifyMain(QMainWindow &window)
 		check(storedCommand(QStringLiteral("Iso Cmd"), &ctrl, &alt, &shift, &key), "ISO command stored");
 		check(key == QLatin1String("226"), "scan 94 shifted less-than stays VK_OEM_102 226");
 		check(ctrl == QLatin1String("yes") && shift == QLatin1String("yes"), "ISO keeps its modifiers");
+	}
+	// Two presses in a row (the confirmed Ctrl+Shift+T then Ctrl+T 260 ms
+	// later): the field keeps exactly the one shortcut the user sees — the
+	// second press REPLACES the first — and no modifier of the first press
+	// mixes into the stored stroke of the second.
+	saveThroughDialogPhysical(window, QStringLiteral("\"") + receiver() + QStringLiteral("\" secondarg"),
+		QStringLiteral("Second Cmd"), Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier, 24,
+		Qt::Key_T, Qt::ControlModifier, 24);
+	{
+		QString ctrl, alt, shift, key;
+		check(storedCommand(QStringLiteral("Second Cmd"), &ctrl, &alt, &shift, &key), "second-press command stored");
+		check(key == QLatin1String("84"), "the second Ctrl+T is the stored key");
+		check(ctrl == QLatin1String("yes") && shift == QLatin1String("no") && alt == QLatin1String("no"),
+			"no shift of the first press mixes into the second stroke");
+	}
+	// Repeating the press replaces with the identical stroke — editing keeps
+	// working and the shift of the press itself survives.
+	saveThroughDialogPhysical(window, QStringLiteral("\"") + receiver() + QStringLiteral("\" repeatarg"),
+		QStringLiteral("Repeat Cmd"), Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier, 24,
+		Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier, 24);
+	{
+		QString ctrl, alt, shift, key;
+		check(storedCommand(QStringLiteral("Repeat Cmd"), &ctrl, &alt, &shift, &key), "repeated command stored");
+		check(key == QLatin1String("84") && ctrl == QLatin1String("yes") && shift == QLatin1String("yes"),
+			"repeated Ctrl+Shift+T stored once with its shift");
+	}
+	// The keypad capture still wins after an earlier main-row press of the
+	// same letter-less key: shift/keypad never cross between presses.
+	saveThroughDialogPhysical(window, QStringLiteral("\"") + receiver() + QStringLiteral("\" mixarg"),
+		QStringLiteral("Mixpad Cmd"), Qt::Key_Asterisk, Qt::ControlModifier | Qt::ShiftModifier, 9,
+		Qt::Key_5, Qt::ControlModifier | Qt::KeypadModifier, 76);
+	{
+		QString ctrl, alt, shift, key;
+		check(storedCommand(QStringLiteral("Mixpad Cmd"), &ctrl, &alt, &shift, &key), "mixed keypad command stored");
+		check(key == QLatin1String("101") && shift == QLatin1String("no") && ctrl == QLatin1String("yes"),
+			"the final keypad press is stored as the VK_MULTIPLY-family digit 101 without the earlier shift");
 	}
 	// The saved keypad binding executes end-to-end: Ctrl+KP_Plus triggers
 	// the command, and a scan-94/scan-59 pair never cross-fires.
