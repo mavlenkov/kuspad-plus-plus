@@ -799,6 +799,126 @@ void stageMarkAllClear(QMainWindow &window)
 	std::printf("PASS %s mark-all mode toggles clear and restore the smart highlight, exact token group captions\n", russian ? "Russian" : "English");
 }
 
+void stageViewsScroll(QMainWindow &window)
+{
+	// NppNotification.cpp SCN_UPDATEUI: the notification from the unfocused
+	// view repaints only that view's share of the focused selection. The deep
+	// scroll of the unfocused document must light up the freshly visible lines
+	// while the focus stays in the main view — the exact reported scenario.
+	auto *main = window.findChild<QTabWidget *>("mainDocumentTabs");
+	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
+	check(main && main->count() == 2, "two files open");
+	splitTwo(window, *main, *sub);
+	auto &mainPage = *static_cast<ScintillaEditBase *>(main->currentWidget());
+	auto &subPage = *static_cast<ScintillaEditBase *>(sub->currentWidget());
+	check(contents(subPage).size() > 20000, "the tall document is in the unfocused view");
+	// Reverse selection of the token, anchor beyond the caret like the report.
+	const auto first = contents(mainPage).indexOf("alpha");
+	selectIn(mainPage, first + 5, first);
+	settle(350);
+	const auto focusedRanges = ranges(mainPage, SMART);
+	check(focusedRanges.size() == 5, "focused view highlighted");
+	check(ranges(subPage, SMART).size() == 1, "only the top anchor alpha mirrored so far");
+	// Neutrality witnesses before the scroll.
+	const auto subTextBefore = contents(subPage);
+	const auto mainTextBefore = contents(mainPage);
+	const auto targetBefore = QPair<sptr_t, sptr_t>(subPage.send(SCI_GETTARGETSTART), subPage.send(SCI_GETTARGETEND));
+	const auto flagsBefore = subPage.send(SCI_GETSEARCHFLAGS);
+	// Scroll the unfocused view deep into the alpha band; focus does not move.
+	subPage.send(SCI_SETFIRSTVISIBLELINE, 800);
+	settle(600);
+	const sptr_t firstVisible = subPage.send(SCI_GETFIRSTVISIBLELINE);
+	check(firstVisible == 800, qPrintable(QStringLiteral("unfocused view scrolled to the band: %1").arg(firstVisible)));
+	const sptr_t rows = std::min(subPage.send(SCI_LINESONSCREEN), static_cast<sptr_t>(400)) + 1;
+	const auto after = ranges(subPage, SMART);
+	auto covered = [&](sptr_t line) {
+		const sptr_t at = subPage.send(SCI_POSITIONFROMLINE, line);
+		for (const auto &r : after)
+			if (r.first == at && r.second == at + 5)
+				return true;
+		return false;
+	};
+	for (sptr_t line = firstVisible; line < firstVisible + rows; ++line)
+		check(covered(line), qPrintable(QStringLiteral("visible band line %1 highlighted after the unfocused scroll").arg(line)));
+	check(!covered(750), "lines above the visible window stay unscanned");
+	// The focused view is undisturbed: same ranges, same selection edges.
+	check(ranges(mainPage, SMART) == focusedRanges, "focused highlight undisturbed by the unfocused scroll");
+	check(mainPage.send(SCI_GETSELECTIONSTART) == first && mainPage.send(SCI_GETSELECTIONEND) == first + 5, "focused selection preserved");
+	// Quiescence: once settled, no further updateUI traffic may appear at all —
+	// refilling the same indicator ranges is a no-op inside Scintilla, so the
+	// scan chain must extinguish itself instead of looping.
+	int emissions = 0;
+	QObject::connect(&mainPage, &ScintillaEditBase::updateUi, &mainPage, [&emissions](Scintilla::Update) { ++emissions; });
+	QObject::connect(&subPage, &ScintillaEditBase::updateUi, &subPage, [&emissions](Scintilla::Update) { ++emissions; });
+	settle(400);
+	check(emissions == 0, qPrintable(QStringLiteral("no updateUI loop in the quiet state: %1").arg(emissions)));
+	// Clearing still works from the focused side: deselecting drops both views.
+	mainPage.send(SCI_SETSEL, 0, 0);
+	settle(300);
+	check(ranges(mainPage, SMART).isEmpty(), "focused cleared after deselect");
+	check(ranges(subPage, SMART).isEmpty(), "unfocused cleared after deselect");
+	// Neutrality: text, search target, undo state and the unmodified flag.
+	check(contents(subPage) == subTextBefore && contents(mainPage) == mainTextBefore, "documents untouched");
+	check(QPair<sptr_t, sptr_t>(subPage.send(SCI_GETTARGETSTART), subPage.send(SCI_GETTARGETEND)) == targetBefore
+		&& subPage.send(SCI_GETSEARCHFLAGS) == flagsBefore, "search target and flags preserved in the unfocused view");
+	check(!mainPage.send(SCI_GETMODIFY) && !subPage.send(SCI_GETMODIFY), "documents stay unmodified");
+	std::puts("PASS unfocused view scroll repaints its visible share, quiet idle, neutrality");
+}
+
+void stageViewsScrollClone(QMainWindow &window)
+{
+	// The same unfocused-scroll repaint for a clone: the shared document gains
+	// the ranges of the freshly visible band no matter which view shows them.
+	auto &mainPage = editor(window);
+	check(contents(mainPage).size() > 20000, "the tall document is open");
+	const auto first = contents(mainPage).indexOf("alpha");
+	selectIn(mainPage, first, first + 5);
+	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	settle(350);
+	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
+	check(sub && sub->count() == 1, "clone opened in the second view");
+	auto &subPage = *static_cast<ScintillaEditBase *>(sub->currentWidget());
+	check(subPage.send(SCI_GETDOCPOINTER) == mainPage.send(SCI_GETDOCPOINTER), "genuine clone sharing the document");
+	subPage.send(SCI_SETFIRSTVISIBLELINE, 800);
+	settle(600);
+	const sptr_t at = subPage.send(SCI_POSITIONFROMLINE, 805);
+	bool hit = false;
+	for (const auto &r : ranges(subPage, SMART))
+		if (r.first == at && r.second == at + 5)
+			hit = true;
+	check(hit, "clone scroll into the band highlights the shared document");
+	std::puts("PASS clone unfocused scroll repaint");
+}
+
+void stageViewsLarge(QMainWindow &window)
+{
+	// The unfocused branch honours Buffer::allowSmartHilite of the notifying
+	// view exactly like the original: a restricted large document is never
+	// scanned on scroll unless the user allowed smart highlighting for it.
+	auto *main = window.findChild<QTabWidget *>("mainDocumentTabs");
+	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
+	check(main && main->count() == 2, "two files open");
+	splitTwo(window, *main, *sub);
+	auto &mainPage = *static_cast<ScintillaEditBase *>(main->currentWidget());
+	auto &subPage = *static_cast<ScintillaEditBase *>(sub->currentWidget());
+	check(contents(subPage).size() > 1000000, "the unfocused document crosses the large threshold");
+	const auto first = contents(mainPage).indexOf("alpha");
+	selectIn(mainPage, first, first + 5);
+	settle(350);
+	subPage.send(SCI_SETFIRSTVISIBLELINE, 50000);
+	settle(700);
+	const sptr_t at = subPage.send(SCI_POSITIONFROMLINE, 50005);
+	bool hit = false;
+	for (const auto &r : ranges(subPage, SMART))
+		if (r.first == at && r.second == at + 5)
+			hit = true;
+	if (qEnvironmentVariableIsSet("PREVIEW_SMART_ALLOW"))
+		check(hit, "allowed large document scanned on the unfocused scroll");
+	else
+		check(!hit, "restricted large document never scanned on the unfocused scroll");
+	std::puts("PASS large-file gate of the unfocused scroll branch");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -822,6 +942,9 @@ void verify(QMainWindow &window)
 	else if (stage == "seed-case") stageSeedCase(window);
 	else if (stage == "restart") stageRestart(window);
 	else if (stage == "markall-clear") stageMarkAllClear(window);
+	else if (stage == "views-scroll") stageViewsScroll(window);
+	else if (stage == "views-scroll-clone") stageViewsScrollClone(window);
+	else if (stage == "views-large") stageViewsLarge(window);
 	else qFatal("SmartHighlight: unknown stage");
 	std::fflush(stdout);
 	std::exit(0);

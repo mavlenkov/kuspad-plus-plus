@@ -2010,6 +2010,22 @@ SMARTA
 alpha in another view
 more alpha here
 SMARTB
+    # The tall fixture: one anchor alpha in line 0, no tokens in lines 1-699,
+    # then an alpha at column 0 of every line 700-1199. The large fixture is
+    # the same shape scaled past the 1MB restriction threshold, the alpha band
+    # starting at line 40000.
+    python3 - <<'PYFIX'
+lines = ["alpha top anchor\n"]
+lines += ["filler line %04d here\n" % n for n in range(1, 700)]
+lines += ["alpha filler line\n"] * 500
+with open("smart-tall.txt", "w") as fh:
+    fh.write("".join(lines))
+big = ["alpha top anchor\n"]
+big += ["filler line %05d here\n" % n for n in range(1, 40000)]
+big += ["alpha filler line\n"] * 20000
+with open("smart-large.txt", "w") as fh:
+    fh.write("".join(big))
+PYFIX
     ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
     run_probe() {
         local cfg="$1" stage="$2" language="$3"
@@ -2068,6 +2084,19 @@ SMARTB
     ini_env "$mirrorcfg"
     printf '[SmartHighlight]\nAnotherView=true\n' > "$mirrorcfg/notepad-plus-plus/linux-preview.ini"
     run_probe "$mirrorcfg" views-mirror english smart-alpha.txt smart-other.txt
+    # The unfocused view repaints its visible share on its own scroll: deep
+    # scroll without a focus change lights up the fresh lines, in a different
+    # document and in a clone, with the large-file gate of the notifying view.
+    run_probe "$mirrorcfg" views-scroll english smart-alpha.txt smart-tall.txt
+    run_probe "$mirrorcfg" views-scroll-clone english smart-tall.txt
+    denycfg="$case_dir/smart-denycfg"
+    ini_env "$denycfg"
+    printf '[SmartHighlight]\nAnotherView=true\n[Performance]\nFileSizeMB=1\n' > "$denycfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$denycfg" views-large english smart-alpha.txt smart-large.txt
+    largecfg="$case_dir/smart-largecfg"
+    ini_env "$largecfg"
+    printf '[SmartHighlight]\nAnotherView=true\n[Performance]\nFileSizeMB=1\nAllowSmartHilite=true\n' > "$largecfg/notepad-plus-plus/linux-preview.ini"
+    PREVIEW_SMART_ALLOW=1 run_probe "$largecfg" views-large english smart-alpha.txt smart-large.txt
     # Independence of the other indicators and the one-shot jump suppression.
     indcfg="$case_dir/smart-indcfg"
     ini_env "$indcfg"

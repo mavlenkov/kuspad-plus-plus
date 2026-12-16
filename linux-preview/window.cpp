@@ -3929,7 +3929,16 @@ DocumentPage *PreviewWindow::attachPage(std::unique_ptr<DocumentPage> page, Docu
 				if (NppPerformance::allowed(_preferences, focused->doc->largeFile, NppPerformance::allowSmartHiliteKey))
 					NppSmartHighlight::update(*focused, otherPage, otherPage && other->isVisible(), sameDocument, _preferences);
 			}
-			else if (otherPage == editor)
+			else if (own && own->currentWidget() == editor && editor->isVisible()
+				&& NppPerformance::allowed(_preferences, editor->doc->largeFile, NppPerformance::allowSmartHiliteKey))
+				// NppNotification.cpp of the original: the notification arrived
+				// from the unfocused view — repaint only its own share of the
+				// focused selection. The current-tab check keeps hidden tabs of
+				// either view out of the scan: in the original the two Scintilla
+				// windows are always the visible ones, in the port every tab is
+				// its own widget, and only the current one can ever be seen.
+				// Buffer::allowSmartHilite applies to the notifying view's
+				// buffer exactly like currentBuf of the original.
 				NppSmartHighlight::updateUnfocused(*focused, *editor, _preferences);
 		}
 		// addHotSpot of the original: the URL hotspots follow the visible
