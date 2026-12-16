@@ -741,6 +741,64 @@ void stageSeedCase(QMainWindow &window)
 	std::puts("PASS seed for the restart pair");
 }
 
+void stageMarkAllClear(QMainWindow &window)
+{
+	// IDC_CHECK_MARKALLCASESENSITIVE/WHOLEWORDONLY of preferenceDlg.cpp both
+	// send NPPM_INTERNAL_CLEARINDICATOR, which clears exactly
+	// SCE_UNIVERSAL_FOUND_STYLE_SMART. The mark-all modes steer the Mark All
+	// command only — they never enter the smart scan — so after the
+	// synchronous drop the next update (the clearing itself is a
+	// ChangeIndicator document modification, which schedules it) recomputes
+	// the identical highlight. The stage pins the whole upstream chain: the
+	// synchronous drop on each toggle, the unchanged rescan, the persisted
+	// values, the exact captions and the neutrality towards text/selection.
+	auto &page = editor(window);
+	QByteArray bytes;
+	fillSample(page, bytes);
+	const auto first = find(page, bytes, "alpha");
+	selectIn(page, first, first + 5);
+	settle(250);
+	const auto baseline = ranges(page, SMART);
+	check(baseline.size() == 5, "smart highlight present before the toggle");
+	const bool russian = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian";
+	preferences(window, [&](QWidget &dialog) {
+		auto &matchCase = control<QCheckBox>(dialog, "markAllMatchCase");
+		auto &wholeWord = control<QCheckBox>(dialog, "markAllWholeWordOnly");
+		// The exact captions of the token-style group in passing, EN and RU.
+		const QString wantGroup = russian ? QStringLiteral("Пометить все Совпадения") : QStringLiteral("Style All Occurrences of Token");
+		auto *groupBox = qobject_cast<QGroupBox *>(matchCase.parentWidget());
+		check(groupBox && groupBox->title() == wantGroup, qPrintable(QStringLiteral("exact token group caption: %1").arg(groupBox ? groupBox->title() : QStringLiteral("<none>"))));
+		check(matchCase.text() == (russian ? QStringLiteral("Учитывать регистр") : QStringLiteral("Match case")), "exact mark-all case caption");
+		check(wholeWord.text() == (russian ? QStringLiteral("Только целые слова") : QStringLiteral("Match whole word only")), "exact mark-all word caption");
+		check(!matchCase.isChecked() && wholeWord.isChecked(), "factory mark-all modes: case off, whole word on");
+		matchCase.click();
+		// NPPM_INTERNAL_CLEARINDICATOR lands before any further update: the
+		// live highlight drops synchronously inside the modal dialog.
+		check(ranges(page, SMART).isEmpty(), "case toggle clears the live highlight synchronously");
+	});
+	settle(250);
+	// The scan modes of the smart highlight are its own: the rescan after the
+	// clearing restores the identical ranges no matter what the token modes are.
+	check(ranges(page, SMART) == baseline, "rescan after the case toggle restores the identical smart highlight");
+	preferences(window, [&](QWidget &dialog) {
+		auto &matchCase = control<QCheckBox>(dialog, "markAllMatchCase");
+		auto &wholeWord = control<QCheckBox>(dialog, "markAllWholeWordOnly");
+		check(matchCase.isChecked() && wholeWord.isChecked(), "reopened dialog reflects the persisted modes");
+		wholeWord.click();
+		check(ranges(page, SMART).isEmpty(), "whole-word toggle clears the live highlight synchronously");
+	});
+	settle(250);
+	check(ranges(page, SMART) == baseline, "rescan after the whole-word toggle restores the identical smart highlight");
+	Store store;
+	check(store.value("MarkAll/matchCase").toBool(), "mark-all case persisted inverted");
+	check(!store.value("MarkAll/wholeWordOnly", true).toBool(), "mark-all whole word persisted inverted");
+	// The whole exchange is a view-only operation: text, selection and undo
+	// must not have been touched by clearing or rescanning.
+	check(contents(page) == bytes, "document text untouched by the mode toggles");
+	check(page.send(SCI_GETSELECTIONSTART) == first && page.send(SCI_GETSELECTIONEND) == first + 5, "selection untouched by the mode toggles");
+	std::printf("PASS %s mark-all mode toggles clear and restore the smart highlight, exact token group captions\n", russian ? "Russian" : "English");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -763,6 +821,7 @@ void verify(QMainWindow &window)
 	else if (stage == "theme") stageTheme(window);
 	else if (stage == "seed-case") stageSeedCase(window);
 	else if (stage == "restart") stageRestart(window);
+	else if (stage == "markall-clear") stageMarkAllClear(window);
 	else qFatal("SmartHighlight: unknown stage");
 	std::fflush(stdout);
 	std::exit(0);

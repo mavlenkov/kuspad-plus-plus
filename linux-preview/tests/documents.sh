@@ -2022,6 +2022,13 @@ SMARTB
         ini_env "$uicfg"
         run_probe "$uicfg" ui "$language" smart-alpha.txt
     done
+    # The token-style match modes clear the live smart highlight like
+    # NPPM_INTERNAL_CLEARINDICATOR of the original, in both localizations.
+    for language in english russian; do
+        macfg="$case_dir/smart-macfg-$language"
+        ini_env "$macfg"
+        run_probe "$macfg" markall-clear "$language" smart-alpha.txt
+    done
     # Behavioural stages, each on its own profile.
     basecfg="$case_dir/smart-basecfg"
     ini_env "$basecfg"

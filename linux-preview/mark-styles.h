@@ -64,7 +64,14 @@ inline QWidget *preferencesPage(QWidget *parent, QSettings &settings, const std:
 		box->setObjectName(name);
 		box->setChecked(settings.value(key, initial).toBool());
 		options->addWidget(box);
-		QObject::connect(box, &QCheckBox::toggled, page, [&settings, key](bool checked) { settings.setValue(key, checked); });
+		// IDC_CHECK_MARKALLCASESENSITIVE/WHOLEWORDONLY of the original both send
+		// NPPM_INTERNAL_CLEARINDICATOR: a mode change drops the current smart
+		// highlight, which the next editor update recomputes if applicable.
+		QObject::connect(box, &QCheckBox::toggled, page, [&settings, key, highlightingCleared](bool checked) {
+			settings.setValue(key, checked);
+			if (highlightingCleared)
+				highlightingCleared();
+		});
 	};
 	checkbox(IDC_CHECK_MARKALLCASESENSITIVE, "markAllMatchCase", matchCaseKey, false);
 	checkbox(IDC_CHECK_MARKALLWHOLEWORDONLY, "markAllWholeWordOnly", wholeWordKey, true);
