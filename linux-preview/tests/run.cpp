@@ -350,6 +350,48 @@ void saveThroughDialogPhysical(QMainWindow &window, const QString &cmdline, cons
 	command(window, IDM_EXECUTE);
 }
 
+// Drives the user-command save dialog with full control: the body receives
+// the dialog, the key edit and the accept button, performs presses/clicks
+// and decides when to accept or reject. Returns false if the dialog never
+// appeared.
+template <typename Body>
+void driveSaveDialog(QMainWindow &window, const QString &cmdline, const QString &name, Body &&body)
+{
+	QTimer::singleShot(0, &window, [cmdline, name, body = std::forward<Body>(body)]() mutable {
+		auto *dialog = runDialog();
+		inside<QComboBox>(dialog, "runCombo")->lineEdit()->setText(cmdline);
+		QTimer::singleShot(0, dialog, [dialog, name, body]() mutable {
+			for (int attempt = 0; attempt < 60; ++attempt)
+			{
+				QApplication::processEvents();
+				if (auto *active = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+					if (active != dialog && active->objectName() == QLatin1String("userCommandDialog"))
+					{
+						inside<QLineEdit>(active, "runName")->setText(name);
+						auto *edit = inside<QKeySequenceEdit>(active, "runKeys");
+						edit->setFocus();
+						QApplication::processEvents();
+						body(*active, *edit);
+						return;
+					}
+				QThread::msleep(30);
+			}
+			qFatal("Run: user command dialog shown for validation flow");
+		});
+		inside<QPushButton>(dialog, "runSave")->click();
+	});
+	command(window, IDM_EXECUTE);
+}
+
+void pressKey(QWidget *target, int qtKey, Qt::KeyboardModifiers modifiers, quint32 scan = 0)
+{
+	QKeyEvent press(QEvent::KeyPress, qtKey, modifiers, scan, 0, 0);
+	QApplication::sendEvent(target, &press);
+	QKeyEvent release(QEvent::KeyRelease, qtKey, modifiers, scan, 0, 0);
+	QApplication::sendEvent(target, &release);
+	QApplication::processEvents();
+}
+
 // Attributes of one stored user command in shortcuts.xml, in the original
 // yes/no/VK format.
 bool storedCommand(const QString &name, QString *ctrl, QString *alt, QString *shift, QString *key)
@@ -1431,6 +1473,84 @@ void verifyMain(QMainWindow &window)
 		check(key == QLatin1String("101") && shift == QLatin1String("no") && ctrl == QLatin1String("yes"),
 			"the final keypad press is stored as the VK_MULTIPLY-family digit 101 without the earlier shift");
 	}
+	// The validation of the original shortcut.h: a bare letter needs Ctrl or
+	// Alt — OK stays disabled and neither OK nor Enter closes the dialog.
+	driveSaveDialog(window, QStringLiteral("\"") + receiver() + QStringLiteral("\" barearg"),
+		QStringLiteral("Bare Cmd"), [](QDialog &dialog, QKeySequenceEdit &edit) {
+		auto *box = dialog.findChild<QDialogButtonBox *>();
+		check(box, "save dialog button box exists");
+		auto *ok = box->button(QDialogButtonBox::Ok);
+		check(ok, "save dialog OK exists");
+		pressKey(&edit, Qt::Key_A, Qt::NoModifier, 30);
+		check(!edit.keySequence().isEmpty(), "bare A is visible in the edit");
+		check(!ok->isEnabled(), "OK disabled for a bare letter — plain typing must never fire a command");
+		ok->click();
+		QApplication::processEvents();
+		check(dialog.isVisible(), "clicking the disabled-looking OK cannot close the dialog");
+		if (auto *nameEdit = dialog.findChild<QLineEdit *>(QStringLiteral("runName")))
+			nameEdit->setFocus();
+		QApplication::processEvents();
+		pressKey(&dialog, Qt::Key_Return, Qt::NoModifier);
+		QApplication::processEvents();
+		check(dialog.isVisible(), "Enter does not close the dialog while invalid");
+		edit.setFocus();
+		QApplication::processEvents();
+		// Correcting the key to Ctrl+Shift+A re-enables OK and saves exactly it.
+		pressKey(&edit, Qt::Key_A, Qt::ControlModifier | Qt::ShiftModifier, 30);
+		check(ok->isEnabled(), "OK re-enabled after the correction");
+		dialog.accept();
+	});
+	{
+		QString ctrl, alt, shift, key;
+		check(storedCommand(QStringLiteral("Bare Cmd"), &ctrl, &alt, &shift, &key), "corrected command stored");
+		check(key == QLatin1String("65") && ctrl == QLatin1String("yes") && shift == QLatin1String("yes"),
+			"the corrected Ctrl+Shift+A stored with exact modifiers");
+	}
+	// Ctrl+KP_Enter is the original VK_RETURN 13 — one code for both enters.
+	driveSaveDialog(window, QStringLiteral("\"") + receiver() + QStringLiteral("\" enterarg"),
+		QStringLiteral("Enter Cmd"), [](QDialog &dialog, QKeySequenceEdit &edit) {
+		pressKey(&edit, Qt::Key_Enter, Qt::ControlModifier | Qt::KeypadModifier, 96);
+		dialog.accept();
+	});
+	{
+		QString ctrl, alt, shift, key;
+		check(storedCommand(QStringLiteral("Enter Cmd"), &ctrl, &alt, &shift, &key), "keypad enter command stored");
+		check(key == QLatin1String("13") && ctrl == QLatin1String("yes") && shift == QLatin1String("no"),
+			"Ctrl+KP_Enter stored as VK_RETURN 13");
+	}
+	// Clearing the key field keeps the command saveable without a shortcut.
+	driveSaveDialog(window, QStringLiteral("\"") + receiver() + QStringLiteral("\" cleararg"),
+		QStringLiteral("Clear Cmd"), [](QDialog &dialog, QKeySequenceEdit &edit) {
+		pressKey(&edit, Qt::Key_F9, Qt::ControlModifier, 67);
+		edit.clear();
+		QApplication::processEvents();
+		dialog.accept();
+	});
+	{
+		QString ctrl, alt, shift, key;
+		check(storedCommand(QStringLiteral("Clear Cmd"), &ctrl, &alt, &shift, &key), "cleared command stored");
+		check(key == QLatin1String("0"), "cleared shortcut stored as Key=0 — absence stays allowed");
+	}
+	// Cancel after a valid press writes nothing at all.
+	const QString beforeCancel = shortcutsText();
+	driveSaveDialog(window, QStringLiteral("\"") + receiver() + QStringLiteral("\" cancelarg"),
+		QStringLiteral("Cancel Cmd"), [](QDialog &dialog, QKeySequenceEdit &edit) {
+		pressKey(&edit, Qt::Key_F9, Qt::ControlModifier, 67);
+		dialog.reject();
+		// The product contract of Cancel: only the save subdialog closes,
+		// the parent Run dialog stays open for further editing. The test
+		// verifies exactly that and closes the parent itself.
+		QTimer::singleShot(0, [] {
+			auto *parent = runDialog();
+			check(parent && parent->isVisible(), "cancel of the save returns to the open Run dialog");
+			parent->reject();
+		});
+	});
+	QString drop1, drop2, drop3, drop4;
+	check(!storedCommand(QStringLiteral("Cancel Cmd"), &drop1, &drop2, &drop3, &drop4),
+		"cancel stored nothing");
+	check(shortcutsText() == beforeCancel, "cancel leaves shortcuts.xml byte-exact");
+	std::printf("PASS save validation: bare letter refused live, correction accepted, keypad enter VK_RETURN, clear/cancel exact\n");
 	// The saved keypad binding executes end-to-end: Ctrl+KP_Plus triggers
 	// the command, and a scan-94/scan-59 pair never cross-fires.
 	auto *keypadItem = namedAction(window, QStringLiteral("Keypad Cmd"));

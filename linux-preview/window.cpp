@@ -1189,6 +1189,51 @@ inline void strokeOfSequenceEdit(const QKeySequenceEdit *edit, const KeySequence
 	vk = NppShortcutMapper::vkForQtKey(qtKey, keypad, shift, scan);
 }
 
+// The acceptability rule of the original subdialog (shortcut.h isValid plus
+// the IDOK enablement): the trimmed name must be non-empty; the shortcut may
+// be absent entirely, but a present one must resolve to a supported key —
+// an unknown key is never silently stored as Key=0 — and letters, digits,
+// space, caps lock, backspace and return need Ctrl or Alt so plain typing
+// can never fire a user command.
+inline bool shortcutSaveInputValid(const QLineEdit *name, const QKeySequenceEdit *edit,
+	const KeySequenceCaptureFilter *capture)
+{
+	if (name->text().trimmed().isEmpty())
+		return false;
+	bool ctrl = false, alt = false, shift = false;
+	int vk = 0;
+	strokeOfSequenceEdit(edit, capture, ctrl, alt, shift, vk);
+	if (!edit->keySequence().isEmpty() && !vk)
+		return false;
+	return NppShortcutMapper::isValidShortcutStroke(ctrl, alt, vk);
+}
+
+// The original keeps IDOK disabled while the input is invalid — wrong input
+// can neither close the dialog nor reach the file. The accept signal is
+// gated as a backstop so Enter shares the exact same rule.
+inline void wireShortcutSaveValidation(QDialog *dialog, QLineEdit *name, QKeySequenceEdit *edit,
+	KeySequenceCaptureFilter *capture, QDialogButtonBox *buttons)
+{
+	QAbstractButton *acceptButton = nullptr;
+	for (auto *button : buttons->buttons())
+		if (buttons->buttonRole(button) == QDialogButtonBox::AcceptRole)
+			acceptButton = button;
+	const auto valid = [name, edit, capture] {
+		return shortcutSaveInputValid(name, edit, capture);
+	};
+	const auto update = [acceptButton, valid] {
+		if (acceptButton)
+			acceptButton->setEnabled(valid());
+	};
+	QObject::connect(name, &QLineEdit::textChanged, dialog, update);
+	QObject::connect(edit, &QKeySequenceEdit::keySequenceChanged, dialog, update);
+	QObject::connect(buttons, &QDialogButtonBox::accepted, dialog, [dialog, valid] {
+		if (valid())
+			dialog->accept();
+	});
+	update();
+}
+
 // The WM_ENTERMENULOOP mechanism of the original: while the menu bar is
 // hidden (user preference or a special view mode), a bare Alt press-release
 // or F10 still reaches menu navigation — the bar reappears for exactly the
@@ -6681,9 +6726,9 @@ void PreviewWindow::saveCurrentMacro()
 	auto *buttons = new QDialogButtonBox(&dialog);
 	buttons->addButton(NppUiLanguage::dialog("ShortcutMapperSubDialg", 1, tr("OK")), QDialogButtonBox::AcceptRole);
 	buttons->addButton(NppUiLanguage::dialog("ShortcutMapperSubDialg", 2, tr("Cancel")), QDialogButtonBox::RejectRole);
-	connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
 	connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 	layout->addRow(buttons);
+	wireShortcutSaveValidation(&dialog, nameEdit, keyEdit, macroCapture, buttons);
 	if (dialog.exec() != QDialog::Accepted)
 		return;
 	const QString name = nameEdit->text().trimmed();
@@ -8677,8 +8722,8 @@ void PreviewWindow::showRunDialog()
 		form->addRow(NppUiLanguage::port("run.save-keys"), keys);
 		auto *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &saveDialog);
 		form->addRow(box);
-		connect(box, &QDialogButtonBox::accepted, &saveDialog, &QDialog::accept);
 		connect(box, &QDialogButtonBox::rejected, &saveDialog, &QDialog::reject);
+		wireShortcutSaveValidation(&saveDialog, name, keys, runCapture, box);
 		if (saveDialog.exec() != QDialog::Accepted || name->text().trimmed().isEmpty())
 			return;
 		RunUserCommand command;

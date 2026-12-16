@@ -184,8 +184,25 @@ inline bool isIso102ScanCode(quint32 scan)
 	return scan == 94 || scan == 86;
 }
 
+// The isValid() rule of the original shortcut.h: an absent key is always
+// valid; letters, digits, space, caps lock, backspace and return require
+// Ctrl or Alt — everything else is always valid.
+inline bool isValidShortcutStroke(bool ctrl, bool alt, int vk)
+{
+	if (!vk)
+		return true;
+	if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')
+		|| vk == VK_SPACE_ || vk == 0x14 || vk == VK_BACK_ || vk == VK_RETURN_)
+		return ctrl || alt;
+	return true;
+}
+
 inline int vkForQtKey(int qtKey, bool keypad = false, bool shift = false, quint32 scan = 0)
 {
+	// The keypad Enter of the original is the same VK_RETURN — Windows does
+	// not distinguish it either.
+	if (qtKey == Qt::Key_Enter)
+		return VK_RETURN_;
 	// '<' and '>' are produced BOTH by the physical ISO <> key (scan 94/86,
 	// any shift state — it must keep VK_OEM_102) and by shift+comma/period of
 	// the main row. The scan code decides whenever it is known; the synthetic
