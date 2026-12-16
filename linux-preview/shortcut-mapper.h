@@ -154,35 +154,58 @@ inline int qtKeyForVk(int vk, bool *keypad = nullptr)
 // Windows VK codes are physical-shift-independent: Ctrl+Shift+[ arrives as
 // VK_OEM_4 with the shift bit no matter which character the shift produces.
 // Qt instead delivers the SHIFTED character as the key itself — Ctrl+Shift+[
-// is Qt::Key_BraceLeft, Ctrl+Shift+; is Qt::Key_Colon, Ctrl+Shift+5 is
-// Qt::Key_Percent — so a binding stored against the unshifted VK never
-// matches. The pairs below reverse the shifted characters of the US layout
-// (the layout the VK assignments of shortcuts.xml are written against) back
-// to their physical-key VKs. Keypad keys are never involved: they carry the
-// keypad bit and resolve in the exact table above. Qt::Key_Less is
-// deliberately absent — it is the exact-table key of the <> OEM_102 key.
+// is Qt::Key_BraceLeft, Ctrl+Shift+; is Qt::Key_Colon — so a binding stored
+// against the unshifted VK never matches. The pairs below reverse the shifted
+// characters of the US layout (the layout the VK assignments of shortcuts.xml
+// are written against) back to their physical-key VKs — but ONLY when Shift
+// is genuinely held: non-US layouts produce several of these characters
+// unshifted or with AltGr, and reverse-mapping those presses would steal them
+// from their own keys. Keypad keys are never involved: they carry the keypad
+// bit and resolve in the exact table. Qt::Key_Less/Key_Greater are absent —
+// they are ambiguous between the ISO <> key and shifted comma/period and are
+// disambiguated by the native scan code in vkForQtKey itself.
 inline const std::pair<int, int> shiftedKeyVks[] =
 {
 	{Qt::Key_BraceLeft, VK_OEM_4_}, {Qt::Key_BraceRight, VK_OEM_6_},
 	{Qt::Key_Question, VK_OEM_2_}, {Qt::Key_Bar, VK_OEM_5_},
 	{Qt::Key_Colon, VK_OEM_1_}, {Qt::Key_QuoteDbl, VK_OEM_7_},
 	{Qt::Key_AsciiTilde, VK_OEM_3_}, {Qt::Key_Underscore, VK_OEM_MINUS_},
-	{Qt::Key_Plus, VK_OEM_PLUS_}, {Qt::Key_Greater, VK_OEM_PERIOD_},
+	{Qt::Key_Plus, VK_OEM_PLUS_},
 	{Qt::Key_Exclam, 0x31}, {Qt::Key_At, 0x32}, {Qt::Key_NumberSign, 0x33},
 	{Qt::Key_Dollar, 0x34}, {Qt::Key_Percent, 0x35}, {Qt::Key_AsciiCircum, 0x36},
 	{Qt::Key_Ampersand, 0x37}, {Qt::Key_Asterisk, 0x38},
 	{Qt::Key_ParenLeft, 0x39}, {Qt::Key_ParenRight, 0x30},
 };
 
-inline int vkForQtKey(int qtKey, bool keypad = false)
+// The evdev scan code of the ISO <> key (KEY_102ND is 86); both X11 keycodes
+// and the Qt Wayland native scan codes carry the evdev value shifted by 8.
+inline bool isIso102ScanCode(quint32 scan)
 {
+	return scan == 94 || scan == 86;
+}
+
+inline int vkForQtKey(int qtKey, bool keypad = false, bool shift = false, quint32 scan = 0)
+{
+	// '<' and '>' are produced BOTH by the physical ISO <> key (scan 94/86,
+	// any shift state — it must keep VK_OEM_102) and by shift+comma/period of
+	// the main row. The scan code decides whenever it is known; the synthetic
+	// zero scan falls back to the main-row meaning when Shift is held (the
+	// far more common key) and to the legacy ISO mapping otherwise.
+	if (!keypad && (qtKey == Qt::Key_Less || qtKey == Qt::Key_Greater))
+	{
+		if (isIso102ScanCode(scan))
+			return VK_OEM_102_;
+		if (shift)
+			return qtKey == Qt::Key_Less ? VK_OEM_COMMA_ : VK_OEM_PERIOD_;
+		return VK_OEM_102_;
+	}
 	for (const auto &option : keyOptions)
 		if (option.qtKey == qtKey && option.keypad == keypad)
 			return option.vk;
-	// The shifted characters resolve to their physical-key VKs only when the
-	// press is NOT the keypad variant — keypad operators already matched
-	// exactly above, and a stray keypad-less lookup must not steal them.
-	if (!keypad)
+	// The shifted characters resolve to their physical-key VKs only with
+	// Shift genuinely held and never for the keypad variant — keypad
+	// operators already matched exactly above.
+	if (!keypad && shift)
 		for (const auto &[shifted, vk] : shiftedKeyVks)
 			if (shifted == qtKey)
 				return vk;
@@ -259,7 +282,7 @@ inline KeyStroke strokeFromSequence(const QKeySequence &sequence)
 	result.shift = (combined & int(Qt::ShiftModifier)) != 0;
 	const bool keypad = (combined & int(Qt::KeypadModifier)) != 0;
 	const int qtKey = combined & ~int(Qt::KeyboardModifierMask);
-	result.key = vkForQtKey(qtKey, keypad);
+	result.key = vkForQtKey(qtKey, keypad, result.shift);
 	return result;
 }
 

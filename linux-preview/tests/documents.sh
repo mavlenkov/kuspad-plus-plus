@@ -536,7 +536,7 @@ shortcutsTrustedHash=%s
     # The shifted-key class over the single-paragraph fixture x80: Qt hands
     # the shifted characters (BraceLeft/BraceRight/Question/Bar/Colon/Percent)
     # where the bindings live on the physical VKs. SCI_CHARRIGHT is
-    # reassigned to Ctrl+Shift+semicolon with a NextKey of Ctrl+Shift+5.
+    # reassigned to Ctrl+Shift+semicolon with a NextKey of Ctrl+Shift+comma.
     python3 -c "
 import sys
 block = 'Первый\r\nsecond \U0001F600\r\n'
@@ -548,7 +548,7 @@ open('shifted.txt', 'w', encoding='utf-8', newline='').write(block * 80)
 <NotepadPlus>
 	<ScintillaKeys>
 		<ScintillaKey ScintID="2306" menuCmdID="0" Ctrl="yes" Alt="no" Shift="yes" Key="186">
-			<NextKey Ctrl="yes" Alt="no" Shift="yes" Key="53" />
+			<NextKey Ctrl="yes" Alt="no" Shift="yes" Key="188" />
 		</ScintillaKey>
 	</ScintillaKeys>
 </NotepadPlus>

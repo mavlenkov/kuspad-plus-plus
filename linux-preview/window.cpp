@@ -1039,7 +1039,8 @@ protected:
 		// slash already arrives as '/') on their single established delivery,
 		// so nothing executes twice.
 		const bool keypadPress = key->modifiers() & Qt::KeypadModifier;
-		if (const int vk = NppShortcutMapper::vkForQtKey(key->key(), keypadPress))
+		if (const int vk = NppShortcutMapper::vkForQtKey(key->key(), keypadPress,
+			key->modifiers() & Qt::ShiftModifier, key->nativeScanCode()))
 		{
 			const int translated = NppShortcutMapper::scintillaKeyCode(vk);
 			int modifiers = 0;

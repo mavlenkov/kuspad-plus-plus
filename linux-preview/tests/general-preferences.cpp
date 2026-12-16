@@ -865,10 +865,23 @@ void stageScintillaShifted(QMainWindow &window)
 		QKeySequence(Qt::Key_BraceLeft | Qt::CTRL | Qt::SHIFT));
 	check(stroke.key == 0xdb && stroke.ctrl && stroke.shift && !stroke.alt,
 		"mapper capture: Ctrl+Shift+[ records VK_OEM_4 with exact modifiers");
-	check(NppShortcutMapper::vkForQtKey(Qt::Key_Percent, false) == 0x35,
+	check(NppShortcutMapper::vkForQtKey(Qt::Key_Percent, false, true) == 0x35,
 		"mapper capture: shifted percent resolves to the digit-five VK");
+	check(NppShortcutMapper::vkForQtKey(Qt::Key_Percent, false, false) == 0,
+		"the shifted table never applies without Shift held (non-US layouts)");
 	check(NppShortcutMapper::vkForQtKey(Qt::Key_Plus, true) == 0x6b,
 		"keypad plus still resolves to VK_ADD, never to the main-row plus");
+	// '<' is two different physical keys: the ISO <> key keeps VK_OEM_102 by
+	// its scan code (94/86, any shift), shifted comma of the main row resolves
+	// to VK_OEM_COMMA — with the scan-less synthetic fallback on the main row.
+	check(NppShortcutMapper::vkForQtKey(Qt::Key_Less, false, true, 94) == 0xe2
+		&& NppShortcutMapper::vkForQtKey(Qt::Key_Less, false, true, 86) == 0xe2
+		&& NppShortcutMapper::vkForQtKey(Qt::Key_Less, false, false, 94) == 0xe2,
+		"ISO scan codes keep VK_OEM_102 in any shift state");
+	check(NppShortcutMapper::vkForQtKey(Qt::Key_Less, false, true, 59) == 0xbc
+		&& NppShortcutMapper::vkForQtKey(Qt::Key_Less, false, true, 0) == 0xbc
+		&& NppShortcutMapper::vkForQtKey(Qt::Key_Greater, false, true, 0) == 0xbe,
+		"shifted comma/period resolve to VK_OEM_COMMA/VK_OEM_PERIOD");
 	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
 	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
 	check(editor, "editor exists");
@@ -887,10 +900,34 @@ void stageScintillaShifted(QMainWindow &window)
 	if (editor->send(SCI_GETCURRENTPOS) != 2)
 		qFatal("General preferences: Ctrl+Shift+semicolon must move one Cyrillic character: position 2, got %lld",
 			static_cast<long long>(editor->send(SCI_GETCURRENTPOS)));
-	// …and to its NextKey Ctrl+Shift+5, which arrives as Qt::Key_Percent.
-	key(editor, Qt::Key_Percent, Qt::ControlModifier | Qt::ShiftModifier);
+	// …and to its NextKey Ctrl+Shift+comma (VK 188), which arrives as
+	// Qt::Key_Less — the scan-less synthetic press falls back to the main row.
+	key(editor, Qt::Key_Less, Qt::ControlModifier | Qt::ShiftModifier);
 	qApp->processEvents();
-	check(editor->send(SCI_GETCURRENTPOS) == 4, "Ctrl+Shift+5 repeats the reassigned command exactly once more");
+	if (editor->send(SCI_GETCURRENTPOS) != 4)
+		qFatal("General preferences: Ctrl+Shift+comma must repeat the reassigned command: position 4, got %lld",
+			static_cast<long long>(editor->send(SCI_GETCURRENTPOS)));
+	// The same key event stamped with the ISO scan code is the <> key instead:
+	// VK_OEM_102 has no binding here and must not move — the scan code wins.
+	editor->send(SCI_SETSEL, 4, 4);
+	editor->send(SCI_SETEMPTYSELECTION, 4);
+	qApp->processEvents();
+	{
+		QKeyEvent isoPress(QEvent::KeyPress, Qt::Key_Less, Qt::ControlModifier | Qt::ShiftModifier, 94, 0, 0);
+		QApplication::sendEvent(editor, &isoPress);
+		QKeyEvent isoRelease(QEvent::KeyRelease, Qt::Key_Less, Qt::ControlModifier | Qt::ShiftModifier, 94, 0, 0);
+		QApplication::sendEvent(editor, &isoRelease);
+		qApp->processEvents();
+	}
+	check(editor->send(SCI_GETCURRENTPOS) == 4, "scan 94 is the ISO <> key, not the comma binding");
+	{
+		QKeyEvent commaPress(QEvent::KeyPress, Qt::Key_Less, Qt::ControlModifier | Qt::ShiftModifier, 59, 0, 0);
+		QApplication::sendEvent(editor, &commaPress);
+		QKeyEvent commaRelease(QEvent::KeyRelease, Qt::Key_Less, Qt::ControlModifier | Qt::ShiftModifier, 59, 0, 0);
+		QApplication::sendEvent(editor, &commaRelease);
+		qApp->processEvents();
+	}
+	check(editor->send(SCI_GETCURRENTPOS) == 6, "scan 59 is the comma key and fires the binding exactly once");
 	struct { int qtKey; const char *name; sptr_t caret; sptr_t anchor; } cases[] =
 	{
 		{Qt::Key_BraceLeft, "Ctrl+Shift+[ paraupextend", 0, 4},
@@ -927,6 +964,18 @@ void stageScintillaShifted(QMainWindow &window)
 	QApplication::sendEvent(editor, &typeColon);
 	qApp->processEvents();
 	check(editor->send(SCI_GETLENGTH) == beforeType + 1, "Shift+semicolon still types its colon");
+	// Plain '<' input and Undo: the character arrives as text exactly once
+	// and a single undo reverts it — the binding machinery never intercepts
+	// unbound typing nor duplicates the insertion.
+	editor->send(SCI_GOTOPOS, 0);
+	const auto beforeLess = editor->send(SCI_GETLENGTH);
+	QKeyEvent typeLess(QEvent::KeyPress, Qt::Key_Less, Qt::ShiftModifier, QStringLiteral("<"));
+	QApplication::sendEvent(editor, &typeLess);
+	qApp->processEvents();
+	check(editor->send(SCI_GETLENGTH) == beforeLess + 1, "plain less-than types its character exactly once");
+	editor->send(SCI_UNDO);
+	qApp->processEvents();
+	check(editor->send(SCI_GETLENGTH) == beforeLess, "one undo reverts the less-than insertion");
 	std::puts("PASS shifted punctuation/keypad class: ctrl+shift bindings exact, reassignments delivered, typing intact");
 	std::fflush(stdout);
 	std::exit(0);
