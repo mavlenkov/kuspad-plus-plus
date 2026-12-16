@@ -589,20 +589,97 @@ void editPluginCommand(QDialog &mapper, QMainWindow &window)
 	check(pretty->shortcut().isEmpty(), "XML Tools Pretty print Clear removes the live QAction shortcut");
 }
 
+// STATE_SCINTILLA of the original never offers Clear: the button and the
+// context-menu action stay disabled and the handler itself is a no-op, so no
+// single action may erase the whole binding set of a scintilla command.
+void verifyScintillaClearExclusion(QDialog &mapper)
+{
+	chooseTab(mapper, 4);
+	setFilter(mapper, QStringLiteral("SCI_LINEDELETE"));
+	selectExactRow(mapper, 4, QStringLiteral("SCI_LINEDELETE"));
+	check(!control<QPushButton>(mapper, "shortcutMapperClear")->isEnabled(),
+		"Clear button is disabled for a scintilla row with bindings");
+	// Even a synthetic click on the disabled button must leave the XML intact.
+	const QByteArray xmlBefore = QCryptographicHash::hash(shortcutsBytes(), QCryptographicHash::Sha256).toHex();
+	control<QPushButton>(mapper, "shortcutMapperClear")->click();
+	pump(80);
+	const QByteArray xmlAfterClick = QCryptographicHash::hash(shortcutsBytes(), QCryptographicHash::Sha256).toHex();
+	check(xmlAfterClick == xmlBefore, "clicking disabled Clear does not erase scintilla bindings");
+	bool inspected = false;
+	bool clearEnabled = true;
+	QTimer watcher;
+	watcher.setInterval(10);
+	QObject::connect(&watcher, &QTimer::timeout, [&] {
+		if (inspected)
+			return;
+		auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+		if (!popup)
+			return;
+		inspected = true;
+		const auto actions = popup->actions();
+		check(actions.size() >= 3, "scintilla context menu lists its actions");
+		clearEnabled = actions.at(2)->isEnabled();
+		popup->close();
+	});
+	watcher.start();
+	emit tableAt(mapper, 4)->customContextMenuRequested(QPoint(6, 6));
+	watcher.stop();
+	check(inspected, "scintilla context menu appeared");
+	check(!clearEnabled, "context-menu Clear is disabled for scintilla");
+	pump(40);
+	std::printf("PASS scintilla clear exclusion: button and context action disabled, bindings intact\n");
+}
+
 void editScintillaCommand(QDialog &mapper)
 {
 	chooseTab(mapper, 4);
 	setFilter(mapper, QStringLiteral("SCI_LINEDELETE"));
 	selectExactRow(mapper, 4, QStringLiteral("SCI_LINEDELETE"));
+	// The duplicate scan of the original covers the list INCLUDING the
+	// current element: re-applying the unchanged stroke is never offered.
 	modifySelected(mapper, [](QDialog &subdialog) {
 		check(control<QListWidget>(subdialog, "shortcutEditKeyList")->count() == 1, "Scintilla sub-dialog lists its current key");
+		check(!control<QPushButton>(subdialog, "shortcutEditApply")->isEnabled(),
+			"Apply refuses the unchanged stroke as a duplicate of the current element");
+		check(!control<QPushButton>(subdialog, "shortcutEditAdd")->isEnabled(),
+			"Add refuses the unchanged stroke as a duplicate of the current element");
+		// Abandon without modifications.
+	}, /*expectRefusal*/ false);
+	// The unchanged dialog produced no edit — XML must still hold the default.
+	selectExactRow(mapper, 4, QStringLiteral("SCI_LINEDELETE"));
+	modifySelected(mapper, [](QDialog &subdialog) {
 		setStroke(subdialog, true, false, true, QStringLiteral("U"), true);
 	});
 	expectScintilla(true, false, true, int('U'));
+	// ScintillaKeyMap of the original accepts OK unconditionally: apply a
+	// valid stroke, then type a bare letter — Add/Apply turn off, OK stays
+	// enabled and saves the APPLIED list without the invalid candidate.
 	selectExactRow(mapper, 4, QStringLiteral("SCI_LINEDELETE"));
-	control<QPushButton>(mapper, "shortcutMapperClear")->click();
-	pump(80);
+	modifySelected(mapper, [](QDialog &subdialog) {
+		setStroke(subdialog, true, false, true, QStringLiteral("T"), true);
+		auto *apply = control<QPushButton>(subdialog, "shortcutEditApply");
+		check(!apply->isEnabled(), "after applying, Apply refuses the now-present stroke");
+		setStroke(subdialog, false, false, false, QStringLiteral("A"));
+		check(!control<QPushButton>(subdialog, "shortcutEditAdd")->isEnabled(), "bare letter refuses Add after a valid apply");
+		check(!apply->isEnabled(), "bare letter refuses Apply after a valid apply");
+		check(control<QListWidget>(subdialog, "shortcutEditKeyList")->count() == 1, "the applied list still holds exactly one key");
+	});
+	// OK saved the applied Ctrl+Shift+T and dropped the unapplied bare A.
+	expectScintilla(true, false, true, int('T'));
+	// The last key is disabled through Modify/None/Apply exactly as the
+	// original prescribes — never through Clear.
+	selectExactRow(mapper, 4, QStringLiteral("SCI_LINEDELETE"));
+	modifySelected(mapper, [](QDialog &subdialog) {
+		auto *keys = control<QComboBox>(subdialog, "shortcutEditKey");
+		keys->setCurrentIndex(0);
+		pump(10);
+		auto *apply = control<QPushButton>(subdialog, "shortcutEditApply");
+		check(apply->isEnabled(), "None keeps Apply enabled for the sole key");
+		apply->click();
+		pump(10);
+	});
 	expectScintilla(false, false, false, 0);
+	std::printf("PASS scintilla list logic: duplicate-including-current refused, OK saves applied list past invalid candidate, None/Apply disables the last key\n");
 }
 
 // isValid() of the original applies inside every tab of the edit sub-dialog:
@@ -706,6 +783,7 @@ void mainStage()
 		editPluginCommand(mapper, *window);
 		verifyInvalidStrokeRefusal(mapper);
 		verifyScintillaInvalidRefusal(mapper);
+		verifyScintillaClearExclusion(mapper);
 		editScintillaCommand(mapper);
 		closeMapper(mapper);
 	});

@@ -776,19 +776,26 @@ private:
 	{
 		const bool editableName = _item.kind == Kind::Macro || _item.kind == Kind::RunCommand;
 		const bool nameOk = !editableName || !_name->text().trimmed().isEmpty();
-		// The isValid() rule of the original applies to every tab of this
-		// dialog exactly as it does to the Macro/Run save dialogs: letters,
-		// digits, space, caps lock, backspace and return need Ctrl or Alt.
-		// Clearing stays possible — the absent key is always valid.
+		// The isValid() rule of the original applies to the single-stroke tabs
+		// of this dialog exactly as it does to the Macro/Run save dialogs:
+		// letters, digits, space, caps lock, backspace and return need Ctrl or
+		// Alt. Clearing stays possible — the absent key is always valid.
 		const bool keyOk = isValidShortcutStroke(_candidate.ctrl, _candidate.alt, _candidate.key);
-		_ok->setEnabled(nameOk && keyOk);
+		// ScintillaKeyMap::run_dlgProc of the original accepts IDOK
+		// unconditionally: OK saves the list already applied with Apply/Add
+		// and simply ignores the unapplied candidate, valid or not. Only the
+		// single-stroke tabs gate OK on the candidate.
+		_ok->setEnabled(_scintilla ? nameOk : (nameOk && keyOk));
 		_warning->setVisible(!_candidate.key);
 		const QStringList conflicts = _candidate.key && _probe ? _probe(_item, _candidate) : QStringList();
 		_conflict->setVisible(!conflicts.isEmpty() || (_scintilla && duplicateInList(_candidate, _currentKey) && _candidate.key));
 		if (_scintilla)
 		{
+			// validateDialog() of the original: the duplicate scan covers the
+			// whole list INCLUDING the currently selected element, so applying
+			// the unchanged stroke is never offered.
 			_add->setEnabled(_candidate.key && keyOk && !duplicateInList(_candidate));
-			_apply->setEnabled((_candidate.key || _keys.size() == 1) && keyOk && !duplicateInList(_candidate, _currentKey));
+			_apply->setEnabled((_candidate.key || _keys.size() == 1) && keyOk && !duplicateInList(_candidate));
 			_remove->setEnabled(_keys.size() > 1);
 		}
 	}
@@ -1086,8 +1093,12 @@ private:
 		const auto selected = currentItem();
 		const bool has = selected.has_value();
 		const bool deletable = has && (selected->kind == Kind::Macro || selected->kind == Kind::RunCommand);
+		// STATE_SCINTILLA of the original never enables Clear: scintilla
+		// bindings are removed one key at a time inside Modify, and the last
+		// key is disabled with the empty stroke + Apply.
+		const bool clearable = has && selected->kind != Kind::ScintillaCommand;
 		_modify->setEnabled(has);
-		_clear->setEnabled(has);
+		_clear->setEnabled(clearable);
 		_delete->setEnabled(deletable);
 		if (!has)
 		{
@@ -1112,7 +1123,7 @@ private:
 		const bool has = selected.has_value();
 		modify->setEnabled(has);
 		remove->setEnabled(has && (selected->kind == Kind::Macro || selected->kind == Kind::RunCommand));
-		clear->setEnabled(has);
+		clear->setEnabled(has && selected->kind != Kind::ScintillaCommand);
 		QAction *chosen = menu.exec(global);
 		if (!chosen || !has)
 			return;
@@ -1163,6 +1174,11 @@ private:
 	{
 		const auto selected = currentItem();
 		if (!selected)
+			return;
+		// The Clear handler of the original is a deliberate no-op for
+		// STATE_SCINTILLA — even a synthetic trigger must not erase the
+		// whole binding set of a scintilla command at once.
+		if (selected->kind == Kind::ScintillaCommand)
 			return;
 		Item edited = *selected;
 		edited.keys.clear();
