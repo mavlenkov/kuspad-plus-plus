@@ -481,7 +481,7 @@ HideMenuBar=true
 INI
     runp "$togglecfg" f10-toggle english
     # A Scintilla-only F10 binding in a trusted shortcuts.xml: VK delivery.
-    printf 'ÐÐµÑÐ²ÑÐ¹
+    printf 'Первый
 ' > cyrillic.txt
     scicfg=$(fresh)
     cat > "$scicfg/notepad-plus-plus/shortcuts.xml" <<'XML'
@@ -549,6 +549,12 @@ LightToolBarColorMono=true
 LightToolBarColorChoice=4
 INI
     runp "$restartcfg" restart english
+    # Theme flips while the settings stay open: the page follows the active
+    # slot, the sync writes nothing, clicks hit the active slot only.
+    runp "$(fresh)" theme-flip english
+    # Custom=0 with distinct Accent/Highlight: the picker opens on the really
+    # applied accent, unchanged OK writes nothing.
+    runp "$(fresh)" picker-accent english
     exit 0
 fi
 if [[ $probe == ui-language ]]; then

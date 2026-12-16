@@ -1013,7 +1013,7 @@ protected:
 		// Scintilla key bindings are VK-based (shortcuts.xml of the original,
 		// SCI_ASSIGNCMDKEY packed into 16 bits), while the Qt backend hands
 		// every unmapped key to the core as the raw Qt code — Qt::Key_F10 is
-		// 0x01000037 where Windows delivers 0x79, so a user binding of an
+		// 0x01000039 where Windows delivers 0x79, so a user binding of an
 		// F-key never matches. The press is re-dispatched in VK form exactly
 		// once, and ONLY the function keys are re-dispatched: they are the
 		// keys neither side translates to anything useful. Punctuation and
@@ -1187,6 +1187,26 @@ private:
 // font to each dialog at polish time — children inherit it, the editor, the
 // menus, the tabs and the documents keep their own fonts untouched, and a
 // dialog widget with an explicitly set font is never overridden.
+// Palette changes while the Toolbar preferences page is open: the radio
+// states, the enabled half and the picker swatch all belong to the ACTIVE
+// theme slot of the original dark/lightTb* pair — they follow the switch
+// live. Refreshing only reads; user input is the only writer, so a theme
+// flip never dirties the other slot.
+class ToolbarPaletteSync final : public QObject
+{
+public:
+	std::function<void()> refresh;
+	using QObject::QObject;
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		if (event->type() == QEvent::PaletteChange && refresh)
+			refresh();
+		return QObject::eventFilter(watched, event);
+	}
+};
+
 class DialogFontFilter final : public QObject
 {
 public:
@@ -5177,18 +5197,21 @@ void PreviewWindow::addPreferencesMenu()
 			{"toolbarSetFilledLarge", IDC_RADIO_BIGICON2, 3},
 			{"toolbarSetStandard", IDC_RADIO_STANDARD, 4},
 		};
-		const bool tbDark = toolbarDarkMode();
-		const int configuredSet = toolBarVisuals(tbDark).iconSet;
+		// Every write resolves the active mode at write time — never a capture
+		// of the theme the dialog was opened in, so a mid-dialog theme flip
+		// cannot dirty the other slot.
+		QVector<QPair<QRadioButton *, int>> setRadioPtrs;
 		for (const auto &row : setRadios)
 		{
 			auto *radio = new QRadioButton(tbLabel(row.id), iconSetGroup);
 			radio->setObjectName(QString::fromUtf8(row.name));
-			radio->setChecked(configuredSet == row.set);
 			iconSetColumn->addWidget(radio);
-			connect(radio, &QRadioButton::toggled, toolbarPage, [this, row, toolbarPage, tbDark](bool checked) {
+			setRadioPtrs.append({radio, row.set});
+			connect(radio, &QRadioButton::toggled, toolbarPage, [this, row, toolbarPage](bool checked) {
 				if (!checked)
 					return;
-				_preferences.setValue(tbDark ? darkToolBarIconSetKey : lightToolBarIconSetKey, row.set);
+				const bool darkNow = toolbarDarkMode();
+				_preferences.setValue(darkNow ? darkToolBarIconSetKey : lightToolBarIconSetKey, row.set);
 				applyToolBarVisuals();
 				// NPPM_INTERNAL_CHANGETOOLBARCOLORABLESTATE of the original:
 				// the Standard set has no recolorable icons at all, so the
@@ -5205,9 +5228,6 @@ void PreviewWindow::addPreferencesMenu()
 		complete->setObjectName(QStringLiteral("toolbarColorComplete"));
 		auto *partial = new QRadioButton(tbLabel(IDC_RADIO_PARTIAL), colorizationGroup);
 		partial->setObjectName(QStringLiteral("toolbarColorPartial"));
-		const bool configuredMono = toolBarVisuals(tbDark).mono;
-		complete->setChecked(configuredMono);
-		partial->setChecked(!configuredMono);
 		colorizationColumn->addWidget(complete);
 		colorizationColumn->addWidget(partial);
 		auto *choiceGroup = new QGroupBox(tbLabel(IDC_TOOLBAR_GB_COLORCHOICE), toolbarPage);
@@ -5220,18 +5240,19 @@ void PreviewWindow::addPreferencesMenu()
 			{"toolbarColorCyan", IDC_RADIO_CYAN, 5}, {"toolbarColorOlive", IDC_RADIO_OLIVE, 6},
 			{"toolbarColorYellow", IDC_RADIO_YELLOW, 7},
 		};
-		const int configuredColor = toolBarVisuals(tbDark).color;
+		QVector<QPair<QRadioButton *, int>> colorRadioPtrs;
 		int gridRow = 0;
 		for (const auto &row : fixedRadios)
 		{
 			auto *radio = new QRadioButton(tbLabel(row.id), choiceGroup);
 			radio->setObjectName(QString::fromUtf8(row.name));
-			radio->setChecked(configuredColor == row.color);
 			choiceGrid->addWidget(radio, gridRow++, 0);
-			connect(radio, &QRadioButton::toggled, toolbarPage, [this, row, toolbarPage, tbDark](bool checked) {
+			colorRadioPtrs.append({radio, row.color});
+			connect(radio, &QRadioButton::toggled, toolbarPage, [this, row, toolbarPage](bool checked) {
 				if (!checked)
 					return;
-				_preferences.setValue(tbDark ? darkToolBarColorKey : lightToolBarColorKey, row.color);
+				const bool darkNow = toolbarDarkMode();
+				_preferences.setValue(darkNow ? darkToolBarColorKey : lightToolBarColorKey, row.color);
 				applyToolBarVisuals();
 				updateToolbarColorableState(toolbarPage);
 			});
@@ -5246,12 +5267,13 @@ void PreviewWindow::addPreferencesMenu()
 		{
 			auto *radio = new QRadioButton(tbLabel(row.id), choiceGroup);
 			radio->setObjectName(QString::fromUtf8(row.name));
-			radio->setChecked(configuredColor == row.color);
 			choiceGrid->addWidget(radio, gridRow++, 1);
-			connect(radio, &QRadioButton::toggled, toolbarPage, [this, row, toolbarPage, tbDark](bool checked) {
+			colorRadioPtrs.append({radio, row.color});
+			connect(radio, &QRadioButton::toggled, toolbarPage, [this, row, toolbarPage](bool checked) {
 				if (!checked)
 					return;
-				_preferences.setValue(tbDark ? darkToolBarColorKey : lightToolBarColorKey, row.color);
+				const bool darkNow = toolbarDarkMode();
+				_preferences.setValue(darkNow ? darkToolBarColorKey : lightToolBarColorKey, row.color);
 				applyToolBarVisuals();
 				updateToolbarColorableState(toolbarPage);
 			});
@@ -5271,43 +5293,84 @@ void PreviewWindow::addPreferencesMenu()
 		colorRow->addWidget(choiceGroup);
 		toolbarLayout->addLayout(colorRow);
 		toolbarLayout->addStretch();
-		const auto refreshPickerSwatch = [this, picker, tbDark] {
-			QRgb rgb = static_cast<QRgb>(_preferences.value(tbDark ? darkToolBarCustomColorKey : lightToolBarCustomColorKey, 0).toLongLong()) & 0xFFFFFF;
+		// The swatch previews the EFFECTIVE custom color of the active slot:
+		// a never-picked zero means the system accent exactly like the icons
+		// render it, so the swatch is honest in every state.
+		const auto refreshPickerSwatch = [this, picker] {
+			const bool darkNow = toolbarDarkMode();
+			QRgb rgb = static_cast<QRgb>(_preferences.value(darkNow ? darkToolBarCustomColorKey : lightToolBarCustomColorKey, 0).toLongLong()) & 0xFFFFFF;
 			if (!rgb)
-				rgb = EditorToolBar::accentColorPublic(palette().color(QPalette::Window).lightness() < 128);
+				rgb = EditorToolBar::accentColorPublic(darkNow);
 			picker->setStyleSheet(QStringLiteral("background-color: #%1").arg(rgb & 0xFFFFFF, 6, 16, QLatin1Char('0')));
 		};
-		refreshPickerSwatch();
-		connect(picker, &QPushButton::clicked, toolbarPage, [this, refreshPickerSwatch, tbDark] {
-			QRgb current = static_cast<QRgb>(_preferences.value(tbDark ? darkToolBarCustomColorKey : lightToolBarCustomColorKey, 0).toLongLong()) & 0xFFFFFF;
-			const QColor initial = current ? QColor::fromRgb(current) : palette().color(QPalette::Highlight);
+		connect(picker, &QPushButton::clicked, toolbarPage, [this, refreshPickerSwatch] {
+			const bool darkAtOpen = toolbarDarkMode();
+			const QRgb current = static_cast<QRgb>(_preferences.value(darkAtOpen ? darkToolBarCustomColorKey : lightToolBarCustomColorKey, 0).toLongLong()) & 0xFFFFFF;
+			// The initial color is the effective one — with a never-picked
+			// custom that is the very accent the icons are rendered in
+			// (Accent where the palette has one, Highlight elsewhere), never
+			// a foreign color the user did not ask for.
+			const QColor initial = current ? QColor::fromRgb(current) : QColor::fromRgb(EditorToolBar::accentColorPublic(darkAtOpen));
 			// The ColourPicker dialog of the original: OK applies the picked
 			// colour at once, Cancel leaves everything exactly as it was.
 			const QColor chosen = QColorDialog::getColor(initial, nullptr, {}, QColorDialog::DontUseNativeDialog);
-			if (!chosen.isValid())
+			if (!chosen.isValid() || chosen == initial) // OK without changes is no change at all
 				return;
 			const QRgb rgb = chosen.rgb() & 0xFFFFFF;
-			_preferences.setValue(tbDark ? darkToolBarCustomColorKey : lightToolBarCustomColorKey, static_cast<long long>(rgb));
+			// The theme may have flipped inside the modal dialog — the write
+			// lands in the slot active NOW, never in a stale capture.
+			const bool darkNow = toolbarDarkMode();
+			_preferences.setValue(darkNow ? darkToolBarCustomColorKey : lightToolBarCustomColorKey, static_cast<long long>(rgb));
 			applyToolBarVisuals();
 			refreshPickerSwatch();
 		});
-		connect(complete, &QRadioButton::toggled, toolbarPage, [this, tbDark](bool checked) {
+		connect(complete, &QRadioButton::toggled, toolbarPage, [this](bool checked) {
 			if (!checked)
 				return;
-			_preferences.setValue(tbDark ? darkToolBarMonoKey : lightToolBarMonoKey, true);
+			const bool darkNow = toolbarDarkMode();
+			_preferences.setValue(darkNow ? darkToolBarMonoKey : lightToolBarMonoKey, true);
 			applyToolBarVisuals();
 		});
-		connect(partial, &QRadioButton::toggled, toolbarPage, [this, tbDark](bool checked) {
+		connect(partial, &QRadioButton::toggled, toolbarPage, [this](bool checked) {
 			if (!checked)
 				return;
-			_preferences.setValue(tbDark ? darkToolBarMonoKey : lightToolBarMonoKey, false);
+			const bool darkNow = toolbarDarkMode();
+			_preferences.setValue(darkNow ? darkToolBarMonoKey : lightToolBarMonoKey, false);
 			applyToolBarVisuals();
 		});
 		connect(hideToolbar, &QCheckBox::toggled, toolbarPage, [this](bool checked) {
 			_preferences.setValue(hideToolBarKey, checked);
 			applyToolBarVisibility();
 		});
-		updateToolbarColorableState(toolbarPage);
+		// Re-read the ACTIVE mode slot into the page: checked states, the
+		// enabled colorization half and the swatch. Signals stay blocked for
+		// the whole refresh — a programmatic sync is never a user write.
+		const auto refreshToolbarPage = [this, toolbarPage, complete, partial, setRadioPtrs, colorRadioPtrs, refreshPickerSwatch] {
+			const auto visuals = toolBarVisuals(toolbarDarkMode());
+			QList<QRadioButton *> all;
+			for (const auto &pair : setRadioPtrs)
+				all.append(pair.first);
+			for (const auto &pair : colorRadioPtrs)
+				all.append(pair.first);
+			all.append(complete);
+			all.append(partial);
+			std::vector<std::unique_ptr<QSignalBlocker>> blockers;
+			blockers.reserve(all.size());
+			for (auto *radio : all)
+				blockers.emplace_back(std::make_unique<QSignalBlocker>(radio));
+			for (const auto &pair : setRadioPtrs)
+				pair.first->setChecked(visuals.iconSet == pair.second);
+			complete->setChecked(visuals.mono);
+			partial->setChecked(!visuals.mono);
+			for (const auto &pair : colorRadioPtrs)
+				pair.first->setChecked(visuals.color == pair.second);
+			updateToolbarColorableState(toolbarPage);
+			refreshPickerSwatch();
+		};
+		refreshToolbarPage();
+		auto *paletteSync = new ToolbarPaletteSync(toolbarPage);
+		paletteSync->refresh = refreshToolbarPage;
+		toolbarPage->installEventFilter(paletteSync);
 		pages->addWidget(toolbarPage);
 		pages->addWidget(_tabPreferences->page(pages));
 		// IDD_PREFERENCE_SUB_EDITING: every control applies live to both views

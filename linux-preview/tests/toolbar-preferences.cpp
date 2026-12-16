@@ -329,6 +329,99 @@ void stageRestart(QMainWindow &window)
 	std::exit(0);
 }
 
+// The X11/Wayland-confirmed defect: settings open in the light theme, the
+// palette flips to black — the page must follow the ACTIVE slot (dark factory
+// is fluent small) without writing anything, and a user click must land in
+// the dark slot only. Flip back: the light slot is intact.
+void stageThemeFlip(QMainWindow &window)
+{
+	// Mark the light slot with a non-factory choice first: fluent large red.
+	openPreferencesAtToolbar(window, [&](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>("toolbarSetFluentLarge")->click();
+		dialog->findChild<QRadioButton *>("toolbarColorRed")->click();
+		qApp->processEvents();
+	});
+	check(settings().value("Interface/LightToolBarIconSet").toInt() == 1, "light slot marked fluent large");
+	check(!settings().contains("Interface/DarkToolBarIconSet"), "dark slot untouched by the light writes");
+
+	openPreferencesAtToolbar(window, [&](QDialog *dialog) {
+		check(dialog->findChild<QRadioButton *>("toolbarSetFluentLarge")->isChecked(), "light page shows the light choice");
+		check(!dialog->findChild<QCheckBox *>("toolbarHide")->isChecked(), "factory Hide still unchecked");
+		// The flip: window palette to black exactly like the reported scenario.
+		QPalette dark = qApp->palette();
+		dark.setColor(QPalette::Window, Qt::black);
+		qApp->setPalette(dark);
+		qApp->processEvents();
+		// The page re-reads the ACTIVE dark slot: factory fluent small —
+		// never the stale light fluent large.
+		check(dialog->findChild<QRadioButton *>("toolbarSetFluentSmall")->isChecked(),
+			"theme flip switches the page to the dark slot factory");
+		check(!dialog->findChild<QRadioButton *>("toolbarSetFluentLarge")->isChecked(), "stale light choice not shown");
+		check(dialog->findChild<QRadioButton *>("toolbarColorDefault")->isChecked(), "dark color slot factory default");
+		// The sync itself wrote nothing at all.
+		check(!settings().contains("Interface/DarkToolBarIconSet"), "sync does not write the dark slot");
+		check(!settings().contains("Interface/DarkToolBarColorChoice"), "sync does not write the dark color");
+		// A user click now lands in the DARK slot only.
+		dialog->findChild<QRadioButton *>("toolbarColorPurple")->click();
+		qApp->processEvents();
+		check(settings().value("Interface/DarkToolBarColorChoice").toInt() == 4, "click during dark writes the dark slot");
+		check(!settings().contains("Interface/LightToolBarColorChoice") || settings().value("Interface/LightToolBarColorChoice").toInt() == 1,
+			"the light slot keeps its own red");
+		// Back to light: the page returns to the light slot state.
+		QPalette light = qApp->palette();
+		light.setColor(QPalette::Window, Qt::white);
+		qApp->setPalette(light);
+		qApp->processEvents();
+		check(dialog->findChild<QRadioButton *>("toolbarSetFluentLarge")->isChecked(), "flip back restores the light choice on the page");
+		check(dialog->findChild<QRadioButton *>("toolbarColorRed")->isChecked(), "light red survives the round trip");
+	});
+	std::puts("PASS theme flip with open settings: page follows the active slot, sync writes nothing, clicks hit the active slot");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// Custom=0: the picker opens on the REALLY applied accent (Accent and
+// Highlight deliberately different), OK without changes writes nothing.
+void stagePickerAccent(QMainWindow &window)
+{
+	// Distinct Accent vs Highlight: the effective accent follows Accent.
+	QPalette palette = qApp->palette();
+	palette.setColor(QPalette::Accent, QColor(0x12, 0x34, 0x56));
+	palette.setColor(QPalette::Highlight, QColor(0xAA, 0xBB, 0xCC));
+	qApp->setPalette(palette);
+	openPreferencesAtToolbar(window, [&](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>("toolbarSetFluentSmall")->click();
+		dialog->findChild<QRadioButton *>("toolbarColorCustom")->click();
+		dialog->findChild<QRadioButton *>("toolbarColorComplete")->click();
+		qApp->processEvents();
+		// The icons already render the accent with custom never picked.
+		const QPixmap pixmap = saveAction(window)->icon().pixmap(16, 16);
+		const int accent = coloredPixels(pixmap, qRgb(0x12, 0x34, 0x56));
+		check(accent > 20 && accent == visiblePixels(pixmap), "custom=0 renders the palette Accent, not the Highlight");
+		// Open the picker and accept it unchanged — nothing may be written.
+		QTimer::singleShot(0, [] {
+			for (auto *widget : QApplication::topLevelWidgets())
+				if (auto *colors = qobject_cast<QColorDialog *>(widget))
+				{
+					// The dialog opens on the really applied accent.
+					if (colors->currentColor() != QColor(0x12, 0x34, 0x56))
+						qFatal("picker initial %s is not the applied accent", qPrintable(colors->currentColor().name()));
+					colors->accept();
+					return;
+				}
+			qFatal("Toolbar preferences: the color dialog did not open");
+		});
+		dialog->findChild<QPushButton *>("toolbarCustomColorButton")->click();
+		qApp->processEvents();
+		QCoreApplication::processEvents();
+		check(settings().value("Interface/LightToolBarCustomColor", -1).toLongLong() == -1,
+			"OK without changes writes no custom color");
+	});
+	std::puts("PASS picker opens on the really applied accent, unchanged OK writes nothing");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -338,6 +431,8 @@ void verify(QMainWindow &window)
 	else if (stage == "hide-modes") stageHideModes(window);
 	else if (stage == "picker-cancel") stagePickerCancel(window);
 	else if (stage == "restart") stageRestart(window);
+	else if (stage == "theme-flip") stageThemeFlip(window);
+	else if (stage == "picker-accent") stagePickerAccent(window);
 	else qFatal("Toolbar preferences: unknown stage %s", stage.toUtf8().constData());
 }
 
