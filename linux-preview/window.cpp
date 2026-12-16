@@ -10297,9 +10297,13 @@ void PreviewWindow::addEditMenu()
 			NppPrint::printNow(*page, printer, NppPrint::Settings::load(_preferences), printFilePath(page));
 		}
 	});
-	for (const auto &[id, url] : {std::pair<int, const char *>{IDM_HOMESWEETHOME, NppAbout::homeUrl},
-			{IDM_PROJECTPAGE, NppAbout::projectUrl}, {IDM_ONLINEDOCUMENT, NppAbout::docsUrl},
-			{IDM_FORUM, NppAbout::forumUrl}})
+	// The four upstream link slots keep their positions and ids; every one now
+	// leads to the Кусьпад++ project: home is the repository itself, the project
+	// page slot carries the port documentation, the manual slot the bug report
+	// form, and the forum slot the Issues section because Discussions are off.
+	for (const auto &[id, url] : {std::pair<int, const char *>{IDM_HOMESWEETHOME, NppAbout::portHomeUrl},
+			{IDM_PROJECTPAGE, NppAbout::portDocsUrl}, {IDM_ONLINEDOCUMENT, NppAbout::portReportUrl},
+			{IDM_FORUM, NppAbout::portIssuesUrl}})
 		onCommand(id, [url] { NppAbout::openUrl(QLatin1String(url)); });
 	onCommand(IDM_CMDLINEARGUMENTS, [this] {
 		if (!_cmdLineArgsDialog)
@@ -13137,7 +13141,7 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 	const auto &catalog = NppUiLanguage::catalog(QFile::decodeName(argv[0]));
 	if (!catalog.ready)
 	{
-		qCritical("Cannot load the Notepad++ interface language pack (ui-languages.rcc).");
+		qCritical("Cannot load the interface language pack (ui-languages.rcc).");
 		return 1;
 	}
 	NppAutoCompletion::registerDictionaries(QFile::decodeName(argv[0]));

@@ -122,8 +122,12 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
         sciver=$(sed -E 's/^([0-9])([0-9])([0-9]).*/\1.\2.\3/' "$repo/scintilla/version.txt")
         lexver=$(sed -E 's/^([0-9])([0-9])([0-9]).*/\1.\2.\3/' "$repo/lexilla/version.txt")
         verinc="$work/bridge-version.inc"
+        buildcount=$(printf '%s' "$describe" | sed -nE 's/^.*-([0-9]+)-g[0-9a-f]+(-dirty)?$/\1/p')
         {
             printf '#define NPP_VERSION_TEXT "%s (%s)"\n' "$upstream" "$describe"
+            printf '#define NPP_UPSTREAM_VERSION "%s"\n' "$upstream"
+            printf '#define NPP_DESCRIBE_TEXT "%s"\n' "$describe"
+            printf '#define NPP_BUILD_COUNT "%s"\n' "$buildcount"
             printf '#define NPP_SCINTILLA_TEXT "%s"\n' "$sciver"
             printf '#define NPP_LEXILLA_TEXT "%s"\n' "$lexver"
         } > "$verinc.new"
@@ -196,7 +200,13 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
             "$scih" "$boosth" > "$work/messages.rs"
         upstream=$(sed -nE 's/^#define VERSION_PRODUCT_VALUE L"([0-9.]+).*/\1/p' "$repo/PowerEditor/src/resource.h")
         describe=$(git -C "$repo" describe --tags --always --dirty 2>/dev/null || echo unknown)
-        printf 'pub const VERSION_TEXT: &str = "%s (%s)";\n' "$upstream" "$describe" > "$work/version.rs.new"
+        buildcount=$(printf '%s' "$describe" | sed -nE 's/^.*-([0-9]+)-g[0-9a-f]+(-dirty)?$/\1/p')
+        {
+            printf 'pub const VERSION_TEXT: &str = "%s (%s)";\n' "$upstream" "$describe"
+            printf 'pub const UPSTREAM_VERSION: &str = "%s";\n' "$upstream"
+            printf 'pub const DESCRIBE_TEXT: &str = "%s";\n' "$describe"
+            printf 'pub const BUILD_COUNT: &str = "%s";\n' "$buildcount"
+        } > "$work/version.rs.new"
         if cmp -s -- "$work/version.rs.new" "$work/version.rs"; then
             rm -- "$work/version.rs.new"
         else

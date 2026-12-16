@@ -27,17 +27,18 @@
 Name: notepad-plus-plus
 Version: @UPSTREAM@
 Release: alt1.@COUNT@
-Summary: Free source code editor - Linux preview (Notepad++ port)
+Summary: Кусьпад++ - free source code editor, unofficial Linux port of Notepad++
 License: GPL-2.0-or-later
 Group: Editors
-URL: https://notepad-plus-plus.org
+URL: https://github.com/mavlenkov/kuspad-plus-plus
 Source0: @TARBALLNAME@
 
 %description
-Notepad++ Linux preview: the native Qt/Scintilla port of the Notepad++
-editor - tabbed editing, session recovery of unsaved drafts, encodings,
-search/replace, XML Tools pilot - packaged for ALT p11 from the verified
-portable build of an exact git revision.
+Кусьпад++: the independent, unofficial native Qt/Scintilla Linux port of
+the Notepad++ editor - tabbed editing, session recovery of unsaved drafts,
+encodings, search/replace, XML Tools pilot - packaged for ALT p11 from the
+verified portable build of an exact git revision. The Notepad++ project does
+not publish, support, or endorse this port.
 
 %prep
 # The portable tarball is the payload itself; its top-level directory is
@@ -72,5 +73,5 @@ rm -rf "$inner"
 /usr/share/doc/%name
 
 %changelog
-* Thu Dec 03 2026 Notepad++ Linux preview <noreply@localhost> @UPSTREAM@-alt1.@COUNT@
+* Thu Dec 03 2026 Кусьпад++ port team <noreply@localhost> @UPSTREAM@-alt1.@COUNT@
 - Repackaged the verified portable build @REVISION@.

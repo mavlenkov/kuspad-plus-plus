@@ -1209,7 +1209,14 @@ fn main() {
         if !literal && arg == "--" {
             literal = true;
         } else if !literal && arg == "--version" {
-            println!("Notepad++ Linux preview {VERSION_TEXT}");
+            // The branded product name heads the line; the upstream numeric base,
+            // the build count of the exact source revision and the full git
+            // describe stay machine-visible in the same order as before.
+            if BUILD_COUNT.is_empty() {
+                println!("Кусьпад++ {UPSTREAM_VERSION} ({DESCRIBE_TEXT})");
+            } else {
+                println!("Кусьпад++ {UPSTREAM_VERSION} build {BUILD_COUNT} ({DESCRIBE_TEXT})");
+            }
             return;
         } else if !literal && arg == "--help" {
             print!("{HELP_TEXT}");

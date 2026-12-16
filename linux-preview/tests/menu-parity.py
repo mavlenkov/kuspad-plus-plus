@@ -51,6 +51,10 @@ spec2 = importlib.util.spec_from_file_location("menu_audit", PREVIEW / "tests" /
 menu_audit = importlib.util.module_from_spec(spec2)
 spec2.loader.exec_module(menu_audit)
 
+spec3 = importlib.util.spec_from_file_location("ui_language_data", PREVIEW / "ui-language-data.py")
+ui_language_data = importlib.util.module_from_spec(spec3)
+spec3.loader.exec_module(ui_language_data)
+
 # Implemented commands whose binding is delivered by Scintilla or a non-QAction
 # path instead of a menu shortcut. Each entry names the proof.
 SCINTILLA_HANDLED = {
@@ -157,6 +161,19 @@ def native_labels(language):
         if subs is not None:
             for item in subs:
                 titles[item.get("subMenuId")] = item.get("name")
+    # The comparator expects exactly what the runtime shows: the same rebrand
+    # layer ui-language-data.py applies to the shipped catalogs. Keys are
+    # translated to the catalog shape and back so the shared function is used
+    # verbatim rather than reimplemented.
+    branded = ui_language_data.apply_brand(xml.stem,
+        {**{f"menu/Commands/{i}": v for i, v in labels.items()},
+         **{f"menu/Entries/{k}": v for k, v in titles.items()}})
+    for key, value in branded.items():
+        section, ident = key.split("/", 2)[1:]
+        if section == "Commands":
+            labels[int(ident)] = value
+        else:
+            titles[ident] = value
     return {"commands": labels, "titles": titles}
 
 

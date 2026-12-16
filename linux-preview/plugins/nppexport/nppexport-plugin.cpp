@@ -197,7 +197,7 @@ std::string buildHtml(const ExportRange &range, bool inlineStyles)
 	const StyleSpec &def = range.defaultStyle;
 	std::string out;
 	if (!inlineStyles) {
-		out += "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>Exported from Notepad++</title>\n<style>\n";
+		out += "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>Exported from Кусьпад++</title>\n<style>\n";
 		out += "pre.npp-export { font-family: '" + def.font + "', monospace; font-size: " + std::to_string(def.size) + "pt; "
 			"color: " + bgrToCssHex(def.fore) + "; background-color: " + bgrToCssHex(def.back) + "; "
 			"line-height: 1.3; padding: 8px; white-space: pre; }\n";

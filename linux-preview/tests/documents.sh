@@ -1111,7 +1111,8 @@ if [[ $probe == about-tools ]]; then
             echo "FAIL headless $args" >&2; exit 1; }
     done
     cmp --silent "headless---help.out" "$preview/help-text.txt" || { echo "FAIL --help differs from canonical help-text.txt" >&2; exit 1; }
-    grep -q '^Notepad++ Linux preview ' "headless---version.out" || { echo "FAIL --version format" >&2; exit 1; }
+    grep -q '^Кусьпад++ ' "headless---version.out" || { echo "FAIL --version branded format" >&2; exit 1; }
+    grep -q '8\.9\.9\.1' "headless---version.out" || { echo "FAIL --version upstream base missing" >&2; exit 1; }
     # A file literally called --help after the separator opens as a document:
     # the process keeps running the GUI instead of printing and exiting.
     touch -- ./--help

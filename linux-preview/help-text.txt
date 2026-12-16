@@ -1,3 +1,6 @@
+Кусьпад++ — independent unofficial Linux port of Notepad++
+https://github.com/mavlenkov/kuspad-plus-plus
+
 Usage: npp-linux-preview [options] [--] [file ...]
 
 Options accepted by this Linux binary:

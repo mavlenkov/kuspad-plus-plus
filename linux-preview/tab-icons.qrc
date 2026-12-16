@@ -1,6 +1,7 @@
 <RCC>
     <qresource prefix="/app">
-        <file alias="npp.ico">../PowerEditor/src/icons/npp.ico</file>
+        <file alias="npp.ico">branding/kuspad.ico</file>
+        <file alias="kuspad-logo.png">branding/kuspad-logo.png</file>
     </qresource>
     <qresource prefix="/workspace/light">
         <file alias="panel.ico">../PowerEditor/src/icons/light/panels/tabbar/fileBrowser.ico</file>

@@ -84,11 +84,13 @@ install -m 0755 "$work/plugins/nppexport/nppexport.so" "$lib/plugins/nppexport/n
 install -m 0755 "$work/plugins/compareplus/compareplus.so" "$lib/plugins/compareplus/compareplus.so"
 ln -sfn "../lib/notepad-plus-plus/npp-linux-preview" "$root/bin/notepad-plus-plus"
 
-# The application icon ships inside PowerEditor as a multi-size .ico with
-# dedicated artwork per size (e.g. crisp N++ at 32px vs full chameleon at 256px).
-# Extract all 32-bit layers into the freedesktop hicolor theme so desktops never
-# downscale the detailed 256px image into small taskbar/menu slots.
-python3 - "$scratch/tree/PowerEditor/src/icons/npp.ico" "$root/share/icons/hicolor" <<'PYEOF'
+# The application icon is the approved Кусьпад++ artwork of branding/kuspad.ico —
+# a multi-size 32-bit .ico with a dedicated layer per size. Extract all layers
+# into the freedesktop hicolor theme so desktops never downscale the detailed
+# 256px image into small taskbar/menu slots. The hicolor file NAME stays
+# notepad-plus-plus on purpose: it is the technical icon key the unchanged
+# .desktop file and StartupWMClass contract already refer to.
+python3 - "$scratch/tree/linux-preview/branding/kuspad.ico" "$root/share/icons/hicolor" <<'PYEOF'
 import os, struct, sys, zlib
 
 def png_chunk(tag, payload):
@@ -134,7 +136,7 @@ for i in range(count):
 
 for expected in (16, 32, 48, 64, 128, 256):
     if expected not in extracted:
-        raise SystemExit(f'missing {expected}x{expected} 32-bit layer in npp.ico')
+        raise SystemExit(f'missing {expected}x{expected} 32-bit layer in kuspad.ico')
     dst_dir = os.path.join(out_root, f'{expected}x{expected}', 'apps')
     os.makedirs(dst_dir, exist_ok=True)
     with open(os.path.join(dst_dir, 'notepad-plus-plus.png'), 'wb') as out:

@@ -379,9 +379,9 @@ inline bool chToggle(QSettings &prefs, bool marginBox, bool checked, QWidget *pa
 		{
 			session.warningGiven = true;
 			const QString title = NppUiLanguage::message("ChangeHistoryEnabledWarning", "title",
-				QStringLiteral("Notepad++ needs to be relaunched"));
+				QStringLiteral("Кусьпад++ needs to be relaunched"));
 			const QString text = NppUiLanguage::message("ChangeHistoryEnabledWarning", "message",
-				QStringLiteral("You have to restart Notepad++ to enable Change History."));
+				QStringLiteral("You have to restart Кусьпад++ to enable Change History."));
 			QMessageBox::information(parent, title, text);
 		}
 		if (marginBox)

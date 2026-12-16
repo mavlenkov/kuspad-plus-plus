@@ -30,6 +30,15 @@
 #ifndef NPP_VERSION_TEXT
 #define NPP_VERSION_TEXT "unknown"
 #endif
+#ifndef NPP_UPSTREAM_VERSION
+#define NPP_UPSTREAM_VERSION "unknown"
+#endif
+#ifndef NPP_DESCRIBE_TEXT
+#define NPP_DESCRIBE_TEXT "unknown"
+#endif
+#ifndef NPP_BUILD_COUNT
+#define NPP_BUILD_COUNT ""
+#endif
 #ifndef NPP_SCINTILLA_TEXT
 #define NPP_SCINTILLA_TEXT "unknown"
 #endif
@@ -39,10 +48,16 @@
 
 namespace NppAbout
 {
-inline constexpr const char *homeUrl = "https://notepad-plus-plus.org/";
-inline constexpr const char *projectUrl = "https://github.com/notepad-plus-plus/notepad-plus-plus/";
-inline constexpr const char *docsUrl = "https://npp-user-manual.org/";
-inline constexpr const char *forumUrl = "https://community.notepad-plus-plus.org/";
+// The single place naming the public addresses of the Кусьпад++ project.
+// Discussions are disabled in the repository, so the community entry leads to
+// the Issues section instead of a dead link. The original product site stays
+// a separate, explicitly attributed link — never a target of the port entries.
+inline constexpr const char *portHomeUrl = "https://github.com/mavlenkov/kuspad-plus-plus";
+inline constexpr const char *portDocsUrl = "https://github.com/mavlenkov/kuspad-plus-plus/blob/linux-port/linux-preview/README.md";
+inline constexpr const char *portReportUrl = "https://github.com/mavlenkov/kuspad-plus-plus/issues/new?template=1-bug.yml";
+inline constexpr const char *portIssuesUrl = "https://github.com/mavlenkov/kuspad-plus-plus/issues";
+inline constexpr const char *originalHomeUrl = "https://notepad-plus-plus.org/";
+inline constexpr const char *originalProjectUrl = "https://github.com/notepad-plus-plus/notepad-plus-plus";
 
 // Opens the address with the desktop service, like upstream ShellExecute "open".
 inline void openUrl(const QString &url)
@@ -64,12 +79,26 @@ inline QString bitness()
 	return QSysInfo::buildCpuArchitecture().contains(QLatin1String("64")) ? QStringLiteral("64-bit") : QStringLiteral("32-bit");
 }
 
+// The exact line --version prints for this binary: the branded product name,
+// the upstream numeric base, the build count of the exact source revision
+// when the revision sits past its tag, and the full git describe. The Rust
+// entry point composes the same string from the same generated constants.
+inline QString versionLine()
+{
+	const QString upstream = QLatin1String(NPP_UPSTREAM_VERSION);
+	const QString describe = QLatin1String(NPP_DESCRIBE_TEXT);
+	const QString count = QLatin1String(NPP_BUILD_COUNT);
+	if (count.isEmpty())
+		return QStringLiteral("Кусьпад++ %1 (%2)").arg(upstream, describe);
+	return QStringLiteral("Кусьпад++ %1 build %2 (%3)").arg(upstream, count, describe);
+}
+
 // Facts about the actually running Linux build, in the spirit of the upstream
 // Debug Info dialog; Win32-only facts are replaced by their Linux counterparts.
 inline QString debugInfoText()
 {
 	QString text;
-	text += QStringLiteral("Notepad++ Linux preview %1   (%2)\n").arg(QLatin1String(NPP_VERSION_TEXT), bitness());
+	text += QStringLiteral("%1   (%2)\n").arg(versionLine(), bitness());
 	text += QStringLiteral("Build time: %1 - %2\n").arg(QLatin1String(__DATE__), QLatin1String(__TIME__));
 #if defined(__GNUC__)
 	text += QStringLiteral("Built with: GCC %1\n").arg(QLatin1String(__VERSION__));
@@ -115,15 +144,80 @@ public:
 		setObjectName(QStringLiteral("AboutDlg"));
 		setWindowTitle(NppUiLanguage::commandCaption(aboutCommandId));
 		auto *layout = new QVBoxLayout(this);
-		auto *version = new QLabel(QStringLiteral("Notepad++ Linux preview %1\n(%2)").arg(QLatin1String(NPP_VERSION_TEXT), bitness()), this);
-		layout->addWidget(version);
+
+		// Header: the approved wolf logo next to the product name and version.
+		auto *header = new QHBoxLayout;
+		auto *logo = new QLabel(this);
+		logo->setObjectName(QStringLiteral("logoLabel"));
+		const QPixmap artwork(QStringLiteral(":/app/kuspad-logo.png"));
+		if (!artwork.isNull())
+			logo->setPixmap(artwork.scaledToWidth(128, Qt::SmoothTransformation));
+		logo->setMaximumWidth(132);
+		header->addWidget(logo, 0, Qt::AlignTop);
+		auto *headRight = new QVBoxLayout;
+		auto *version = new QLabel(QStringLiteral("%1   (%2)").arg(versionLine(), bitness()), this);
+		version->setObjectName(QStringLiteral("versionLabel"));
+		version->setTextInteractionFlags(Qt::TextSelectableByMouse);
+		version->setWordWrap(true);
+		headRight->addWidget(version);
 		auto *buildTime = new QLabel(QStringLiteral("Build time: %1 - %2").arg(QLatin1String(__DATE__), QLatin1String(__TIME__)), this);
 		buildTime->setObjectName(QStringLiteral("buildTime"));
-		layout->addWidget(buildTime);
-		auto *home = new QLabel(QStringLiteral("Home: <a href=\"%1\">%1</a>").arg(QLatin1String(homeUrl)), this);
-		home->setObjectName(QStringLiteral("homeLink"));
-		connect(home, &QLabel::linkActivated, this, [](const QString &link) { openUrl(link); });
-		layout->addWidget(home);
+		headRight->addWidget(buildTime);
+		headRight->addStretch(1);
+		header->addLayout(headRight, 1);
+		layout->addLayout(header);
+
+		auto textFlags = Qt::TextSelectableByMouse | Qt::LinksAccessibleByMouse;
+		auto addText = [this, layout, textFlags](const char *key, const char *objectName) {
+			auto *label = new QLabel(NppUiLanguage::port(key), this);
+			label->setObjectName(QLatin1String(objectName));
+			label->setWordWrap(true);
+			label->setTextInteractionFlags(textFlags);
+			layout->addWidget(label);
+			return label;
+		};
+		// The required independence statement, the credits line and the AI-agent
+		// development note — the exact wording lives in translations/*.json.
+		addText("about.tagline", "taglineLabel");
+		addText("about.credits", "creditsLabel");
+		addText("about.ai-note", "aiNoteLabel");
+
+		// Every public link of the port plus the explicitly separate link to the
+		// original product. Plain text with real anchors wraps inside one label,
+		// so a narrow window never clips a URL; the palette link colours follow
+		// the active dark or light theme by themselves.
+		const QString teamAnchor = NppUiLanguage::port("about.team-anchor");
+		const QString home = NppUiLanguage::port("about.link-home");
+		const QString docs = NppUiLanguage::port("about.link-docs");
+		const QString report = NppUiLanguage::port("about.link-report");
+		const QString discussions = NppUiLanguage::port("about.link-discussions");
+		const QString team = NppUiLanguage::port("about.link-team");
+		const QString original = NppUiLanguage::port("about.link-original");
+		// Link colour follows the window brightness, not the palette Link role:
+		// a QLabel honors neither setPalette(Link) nor a document style sheet
+		// (verified), and the stock link blue is unreadable on dark themes, so
+		// the readable direction is chosen deterministically and embedded inline.
+		const int windowLight = palette().color(QPalette::Window).lightness();
+		const QColor linkColor = windowLight < 128 ? QColor(150, 195, 255) : QColor(20, 60, 160);
+		const QString linkStyle = QStringLiteral(" style=\"color:%1\"").arg(linkColor.name());
+		auto anchor = [&linkStyle](const QString &url, const QString &caption) {
+			return QStringLiteral("<a href=\"%1\"%2>%3</a>").arg(url, linkStyle, caption.toHtmlEscaped());
+		};
+		const QString teamUrl = QLatin1String(portHomeUrl) + QStringLiteral("#") + teamAnchor;
+		const QString linksHtml = anchor(QLatin1String(portHomeUrl), home) + QStringLiteral(" · ")
+			+ anchor(QLatin1String(portDocsUrl), docs) + QStringLiteral(" · ")
+			+ anchor(QLatin1String(portReportUrl), report) + QStringLiteral(" · ")
+			+ anchor(QLatin1String(portIssuesUrl), discussions) + QStringLiteral(" · ")
+			+ anchor(teamUrl, team) + QStringLiteral("<br/>")
+			+ anchor(QLatin1String(originalHomeUrl), original);
+		auto *links = new QLabel(linksHtml, this);
+		links->setObjectName(QStringLiteral("linksLabel"));
+		links->setWordWrap(true);
+		links->setTextInteractionFlags(textFlags);
+		connect(links, &QLabel::linkActivated, this, [](const QString &link) { openUrl(link); });
+		layout->addWidget(links);
+
+
 		auto *licence = new QPlainTextEdit(aboutLicenceText, this);
 		licence->setObjectName(QStringLiteral("licenceText"));
 		licence->setReadOnly(true);
@@ -136,7 +230,7 @@ public:
 		buttons->addStretch(1);
 		buttons->addWidget(ok);
 		layout->addLayout(buttons);
-		resize(520, 420);
+		resize(560, 560);
 	}
 };
 

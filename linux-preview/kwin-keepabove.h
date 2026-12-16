@@ -242,7 +242,7 @@ public:
 		// selection happens afterwards through pid/type/uuid, so the fuzzy
 		// part is only a pre-filter exactly as designed by the runner.
 		for (const QString &keyword : Catalog::keepAboveKeywords())
-			_queries << QStringLiteral("Notepad++ ") + keyword;
+			_queries << QStringLiteral("Кусьпад++ ") + keyword;
 		_allQueries = _queries;
 		matchNext();
 		// A dead bus or a hung backend must never leave the operation

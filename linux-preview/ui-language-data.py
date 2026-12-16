@@ -95,6 +95,42 @@ def write_json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 
+# Rebranded captions of the "?" menu link entries. The numeric commands keep
+# upstream parity (positions, ids and count are untouched), but the product
+# they point to is Кусьпад++: the destinations live in about-tools.h and lead
+# to the port repository, its documentation, the bug report form and — because
+# Discussions are disabled — the Issues section. English captions apply to
+# every language without an explicit entry here: the port documentation exists
+# in English and Russian only, and a halfway-translated caption would still
+# send the user to one of those two pages.
+BRAND_MENU_CAPTIONS = {
+    "47000": {"ru": "О программе...", "en": "About Кусьпад++"},
+    "47001": {"ru": "Страница Кусьпад++", "en": "Кусьпад++ Home"},
+    "47002": {"ru": "Документация", "en": "Documentation"},
+    "47003": {"ru": "Сообщить об ошибке", "en": "Report a Bug"},
+    "47004": {"ru": "Обсуждения (Issues)", "en": "Discussions (Issues)"},
+}
+
+
+def apply_brand(language, data):
+    """The branded menu layer of one language catalog, shared verbatim with
+    tests/menu-parity.py so the comparator verifies the very captions the
+    runtime ships. Two ingredients: explicit captions of the link entries
+    (their destinations changed, not only the product name), and a substitution
+    of the application self-name in the remaining menu rows — inside the
+    running port every menu mention of the old name means this application,
+    except the User Defined Languages collection entry, which genuinely leads
+    to the upstream community catalogue and keeps the factual attribution."""
+    result = dict(data)
+    russian = language == "russian"
+    for command, captions in BRAND_MENU_CAPTIONS.items():
+        result[f"menu/Commands/{command}"] = captions["ru" if russian else "en"]
+    for identifier, value in result.items():
+        if identifier.startswith("menu/") and identifier != "menu/Commands/46301" and "Notepad++" in value:
+            result[identifier] = value.replace("Notepad++", "Кусьпад++")
+    return result
+
+
 def port_strings(language):
     extra = preview / "translations" / (language + ".json")
     if not extra.is_file():
@@ -128,7 +164,10 @@ def generate(output):
         languages[key] = {"name": names.get(key, root.attrib["name"]), "rtl": root.get("RTL") == "yes",
                           "locale": next((tag for tag, value in codes.items() if value == key), "")}
         # The project's supplements fill missing messages. Prefer nativeLang when it supplies one.
-        data = port_strings(key) | catalog(root)
+        # The rebrand layer comes last on purpose: the upstream catalog still
+        # names the original product in the link entries whose destinations
+        # this port points at its own repository.
+        data = apply_brand(key, port_strings(key) | catalog(root))
         # Some upstream translations break the tokens used for counts and user input.
         # Omitting just this entry lets the normal English fallback format it correctly.
         for identifier, expected in expected_tokens.items():

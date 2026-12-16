@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Notepad++
+Name=Кусьпад++
 GenericName=Text Editor
-Comment=Notepad++ Linux preview - free source code editor
+Comment=Кусьпад++ - free source code editor, unofficial Linux port of Notepad++
 Exec=notepad-plus-plus %F
 Icon=notepad-plus-plus
 Terminal=false

@@ -20,6 +20,7 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QTest>
+#include <QRegularExpression>
 
 #include <ScintillaEditBase.h>
 
@@ -123,10 +124,10 @@ void urlCommands(QMainWindow &window)
 	QObject::connect(&receiver, &QTextBrowser::anchorClicked, [&](const QUrl &url) { opened.append(url.toString()); });
 	QDesktopServices::setUrlHandler(QStringLiteral("https"), &receiver, "anchorClicked");
 	const struct { int id; const char *url; } cases[] = {
-		{IDM_HOMESWEETHOME, "https://notepad-plus-plus.org/"},
-		{IDM_PROJECTPAGE, "https://github.com/notepad-plus-plus/notepad-plus-plus/"},
-		{IDM_ONLINEDOCUMENT, "https://npp-user-manual.org/"},
-		{IDM_FORUM, "https://community.notepad-plus-plus.org/"},
+		{IDM_HOMESWEETHOME, "https://github.com/mavlenkov/kuspad-plus-plus"},
+		{IDM_PROJECTPAGE, "https://github.com/mavlenkov/kuspad-plus-plus/blob/linux-port/linux-preview/README.md"},
+		{IDM_ONLINEDOCUMENT, "https://github.com/mavlenkov/kuspad-plus-plus/issues/new?template=1-bug.yml"},
+		{IDM_FORUM, "https://github.com/mavlenkov/kuspad-plus-plus/issues"},
 	};
 	for (const auto &entry : cases)
 	{
@@ -135,7 +136,7 @@ void urlCommands(QMainWindow &window)
 		for (int spin = 0; spin < 100 && opened.size() == before; ++spin)
 			QTest::qWait(20);
 		check(opened.size() == before + 1, "desktop service invoked exactly once per command");
-		check(opened.last() == QLatin1String(entry.url), "exact official url opened through the desktop service");
+		check(opened.last() == QLatin1String(entry.url), "exact port url opened through the desktop service");
 	}
 	QDesktopServices::unsetUrlHandler(QStringLiteral("https"));
 }
@@ -164,7 +165,7 @@ void cmdLineArgsDialog(QMainWindow &window)
 	check(cli.waitForFinished(10000) && cli.exitCode() == 0, "--help exits successfully");
 	const QByteArray output = cli.readAllStandardOutput();
 	check(output == NppAbout::helpText().toUtf8(), "--help output byte-identical to the dialog text");
-	check(output.contains("treated as file names"), "unknown options documented as file names");
+	check(output.contains("even one spelled like an option"), "unknown options documented as file names");
 	check(!output.contains("rejected"), "no rejection wording for file arguments");
 }
 
@@ -185,13 +186,21 @@ void debugInfoDialog(QMainWindow &window, bool russian)
 	}
 	auto *info = inside<QPlainTextEdit>(dialog, "debugInfoText");
 	const QString text = info->toPlainText();
-	check(text.contains(QLatin1String("Notepad++ Linux preview")), "preview version fact");
+	check(text.contains(QString::fromUtf8("Кусьпад++")), "branded product fact");
+	check(!text.contains(QLatin1String("Notepad++ Linux preview")), "no stale preview product line");
 	// The version line carries exactly what --version prints for the same binary.
 	QProcess versionCli;
 	versionCli.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--version")});
 	check(versionCli.waitForFinished(10000) && versionCli.exitCode() == 0, "--version exits successfully");
 	const QString versionLine = QString::fromUtf8(versionCli.readAllStandardOutput()).trimmed();
-	check(versionLine.startsWith(QLatin1String("Notepad++ Linux preview ")), "--version format");
+	check(versionLine.startsWith(QString::fromUtf8("Кусьпад++ ")), "--version branded format");
+	// The upstream numeric base and the exact source revision stay visible:
+	// 8.9.9.1 of this tree plus the git describe in parentheses, and the build
+	// count of the revision in between whenever the tree sits past its tag.
+	check(versionLine.contains(QLatin1String("8.9.9.1")), "upstream numeric base in --version");
+	check(versionLine.contains(QRegularExpression(QStringLiteral("\(v?8\.9\.9\.1[^)]*\)"))), "git describe kept in --version");
+	if (versionLine.contains(QLatin1String(" build ")))
+		check(versionLine.contains(QRegularExpression(QStringLiteral(" build [1-9][0-9]* "))), "numeric build count in --version");
 	check(text.contains(versionLine), "debug info version identical to --version output");
 	check(text.contains(QLatin1String("Qt platform: offscreen")), "actual QPA platform reported, not the environment");
 	check(text.contains(QLatin1String("Display server: none (offscreen platform)")), "factual headless display state");
@@ -217,10 +226,37 @@ void aboutDialogBasics(QMainWindow &window)
 	check(licence->isReadOnly(), "licence read-only");
 	check(licence->toPlainText().startsWith(QLatin1String("This program is free software")), "upstream licence text verbatim");
 	check(licence->toPlainText().contains(QLatin1String("https://www.gnu.org/licenses/")), "licence tail");
-	auto *home = inside<QLabel>(dialog, "homeLink");
-	check(home->text().contains(QLatin1String("https://notepad-plus-plus.org/")), "home link shown");
 	auto *build = inside<QLabel>(dialog, "buildTime");
 	check(build->text().contains(QLatin1String("Build time:")), "build time shown");
+	// The branded identity block: product name and version, logo, the required
+	// independence statement, credits and the AI-agent development note.
+	auto *version = inside<QLabel>(dialog, "versionLabel");
+	check(version->text().startsWith(QString::fromUtf8("Кусьпад++ ")), "branded version line");
+	check(version->text().contains(QLatin1String("8.9.9.1")), "upstream numeric base in about");
+	auto *logo = inside<QLabel>(dialog, "logoLabel");
+	check(!logo->pixmap().isNull(), "approved logo artwork shown");
+	auto *tagline = inside<QLabel>(dialog, "taglineLabel");
+	check(tagline->text().contains(QLatin1String("Notepad++")), "upstream attribution in tagline");
+	check(tagline->text().contains(QRegularExpression(QStringLiteral("unofficial|неофициальн"), QRegularExpression::CaseInsensitiveOption)), "unofficial statement present");
+	check(tagline->text().contains(QRegularExpression(QStringLiteral("endorse|одобряет"), QRegularExpression::CaseInsensitiveOption)), "no-endorsement statement present");
+	auto *credits = inside<QLabel>(dialog, "creditsLabel");
+	check(credits->text().contains(QString::fromUtf8("Кусь")), "initiator credit");
+	check(credits->text().contains(QRegularExpression(QStringLiteral("Don Ho|Дон Хо"))), "original author credit");
+	check(credits->text().contains(QLatin1String("Kadabrus")), "wolf artwork credit");
+	auto *aiNote = inside<QLabel>(dialog, "aiNoteLabel");
+	check(aiNote->text().contains(QRegularExpression(QStringLiteral("AI agents|ИИ-агенты"))), "ai-agent development note");
+	check(aiNote->text().contains(QRegularExpression(QStringLiteral("15–17"))), "gpl warranty sections referenced");
+	// All public links in one wrapping label: port home/docs/report/issues, the
+	// team section anchor and the separately attributed original product site.
+	auto *links = inside<QLabel>(dialog, "linksLabel");
+	const QString html = links->text();
+	check(html.contains(QLatin1String("https://github.com/mavlenkov/kuspad-plus-plus")), "port home link present");
+	check(html.contains(QLatin1String("/blob/linux-port/linux-preview/README.md")), "documentation link present");
+	check(html.contains(QLatin1String("/issues/new?template=1-bug.yml")), "bug report link present");
+	check(html.contains(QString::fromUtf8("команда-и-вклад")) || html.contains(QLatin1String("team-and-contributions")), "team section anchor present");
+	check(html.contains(QLatin1String("https://notepad-plus-plus.org/")), "original product link present");
+	check(!html.contains(QLatin1String("npp-user-manual.org")), "no stale manual destination in port links");
+	check(!html.contains(QLatin1String("community.notepad-plus-plus.org")), "no stale forum destination in port links");
 	inside<QPushButton>(dialog, "okButton")->click();
 	QApplication::processEvents();
 	check(dialog->isHidden(), "about closed by OK");
