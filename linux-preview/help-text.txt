@@ -3,15 +3,29 @@ Usage: npp-linux-preview [options] [--] [file ...]
 Options accepted by this Linux binary:
   --version                  print the version and exit (only before "--")
   --help                     print this help and exit (only before "--")
+  -multiInst                 force a separate instance, even in mono-instance mode
   -nosession                 start without restoring the previous session
   -openSession               treat file arguments as session files to load
   -openFoldersAsWorkspace    open folder arguments in the workspace panel
   -monitor                   open files in monitoring (tail) mode
+  -l<name>                   apply the given language to the opened document
+  -udl=<name>                apply the user-defined language to the opened document
+  -n<num>                    go to the given 1-based line after opening
+  -c<num>                    go to the given 1-based column after opening
+  -x<num>                    horizontal window position at startup
+  -y<num>                    vertical window position at startup
   --demo                     start in demo mode without touching the session
   --                         end of options; the rest are literal file names
 
 Every remaining argument is a file path to open, even one spelled like an option.
-The Win32-only switches of upstream Notepad++ (-multiInst, -notepadStyleCmdline,
--pluginMessage, -x/-y/-c/-n/-l, -systemtray, -loadingTime, -alwaysOnTop,
--opengl and the like) are not implemented by the Linux port; like any unknown
-argument they are treated as file names.
+
+Multi-instance behaviour (Settings > Preferences > Multi-Instance & Date):
+  Default (mono-instance)    a launch while the editor is already running opens
+                             its files in the running window, activates it and
+                             exits; relative paths resolve against the caller's
+                             working directory
+  Always in multi-instance   every launch is a separate process; only the
+                             first one owns the session
+  Session in a new instance  like mono-instance for files, but opening a
+                             session file passes it to a new instance unless
+                             the current window is still empty

@@ -1,0 +1,619 @@
+"""Real-process multi-instance handoff tests: primary/repeat launch, explicit
+keys, separate profiles, startup race, dirty-document preservation, recovery,
+and the preference modes — all on isolated profiles inside the private desktop."""
+
+import os
+from pathlib import Path
+import resource
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import private_desktop
+
+preview = Path(__file__).resolve().parents[1]
+work = preview / "work"
+
+
+class Report:
+    def __init__(self, path):
+        self.fields = {}
+        self.docs = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.startswith("doc="):
+                digest, dirty, tooltip = line[4:].split(":", 2)
+                self.docs.append({"digest": digest, "dirty": dirty == "1", "tooltip": tooltip})
+            elif "=" in line:
+                key, value = line.split("=", 1)
+                self.fields[key] = value
+
+    def paths(self):
+        return [d["tooltip"] for d in self.docs if d["tooltip"].startswith("/")]
+
+    def digest_of(self, path):
+        for d in self.docs:
+            if d["tooltip"] == path:
+                return d["digest"]
+        return None
+
+    def dirty_docs(self):
+        return [d for d in self.docs if d["dirty"]]
+
+    def minimized(self):
+        return self.fields.get("minimized") == "1"
+
+
+class Profile:
+    def __init__(self, directory, base_env):
+        self.directory = directory
+        self.env = dict(base_env)
+        directory.mkdir(parents=True)
+        for var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "TMPDIR", "HOME"):
+            path = directory / var.lower()
+            path.mkdir(mode=0o700, exist_ok=True)
+            self.env[var] = str(path)
+        # XDG_RUNTIME_DIR stays the harness-private shared one (mode 0700).
+        self.ini = Path(self.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "linux-preview.ini"
+        self.session = Path(self.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "session"
+
+    def write_ini(self, text):
+        self.ini.parent.mkdir(parents=True, exist_ok=True)
+        self.ini.write_text(text, encoding="utf-8")
+
+
+class Instance:
+    def __init__(self, case, proc):
+        self.proc = proc
+        self.pid = proc.pid
+        self.report_path = case / f"{self.pid}.report"
+
+    def report(self):
+        try:
+            return Report(self.report_path)
+        except (FileNotFoundError, PermissionError):
+            return None
+
+    def alive(self):
+        return self.proc.poll() is None
+
+
+def wait_for(predicate, timeout, description):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.1)
+    raise RuntimeError(f"timeout: {description}")
+
+
+def start(case, profile, *args, cwd=None):
+    env = dict(profile.env, NPP_MI_DIR=str(case))
+    proc = subprocess.Popen([work / "npp-linux-preview", *[str(a) for a in args]], env=env,
+                            cwd=cwd or profile.directory,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return Instance(case, proc)
+
+
+def wait_report(instance, timeout=20):
+    wait_for(lambda: instance.report() is not None, timeout, f"report of pid {instance.pid}")
+
+
+def cleanup(case, instances):
+    for inst in instances:
+        if inst.alive():
+            try:
+                (case / f"quit-{inst.pid}").write_text("q")
+            except OSError:
+                pass
+    deadline = time.monotonic() + 15
+    for inst in instances:
+        remaining = max(0.1, deadline - time.monotonic())
+        try:
+            inst.proc.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            inst.proc.kill()
+            inst.proc.wait()
+
+
+def exercise(root, env):
+    failures = []
+
+    def check(ok, message):
+        if ok:
+            print(f"PASS {message}")
+        else:
+            print(f"FAIL {message}", file=sys.stderr)
+            failures.append(message)
+
+    # ---- scenario mono: forwarding, cwd-relative unicode path, repeat, activation, dirty, recovery ----
+    case = root / "mono"
+    case.mkdir()
+    profile = Profile(case / "profileA", env)
+    subdir = profile.directory / "папка с пробелами"
+    subdir.mkdir()
+    file_a = profile.directory / "первый файл.txt"
+    file_a.write_bytes(b"alpha\nbeta\n")
+    file_b = subdir / "документ с пробелами #1.txt"
+    file_b.write_bytes("текст с юникодом\n".encode())
+    instances = []
+    try:
+        primary = start(case, profile, file_a)
+        instances.append(primary)
+        wait_report(primary)
+        check(str(file_a) in primary.report().paths(), "mono: primary opens its own file")
+
+        forwarder = start(case, profile, "документ с пробелами #1.txt", cwd=subdir)
+        rc = forwarder.proc.wait(timeout=25)
+        check(rc == 0, "mono: second launch exits rc=0 after the handoff")
+        wait_for(lambda: primary.report() is not None and str(file_b) in primary.report().paths(),
+                 15, "forwarded unicode path in primary")
+        check(True, "mono: cwd-relative unicode path with spaces resolved against the caller cwd")
+
+        again = start(case, profile, file_b)
+        again.proc.wait(timeout=25)
+        wait_for(lambda: primary.report() is not None and primary.report().paths().count(str(file_b)) >= 1, 10, "re-forward visible")
+        time.sleep(0.6)
+        check(primary.report().paths().count(str(file_b)) == 1, "mono: repeated opening does not duplicate the document")
+
+        (case / f"minimize-{primary.pid}").write_text("m")
+        wait_for(lambda: primary.report() is not None and primary.report().minimized(), 10, "primary minimized")
+        activator = start(case, profile)
+        activator.proc.wait(timeout=25)
+        wait_for(lambda: primary.report() is not None and not primary.report().minimized(),
+                 10, "primary restored by the activation")
+        check(True, "mono: file-less launch reactivates the running window and exits")
+
+        (case / f"edit-{primary.pid}").write_text("e")
+        wait_for(lambda: primary.report() is not None and len(primary.report().dirty_docs()) == 1,
+                 10, "primary dirty after the edit trigger")
+        dirty_before = primary.report().dirty_docs()[0]
+        extra = start(case, profile, file_b)
+        extra.proc.wait(timeout=25)
+        time.sleep(0.8)
+        after = primary.report()
+        dirty_after = [d for d in after.dirty_docs() if d["tooltip"] == dirty_before["tooltip"]]
+        check(dirty_after and dirty_after[0]["digest"] == dirty_before["digest"],
+              "mono: the handoff preserves the dirty document byte state")
+
+        # the periodic snapshot is crash protection, not a live mirror: kill
+        # only after the edit actually reached the backup store
+        def backup_captured():
+            # the snapshot writes the buffer BEFORE the manifest references it:
+            # only a session.xml entry pointing at a backup that already holds
+            # the edit proves the kill-safe generation is complete
+            try:
+                import xml.etree.ElementTree as ET
+                for entry in ET.parse(profile.session / "session.xml").findall("./Session/mainView/File"):
+                    name = entry.get("backupFilePath")
+                    if entry.get("filename") == dirty_before["tooltip"] and name and Path(name).name == name:
+                        return b"mi-insert" in (profile.session / name).read_bytes()
+            except (OSError, ET.ParseError):
+                pass
+            return False
+        wait_for(backup_captured, 30, "edit captured in the session backup store")
+        killed_digest = primary.report().digest_of(dirty_before["tooltip"])
+        primary.proc.kill()
+        primary.proc.wait()
+        instances.remove(primary)
+        recovered = start(case, profile)
+        instances.append(recovered)
+        try:
+            wait_for(lambda: recovered.report() is not None
+                     and recovered.report().digest_of(dirty_before["tooltip"]) == killed_digest,
+                     25, "recovery restores the exact dirty bytes after SIGKILL")
+        except RuntimeError:
+            rep = recovered.report()
+            print(f"DIAG recovery: alive={recovered.alive()} wanted={killed_digest} path={dirty_before['tooltip']}", file=sys.stderr)
+            print(f"DIAG recovery docs: {rep.docs if rep else None}", file=sys.stderr)
+            print(f"DIAG session files: {sorted(p.name for p in profile.session.rglob('*') if p.is_file())}", file=sys.stderr)
+            raise
+        check(True, "mono: crash recovery of the dirty document is intact after the handoff era")
+    finally:
+        cleanup(case, instances)
+
+    # ---- scenario explicit: -multiInst stays independent, -nosession forwards ----
+    case = root / "explicit"
+    case.mkdir()
+    profile = Profile(case / "profileB", env)
+    file_a = profile.directory / "a.txt"
+    file_a.write_bytes(b"a\n")
+    file_b = profile.directory / "b.txt"
+    file_b.write_bytes(b"b\n")
+    file_c = profile.directory / "c.txt"
+    file_c.write_bytes(b"c\n")
+    instances = []
+    try:
+        primary = start(case, profile, file_a)
+        instances.append(primary)
+        wait_report(primary)
+        independent = start(case, profile, "-multiInst", file_b)
+        instances.append(independent)
+        time.sleep(4)
+        check(independent.alive(), "explicit -multiInst: process stays an independent instance")
+        wait_for(lambda: independent.report() is not None and str(file_b) in independent.report().paths(),
+                 10, "independent instance report")
+        time.sleep(1.0)
+        check(str(file_b) not in primary.report().paths(), "explicit -multiInst: the primary never receives the file")
+
+        nosession = start(case, profile, "-nosession", file_c)
+        rc = nosession.proc.wait(timeout=25)
+        wait_for(lambda: primary.report() is not None and str(file_c) in primary.report().paths(),
+                 15, "-nosession forwarded into the running window")
+        check(rc == 0, "explicit -nosession: forwarded into the running instance, winmain semantics")
+    finally:
+        cleanup(case, instances)
+
+    # ---- scenario profiles: separate profiles never meet ----
+    case = root / "profiles"
+    case.mkdir()
+    profile_a = Profile(case / "one", env)
+    profile_b = Profile(case / "two", env)
+    file_a = profile_a.directory / "a.txt"
+    file_a.write_bytes(b"a\n")
+    file_b = profile_b.directory / "b.txt"
+    file_b.write_bytes(b"b\n")
+    instances = []
+    try:
+        first = start(case, profile_a, file_a)
+        instances.append(first)
+        wait_report(first)
+        second = start(case, profile_b, file_b)
+        instances.append(second)
+        time.sleep(4)
+        check(second.alive(), "separate profiles: the second process is its own instance")
+        time.sleep(1.5)
+        check(str(file_b) not in first.report().paths(), "separate profiles: no cross-profile forwarding")
+    finally:
+        cleanup(case, instances)
+
+    # ---- scenario race: simultaneous first launches ----
+    case = root / "race"
+    case.mkdir()
+    profile = Profile(case / "profileR", env)
+    file_1 = profile.directory / "r1.txt"
+    file_1.write_bytes(b"r1\n")
+    file_2 = profile.directory / "r2.txt"
+    file_2.write_bytes(b"r2\n")
+    instances = []
+    try:
+        one = start(case, profile, file_1)
+        two = start(case, profile, file_2)
+        instances.extend([one, two])
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            time.sleep(0.5)
+            states = [(i, i.proc.poll()) for i in (one, two)]
+            survivors = [i for i, poll in states if poll is None]
+            exited = [i for i, poll in states if poll is not None]
+            if len(survivors) == 1:
+                rep = survivors[0].report()
+                if rep is not None and str(file_1) in rep.paths() and str(file_2) in rep.paths():
+                    break
+            if not survivors:
+                break
+        survivors = [i for i in (one, two) if i.alive()]
+        exited = [i for i in (one, two) if not i.alive()]
+        outcome = (len(survivors) == 1 and len(exited) == 1 and exited[0].proc.returncode == 0
+                   and survivors[0].report() is not None
+                   and str(file_1) in survivors[0].report().paths() and str(file_2) in survivors[0].report().paths())
+        check(outcome, "race: exactly one instance survives with both files, the forwarder exits rc=0")
+    finally:
+        cleanup(case, instances)
+
+    # ---- scenario death: server death never loses the request ----
+    case = root / "death"
+    case.mkdir()
+    profile = Profile(case / "profileD", env)
+    file_a = profile.directory / "a.txt"
+    file_a.write_bytes(b"a\n")
+    file_b = profile.directory / "b.txt"
+    file_b.write_bytes(b"b\n")
+    instances = []
+    try:
+        primary = start(case, profile, file_a)
+        wait_report(primary)
+        primary.proc.kill()
+        primary.proc.wait()
+        survivor = start(case, profile, file_b)
+        instances.append(survivor)
+        time.sleep(4)
+        check(survivor.alive(), "server death: the next launch continues as a full instance")
+        wait_for(lambda: survivor.report() is not None and str(file_b) in survivor.report().paths(),
+                 10, "fallback instance opened its file")
+        check(True, "server death: the file opens locally instead of vanishing with the dead window")
+    finally:
+        cleanup(case, instances)
+
+    # ---- scenario multi-preference: Always in multi-instance mode ----
+    case = root / "multi"
+    case.mkdir()
+    profile = Profile(case / "profileM", env)
+    profile.write_ini("[MultiInstance]\nMode=2\n")
+    file_a = profile.directory / "a.txt"
+    file_a.write_bytes(b"a\n")
+    file_b = profile.directory / "b.txt"
+    file_b.write_bytes(b"b\n")
+    instances = []
+    try:
+        first = start(case, profile, file_a)
+        instances.append(first)
+        wait_report(first)
+        second = start(case, profile, file_b)
+        instances.append(second)
+        time.sleep(4)
+        check(second.alive(), "multi preference: every launch is an independent instance")
+        wait_for(lambda: second.report() is not None and str(file_b) in second.report().paths(),
+                 10, "second independent instance report")
+        time.sleep(1.0)
+        check(str(file_b) not in first.report().paths(), "multi preference: no forwarding happens")
+    finally:
+        cleanup(case, instances)
+
+    # ---- scenario session-mode: multiInstOnSession forwards files, -openSession loads in place ----
+    case = root / "sessionmode"
+    case.mkdir()
+    profile = Profile(case / "profileS", env)
+    profile.write_ini("[MultiInstance]\nMode=1\n")
+    file_a = profile.directory / "a.txt"
+    file_a.write_bytes(b"a\n")
+    file_b = profile.directory / "b.txt"
+    file_b.write_bytes(b"b\n")
+    in_session = profile.directory / "in-session.txt"
+    in_session.write_bytes(b"inside\n")
+    instances = []
+    try:
+        # produce a REAL session file first: an instance that owns the session,
+        # then graceful quit — its session.xml is the fixture.
+        seeder = start(case, profile, in_session)
+        instances.append(seeder)
+        wait_report(seeder)
+        (case / f"quit-{seeder.pid}").write_text("q")
+        rc = seeder.proc.wait(timeout=20)
+        instances.remove(seeder)
+        session_xml = profile.session / "session.xml"
+        bundle = profile.directory / "bundle.xml"
+        if rc == 0 and session_xml.exists():
+            shutil.copy(session_xml, bundle)
+        check(bundle.exists(), "session-mode: real session file fixture produced")
+
+        primary = start(case, profile, file_a)
+        instances.append(primary)
+        wait_report(primary)
+        forwarder = start(case, profile, file_b)
+        rc = forwarder.proc.wait(timeout=25)
+        check(rc == 0, "session-in-instance mode: plain files still forward like mono")
+        wait_for(lambda: primary.report() is not None and str(file_b) in primary.report().paths(),
+                 15, "forwarded file appears")
+        sessioned = start(case, profile, "-openSession", bundle)
+        rc = sessioned.proc.wait(timeout=25)
+        wait_for(lambda: primary.report() is not None and str(in_session) in primary.report().paths(),
+                 15, "forwarded -openSession loads the session into the running window")
+        check(rc == 0, "session-in-instance mode: -openSession handoff exits cleanly")
+    finally:
+        cleanup(case, instances)
+
+    # ---- scenario interactive-spawn: multiInstOnSession passes a session file to a NEW instance ----
+    case = root / "spawn"
+    case.mkdir()
+    profile = Profile(case / "profileI", env)
+    profile.write_ini("[MultiInstance]\nMode=1\n")
+    file_a = profile.directory / "a.txt"
+    file_a.write_bytes(b"a\n")
+    in_session = profile.directory / "in-session.txt"
+    in_session.write_bytes(b"inside\n")
+    instances = []
+    try:
+        seeder = start(case, profile, in_session)
+        instances.append(seeder)
+        wait_report(seeder)
+        (case / f"quit-{seeder.pid}").write_text("q")
+        seeder.proc.wait(timeout=20)
+        instances.remove(seeder)
+        session_xml = profile.session / "session.xml"
+        bundle = profile.directory / "bundle.xml"
+        shutil.copy(session_xml, bundle)
+        # the seeder instance is gone; clean its report so child detection is unambiguous
+        for stale in case.glob("*.report"):
+            stale.unlink()
+        # the seeded session store must NOT restore in-session.txt into the
+        # primary through the ordinary session restore — only the spawned
+        # child may carry it
+        shutil.rmtree(profile.session)
+
+        primary = start(case, profile, file_a)
+        instances.append(primary)
+        wait_report(primary)
+        before_pids = {int(p.name.split(".")[0]) for p in case.glob("*.report")}
+        (case / f"session-open-{primary.pid}").write_text(str(bundle))
+        # a NEW independent process must appear carrying -multiInst -nosession -openSession
+        def child_report():
+            for path in case.glob("*.report"):
+                pid = int(path.name.split(".")[0])
+                if pid in before_pids:
+                    continue
+                try:
+                    rep = Report(path)
+                except (FileNotFoundError, PermissionError):
+                    continue
+                args = rep.fields.get("args", "")
+                if "-multiInst" in args and "-nosession" in args and "-openSession" in args:
+                    return rep, pid
+            return None
+        wait_for(lambda: child_report() is not None, 30, "interactive session open spawns -multiInst -nosession -openSession child")
+        rep, child_pid = child_report()
+        child_alive = Path(f"/proc/{child_pid}").exists()
+        check(child_alive, "interactive spawn: the session child is an independent running instance")
+        wait_for(lambda: child_report() is not None and str(in_session) in (child_report()[0].paths() or []),
+                 15, "session child opened the session documents")
+        time.sleep(1.0)
+        check(str(in_session) not in primary.report().paths(),
+              "interactive spawn: the non-empty primary keeps its own documents only")
+    finally:
+        cleanup(case, instances)
+        # the spawned child is not in instances — terminate it by its own trigger if still around
+        for path in case.glob("*.report"):
+            pid = int(path.name.split(".")[0])
+            try:
+                (case / f"quit-{pid}").write_text("q")
+            except OSError:
+                pass
+        time.sleep(1.5)
+
+    # ---- scenario radio-persistence: the preference radio writes the setting live ----
+    case = root / "radio"
+    case.mkdir()
+    profile = Profile(case / "profileP", env)
+    file_a = profile.directory / "a.txt"
+    file_a.write_bytes(b"a\n")
+    instances = []
+    try:
+        primary = start(case, profile, file_a)
+        instances.append(primary)
+        wait_report(primary)
+        (case / f"prefs-{primary.pid}").write_text("p")
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not profile.ini.exists():
+            time.sleep(0.3)
+        text = profile.ini.read_text(encoding="utf-8") if profile.ini.exists() else ""
+        check("Mode=2" in text or "Mode = 2" in text.replace("  ", " "),
+              "radio: Always-multi toggle in the real preferences dialog persists Mode=2")
+    finally:
+        cleanup(case, instances)
+
+    # ---- scenario writeback: -openSession in an empty session-mode instance, exit saves back safely ----
+    case = root / "writeback"
+    case.mkdir()
+    profile = Profile(case / "profileW", env)
+    profile.write_ini("[MultiInstance]\nMode=1\n")
+    in_session = profile.directory / "in-session.txt"
+    in_session.write_bytes(b"inside\n")
+    other = profile.directory / "other.txt"
+    other.write_bytes(b"other\n")
+    instances = []
+    try:
+        seeder = start(case, profile, in_session, other)
+        instances.append(seeder)
+        wait_report(seeder)
+        (case / f"quit-{seeder.pid}").write_text("q")
+        seeder.proc.wait(timeout=20)
+        instances.remove(seeder)
+        bundle = profile.directory / "bundle.xml"
+        shutil.copy(profile.session / "session.xml", bundle)
+        original_bytes = bundle.read_bytes()
+        shutil.rmtree(profile.session)
+        for stale in case.glob("*.report"):
+            stale.unlink()
+
+        # 1. successful load in an empty instance: the exit writes the session back
+        loader = start(case, profile, "-nosession", "-openSession", bundle)
+        instances.append(loader)
+        wait_report(loader)
+        wait_for(lambda: loader.report() is not None and str(in_session) in loader.report().paths(),
+                 15, "writeback: -openSession standalone window opened the session documents")
+        time.sleep(1.0)
+        before_mtime = bundle.stat().st_mtime_ns
+        (case / f"quit-{loader.pid}").write_text("q")
+        rc = loader.proc.wait(timeout=20)
+        instances.remove(loader)
+        rewritten = bundle.read_bytes()
+        check(rc == 0 and bundle.exists() and b"in-session.txt" in rewritten,
+              "writeback: standalone -openSession window saves the named session on exit")
+        check(bundle.stat().st_mtime_ns != before_mtime or rewritten != original_bytes,
+              "writeback: the file is actually rewritten")
+
+        # 2. externally modified file is never clobbered: the writeback must skip it
+        external = b"<!-- external edit -->" + rewritten
+        loader2 = start(case, profile, "-nosession", "-openSession", bundle)
+        instances.append(loader2)
+        wait_report(loader2)
+        wait_for(lambda: loader2.report() is not None and str(in_session) in loader2.report().paths(),
+                 15, "writeback2: session loaded again")
+        bundle.write_bytes(external)
+        (case / f"quit-{loader2.pid}").write_text("q")
+        loader2.proc.wait(timeout=20)
+        instances.remove(loader2)
+        check(bundle.read_bytes() == external, "writeback: externally modified session file is left untouched")
+
+        # 3. a failed load never tracks the file: the corrupt file survives the exit byte-exact
+        corrupt = profile.directory / "corrupt.xml"
+        corrupt.write_bytes(b"<NotepadPlus><Session>\x00\xff interrupted")
+        corrupt_bytes = corrupt.read_bytes()
+        loader3 = start(case, profile, "-nosession", "-openSession", corrupt)
+        instances.append(loader3)
+        (case / f"dismiss-{loader3.pid}").write_text("d")
+        wait_report(loader3)
+        time.sleep(1.5)
+        (case / f"quit-{loader3.pid}").write_text("q")
+        loader3.proc.wait(timeout=20)
+        instances.remove(loader3)
+        check(corrupt.read_bytes() == corrupt_bytes, "writeback: a session file that failed to load is never overwritten")
+    finally:
+        cleanup(case, instances)
+
+    # ---- scenario nosession-protection: forwarded -nosession keeps crash protection ----
+    case = root / "nosessionprot"
+    case.mkdir()
+    profile = Profile(case / "profileN", env)
+    file_a = profile.directory / "a.txt"
+    file_a.write_bytes(b"a\n")
+    file_c = profile.directory / "c.txt"
+    file_c.write_bytes(b"c\n")
+    instances = []
+    try:
+        primary = start(case, profile, file_a)
+        instances.append(primary)
+        wait_report(primary)
+        nosession = start(case, profile, "-nosession", file_c)
+        nosession.proc.wait(timeout=25)
+        wait_for(lambda: primary.report() is not None and str(file_c) in primary.report().paths(),
+                 15, "-nosession forwarded")
+        (case / f"edit-{primary.pid}").write_text("e")
+        wait_for(lambda: primary.report() is not None and len(primary.report().dirty_docs()) >= 1,
+                 10, "dirty after edit")
+        # continuous snapshot protection must keep running after the forwarded -nosession
+        def captured():
+            try:
+                return any(b"mi-insert" in p.read_bytes() for p in profile.session.rglob("*") if p.is_file())
+            except OSError:
+                return False
+        wait_for(captured, 30, "snapshot still protects edits after forwarded -nosession")
+        check(True, "forwarded -nosession: continuous snapshot protection of unsaved edits keeps running")
+    finally:
+        cleanup(case, instances)
+
+    if failures:
+        raise RuntimeError(f"{len(failures)} multi-instance checks failed: {failures}")
+    print("PASS multi-instance: mono handoff, activation, repeat-open, cwd/unicode resolution, dirty preservation, recovery, explicit keys, separate profiles, race, server death, preference modes")
+
+
+def main():
+    scratch = work
+    scratch.mkdir(parents=True, exist_ok=True)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    with tempfile.TemporaryDirectory(prefix="multi-instance-", dir=scratch) as temp:
+        root = Path(temp)
+        env, runtime, bus = private_desktop.prepare(root)
+        env.update(QT_QPA_PLATFORM="offscreen", QT_QPA_PLATFORMTHEME="generic", XDG_CURRENT_DESKTOP="generic")
+        subprocess.run([preview / "run.sh", "--build-only"], env=env, check=True)
+        scintilla = preview.parent / "scintilla"
+        probe = root / "libmulti-instance-probe.so"
+        subprocess.run(["c++", "-std=c++17", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
+                        "-I" + str(scintilla / "qt/ScintillaEditBase"), "-I" + str(scintilla / "include"),
+                        "-I" + str(scintilla / "src"), "-I" + str(preview.parent / "lexilla/include"),
+                        "-I" + str(preview.parent / "PowerEditor/src"),
+                        str(preview / "tests/multi-instance.cpp"), "@" + str(work / "qt-widgets.flags"),
+                        "-o", probe], env=env, check=True)
+        env["LD_PRELOAD"] = probe.name
+        env["LD_LIBRARY_PATH"] = str(root) + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
+        try:
+            exercise(root, env)
+        finally:
+            private_desktop.stop(bus)
+            private_desktop.release(runtime)
+
+
+if __name__ == "__main__":
+    main()

@@ -102,6 +102,7 @@
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QStatusBar>
+#include <QThread>
 #include <QTimer>
 #include <sys/file.h>
 #include <QUrl>
@@ -175,6 +176,7 @@
 #include "search-messages.h"
 #include "search-results.h"
 #include "style-configurator.h"
+#include "instance-ipc.h"
 #include "session-store.h"
 #include "session-view.h"
 #include "system-readonly.h"
@@ -1380,7 +1382,14 @@ public:
 	void openWorkspace(const QStringList &directories, bool replace);
 	void finishStartup();
 	bool startSession(bool bypass, bool demo, bool monitorOnOpen);
-	void loadSessionFile(const QString &path);
+	bool loadSessionFile(const QString &path);
+	void openSessionInteractively(const QString &path);
+	bool writeLoadedSessionBack();
+	void trackLoadedSession(const QString &path);
+	// WM_COPYDATA receiver of the original: another process asked this — the
+	// first — instance to open its command line. Paths are resolved against
+	// the caller's working directory, not this process's one.
+	void receiveHandoff(const QByteArray &cwd, const QList<QByteArray> &rawArgs);
 	// Command line handoff of the instance transfer commands: the document
 	// they traveled with and its explicitly chosen language.
 	DocumentPage *currentDocumentPublic() const { return currentDocument(); }
@@ -1560,6 +1569,15 @@ private:
 	bool _checkingFiles = false;
 	bool _restoring = false;
 	bool _restoreIncomplete = false;
+	// winmain.cpp WM_COPYDATA receiver side: a command line forwarded into this
+	// instance carrying -nosession flips exactly the original's
+	// _isCmdlineNosessionActivated — the exit-time session write is skipped,
+	// while the continuous snapshot protection keeps running unchanged.
+	bool _forwardedNoSession = false;
+	// setLoadedSessionFilePath of the original: a session file loaded into an
+	// otherwise empty instance under the multiInstOnSession choice is written
+	// back automatically on exit.
+	QString _loadedSessionFile, _loadedSessionStamp;
 	bool _snapshotQueued = false;
 	bool _sessionChanged = true;
 	bool _retirePrevious = false;
@@ -1855,9 +1873,117 @@ private:
 	bool snapshot(bool includeChanges, QString &error, const QSet<DocumentState *> *discarded = nullptr);
 	void periodicSnapshot();
 	void saveSessionFile();
+	void collectSessionFile(NppSession::Document &session) const;
 	NppSession::File sessionFileInfo(DocumentPage *page) const;
 	void applySessionFile(DocumentPage *page, const NppSession::File &entry);
 };
+
+namespace {
+
+// The command line of the original winmain.cpp as the Linux port implements
+// it, parsed once and shared verbatim between a fresh process startup and a
+// handoff forwarded into the running first instance — the receiver treats
+// the bytes exactly as if they had been its own argv.
+struct CommandLineInput
+{
+	QStringList paths;
+	bool demo = false, noSession = false, openSession = false, monitor = false, foldersAsWorkspace = false, multiInst = false;
+	QString lang, udl, transferAck;
+	int line = 0, column = 0, x = -1, y = -1;
+};
+
+CommandLineInput parseCommandLineArgs(const QStringList &arguments)
+{
+	CommandLineInput input;
+	bool parseOptions = true;
+	for (const auto &arg : arguments)
+	{
+		if (parseOptions && arg == "--")
+			parseOptions = false;
+		else if (parseOptions && arg == "--demo")
+			input.demo = true;
+		else if (parseOptions && arg == "-nosession")
+			input.noSession = true;
+		else if (parseOptions && arg == "-openSession")
+			input.openSession = true;
+		else if (parseOptions && arg == "-openFoldersAsWorkspace")
+			input.foldersAsWorkspace = true;
+		else if (parseOptions && arg == "-monitor")
+			input.monitor = true;
+		else if (parseOptions && arg == "-multiInst")
+			input.multiInst = true;
+		else if (parseOptions && arg.startsWith("-l") && arg.size() > 2)
+			input.lang = arg.mid(2);
+		else if (parseOptions && arg.startsWith("-udl=") && arg.size() > 5)
+			input.udl = arg.mid(5);
+		else if (parseOptions && arg.startsWith("-n") && arg.size() > 2)
+			input.line = arg.mid(2).toInt();
+		else if (parseOptions && arg.startsWith("-c") && arg.size() > 2)
+			input.column = arg.mid(2).toInt();
+		else if (parseOptions && arg.startsWith("-x") && arg.size() > 2)
+			input.x = arg.mid(2).toInt();
+		else if (parseOptions && arg.startsWith("-y") && arg.size() > 2)
+			input.y = arg.mid(2).toInt();
+		else if (parseOptions && arg.startsWith("-transferAck="))
+			input.transferAck = arg.mid(strlen("-transferAck="));
+		else
+			input.paths.append(arg);
+	}
+	return input;
+}
+
+// The original's instance handoff document options, applied to the document
+// they traveled with: the explicitly chosen language (overriding detection),
+// then the exact 1-based line and column the caret came from.
+void applyCommandLineDocumentOptions(PreviewWindow &window, const CommandLineInput &input)
+{
+	if (!input.udl.isEmpty())
+		if (auto *page = window.currentDocumentPublic())
+			if (const int command = NppUdl::Store::instance().commandForName(input.udl))
+				window.setDocumentLanguagePublic(page, command);
+	if (!input.lang.isEmpty())
+		if (auto *page = window.currentDocumentPublic())
+		{
+			const auto needle = input.lang.toUtf8();
+			for (int command : Languages::commands())
+				if (Languages::internalName(command).toUtf8() == needle)
+				{
+					window.setDocumentLanguagePublic(page, command);
+					break;
+				}
+			// getLangIDFromStr of the original scans the complete
+			// _langNameInfoArray, where the embedded-JavaScript row carries
+			// the exact public name "javascript" before the standalone
+			// "javascript.js" row. langTypeToCommandID maps both rows to
+			// the same JavaScript menu command, so honouring that hidden
+			// alias here preserves the user's -ljavascript route without
+			// inventing a separate embedded-language menu entry.
+			if (needle == "javascript")
+				window.setDocumentLanguagePublic(page, IDM_LANG_JS);
+		}
+	if (input.line > 0 || input.column > 0)
+	{
+		// Loading is synchronous in openPaths, so the original's caret handoff
+		// is applied exactly once, right now, in the document it traveled
+		// with. Anything later — the user's first keystroke included — is
+		// never repositioned again.
+		if (auto *page = window.currentDocumentPublic())
+		{
+			const auto line = static_cast<sptr_t>(qMax(0, input.line - 1));
+			sptr_t pos = 0;
+			if (input.column > 0)
+				pos = page->send(SCI_FINDCOLUMN, static_cast<uptr_t>(line), static_cast<sptr_t>(input.column - 1));
+			else
+				pos = page->send(SCI_POSITIONFROMLINE, static_cast<uptr_t>(line));
+			page->send(SCI_SETSEL, static_cast<uptr_t>(pos), static_cast<sptr_t>(pos));
+			page->send(SCI_ENSUREVISIBLE, static_cast<uptr_t>(line));
+			page->send(SCI_SCROLLCARET);
+		}
+	}
+}
+
+} // namespace
+
 
 DocumentTabs *PreviewWindow::tabsFor(const DocumentPage *page) const
 {
@@ -2760,6 +2886,13 @@ void PreviewWindow::saveSessionFile()
 		loadWorkspaceState();
 		session.fileBrowser = _workspace->tree()->state();
 	}
+	collectSessionFile(session);
+	if (const auto error = NppSession::write(path, session); !error.isEmpty())
+		showFileError(NppUiLanguage::port("session.save-failed"), error, path);
+}
+
+void PreviewWindow::collectSessionFile(NppSession::Document &session) const
+{
 	session.activeView = _tabs == _views[1] ? 1 : 0;
 	for (int group = 0; group < 2; ++group)
 	{
@@ -2776,19 +2909,88 @@ void PreviewWindow::saveSessionFile()
 			view.files.append(sessionFileInfo(page));
 		}
 	}
-	const auto error = NppSession::write(path, session);
-	if (!error.isEmpty())
-		showFileError(NppUiLanguage::port("session.save-failed"), error, path);
 }
 
-void PreviewWindow::loadSessionFile(const QString &path)
+// fileOpenSession of the original NppIO.cpp: under the multi-instance or
+// open-session-in-a-new-instance choice a non-empty window passes the session
+// file to a fresh independent process instead of merging it into the current
+// one; an otherwise empty instance loads it in place and remembers the file
+// for the automatic write-back on exit.
+void PreviewWindow::openSessionInteractively(const QString &path)
+{
+	bool empty = true;
+	int pages = 0;
+	for (auto *tabs : _views)
+		for (int i = 0; i < tabs->count(); ++i)
+		{
+			++pages;
+			const auto *page = static_cast<DocumentPage *>(tabs->widget(i));
+			if (page->doc->source != Source::Untitled || page->isDirty())
+				empty = false;
+		}
+	empty = empty && pages <= 2;
+	const int mode = NppInstance::mode(_preferences);
+	if (!empty && (mode == NppInstance::SessionInInstance || mode == NppInstance::Multi))
+	{
+		// Exactly the original's ShellExecute argument order — no shell, one
+		// argument each, spaces and Unicode travel verbatim.
+		qint64 pid = 0;
+		QProcess::startDetached(QCoreApplication::applicationFilePath(),
+			{QStringLiteral("-multiInst"), QStringLiteral("-nosession"), QStringLiteral("-openSession"), path}, QString(), &pid);
+		return;
+	}
+	if (loadSessionFile(path) && empty && mode == NppInstance::SessionInInstance)
+		trackLoadedSession(path);
+}
+
+void PreviewWindow::receiveHandoff(const QByteArray &cwd, const QList<QByteArray> &rawArgs)
+{
+	// The WM_COPYDATA receiver path of NppBigSwitch.cpp: the command line is
+	// parsed exactly as if it were this process's own, but relative paths
+	// belong to the caller's working directory — the sender resolved nothing.
+	QStringList arguments;
+	for (const auto &raw : rawArgs)
+		arguments.append(QString::fromLocal8Bit(raw));
+	const auto input = parseCommandLineArgs(arguments);
+	const QString base = QFile::decodeName(cwd);
+	QStringList resolved;
+	for (const auto &path : input.paths)
+	{
+		if (path.isEmpty())
+			continue;
+		resolved.append(path.startsWith('/') ? path : QDir::cleanPath(base + '/' + path));
+	}
+	if (input.openSession)
+	{
+		for (const auto &path : resolved)
+			if (loadSessionFile(path) && resolved.size() == 1 && NppInstance::mode(_preferences) == NppInstance::SessionInInstance)
+				trackLoadedSession(path);
+	}
+	else if (input.foldersAsWorkspace)
+		openWorkspace(resolved, false);
+	else
+		openPaths(resolved, input.monitor);
+	applyCommandLineDocumentOptions(*this, input);
+	if (input.noSession)
+		_forwardedNoSession = true;
+	// NPPM_INTERNAL_RESTOREFROMMINIMIZED + SetForegroundWindow of the
+	// original: even a file-less launch reactivates the running window.
+	if (isMinimized())
+		showNormal();
+	else if (!isVisible())
+		show();
+	raise();
+	activateWindow();
+}
+
+bool PreviewWindow::loadSessionFile(const QString &path)
 {
 	NppSession::Document session;
 	const auto error = NppSession::read(path, session);
 	if (!error.isEmpty())
 	{
 		showFileError(NppUiLanguage::message("SessionFileInvalidError", "title"), error, path);
-		return;
+		return false;
 	}
 	auto *previous = currentDocument();
 	const bool wasRestoring = _restoring;
@@ -2890,6 +3092,7 @@ void PreviewWindow::loadSessionFile(const QString &path)
 	queueSnapshot();
 	if (!unsupported.isEmpty())
 		showFileError(NppUiLanguage::message("FileInaccessibleUserSession", "title"), NppUiLanguage::port("session.files-missing"), unsupported.join('\n'));
+	return true;
 }
 
 QMenu *PreviewWindow::pluginsMenuFor(const QString &path)
@@ -5935,6 +6138,41 @@ void PreviewWindow::addPreferencesMenu()
 		auto *instances = new QWidget(pages);
 		auto *instanceLayout = new QVBoxLayout(instances);
 		const auto panelLabel = [](int id) { return NppUiLanguage::dialog("Preference/MultiInstance", id); };
+		// IDD_PREFERENCE_SUB_MULTIINSTANCE: the MultiInstSetting radios of the
+		// original in their exact resource order — mono (default), always
+		// multi, session-in-new-instance — persisted as the original's
+		// GUIConfig values 0/2/1. Like the original restart note says, the
+		// choice shapes how NEW launches behave; a running instance keeps the
+		// role it started with.
+		auto *modeBox = new QGroupBox(panelLabel(IDC_MULTIINST_GB_STATIC), instances);
+		auto *modeLayout = new QVBoxLayout(modeBox);
+		auto *monoRadio = new QRadioButton(panelLabel(IDC_MONOINST_RADIO), modeBox);
+		monoRadio->setObjectName(QStringLiteral("multiInstanceMono"));
+		auto *multiRadio = new QRadioButton(panelLabel(IDC_MULTIINST_RADIO), modeBox);
+		multiRadio->setObjectName(QStringLiteral("multiInstanceAlways"));
+		auto *sessionRadio = new QRadioButton(panelLabel(IDC_SESSIONININST_RADIO), modeBox);
+		sessionRadio->setObjectName(QStringLiteral("multiInstanceSession"));
+		const int currentMode = NppInstance::mode(_preferences);
+		monoRadio->setChecked(currentMode == NppInstance::Mono);
+		multiRadio->setChecked(currentMode == NppInstance::Multi);
+		sessionRadio->setChecked(currentMode == NppInstance::SessionInInstance);
+		const auto storeMode = [this](int value) {
+			_preferences.setValue(QLatin1String(NppInstance::preferenceKey), value);
+			// The original's registry write is immediate — the very next launch
+			// already behaves accordingly. QSettings buffers ini writes, so
+			// flush explicitly: other processes read the file, not this memory.
+			_preferences.sync();
+		};
+		connect(monoRadio, &QRadioButton::toggled, &dialog, [storeMode](bool on) { if (on) storeMode(NppInstance::Mono); });
+		connect(multiRadio, &QRadioButton::toggled, &dialog, [storeMode](bool on) { if (on) storeMode(NppInstance::Multi); });
+		connect(sessionRadio, &QRadioButton::toggled, &dialog, [storeMode](bool on) { if (on) storeMode(NppInstance::SessionInInstance); });
+		modeLayout->addWidget(monoRadio);
+		modeLayout->addWidget(multiRadio);
+		modeLayout->addWidget(sessionRadio);
+		auto *restartNote = new QLabel(panelLabel(IDD_STATIC_RESTARTNOTE), modeBox);
+		restartNote->setWordWrap(true);
+		modeLayout->addWidget(restartNote);
+		instanceLayout->addWidget(modeBox);
 		auto *panels = new QGroupBox(panelLabel(IDC_PANEL_IGNORESESSION_GB_STATIC), instances);
 		auto *panelLayout = new QVBoxLayout(panels);
 		auto *description = new QLabel(panelLabel(IDD_STATIC_PANELSTATE_DESCRIPTION), panels);
@@ -9270,6 +9508,44 @@ void PreviewWindow::changeEvent(QEvent *event)
 		});
 }
 
+// writeSession back to the loaded session file of the original: the
+// multiInstOnSession choice carries "save session automatically on exit" —
+// a session file loaded into an otherwise empty instance is updated with the
+// final state of the tabs it started, silently like the original.
+void PreviewWindow::trackLoadedSession(const QString &path)
+{
+	const QFileInfo info(path);
+	_loadedSessionFile = path;
+	_loadedSessionStamp = QStringLiteral("%1:%2").arg(info.size()).arg(info.lastModified().toMSecsSinceEpoch());
+}
+
+// writeSession back to the loaded session file of the original — with the
+// safeguards the silent original leaves to chance: only a file that still is
+// exactly the one successfully read may be replaced. An externally modified
+// or replaced file is left untouched (the user's editor state still exits
+// normally — overwriting someone else's data is the worse side), a vanished
+// file is skipped like the original's doesFileExist check, and a genuine
+// write failure is never silent: it aborts the close exactly like the
+// session-snapshot failure of this port, so nothing is lost inaudibly.
+bool PreviewWindow::writeLoadedSessionBack()
+{
+	if (_loadedSessionFile.isEmpty())
+		return true;
+	const QFileInfo info(_loadedSessionFile);
+	if (!info.isFile())
+		return true;
+	if (QStringLiteral("%1:%2").arg(info.size()).arg(info.lastModified().toMSecsSinceEpoch()) != _loadedSessionStamp)
+		return true;
+	NppSession::Document session;
+	collectSessionFile(session);
+	if (const auto error = NppSession::write(_loadedSessionFile, session); !error.isEmpty())
+	{
+		showFileError(NppUiLanguage::commandCaption(IDM_FILE_SAVESESSION), error, _loadedSessionFile);
+		return false;
+	}
+	return true;
+}
+
 void PreviewWindow::closeEvent(QCloseEvent *event)
 {
 	// UDL controls edit a modeless scratch copy only until its upstream-style
@@ -9282,7 +9558,11 @@ void PreviewWindow::closeEvent(QCloseEvent *event)
 		return;
 	}
 	const bool ownsSession = _session && _session->writable() && !_restoreIncomplete;
-	const bool remember = ownsSession && _preferences.value(rememberSession, true).toBool();
+	// _isCmdlineNosessionActivated of the original: a forwarded -nosession
+	// stops the exit-time session save. Unlike a plain disabled session it
+	// must never CLEAR the store either — this instance restored and owns it,
+	// and wiping it would destroy the crash recovery of the user's edits.
+	const bool remember = ownsSession && _preferences.value(rememberSession, true).toBool() && !_forwardedNoSession;
 	QString error;
 	if (remember && _preferences.value(periodicBackup, true).toBool())
 	{
@@ -9338,6 +9618,11 @@ void PreviewWindow::closeEvent(QCloseEvent *event)
 		}
 		if (snapshot(true, error, &discarded))
 		{
+			if (!writeLoadedSessionBack())
+			{
+				event->ignore();
+				return;
+			}
 			_backupTimer.stop();
 			saveDockLayout();
 			saveProjectPanelSettings();
@@ -9375,10 +9660,15 @@ void PreviewWindow::closeEvent(QCloseEvent *event)
 	}
 	else
 	{
-		if (ownsSession && !_session->clear(error))
+		if (ownsSession && !_forwardedNoSession && !_session->clear(error))
 			showFileError(NppUiLanguage::port("session.clear-error"), error, {});
 		for (auto it = documents.crbegin(); it != documents.crend(); ++it)
 			_recentFiles->closed((*it)->doc->path);
+	}
+	if (!writeLoadedSessionBack())
+	{
+		event->ignore();
+		return;
 	}
 	_backupTimer.stop();
 	// The docking layout is window chrome, not session data: upstream keeps it
@@ -12527,7 +12817,7 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 			path = dialog.selectedFiles().constFirst();
 		rememberUsedDir(!path.isEmpty() ? QFileInfo(path).absolutePath() : dialog.directory().absolutePath());
 		if (!path.isEmpty())
-			loadSessionFile(path);
+			openSessionInteractively(path);
 	});
 	_saveAction = onCommand(IDM_FILE_SAVE, [this] { saveDocument(currentDocument()); });
 	onCommand(IDM_FILE_SAVEAS, [this] { saveAs(currentDocument()); });
@@ -12832,47 +13122,59 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 		return icon.isNull() ? QIcon(QStringLiteral(":/app/npp.ico")) : icon;
 	};
 	app.setWindowIcon(QIcon::fromTheme(QStringLiteral("notepad-plus-plus"), loadAppIcon()));
-	PreviewWindow window(track, editorGone, forget, exportSpellings, load, restore, save, search, matches, stats, sort, fileLoader);
-	QStringList paths;
-	bool parseOptions = true, demo = false, noSession = false, openSession = false, monitor = false, foldersAsWorkspace = false;
-	QString cmdlineLang, cmdlineUdl, transferAck;
-	int cmdlineLine = 0, cmdlineColumn = 0, cmdlineX = -1, cmdlineY = -1;
-	for (const auto &arg : app.arguments().mid(1))
+	const auto input = parseCommandLineArgs(app.arguments().mid(1));
+	const auto &paths = input.paths;
+	const bool demo = input.demo, noSession = input.noSession, openSession = input.openSession, monitor = input.monitor,
+		foldersAsWorkspace = input.foldersAsWorkspace;
+	const auto &transferAck = input.transferAck;
+	const int cmdlineX = input.x, cmdlineY = input.y;
+
+	// winmain.cpp mono-instance handoff: unless the user or the command line
+	// asked for a separate instance (-multiInst, the Always-in-multi-instance
+	// choice, or the port's own --demo scratch mode), a second launch forwards
+	// its exact argument vector and working directory to the running first
+	// instance and exits — exactly like the explorer "Edit with Notepad++"
+	// route of the original. The acknowledgement comes back only after the
+	// receiver really processed the request; without it this process simply
+	// continues as a full instance of its own, so a request is never lost.
+	const QSettings instanceSettings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	const int instanceMode = NppInstance::mode(instanceSettings);
+	const bool mayForward = !demo && !input.multiInst && instanceMode != NppInstance::Multi;
+	const QByteArray instanceSocket = NppInstance::socketName(instanceSettings);
+	QList<QByteArray> rawArguments;
+	for (int i = 1; i < argc; ++i)
+		rawArguments.append(QByteArray(argv[i]));
+	const QByteArray rawCwd = QFile::encodeName(QDir::currentPath());
+	if (mayForward)
 	{
-		if (parseOptions && arg == "--")
-			parseOptions = false;
-		else if (parseOptions && arg == "--demo")
-			demo = true;
-		else if (parseOptions && arg == "-nosession")
-			noSession = true;
-		else if (parseOptions && arg == "-openSession")
-			openSession = true;
-		else if (parseOptions && arg == "-openFoldersAsWorkspace")
-			foldersAsWorkspace = true;
-		else if (parseOptions && arg == "-monitor")
-			monitor = true;
-		else if (parseOptions && arg == "-multiInst")
+		// One attempt before any window exists: the common case of an already
+		// running instance exits here. When nobody listens yet this may be a
+		// simultaneous-startup race, which the bind below resolves decisively.
+		if (NppInstance::send(instanceSocket, rawCwd, rawArguments) == NppInstance::Handoff::Delivered)
+			return 0;
+	}
+	PreviewWindow window(track, editorGone, forget, exportSpellings, load, restore, save, search, matches, stats, sort, fileLoader);
+	// The nppInstance mutex role of the original: every real editing process —
+	// including -multiInst and -nosession ones — may become the first instance
+	// later launches forward to. Only --demo scratch windows never serve.
+	std::unique_ptr<NppInstance::Server> instanceServer;
+	if (!demo)
+		instanceServer = std::make_unique<NppInstance::Server>(instanceSocket,
+			[&window](const QByteArray &cwd, const QList<QByteArray> &args) { window.receiveHandoff(cwd, args); });
+	if (mayForward && instanceServer && !instanceServer->listening())
+	{
+		// Someone else won the bind race while this process was starting: the
+		// handoff target does exist after all — deliver and leave, unless the
+		// channel stays broken, in which case continuing as a full instance is
+		// the documented safe side.
+		for (int attempt = 0; attempt < 10; ++attempt)
 		{
-			// Accepted for the original's command line compatibility: the port
-			// has no single-instance handoff to opt out of — every process is
-			// already independent, which is exactly what -multiInst asks for.
+			if (NppInstance::send(instanceSocket, rawCwd, rawArguments) == NppInstance::Handoff::Delivered)
+				return 0;
+			QThread::msleep(200);
 		}
-		else if (parseOptions && arg.startsWith("-l") && arg.size() > 2)
-			cmdlineLang = arg.mid(2);
-		else if (parseOptions && arg.startsWith("-udl=") && arg.size() > 5)
-			cmdlineUdl = arg.mid(5);
-		else if (parseOptions && arg.startsWith("-n") && arg.size() > 2)
-			cmdlineLine = arg.mid(2).toInt();
-		else if (parseOptions && arg.startsWith("-c") && arg.size() > 2)
-			cmdlineColumn = arg.mid(2).toInt();
-		else if (parseOptions && arg.startsWith("-x") && arg.size() > 2)
-			cmdlineX = arg.mid(2).toInt();
-		else if (parseOptions && arg.startsWith("-y") && arg.size() > 2)
-			cmdlineY = arg.mid(2).toInt();
-		else if (parseOptions && arg.startsWith("-transferAck="))
-			transferAck = arg.mid(strlen("-transferAck="));
-		else
-			paths.append(arg);
+		instanceServer.reset();
+		std::fprintf(stderr, "npp-linux-preview: the running instance did not accept the handoff; continuing as a separate instance\n");
 	}
 	if (!window.startSession(noSession || demo, demo, monitor))
 		return 1;
@@ -12881,56 +13183,17 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 	else if (openSession)
 	{
 		for (const auto &path : paths)
-			window.loadSessionFile(path);
+		{
+			// loadCommandlineParams of the original: a single session file
+			// successfully loaded in the session-in-instance mode is the one
+			// written back automatically on exit.
+			if (window.loadSessionFile(path) && paths.size() == 1 && instanceMode == NppInstance::SessionInInstance)
+				window.trackLoadedSession(path);
+		}
 	}
 	else
 		window.openPaths(paths, monitor);
-	// The original's instance handoff options, applied to the document they
-	// traveled with: the explicitly chosen language (overriding detection),
-	// then the exact 1-based line and column the caret came from.
-	if (!cmdlineUdl.isEmpty())
-		if (auto *page = window.currentDocumentPublic())
-			if (const int command = NppUdl::Store::instance().commandForName(cmdlineUdl))
-				window.setDocumentLanguagePublic(page, command);
-	if (!cmdlineLang.isEmpty())
-		if (auto *page = window.currentDocumentPublic())
-		{
-			const auto needle = cmdlineLang.toUtf8();
-			for (int command : Languages::commands())
-				if (Languages::internalName(command).toUtf8() == needle)
-				{
-					window.setDocumentLanguagePublic(page, command);
-					break;
-				}
-			// getLangIDFromStr of the original scans the complete
-			// _langNameInfoArray, where the embedded-JavaScript row carries
-			// the exact public name "javascript" before the standalone
-			// "javascript.js" row. langTypeToCommandID maps both rows to
-			// the same JavaScript menu command, so honouring that hidden
-			// alias here preserves the user's -ljavascript route without
-			// inventing a separate embedded-language menu entry.
-			if (needle == "javascript")
-				window.setDocumentLanguagePublic(page, IDM_LANG_JS);
-		}
-	if (cmdlineLine > 0 || cmdlineColumn > 0)
-	{
-		// Loading is synchronous in openPaths, so the original's caret handoff
-		// is applied exactly once, right now, in the document it traveled
-		// with. Anything later — the user's first keystroke included — is
-		// never repositioned again.
-		if (auto *page = window.currentDocumentPublic())
-		{
-			const auto line = static_cast<sptr_t>(qMax(0, cmdlineLine - 1));
-			sptr_t pos = 0;
-			if (cmdlineColumn > 0)
-				pos = page->send(SCI_FINDCOLUMN, static_cast<uptr_t>(line), static_cast<sptr_t>(cmdlineColumn - 1));
-			else
-				pos = page->send(SCI_POSITIONFROMLINE, static_cast<uptr_t>(line));
-			page->send(SCI_SETSEL, static_cast<uptr_t>(pos), static_cast<sptr_t>(pos));
-			page->send(SCI_ENSUREVISIBLE, static_cast<uptr_t>(line));
-			page->send(SCI_SCROLLCARET);
-		}
-	}
+	applyCommandLineDocumentOptions(window, input);
 	if (!transferAck.isEmpty())
 	{
 		// The instance-transfer handshake: the parent keeps its copy of the
