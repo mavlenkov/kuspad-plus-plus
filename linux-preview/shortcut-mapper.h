@@ -197,7 +197,11 @@ inline int vkForQtKey(int qtKey, bool keypad = false, bool shift = false, quint3
 			return VK_OEM_102_;
 		if (shift)
 			return qtKey == Qt::Key_Less ? VK_OEM_COMMA_ : VK_OEM_PERIOD_;
-		return VK_OEM_102_;
+		// Without Shift a real non-ISO scan is some other layout's own key —
+		// never steal it for VK_OEM_102. Only the scan-less presses (foreign
+		// capture paths that cannot carry the scan, synthetic events) keep
+		// the legacy ISO meaning.
+		return scan == 0 ? VK_OEM_102_ : 0;
 	}
 	for (const auto &option : keyOptions)
 		if (option.qtKey == qtKey && option.keypad == keypad)
@@ -282,7 +286,16 @@ inline KeyStroke strokeFromSequence(const QKeySequence &sequence)
 	result.shift = (combined & int(Qt::ShiftModifier)) != 0;
 	const bool keypad = (combined & int(Qt::KeypadModifier)) != 0;
 	const int qtKey = combined & ~int(Qt::KeyboardModifierMask);
-	result.key = vkForQtKey(qtKey, keypad, result.shift);
+	// This parser round-trips sequences BUILT from strokes, and KeyStroke's
+	// own sequence form of a comma/period binding is the unshifted comma/
+	// period key — Key_Less in a stored sequence can only be the ISO <> key
+	// itself, so it must round-trip to VK_OEM_102 rather than be mistaken
+	// for a shifted comma. (Key_Greater never appears in that construction
+	// and keeps the physical-input semantics of vkForQtKey.)
+	if (!keypad && qtKey == Qt::Key_Less)
+		result.key = VK_OEM_102_;
+	else
+		result.key = vkForQtKey(qtKey, keypad, result.shift);
 	return result;
 }
 

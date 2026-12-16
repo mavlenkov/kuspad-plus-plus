@@ -882,6 +882,22 @@ void stageScintillaShifted(QMainWindow &window)
 		&& NppShortcutMapper::vkForQtKey(Qt::Key_Less, false, true, 0) == 0xbc
 		&& NppShortcutMapper::vkForQtKey(Qt::Key_Greater, false, true, 0) == 0xbe,
 		"shifted comma/period resolve to VK_OEM_COMMA/VK_OEM_PERIOD");
+	check(NppShortcutMapper::vkForQtKey(Qt::Key_Less, false, false, 59) == 0,
+		"a real non-ISO scan without Shift is never stolen for VK_OEM_102");
+	// Round trip of every keyOptions key with modifiers: a stroke built into
+	// its sequence form must parse back to the identical VK — Ctrl+Shift+<>
+	// (VK 226) included, where Key_Less in a stored sequence can only be the
+	// ISO key itself because comma bindings use the unshifted comma key.
+	for (const auto &option : NppShortcutMapper::keyOptions)
+		if (option.vk)
+		for (bool shiftBit : {false, true})
+		{
+			const NppShortcutMapper::KeyStroke stroke{true, false, shiftBit, option.vk};
+			const auto back = NppShortcutMapper::strokeFromSequence(stroke.sequence());
+			if (back.key != option.vk || back.ctrl != stroke.ctrl || back.shift != stroke.shift)
+				qFatal("General preferences: round trip lost VK %#x shift %d — got VK %#x shift %d",
+					option.vk, int(shiftBit), back.key, int(back.shift));
+		}
 	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
 	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
 	check(editor, "editor exists");

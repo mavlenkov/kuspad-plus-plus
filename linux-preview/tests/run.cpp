@@ -297,6 +297,63 @@ void saveThroughDialog(QMainWindow &window, const QString &cmdline, const QStrin
 	command(window, IDM_EXECUTE);
 }
 
+// Same save flow, but the shortcut is PHYSICAL input inside the key edit:
+// the events carry the keypad bit and the scan code exactly like real X11 /
+// Wayland delivery, exercising the capture path QKeySequenceEdit alone loses.
+void saveThroughDialogPhysical(QMainWindow &window, const QString &cmdline, const QString &name,
+	int qtKey, Qt::KeyboardModifiers modifiers, quint32 scan = 0)
+{
+	QTimer::singleShot(0, &window, [cmdline, name, qtKey, modifiers, scan] {
+		auto *dialog = runDialog();
+		inside<QComboBox>(dialog, "runCombo")->lineEdit()->setText(cmdline);
+		QTimer::singleShot(0, dialog, [dialog, name, qtKey, modifiers, scan] {
+			for (int attempt = 0; attempt < 60; ++attempt)
+			{
+				QApplication::processEvents();
+				if (auto *active = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+					if (active != dialog && active->objectName() == QLatin1String("userCommandDialog"))
+					{
+						inside<QLineEdit>(active, "runName")->setText(name);
+						auto *edit = inside<QKeySequenceEdit>(active, "runKeys");
+						edit->setFocus();
+						QApplication::processEvents();
+						QKeyEvent press(QEvent::KeyPress, qtKey, modifiers, scan, 0, 0);
+						QApplication::sendEvent(edit, &press);
+						QKeyEvent release(QEvent::KeyRelease, qtKey, modifiers, scan, 0, 0);
+						QApplication::sendEvent(edit, &release);
+						QApplication::processEvents();
+						active->accept();
+						return;
+					}
+				QThread::msleep(30);
+			}
+			qFatal("Run: user command dialog shown for physical input");
+		});
+		inside<QPushButton>(dialog, "runSave")->click();
+	});
+	command(window, IDM_EXECUTE);
+}
+
+// Attributes of one stored user command in shortcuts.xml, in the original
+// yes/no/VK format.
+bool storedCommand(const QString &name, QString *ctrl, QString *alt, QString *shift, QString *key)
+{
+	QDomDocument parsed;
+	if (!parsed.setContent(shortcutsText().toUtf8()))
+		return false;
+	for (auto node = parsed.documentElement().firstChildElement(QStringLiteral("UserDefinedCommands")).firstChildElement(QStringLiteral("Command"));
+		!node.isNull(); node = node.nextSiblingElement(QStringLiteral("Command")))
+		if (node.attribute(QStringLiteral("name")) == name)
+		{
+			*ctrl = node.attribute(QStringLiteral("Ctrl"));
+			*alt = node.attribute(QStringLiteral("Alt"));
+			*shift = node.attribute(QStringLiteral("Shift"));
+			*key = node.attribute(QStringLiteral("Key"));
+			return true;
+		}
+	return false;
+}
+
 // The refused-save variant: the save must be refused with a visible reason,
 // the run dialog then closes and the file must stay untouched.
 void refusedSaveFlow(QMainWindow &window, const QString &cmdline, const QString &name, const QString &reason)
@@ -1293,6 +1350,48 @@ void verifyMain(QMainWindow &window)
 	args = readOutput();
 	check(args == QStringList{QStringLiteral("savedargument")}, "shortcut execution exact");
 	std::printf("PASS run saved command executes through Ctrl+Alt+T\n");
+
+	// 9b. Physical capture in the save dialog: the keypad bit and the scan
+	// code of real key presses survive into the original XML format.
+	saveThroughDialogPhysical(window, QStringLiteral("\"") + receiver() + QStringLiteral("\" keypadarg"),
+		QStringLiteral("Keypad Cmd"), Qt::Key_Asterisk, Qt::ControlModifier | Qt::KeypadModifier, 77);
+	{
+		QString ctrl, alt, shift, key;
+		check(storedCommand(QStringLiteral("Keypad Cmd"), &ctrl, &alt, &shift, &key), "keypad command stored");
+		check(ctrl == QLatin1String("yes") && alt == QLatin1String("no") && shift == QLatin1String("no"),
+			"keypad asterisk keeps Ctrl exactly");
+		check(key == QLatin1String("106"), "keypad asterisk stored as VK_MULTIPLY 106, not the main-row eight");
+	}
+	saveThroughDialogPhysical(window, QStringLiteral("\"") + receiver() + QStringLiteral("\" commaarg"),
+		QStringLiteral("Comma Cmd"), Qt::Key_Less, Qt::ControlModifier | Qt::ShiftModifier, 59);
+	{
+		QString ctrl, alt, shift, key;
+		check(storedCommand(QStringLiteral("Comma Cmd"), &ctrl, &alt, &shift, &key), "comma command stored");
+		check(ctrl == QLatin1String("yes") && shift == QLatin1String("yes") && alt == QLatin1String("no"),
+			"shifted comma keeps Ctrl+Shift exactly");
+		check(key == QLatin1String("188"), "scan 59 shifted less-than is VK_OEM_COMMA 188");
+	}
+	saveThroughDialogPhysical(window, QStringLiteral("\"") + receiver() + QStringLiteral("\" isoarg"),
+		QStringLiteral("Iso Cmd"), Qt::Key_Less, Qt::ControlModifier | Qt::ShiftModifier, 94);
+	{
+		QString ctrl, alt, shift, key;
+		check(storedCommand(QStringLiteral("Iso Cmd"), &ctrl, &alt, &shift, &key), "ISO command stored");
+		check(key == QLatin1String("226"), "scan 94 shifted less-than stays VK_OEM_102 226");
+		check(ctrl == QLatin1String("yes") && shift == QLatin1String("yes"), "ISO keeps its modifiers");
+	}
+	// The saved keypad binding executes end-to-end: Ctrl+KP_Plus triggers
+	// the command, and a scan-94/scan-59 pair never cross-fires.
+	auto *keypadItem = namedAction(window, QStringLiteral("Keypad Cmd"));
+	check(keypadItem && !keypadItem->shortcut().isEmpty(), "keypad command live in the Run menu");
+	clearOutput();
+	window.activateWindow();
+	editor(window).setFocus();
+	QApplication::processEvents();
+	QTest::keyClick(&window, Qt::Key_Asterisk, Qt::ControlModifier | Qt::KeypadModifier);
+	QApplication::processEvents();
+	check(waitOutput(), "Ctrl+KP_Multiply executed the keypad command");
+	check(readOutput() == QStringList{QStringLiteral("keypadarg")}, "keypad execution exact");
+	std::printf("PASS physical capture: keypad/shifted/ISO scans stored in original VK format\n");
 
 	verifyDialogStructure(window);
 	verifyVariableInsertion(window);

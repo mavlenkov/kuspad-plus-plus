@@ -1129,6 +1129,72 @@ static int vkFromQtKey(int qt)
 	return NppShortcutMapper::vkForQtKey(qt);
 }
 
+// Empirically verified on the real widget: QKeySequenceEdit preserves the
+// shift bit of shifted characters, but DROPS the keypad bit (Ctrl+KP_Plus
+// comes out as Ctrl+Key_Plus) and carries no scan code. This filter only
+// observes the physical presses inside the edit — never consuming them — so
+// the saved stroke keeps keypad, shift and scan exactly as delivered.
+class KeySequenceCaptureFilter : public QObject
+{
+public:
+	int key = 0;
+	bool ctrl = false, alt = false, shift = false, keypad = false;
+	quint32 scan = 0;
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		if (event->type() == QEvent::KeyPress)
+		{
+			auto *press = static_cast<QKeyEvent *>(event);
+			switch (press->key())
+			{
+				case Qt::Key_Control:
+				case Qt::Key_Shift:
+				case Qt::Key_Alt:
+				case Qt::Key_Meta:
+					break;
+				default:
+					key = press->key();
+					ctrl = press->modifiers() & Qt::ControlModifier;
+					alt = press->modifiers() & Qt::AltModifier;
+					shift = press->modifiers() & Qt::ShiftModifier;
+					keypad = press->modifiers() & Qt::KeypadModifier;
+					scan = press->nativeScanCode();
+			}
+		}
+		return QObject::eventFilter(watched, event);
+	}
+};
+
+// The stroke of a shortcut edit: the physical capture wins whenever it
+// matches the sequence the widget settled on (same key, same ctrl/alt) —
+// it is the only source of the keypad bit and the scan code. Programmatic
+// or foreign sequences fall back to the sequence itself.
+inline void strokeOfSequenceEdit(const QKeySequenceEdit *edit, const KeySequenceCaptureFilter *capture,
+	bool &ctrl, bool &alt, bool &shift, int &vk)
+{
+	ctrl = alt = shift = false;
+	vk = 0;
+	const QKeySequence sequence = edit->keySequence();
+	if (sequence.isEmpty())
+		return;
+	const int combined = sequence[0].toCombined();
+	ctrl = (combined & int(Qt::ControlModifier)) != 0;
+	alt = (combined & int(Qt::AltModifier)) != 0;
+	shift = (combined & int(Qt::ShiftModifier)) != 0;
+	bool keypad = (combined & int(Qt::KeypadModifier)) != 0;
+	quint32 scan = 0;
+	const int qtKey = combined & ~int(Qt::KeyboardModifierMask);
+	if (capture && capture->key == qtKey && capture->ctrl == ctrl && capture->alt == alt)
+	{
+		keypad = capture->keypad;
+		shift = capture->shift;
+		scan = capture->scan;
+	}
+	vk = NppShortcutMapper::vkForQtKey(qtKey, keypad, shift, scan);
+}
+
 // The WM_ENTERMENULOOP mechanism of the original: while the menu bar is
 // hidden (user preference or a special view mode), a bare Alt press-release
 // or F10 still reaches menu navigation — the bar reappears for exactly the
@@ -6612,6 +6678,9 @@ void PreviewWindow::saveCurrentMacro()
 	auto *layout = new QFormLayout(&dialog);
 	auto *nameEdit = new QLineEdit(&dialog);
 	auto *keyEdit = new QKeySequenceEdit(&dialog);
+	auto *macroCapture = new KeySequenceCaptureFilter;
+	keyEdit->installEventFilter(macroCapture);
+	macroCapture->setParent(keyEdit);
 	layout->addRow(NppUiLanguage::dialog("ShortcutMapperSubDialg", 5006, tr("Name")) + ':', nameEdit);
 	layout->addRow(tr("Shortcut:"), keyEdit);
 	auto *buttons = new QDialogButtonBox(&dialog);
@@ -6628,15 +6697,7 @@ void PreviewWindow::saveCurrentMacro()
 	NamedMacro macro;
 	macro.name = name;
 	macro.steps = _macro;
-	const QKeySequence sequence = keyEdit->keySequence();
-	if (!sequence.isEmpty())
-	{
-		const int qt = sequence[0].toCombined();
-		macro.ctrl = qt & Qt::CTRL;
-		macro.alt = qt & Qt::ALT;
-		macro.shift = qt & Qt::SHIFT;
-		macro.key = vkFromQtKey(qt & ~Qt::KeyboardModifierMask);
-	}
+	strokeOfSequenceEdit(keyEdit, macroCapture, macro.ctrl, macro.alt, macro.shift, macro.key);
 	QString error;
 	if (!saveMacroToShortcuts(macro, &error))
 	{
@@ -8613,6 +8674,9 @@ void PreviewWindow::showRunDialog()
 		name->setObjectName(QStringLiteral("runName"));
 		auto *keys = new QKeySequenceEdit(&saveDialog);
 		keys->setObjectName(QStringLiteral("runKeys"));
+		auto *runCapture = new KeySequenceCaptureFilter;
+		keys->installEventFilter(runCapture);
+		runCapture->setParent(keys);
 		form->addRow(NppUiLanguage::port("run.save-name"), name);
 		form->addRow(NppUiLanguage::port("run.save-keys"), keys);
 		auto *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &saveDialog);
@@ -8624,16 +8688,7 @@ void PreviewWindow::showRunDialog()
 		RunUserCommand command;
 		command.name = name->text().trimmed();
 		command.cmdline = cmdline;
-		const auto sequence = keys->keySequence();
-		if (!sequence.isEmpty())
-		{
-			const auto combination = sequence[0];
-			const auto modifiers = combination.keyboardModifiers();
-			command.ctrl = modifiers.testFlag(Qt::ControlModifier);
-			command.alt = modifiers.testFlag(Qt::AltModifier);
-			command.shift = modifiers.testFlag(Qt::ShiftModifier);
-			command.key = vkFromQtKey(static_cast<int>(combination.key()));
-		}
+		strokeOfSequenceEdit(keys, runCapture, command.ctrl, command.alt, command.shift, command.key);
 		QString error;
 		if (!saveUserCommands(command, &error))
 		{
