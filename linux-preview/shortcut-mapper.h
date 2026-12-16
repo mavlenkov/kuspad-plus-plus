@@ -646,6 +646,8 @@ public:
 		_add = new QPushButton(NppUiLanguage::dialog("ShortcutMapperSubDialg", 5008, tr("Add")), this);
 		_remove = new QPushButton(NppUiLanguage::dialog("ShortcutMapperSubDialg", 5009, tr("Remove")), this);
 		_apply = new QPushButton(NppUiLanguage::dialog("ShortcutMapperSubDialg", 5010, tr("Apply")), this);
+		_add->setObjectName(QStringLiteral("shortcutEditAdd"));
+		_remove->setObjectName(QStringLiteral("shortcutEditRemove"));
 		_apply->setObjectName(QStringLiteral("shortcutEditApply"));
 		scintillaButtons->addWidget(_add);
 		scintillaButtons->addWidget(_remove);
@@ -774,14 +776,19 @@ private:
 	{
 		const bool editableName = _item.kind == Kind::Macro || _item.kind == Kind::RunCommand;
 		const bool nameOk = !editableName || !_name->text().trimmed().isEmpty();
-		_ok->setEnabled(nameOk);
+		// The isValid() rule of the original applies to every tab of this
+		// dialog exactly as it does to the Macro/Run save dialogs: letters,
+		// digits, space, caps lock, backspace and return need Ctrl or Alt.
+		// Clearing stays possible — the absent key is always valid.
+		const bool keyOk = isValidShortcutStroke(_candidate.ctrl, _candidate.alt, _candidate.key);
+		_ok->setEnabled(nameOk && keyOk);
 		_warning->setVisible(!_candidate.key);
 		const QStringList conflicts = _candidate.key && _probe ? _probe(_item, _candidate) : QStringList();
 		_conflict->setVisible(!conflicts.isEmpty() || (_scintilla && duplicateInList(_candidate, _currentKey) && _candidate.key));
 		if (_scintilla)
 		{
-			_add->setEnabled(_candidate.key && !duplicateInList(_candidate));
-			_apply->setEnabled((_candidate.key || _keys.size() == 1) && !duplicateInList(_candidate, _currentKey));
+			_add->setEnabled(_candidate.key && keyOk && !duplicateInList(_candidate));
+			_apply->setEnabled((_candidate.key || _keys.size() == 1) && keyOk && !duplicateInList(_candidate, _currentKey));
 			_remove->setEnabled(_keys.size() > 1);
 		}
 	}

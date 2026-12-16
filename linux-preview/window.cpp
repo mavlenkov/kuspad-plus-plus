@@ -1133,7 +1133,7 @@ class KeySequenceCaptureFilter : public QObject
 {
 public:
 	int key = 0;
-	bool ctrl = false, alt = false, shift = false, keypad = false;
+	bool ctrl = false, alt = false, shift = false, keypad = false, meta = false;
 	quint32 scan = 0;
 
 protected:
@@ -1155,6 +1155,7 @@ protected:
 					alt = press->modifiers() & Qt::AltModifier;
 					shift = press->modifiers() & Qt::ShiftModifier;
 					keypad = press->modifiers() & Qt::KeypadModifier;
+					meta = press->modifiers() & Qt::MetaModifier;
 					scan = press->nativeScanCode();
 			}
 		}
@@ -1167,10 +1168,12 @@ protected:
 // it is the only source of the keypad bit and the scan code. Programmatic
 // or foreign sequences fall back to the sequence itself.
 inline void strokeOfSequenceEdit(const QKeySequenceEdit *edit, const KeySequenceCaptureFilter *capture,
-	bool &ctrl, bool &alt, bool &shift, int &vk)
+	bool &ctrl, bool &alt, bool &shift, int &vk, bool *metaOut = nullptr)
 {
 	ctrl = alt = shift = false;
 	vk = 0;
+	if (metaOut)
+		*metaOut = false;
 	const QKeySequence sequence = edit->keySequence();
 	if (sequence.isEmpty())
 		return;
@@ -1178,14 +1181,18 @@ inline void strokeOfSequenceEdit(const QKeySequenceEdit *edit, const KeySequence
 	ctrl = (combined & int(Qt::ControlModifier)) != 0;
 	alt = (combined & int(Qt::AltModifier)) != 0;
 	shift = (combined & int(Qt::ShiftModifier)) != 0;
+	bool meta = (combined & int(Qt::MetaModifier)) != 0;
 	bool keypad = (combined & int(Qt::KeypadModifier)) != 0;
 	quint32 scan = 0;
 	const int qtKey = combined & ~int(Qt::KeyboardModifierMask);
 	if (capture && capture->key == qtKey && capture->ctrl == ctrl && capture->alt == alt && capture->shift == shift)
 	{
 		keypad = capture->keypad;
+		meta = capture->meta;
 		scan = capture->scan;
 	}
+	if (metaOut)
+		*metaOut = meta;
 	vk = NppShortcutMapper::vkForQtKey(qtKey, keypad, shift, scan);
 }
 
@@ -1200,9 +1207,11 @@ inline bool shortcutSaveInputValid(const QLineEdit *name, const QKeySequenceEdit
 {
 	if (name->text().trimmed().isEmpty())
 		return false;
-	bool ctrl = false, alt = false, shift = false;
+	bool ctrl = false, alt = false, shift = false, meta = false;
 	int vk = 0;
-	strokeOfSequenceEdit(edit, capture, ctrl, alt, shift, vk);
+	strokeOfSequenceEdit(edit, capture, ctrl, alt, shift, vk, &meta);
+	if (meta)
+		return false;
 	if (!edit->keySequence().isEmpty() && !vk)
 		return false;
 	return NppShortcutMapper::isValidShortcutStroke(ctrl, alt, vk);

@@ -1550,7 +1550,51 @@ void verifyMain(QMainWindow &window)
 	check(!storedCommand(QStringLiteral("Cancel Cmd"), &drop1, &drop2, &drop3, &drop4),
 		"cancel stored nothing");
 	check(shortcutsText() == beforeCancel, "cancel leaves shortcuts.xml byte-exact");
-	std::printf("PASS save validation: bare letter refused live, correction accepted, keypad enter VK_RETURN, clear/cancel exact\n");
+	// Meta/Super is an unsupported modifier: Meta+Ctrl+T must not degrade
+	// into the broader Ctrl+T the user never typed — OK refuses it live.
+	driveSaveDialog(window, QStringLiteral("\"") + receiver() + QStringLiteral("\" metaarg"),
+		QStringLiteral("Meta Cmd"), [](QDialog &dialog, QKeySequenceEdit &edit) {
+		auto *box = dialog.findChild<QDialogButtonBox *>();
+		auto *ok = box ? box->button(QDialogButtonBox::Ok) : nullptr;
+		check(ok, "save dialog OK exists for the meta scenario");
+		pressKey(&edit, Qt::Key_T, Qt::ControlModifier | Qt::MetaModifier, 24);
+		check(!edit.keySequence().isEmpty(), "meta combination visible in the edit");
+		check(!ok->isEnabled(), "Meta/Super refuses OK instead of silently widening to Ctrl+T");
+		QTimer::singleShot(0, [] {
+			if (auto *parent = runDialog())
+				parent->reject();
+		});
+		dialog.reject();
+	});
+	{
+		QString drop1, drop2, drop3, drop4;
+		check(!storedCommand(QStringLiteral("Meta Cmd"), &drop1, &drop2, &drop3, &drop4),
+			"the meta combination stored nothing");
+	}
+	// Ctrl+Shift+Num5 keeps keypad AND shift: valid, exact VK 101.
+	driveSaveDialog(window, QStringLiteral("\"") + receiver() + QStringLiteral("\" numarg"),
+		QStringLiteral("Num Cmd"), [](QDialog &dialog, QKeySequenceEdit &edit) {
+		pressKey(&edit, Qt::Key_5, Qt::ControlModifier | Qt::ShiftModifier | Qt::KeypadModifier, 76);
+		dialog.accept();
+	});
+	{
+		QString ctrl, alt, shift, key;
+		check(storedCommand(QStringLiteral("Num Cmd"), &ctrl, &alt, &shift, &key), "ctrl+shift+num stored");
+		check(key == QLatin1String("101") && ctrl == QLatin1String("yes") && shift == QLatin1String("yes") && alt == QLatin1String("no"),
+			"Ctrl+Shift+Num5 stored as keypad 101 with both modifiers");
+	}
+	// Ctrl+Enter of the main row is valid and stores the same VK_RETURN 13.
+	driveSaveDialog(window, QStringLiteral("\"") + receiver() + QStringLiteral("\" mainenterarg"),
+		QStringLiteral("MainEnter Cmd"), [](QDialog &dialog, QKeySequenceEdit &edit) {
+		pressKey(&edit, Qt::Key_Return, Qt::ControlModifier, 28);
+		dialog.accept();
+	});
+	{
+		QString ctrl, alt, shift, key;
+		check(storedCommand(QStringLiteral("MainEnter Cmd"), &ctrl, &alt, &shift, &key), "ctrl+enter stored");
+		check(key == QLatin1String("13") && ctrl == QLatin1String("yes"), "Ctrl+Enter stored as VK_RETURN 13");
+	}
+	std::printf("PASS save validation: bare letter refused, correction accepted, meta refused, keypad/shift/enter exact, clear/cancel byte-exact\n");
 	// The saved keypad binding executes end-to-end: Ctrl+KP_Plus triggers
 	// the command, and a scan-94/scan-59 pair never cross-fires.
 	auto *keypadItem = namedAction(window, QStringLiteral("Keypad Cmd"));

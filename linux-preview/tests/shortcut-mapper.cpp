@@ -259,6 +259,17 @@ void selectExactRow(QDialog &mapper, int tab, const QString &text, int column = 
 	pump(10);
 }
 
+QPushButton *acceptButton(QDialog &dialog)
+{
+	auto *buttons = dialog.findChild<QDialogButtonBox *>();
+	if (!buttons)
+		return nullptr;
+	for (auto *button : buttons->buttons())
+		if (buttons->buttonRole(button) == QDialogButtonBox::AcceptRole)
+			return qobject_cast<QPushButton *>(button);
+	return nullptr;
+}
+
 void clickAccept(QDialog &dialog)
 {
 	auto *buttons = dialog.findChild<QDialogButtonBox *>();
@@ -594,6 +605,93 @@ void editScintillaCommand(QDialog &mapper)
 	expectScintilla(false, false, false, 0);
 }
 
+// isValid() of the original applies inside every tab of the edit sub-dialog:
+// a bare letter without Ctrl/Alt never enables OK/Apply, OK refuses to close
+// the dialog and correction of the stroke re-enables acceptance live. Cancel
+// afterwards leaves the recorded XML byte-identical.
+void verifyInvalidStrokeRefusal(QDialog &mapper)
+{
+	chooseTab(mapper, 1);
+	setFilter(mapper, QStringLiteral("Macro Renamed"));
+	selectExactRow(mapper, 1, QStringLiteral("Macro Renamed"));
+	// Macro Renamed already carries Ctrl+Shift+F8 from the edit scenario; the
+	// refusal must not disturb that recorded stroke.
+	const QByteArray xmlBefore = QCryptographicHash::hash(shortcutsBytes(), QCryptographicHash::Sha256).toHex();
+	bool filled = false;
+	QTimer watcher;
+	watcher.setInterval(10);
+	QObject::connect(&watcher, &QTimer::timeout, [&] {
+		if (filled)
+			return;
+		auto *subdialog = visibleDialog("shortcutEditDialog");
+		if (!subdialog)
+			return;
+		filled = true;
+		auto *ok = acceptButton(*subdialog);
+		check(ok, "sub-dialog OK exists");
+		setStroke(*subdialog, false, false, false, QStringLiteral("U"));
+		check(!ok->isEnabled(), "bare letter refuses OK in the mapper sub-dialog");
+		ok->click();
+		pump(20);
+		check(subdialog->isVisible(), "clicking OK while invalid does not close the sub-dialog");
+		// Correction: Ctrl+Shift+U is valid again — acceptance becomes possible.
+		control<QCheckBox>(*subdialog, "shortcutEditCtrl")->setChecked(true);
+		control<QCheckBox>(*subdialog, "shortcutEditShift")->setChecked(true);
+		pump(10);
+		check(ok->isEnabled(), "correcting the stroke re-enables OK live");
+		subdialog->reject();
+	});
+	watcher.start();
+	control<QPushButton>(mapper, "shortcutMapperModify")->click();
+	watcher.stop();
+	check(filled, "invalid stroke sub-dialog was driven");
+	pump(120);
+	const QByteArray xmlAfter = QCryptographicHash::hash(shortcutsBytes(), QCryptographicHash::Sha256).toHex();
+	check(xmlAfter == xmlBefore, "cancel after the invalid stroke leaves shortcuts.xml byte-identical");
+	expectMacro(QStringLiteral("Macro Renamed"), true, true, false, true, 0x77); // still Ctrl+Shift+F8
+	std::printf("PASS invalid stroke refusal: OK disabled, close refused, correction live, cancel byte-identical\n");
+}
+
+// The Scintilla multi-key editor refuses the same invalid stroke both for a
+// freshly added key and for modifying the existing one, while clearing the
+// key stays enabled.
+void verifyScintillaInvalidRefusal(QDialog &mapper)
+{
+	chooseTab(mapper, 4);
+	setFilter(mapper, QStringLiteral("SCI_LINEDELETE"));
+	selectExactRow(mapper, 4, QStringLiteral("SCI_LINEDELETE"));
+	const QByteArray xmlBefore = QCryptographicHash::hash(shortcutsBytes(), QCryptographicHash::Sha256).toHex();
+	bool filled = false;
+	QTimer watcher;
+	watcher.setInterval(10);
+	QObject::connect(&watcher, &QTimer::timeout, [&] {
+		if (filled)
+			return;
+		auto *subdialog = visibleDialog("shortcutEditDialog");
+		if (!subdialog)
+			return;
+		filled = true;
+		setStroke(*subdialog, false, false, false, QStringLiteral("U"));
+		auto *add = control<QPushButton>(*subdialog, "shortcutEditAdd");
+		auto *apply = control<QPushButton>(*subdialog, "shortcutEditApply");
+		check(!add->isEnabled(), "bare letter refuses Scintilla Add");
+		check(!apply->isEnabled(), "bare letter refuses Scintilla Apply");
+		auto *keys = control<QComboBox>(*subdialog, "shortcutEditKey");
+		keys->setCurrentIndex(0); // empty stroke — clearing the one key stays possible
+		pump(10);
+		check(apply->isEnabled(), "clearing the sole Scintilla key keeps Apply enabled");
+		subdialog->reject();
+	});
+	watcher.start();
+	control<QPushButton>(mapper, "shortcutMapperModify")->click();
+	watcher.stop();
+	check(filled, "scintilla invalid stroke sub-dialog was driven");
+	pump(120);
+	const QByteArray xmlAfter = QCryptographicHash::hash(shortcutsBytes(), QCryptographicHash::Sha256).toHex();
+	check(xmlAfter == xmlBefore, "cancel after the invalid scintilla stroke leaves shortcuts.xml byte-identical");
+	std::printf("PASS scintilla invalid stroke refusal: add/apply disabled, clearing stays possible, cancel byte-identical\n");
+}
+
 void mainStage()
 {
 	auto *window = mainWindow();
@@ -606,6 +704,8 @@ void mainStage()
 		editMacrosAndRunCommands(mapper);
 		editMainMenuCommand(mapper);
 		editPluginCommand(mapper, *window);
+		verifyInvalidStrokeRefusal(mapper);
+		verifyScintillaInvalidRefusal(mapper);
 		editScintillaCommand(mapper);
 		closeMapper(mapper);
 	});
