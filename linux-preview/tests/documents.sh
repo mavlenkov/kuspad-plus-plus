@@ -555,6 +555,8 @@ INI
     # Custom=0 with distinct Accent/Highlight: the picker opens on the really
     # applied accent, unchanged OK writes nothing.
     runp "$(fresh)" picker-accent english
+    # The picker write across a mid-dialog theme flip: open-time slot only.
+    runp "$(fresh)" picker-flip english
     exit 0
 fi
 if [[ $probe == ui-language ]]; then

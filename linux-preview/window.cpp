@@ -5317,10 +5317,10 @@ void PreviewWindow::addPreferencesMenu()
 			if (!chosen.isValid() || chosen == initial) // OK without changes is no change at all
 				return;
 			const QRgb rgb = chosen.rgb() & 0xFFFFFF;
-			// The theme may have flipped inside the modal dialog — the write
-			// lands in the slot active NOW, never in a stale capture.
-			const bool darkNow = toolbarDarkMode();
-			_preferences.setValue(darkNow ? darkToolBarCustomColorKey : lightToolBarCustomColorKey, static_cast<long long>(rgb));
+			// The write belongs to the slot the picker was OPENED for — the
+			// user edited THAT theme's color; a theme flip inside the modal
+			// dialog must not redirect it into the other slot.
+			_preferences.setValue(darkAtOpen ? darkToolBarCustomColorKey : lightToolBarCustomColorKey, static_cast<long long>(rgb));
 			applyToolBarVisuals();
 			refreshPickerSwatch();
 		});

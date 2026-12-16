@@ -422,6 +422,107 @@ void stagePickerAccent(QMainWindow &window)
 	std::exit(0);
 }
 
+// The exact X11/Wayland scenario: light Filled large Complete Custom #2378ab,
+// flip to dark, open the picker in dark, choose #008877, flip the palette to
+// light INSIDE the modal picker, confirm. The write must land in the slot the
+// picker was opened for — dark — the light custom survives untouched, and
+// returning to dark renders the new color. Cancel with a flip writes nothing.
+void stagePickerFlip(QMainWindow &window)
+{
+	// The light half of the scenario: Filled large complete custom #2378ab.
+	settings().setValue("Interface/LightToolBarIconSet", 3);
+	settings().setValue("Interface/LightToolBarColorMono", true);
+	settings().setValue("Interface/LightToolBarColorChoice", 9);
+	settings().setValue("Interface/LightToolBarCustomColor", 0x2378ab);
+	settings().sync();
+	openPreferencesAtToolbar(window, [&](QDialog *dialog) {
+		// Flip to dark: the page syncs to the dark factory slot.
+		QPalette dark = qApp->palette();
+		dark.setColor(QPalette::Window, Qt::black);
+		qApp->setPalette(dark);
+		qApp->processEvents();
+		check(dialog->findChild<QRadioButton *>("toolbarSetFluentSmall")->isChecked(), "dark slot factory on the page");
+		// User input in dark: custom + complete, then the picker.
+		dialog->findChild<QRadioButton *>("toolbarColorCustom")->click();
+		dialog->findChild<QRadioButton *>("toolbarColorComplete")->click();
+		qApp->processEvents();
+		check(settings().value("Interface/DarkToolBarColorChoice").toInt() == 9, "dark custom choice written");
+		QTimer::singleShot(0, [] {
+			for (auto *widget : QApplication::topLevelWidgets())
+				if (auto *colors = qobject_cast<QColorDialog *>(widget))
+				{
+					colors->setCurrentColor(QColor(0x00, 0x88, 0x77));
+					// The flip inside the still-open modal picker.
+					QPalette light = qApp->palette();
+					light.setColor(QPalette::Window, Qt::white);
+					qApp->setPalette(light);
+					colors->accept();
+					return;
+				}
+			qFatal("Toolbar preferences: the color dialog did not open");
+		});
+		dialog->findChild<QPushButton *>("toolbarCustomColorButton")->click();
+		qApp->processEvents();
+		QCoreApplication::processEvents();
+		// The write belongs to the dark slot the picker was opened for.
+		check(settings().value("Interface/DarkToolBarCustomColor").toLongLong() == 0x008877, "changed OK writes the open-time dark slot");
+		check(settings().value("Interface/LightToolBarCustomColor").toLongLong() == 0x2378ab, "the light custom survives the flip untouched");
+		// The theme is light now: the icons must NOT carry the dark color.
+		{
+			const QPixmap lightPixmap = saveAction(window)->icon().pixmap(32, 32);
+			check(coloredPixels(lightPixmap, qRgb(0x00, 0x88, 0x77)) == 0, "no foreign color leaks into the active theme");
+			check(coloredPixels(lightPixmap, qRgb(0x23, 0x78, 0xab)) > 20, "the light icons keep their own custom color");
+		}
+		// Back in dark the new color renders.
+		QPalette darkAgain = qApp->palette();
+		darkAgain.setColor(QPalette::Window, Qt::black);
+		qApp->setPalette(darkAgain);
+		qApp->processEvents();
+		{
+			const QPixmap darkPixmap = saveAction(window)->icon().pixmap(16, 16);
+			const int teal = coloredPixels(darkPixmap, qRgb(0x00, 0x88, 0x77));
+			check(teal > 20 && teal == visiblePixels(darkPixmap), "returning to dark renders the picked color");
+		}
+		// Cancel with a flip inside the picker writes nothing anywhere.
+		const long long darkBefore = settings().value("Interface/DarkToolBarCustomColor").toLongLong();
+		const long long lightBefore = settings().value("Interface/LightToolBarCustomColor").toLongLong();
+		QTimer::singleShot(0, [] {
+			for (auto *widget : QApplication::topLevelWidgets())
+				if (auto *colors = qobject_cast<QColorDialog *>(widget))
+				{
+					colors->setCurrentColor(QColor(0xFF, 0x00, 0x00));
+					QPalette light = qApp->palette();
+					light.setColor(QPalette::Window, Qt::white);
+					qApp->setPalette(light);
+					colors->reject();
+					return;
+				}
+			qFatal("Toolbar preferences: the color dialog did not reopen");
+		});
+		dialog->findChild<QPushButton *>("toolbarCustomColorButton")->click();
+		qApp->processEvents();
+		QCoreApplication::processEvents();
+		check(settings().value("Interface/DarkToolBarCustomColor").toLongLong() == darkBefore, "cancel keeps the dark custom");
+		check(settings().value("Interface/LightToolBarCustomColor").toLongLong() == lightBefore, "cancel keeps the light custom");
+		// The accent choice stays dynamic: it resolves the palette accent at
+		// render time instead of fixating a stored value.
+		dialog->findChild<QRadioButton *>("toolbarColorAccent")->click();
+		qApp->processEvents();
+		{
+			QPalette shifted = qApp->palette();
+			shifted.setColor(QPalette::Accent, QColor(0x77, 0x11, 0x99));
+			shifted.setColor(QPalette::Highlight, QColor(0x77, 0x11, 0x99));
+			qApp->setPalette(shifted);
+			qApp->processEvents();
+			const QPixmap pixmap = saveAction(window)->icon().pixmap(16, 16);
+			check(coloredPixels(pixmap, qRgb(0x77, 0x11, 0x99)) > 0, "system accent follows the live palette dynamically");
+		}
+	});
+	std::puts("PASS picker write lands in the open-time slot across mid-dialog flips, cancel writes nothing, accent stays dynamic");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -433,6 +534,7 @@ void verify(QMainWindow &window)
 	else if (stage == "restart") stageRestart(window);
 	else if (stage == "theme-flip") stageThemeFlip(window);
 	else if (stage == "picker-accent") stagePickerAccent(window);
+	else if (stage == "picker-flip") stagePickerFlip(window);
 	else qFatal("Toolbar preferences: unknown stage %s", stage.toUtf8().constData());
 }
 
