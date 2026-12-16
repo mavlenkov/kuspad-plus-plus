@@ -2097,6 +2097,20 @@ PYFIX
     ini_env "$largecfg"
     printf '[SmartHighlight]\nAnotherView=true\n[Performance]\nFileSizeMB=1\nAllowSmartHilite=true\n' > "$largecfg/notepad-plus-plus/linux-preview.ini"
     PREVIEW_SMART_ALLOW=1 run_probe "$largecfg" views-large english smart-alpha.txt smart-large.txt
+    # Zooming the visible unfocused view widens its window: the fresh band
+    # lines pick up the focused selection's highlight, with sync zoom off
+    # and on; the synchronised cascade from the focused view repaints too.
+    run_probe "$mirrorcfg" views-zoom english smart-alpha.txt smart-tall.txt
+    zsynccfg="$case_dir/smart-zsynccfg"
+    ini_env "$zsynccfg"
+    printf '[SmartHighlight]\nAnotherView=true\n[View]\nSyncZoom=true\n' > "$zsynccfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$zsynccfg" views-zoom english smart-alpha.txt smart-tall.txt
+    # The reverse-direction probe above legitimately persists the synchronised
+    # zoom now; the focused cascade starts from factory zoom in its own profile.
+    zsyncfocuscfg="$case_dir/smart-zsyncfocuscfg"
+    ini_env "$zsyncfocuscfg"
+    printf '[SmartHighlight]\nAnotherView=true\n[View]\nSyncZoom=true\n' > "$zsyncfocuscfg/notepad-plus-plus/linux-preview.ini"
+    run_probe "$zsyncfocuscfg" views-zoom-sync english smart-alpha.txt smart-tall.txt
     # Independence of the other indicators and the one-shot jump suppression.
     indcfg="$case_dir/smart-indcfg"
     ini_env "$indcfg"

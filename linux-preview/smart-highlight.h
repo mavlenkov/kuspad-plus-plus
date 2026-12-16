@@ -75,6 +75,13 @@ inline void modes(const QSettings &settings, bool &wholeWord, bool &matchCase)
 // the Scintilla target range so search/replace state is untouched.
 inline void highlightWord(ScintillaEditBase &view, const QByteArray &word, bool wholeWord, bool matchCase)
 {
+	// RefreshStyleData of Scintilla is lazy: after SCI_SETZOOM the line height
+	// (and with it SCI_LINESONSCREEN) is recomputed only inside the next paint,
+	// while the SCN_ZOOM notification fires synchronously inside the zooming
+	// call. SCI_TEXTHEIGHT is the public call that forces the refresh first,
+	// so the visible-window scan below never reads a stale line count — it is
+	// a no-op whenever the styles are already valid.
+	view.send(SCI_TEXTHEIGHT, 0, 0);
 	const auto originalStart = view.send(SCI_GETTARGETSTART);
 	const auto originalEnd = view.send(SCI_GETTARGETEND);
 	const auto originalFlags = view.send(SCI_GETSEARCHFLAGS);

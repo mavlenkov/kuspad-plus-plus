@@ -1841,6 +1841,7 @@ private:
 	void showSummary();
 	std::array<int, 2> _zoom{};
 	bool _syncZoom = false;
+	bool _syncingZoom = false;
 	void setViewZoom(DocumentTabs *view, int zoom);
 	bool closeTab(int index);
 	void removePage(DocumentPage *page, bool rememberFile = true);
@@ -3963,19 +3964,50 @@ DocumentPage *PreviewWindow::attachPage(std::unique_ptr<DocumentPage> page, Docu
 			queueMapReload();
 	});
 	connect(editor, &ScintillaEditBase::zoom, this, [this, editor](int zoom) {
-		if (editor == currentDocument())
+		// SCN_ZOOM of the original fires for whichever view zoomed. In the
+		// original each view is one visible Scintilla window; here every tab is
+		// a separate widget, so only the current visible tab represents its view —
+		// a programmatic zoom of a hidden tab neither repaints nor rewrites the
+		// view zoom.
+		auto *own = tabsFor(editor);
+		if (!own || own->currentWidget() != editor || !editor->isVisible())
+			return;
+		setViewZoom(own, zoom);
+
+		auto *focused = currentDocument();
+		if (editor == focused)
 		{
-			setViewZoom(_tabs, zoom);
-			if (_syncZoom && otherView(_tabs)->count())
-				setViewZoom(otherView(_tabs), zoom);
-			// SCN_ZOOM of the original: the visible-line window moved, so the
-			// smart highlight scan range is recomputed even if nothing else changed.
-			auto *other = otherView(tabsFor(editor));
+			// The visible-line window moved, so the smart highlight scan range
+			// is recomputed even if nothing else changed.
+			auto *other = otherView(own);
 			auto *otherPage = other->count() ? static_cast<DocumentPage *>(other->currentWidget()) : nullptr;
 			const bool sameDocument = otherPage
 				&& otherPage->send(SCI_GETDOCPOINTER, 0, 0) == editor->send(SCI_GETDOCPOINTER, 0, 0);
 			if (NppPerformance::allowed(_preferences, editor->doc->largeFile, NppPerformance::allowSmartHiliteKey))
 				NppSmartHighlight::update(*editor, otherPage, otherPage && other->isVisible(), sameDocument, _preferences);
+		}
+		else if (focused
+			&& NppPerformance::allowed(_preferences, editor->doc->largeFile, NppPerformance::allowSmartHiliteKey))
+		{
+			// For the visible unfocused view the visible-line window moved
+			// exactly like in the scroll case, so its share of the focused
+			// selection is repainted through the same branch — the focused
+			// selection stays the source and restricted large files keep their gate.
+			NppSmartHighlight::updateUnfocused(*focused, *editor, _preferences);
+		}
+
+		// NppNotification.cpp of the original synchronises from the notifying
+		// view into the other one, whichever side started, and suppresses only
+		// the synchronisation step of the nested notification. Scanning above
+		// still runs for the cascaded visible view, which is what repaints its
+		// widened window after the zoom metrics settle.
+		if (!_syncingZoom)
+		{
+			_syncingZoom = true;
+			auto *other = otherView(own);
+			if (_syncZoom && other->count() && other->isVisible())
+				setViewZoom(other, zoom);
+			_syncingZoom = false;
 		}
 	});
 	editor->filesDropped = [this, editor](const QStringList &paths) {
@@ -10676,7 +10708,14 @@ void PreviewWindow::addViewMenu()
 		_syncZoom = enabled;
 		_preferences.setValue("View/SyncZoom", enabled);
 		if (enabled && otherView(_tabs)->count())
+		{
+			// syncZoom() of the original applies the active zoom under the same
+			// re-entrancy guard as SCN_ZOOM: the cascaded notification must not
+			// immediately synchronise the same value back.
+			_syncingZoom = true;
 			setViewZoom(otherView(_tabs), currentDocument()->send(SCI_GETZOOM));
+			_syncingZoom = false;
+		}
 	});
 	syncZoom->setCheckable(true);
 	syncZoom->setChecked(_syncZoom);

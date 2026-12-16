@@ -919,6 +919,100 @@ void stageViewsLarge(QMainWindow &window)
 	std::puts("PASS large-file gate of the unfocused scroll branch");
 }
 
+void stageViewsZoom(QMainWindow &window)
+{
+	// SCN_ZOOM of the original fires for whichever view zoomed: zooming the
+	// visible unfocused view widens its visible-line window, and the fresh
+	// lines must pick up the focused selection's highlight without any focus
+	// change — the focused selection stays the source throughout.
+	auto *main = window.findChild<QTabWidget *>("mainDocumentTabs");
+	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
+	check(main && main->count() == 2, "two files open");
+	splitTwo(window, *main, *sub);
+	auto &mainPage = *static_cast<ScintillaEditBase *>(main->currentWidget());
+	auto &subPage = *static_cast<ScintillaEditBase *>(sub->currentWidget());
+	check(contents(subPage).size() > 20000, "the tall document is in the unfocused view");
+	const auto first = contents(mainPage).indexOf("alpha");
+	selectIn(mainPage, first + 5, first);
+	settle(350);
+	subPage.send(SCI_SETFIRSTVISIBLELINE, 800);
+	settle(600);
+	check(subPage.send(SCI_GETFIRSTVISIBLELINE) == 800, "scrolled into the band");
+	const sptr_t rowsBefore = std::min(subPage.send(SCI_LINESONSCREEN), static_cast<sptr_t>(400)) + 1;
+	auto covered = [&](sptr_t line) {
+		const sptr_t at = subPage.send(SCI_POSITIONFROMLINE, line);
+		for (const auto &r : ranges(subPage, SMART))
+			if (r.first == at && r.second == at + 5)
+				return true;
+		return false;
+	};
+	check(covered(805), "the scrolled band is highlighted before the zoom");
+	// The first line beyond the scan window is inside the band but invisible.
+	const sptr_t probeLine = 800 + rowsBefore;
+	check(!covered(probeLine), "the probe line beyond the window is not highlighted yet");
+	check(subPage.send(SCI_GETZOOM) == 0, "zoom starts at zero");
+	// Ctrl+wheel over the unfocused view: no focus change, just the zoom.
+	subPage.send(SCI_SETZOOM, -5);
+	settle(700);
+	check(subPage.send(SCI_GETZOOM) == -5, "zoom applied to the unfocused view");
+	const bool sync = Store().value("View/SyncZoom", false).toBool();
+	check(mainPage.send(SCI_GETZOOM) == (sync ? -5 : 0),
+		qPrintable(QStringLiteral("the notifying unfocused view drives zoom synchronisation like the original (sync %1)").arg(sync ? "on" : "off")));
+	check(subPage.send(SCI_GETFIRSTVISIBLELINE) == 800, "the scroll position survives the zoom");
+	const sptr_t rowsAfter = std::min(subPage.send(SCI_LINESONSCREEN), static_cast<sptr_t>(400)) + 1;
+	check(rowsAfter > rowsBefore, qPrintable(QStringLiteral("the zoomed-out window is taller: %1 -> %2").arg(rowsBefore).arg(rowsAfter)));
+	for (sptr_t line = 800; line < 800 + rowsAfter; ++line)
+		check(covered(line), qPrintable(QStringLiteral("band line %1 highlighted after the unfocused zoom").arg(line)));
+	check(covered(probeLine), "the probe line entered the window and is highlighted");
+	// The focused side is untouched: same ranges, same reversed selection.
+	check(ranges(mainPage, SMART).size() == 5, "focused highlight undisturbed by the unfocused zoom");
+	check(mainPage.send(SCI_GETSELECTIONSTART) == first && mainPage.send(SCI_GETSELECTIONEND) == first + 5, "focused selection preserved");
+	int emissions = 0;
+	QObject::connect(&mainPage, &ScintillaEditBase::updateUi, &mainPage, [&emissions](Scintilla::Update) { ++emissions; });
+	QObject::connect(&subPage, &ScintillaEditBase::updateUi, &subPage, [&emissions](Scintilla::Update) { ++emissions; });
+	settle(400);
+	check(emissions == 0, qPrintable(QStringLiteral("no updateUI loop after the zoom: %1").arg(emissions)));
+	std::printf("PASS unfocused view zoom repaints its visible share (sync zoom %s)\n", sync ? "on" : "off");
+}
+
+void stageViewsZoomSync(QMainWindow &window)
+{
+	// Zooming the FOCUSED view with synchronised zoom cascades into the other
+	// view in the same SCN_ZOOM handler of the original; the mirror repaint
+	// then covers the widened window of the unfocused document as well.
+	auto *main = window.findChild<QTabWidget *>("mainDocumentTabs");
+	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
+	check(main && main->count() == 2, "two files open");
+	splitTwo(window, *main, *sub);
+	auto &mainPage = *static_cast<ScintillaEditBase *>(main->currentWidget());
+	auto &subPage = *static_cast<ScintillaEditBase *>(sub->currentWidget());
+	const auto first = contents(mainPage).indexOf("alpha");
+	selectIn(mainPage, first, first + 5);
+	settle(350);
+	subPage.send(SCI_SETFIRSTVISIBLELINE, 800);
+	settle(600);
+	check(mainPage.send(SCI_GETZOOM) == 0 && subPage.send(SCI_GETZOOM) == 0, "the focused cascade probe starts from factory zoom");
+	const sptr_t rowsBefore = std::min(subPage.send(SCI_LINESONSCREEN), static_cast<sptr_t>(400)) + 1;
+	auto covered = [&](sptr_t line) {
+		const sptr_t at = subPage.send(SCI_POSITIONFROMLINE, line);
+		for (const auto &r : ranges(subPage, SMART))
+			if (r.first == at && r.second == at + 5)
+				return true;
+		return false;
+	};
+	const sptr_t probeLine = 800 + rowsBefore;
+	check(!covered(probeLine), "the probe line beyond the window is not highlighted yet");
+	mainPage.send(SCI_SETZOOM, -5);
+	settle(700);
+	check(subPage.send(SCI_GETZOOM) == -5, "synchronised zoom cascaded into the unfocused view");
+	const sptr_t rowsAfter = std::min(subPage.send(SCI_LINESONSCREEN), static_cast<sptr_t>(400)) + 1;
+	check(rowsAfter > rowsBefore, "the unfocused window widened through the cascade");
+	for (sptr_t line = 800; line < 800 + rowsAfter; ++line)
+		check(covered(line), qPrintable(QStringLiteral("band line %1 highlighted after the synchronised zoom").arg(line)));
+	check(ranges(mainPage, SMART).size() == 5, "focused highlight intact after the sync zoom");
+	std::puts("PASS synchronised focused zoom repaints the widened mirror");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -945,6 +1039,8 @@ void verify(QMainWindow &window)
 	else if (stage == "views-scroll") stageViewsScroll(window);
 	else if (stage == "views-scroll-clone") stageViewsScrollClone(window);
 	else if (stage == "views-large") stageViewsLarge(window);
+	else if (stage == "views-zoom") stageViewsZoom(window);
+	else if (stage == "views-zoom-sync") stageViewsZoomSync(window);
 	else qFatal("SmartHighlight: unknown stage");
 	std::fflush(stdout);
 	std::exit(0);
