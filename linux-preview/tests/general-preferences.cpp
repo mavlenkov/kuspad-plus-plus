@@ -767,6 +767,87 @@ void stageScintillaF10(QMainWindow &window)
 	std::exit(0);
 }
 
+// The punctuation/keypad binding delivery: a trusted shortcuts.xml binds
+// Ctrl+semicolon (VK_OEM_1 of 186) to SCI_CHARRIGHT over the Cyrillic fixture
+// plus the default keypad zoom bindings. Every press must execute exactly
+// once in the translated VK form, exact modifiers only, plain text input and
+// the unbound combinations untouched, and the keypad divide must reset the
+// zoom the keypad plus raised.
+void stageScintillaKeys(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
+	check(editor, "editor exists");
+	check(editor->send(SCI_GETLENGTH) > 0, "document loaded");
+	window.activateWindow();
+	editor->setFocus();
+	qApp->processEvents();
+	editor->send(SCI_GOTOPOS, 0);
+	qApp->processEvents();
+	check(editor->send(SCI_GETCURRENTPOS) == 0, "caret at the start");
+	// Ctrl+semicolon: one physical press, exactly one SCI_CHARRIGHT over one
+	// Cyrillic character (2 bytes in UTF-8) — repeatability proves delivery.
+	key(editor, Qt::Key_Semicolon, Qt::ControlModifier);
+	qApp->processEvents();
+	const auto first = editor->send(SCI_GETCURRENTPOS);
+	if (first != 2)
+		qFatal("General preferences: Ctrl+semicolon must move one Cyrillic character: position 2, got %lld", static_cast<long long>(first));
+	key(editor, Qt::Key_Semicolon, Qt::ControlModifier);
+	qApp->processEvents();
+	check(editor->send(SCI_GETCURRENTPOS) == 4, "second press repeats exactly once more — no double execution");
+	// Exact modifiers only: Ctrl+Shift+semicolon has no binding and must not move.
+	key(editor, Qt::Key_Semicolon, Qt::ControlModifier | Qt::ShiftModifier);
+	qApp->processEvents();
+	check(editor->send(SCI_GETCURRENTPOS) == 4, "Ctrl+Shift+semicolon is unbound and leaves the caret alone");
+	// The keypad zoom cycle: Ctrl+KP_Add zooms in twice, Ctrl+KP_Divide resets to 0.
+	check(editor->send(SCI_GETZOOM) == 0, "zoom starts at zero");
+	key(editor, Qt::Key_Plus, Qt::ControlModifier | Qt::KeypadModifier);
+	qApp->processEvents();
+	check(editor->send(SCI_GETZOOM) == 1, "Ctrl+KP_Add zooms in once");
+	key(editor, Qt::Key_Plus, Qt::ControlModifier | Qt::KeypadModifier);
+	qApp->processEvents();
+	check(editor->send(SCI_GETZOOM) == 2, "Ctrl+KP_Add again reaches +2");
+	key(editor, Qt::Key_Slash, Qt::ControlModifier | Qt::KeypadModifier);
+	qApp->processEvents();
+	const auto zoomAfterDivide = editor->send(SCI_GETZOOM);
+	if (zoomAfterDivide != 0)
+		qFatal("General preferences: Ctrl+KP_Divide must reset the zoom to 0, got %lld", static_cast<long long>(zoomAfterDivide));
+	// The unbound keypad divide press must not swallow a following main-row
+	// slash either: plain text input is untouched by the re-dispatch.
+	editor->send(SCI_GOTOPOS, 0);
+	const auto lengthBefore = editor->send(SCI_GETLENGTH);
+	QKeyEvent typeSemicolon(QEvent::KeyPress, Qt::Key_Semicolon, Qt::NoModifier, QStringLiteral(";"));
+	QApplication::sendEvent(editor, &typeSemicolon);
+	qApp->processEvents();
+	check(editor->send(SCI_GETLENGTH) == lengthBefore + 1, "plain semicolon still types its character");
+	std::puts("PASS punctuation/keypad Scintilla bindings: Ctrl+semicolon once per press, KP_Divide resets zoom, input intact");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// Without any semicolon binding the same physical press does nothing at all —
+// the re-dispatch is driven by the assigned bindings, not by the key itself.
+void stageScintillaUnbound(QMainWindow &window)
+{
+	auto *editor = qobject_cast<ScintillaEditBase *>(window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"))->currentWidget());
+	check(editor, "editor exists");
+	window.activateWindow();
+	editor->setFocus();
+	qApp->processEvents();
+	editor->send(SCI_GOTOPOS, 0);
+	qApp->processEvents();
+	key(editor, Qt::Key_Semicolon, Qt::ControlModifier);
+	qApp->processEvents();
+	check(editor->send(SCI_GETCURRENTPOS) == 0, "unbound Ctrl+semicolon moves nothing");
+	const auto lengthBefore = editor->send(SCI_GETLENGTH);
+	key(editor, Qt::Key_Semicolon, Qt::ControlModifier);
+	qApp->processEvents();
+	check(editor->send(SCI_GETLENGTH) == lengthBefore, "unbound Ctrl+semicolon inserts nothing");
+	std::puts("PASS unbound Ctrl+semicolon is inert");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
 // ini font sizes: invalid values fall back to the system size, valid ones off
 // the pickable list still apply — and in every case the displayed pair IS the
 // applied truth, the stored setting never rewritten by merely opening the page.
@@ -885,6 +966,8 @@ void verify(QMainWindow &window)
 	else if (stage == "modes-live") stageModesLive(window);
 	else if (stage == "f10-toggle") stageF10Toggle(window);
 	else if (stage == "scintilla-f10") stageScintillaF10(window);
+	else if (stage == "scintilla-keys") stageScintillaKeys(window);
+	else if (stage == "scintilla-unbound") stageScintillaUnbound(window);
 	else if (stage == "font-invalid") stageFontInvalid(window);
 	else if (stage == "zoom-keys") stageZoomKeys(window);
 	else if (stage == "f10-submenu") stageF10InSubmenu(window);

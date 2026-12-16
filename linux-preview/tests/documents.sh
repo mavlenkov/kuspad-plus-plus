@@ -510,6 +510,29 @@ DialogFontSize=%s
     done
     # Zoom punctuation keys survive the F-key VK re-dispatch.
     runp "$(fresh)" zoom-keys english
+    # Punctuation and keypad Scintilla bindings in a trusted shortcuts.xml:
+    # Ctrl+semicolon walks the Cyrillic fixture one character per press, the
+    # keypad divide resets the zoom the keypad plus raised, plain input is
+    # intact and unbound modifier combinations stay inert.
+    keyscfg=$(fresh)
+    cat > "$keyscfg/notepad-plus-plus/shortcuts.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus>
+	<ScintillaKeys>
+		<ScintillaKey ScintID="2306" menuCmdID="0" Ctrl="yes" Alt="no" Shift="no" Key="186" />
+		<ScintillaKey ScintID="2333" menuCmdID="0" Ctrl="yes" Alt="no" Shift="no" Key="107" />
+		<ScintillaKey ScintID="2334" menuCmdID="0" Ctrl="yes" Alt="no" Shift="no" Key="109" />
+		<ScintillaKey ScintID="2373" menuCmdID="0" Ctrl="yes" Alt="no" Shift="no" Key="111" />
+	</ScintillaKeys>
+</NotepadPlus>
+XML
+    keyshash=$(sha256sum "$keyscfg/notepad-plus-plus/shortcuts.xml" | cut -d' ' -f1)
+    printf '[run]
+shortcutsTrustedHash=%s
+' "$keyshash" > "$keyscfg/notepad-plus-plus/linux-preview.ini"
+    runp "$keyscfg" scintilla-keys english cyrillic.txt
+    # Without the binding the same physical press is completely inert.
+    runp "$(fresh)" scintilla-unbound english cyrillic.txt
     # F10 deep inside a submenu closes the whole transient chain.
     subcfg=$(fresh)
     cat > "$subcfg/notepad-plus-plus/linux-preview.ini" <<'INI'

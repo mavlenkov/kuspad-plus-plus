@@ -415,6 +415,41 @@ inline int scintillaKeyCode(int vk)
 	}
 }
 
+// The fixed delivery translation of the Qt backend itself
+// (ScintillaEditBase::keyPressEvent): these Qt keys reach the core as SCK
+// codes, everything else passes through as the raw Qt key value. Re-dispatch
+// decisions must compare against exactly this table — rewriting a key whose
+// Qt delivery already matches its binding would break it instead.
+inline int qtBackendKeyCode(int qtKey)
+{
+	switch (qtKey)
+	{
+		case Qt::Key_Down: return SCK_DOWN;
+		case Qt::Key_Up: return SCK_UP;
+		case Qt::Key_Left: return SCK_LEFT;
+		case Qt::Key_Right: return SCK_RIGHT;
+		case Qt::Key_Home: return SCK_HOME;
+		case Qt::Key_End: return SCK_END;
+		case Qt::Key_PageUp: return SCK_PRIOR;
+		case Qt::Key_PageDown: return SCK_NEXT;
+		case Qt::Key_Delete: return SCK_DELETE;
+		case Qt::Key_Insert: return SCK_INSERT;
+		case Qt::Key_Escape: return SCK_ESCAPE;
+		case Qt::Key_Backspace: return SCK_BACK;
+		case Qt::Key_Plus: return SCK_ADD;
+		case Qt::Key_Minus: return SCK_SUBTRACT;
+		case Qt::Key_Backtab:
+		case Qt::Key_Tab: return SCK_TAB;
+		case Qt::Key_Enter:
+		case Qt::Key_Return: return SCK_RETURN;
+		case Qt::Key_Control:
+		case Qt::Key_Alt:
+		case Qt::Key_Shift:
+		case Qt::Key_Meta: return 0;
+		default: return qtKey;
+	}
+}
+
 inline int scintillaKeyDefinition(const KeyStroke &stroke)
 {
 	int modifiers = 0;

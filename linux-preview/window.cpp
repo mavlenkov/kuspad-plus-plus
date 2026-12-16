@@ -525,6 +525,14 @@ QStringList acceptDroppedFiles(QDropEvent *event)
 	return acceptLocalFileDrop(event);
 }
 
+// Every Scintilla key binding currently assigned through SCI_ASSIGNCMDKEY,
+// in the exact packed form the core matches against. The editor widget uses
+// the registry to decide which presses need re-dispatch in translated form:
+// a press is rewritten ONLY when a binding actually exists for the
+// keyTranslate(VK) code and its modifiers AND the Qt backend's own delivery
+// would produce a different key — otherwise nothing changes hands.
+QSet<int> assignedScintillaKeyDefs;
+
 class DocumentPage final : public ScintillaEditBase
 {
 public:
@@ -1011,24 +1019,41 @@ protected:
 			}
 		}
 		// Scintilla key bindings are VK-based (shortcuts.xml of the original,
-		// SCI_ASSIGNCMDKEY packed into 16 bits), while the Qt backend hands
-		// every unmapped key to the core as the raw Qt code — Qt::Key_F10 is
-		// 0x01000039 where Windows delivers 0x79, so a user binding of an
-		// F-key never matches. The press is re-dispatched in VK form exactly
-		// once, and ONLY the function keys are re-dispatched: they are the
-		// keys neither side translates to anything useful. Punctuation and
-		// the keypad keep the established Qt delivery — the punctuation VKs
-		// are layout-dependent aliases whose raw Qt codes already match the
-		// assigned punctuation bindings, and re-writing them broke the zoom
-		// keys of the default map.
-		if (const int vk = NppShortcutMapper::vkForQtKey(key->key());
-			vk && vk != key->key() && key->key() >= Qt::Key_F1 && key->key() <= Qt::Key_F24
-			&& NppShortcutMapper::scintillaKeyCode(vk) == vk)
+		// keyTranslate'd at SCI_ASSIGNCMDKEY time: OEM_2..OEM_6 become their
+		// ASCII characters, the keypad operators become SCK codes, everything
+		// else — VK_OEM_1/7, comma, period, the F-keys — passes through as the
+		// raw VK). The Qt backend instead hands the core either its own fixed
+		// SCK translation or the raw Qt key code, which is a different value
+		// space entirely (Qt::Key_F10 is 0x01000039 where Windows delivers
+		// 0x79, Qt::Key_Semicolon is 0x3b where a binding stores VK_OEM_1 of
+		// 0xba, and the keypad operators share one Qt key with the main-row
+		// punctuation so the backend cannot even tell them apart). A press is
+		// therefore re-dispatched exactly once in the keyTranslate(VK) form —
+		// but ONLY when all of these hold: a binding actually exists for that
+		// translated key with exactly these modifiers, and the Qt delivery
+		// would produce a DIFFERENT key code. The binding test keeps unbound
+		// punctuation and plain text input on the untouched path; the
+		// difference test keeps keys whose Qt delivery already matches (the
+		// zoom operators Ctrl+minus / Ctrl+KP_Subtract / Ctrl+KP_Add reach
+		// SCK_SUBTRACT/SCK_ADD through the backend itself, and the main-row
+		// slash already arrives as '/') on their single established delivery,
+		// so nothing executes twice.
+		const bool keypadPress = key->modifiers() & Qt::KeypadModifier;
+		if (const int vk = NppShortcutMapper::vkForQtKey(key->key(), keypadPress))
 		{
-			QKeyEvent rerouted(key->type(), vk, key->modifiers(), key->text(), key->isAutoRepeat(), key->count());
-			ScintillaEditBase::keyPressEvent(&rerouted);
-			key->accept();
-			return;
+			const int translated = NppShortcutMapper::scintillaKeyCode(vk);
+			int modifiers = 0;
+			if (key->modifiers() & Qt::ShiftModifier) modifiers |= SCMOD_SHIFT;
+			if (key->modifiers() & Qt::ControlModifier) modifiers |= SCMOD_CTRL;
+			if (key->modifiers() & Qt::AltModifier) modifiers |= SCMOD_ALT;
+			if (translated != NppShortcutMapper::qtBackendKeyCode(key->key())
+				&& assignedScintillaKeyDefs.contains(translated + (modifiers << 16)))
+			{
+				QKeyEvent rerouted(key->type(), translated, key->modifiers(), key->text(), key->isAutoRepeat(), key->count());
+				ScintillaEditBase::keyPressEvent(&rerouted);
+				key->accept();
+				return;
+			}
 		}
 		ScintillaEditBase::keyPressEvent(key);
 	}
@@ -3397,12 +3422,17 @@ void PreviewWindow::applyScintillaKeys(DocumentPage *page)
 	page->send(SCI_CLEARALLCMDKEYS, 0, 0);
 	// Notepad++ assigns in reverse order so the row closest to the top of the
 	// mapper wins when several rows share the same physical key.
+	assignedScintillaKeyDefs.clear();
 	for (int i = int(_scintillaCommands.size()) - 1; i >= 0; --i)
 	{
 		const auto &command = _scintillaCommands[i];
 		for (const auto &key : command.keys)
 			if (key.key)
-				page->send(SCI_ASSIGNCMDKEY, NppShortcutMapper::scintillaKeyDefinition(key), command.scintillaId);
+			{
+				const int definition = NppShortcutMapper::scintillaKeyDefinition(key);
+				assignedScintillaKeyDefs.insert(definition);
+				page->send(SCI_ASSIGNCMDKEY, definition, command.scintillaId);
+			}
 	}
 }
 
