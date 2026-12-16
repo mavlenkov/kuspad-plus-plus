@@ -132,7 +132,7 @@ def main():
         passes = []
         try:
             # A dirty edit typed through real input; undo must stay usable.
-            activate("Notepad")
+            activate("Кусьпад")
             key("x")
             time.sleep(0.3)
 
@@ -191,7 +191,7 @@ def main():
                 out.unlink()
             # The successful execution above closed the Run dialog — reopen it
             # exactly like the user would before browsing again.
-            activate("Notepad")
+            activate("Кусьпад")
             key(f5)
             deadline = time.monotonic() + 8
             while not wid_named("Запуск") and time.monotonic() < deadline:
@@ -239,7 +239,7 @@ def main():
             # argv0 and no extra args.
             time.sleep(0.5)
             alive()
-            activate("Notepad")
+            activate("Кусьпад")
             key(f5)
             deadline = time.monotonic() + 8
             while not wid_named("Запуск") and time.monotonic() < deadline:
@@ -274,7 +274,7 @@ def main():
 
             # 4. Undo of the typed edit still applies, then Ctrl+S writes the
             # exact expected bytes: original plus whatever undo left behind.
-            activate("Notepad")
+            activate("Кусьпад")
             key("ctrl+z")  # undo the typed x
             time.sleep(0.3)
             key("ctrl+s")

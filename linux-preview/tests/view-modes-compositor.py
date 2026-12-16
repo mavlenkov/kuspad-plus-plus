@@ -85,7 +85,7 @@ for (var i = 0; i < list.length; i++) {
   var c = list[i];
   var caption = "";
   try { caption = String(c.caption); } catch (e) { caption = ""; }
-  if (caption.toLowerCase().indexOf("notepad") < 0)
+  if (caption.toLowerCase().indexOf("кусьпад++") < 0)
     continue;
   var keepAbove = "?", fullScreen = "?", w = "?", h = "?";
   try { keepAbove = c.keepAbove; } catch (e) {}
@@ -440,17 +440,6 @@ def scenario_x11(root, env, probe, pinbin):
         # --- real physical keyboard input through the X server itself: ---
         # xdotool XTEST key events are exactly what a user's keyboard produces.
         # QAction::trigger inside the probe would prove nothing about input.
-        editor, elog = run_editor(env, "physical", root, probe)
-        editors.append(editor)
-        time.sleep(3)
-        # XTEST keys go to the focused window only: activate ours explicitly
-        # first — focus-follows-mouse would otherwise leave the keys nowhere.
-        found = subprocess.run(["xdotool", "search", "--name", "vm-physical"], env=env,
-                               capture_output=True, text=True, timeout=5).stdout.split()
-        if found:
-            subprocess.run(["xdotool", "windowactivate", "--sync", found[0]], env=env, capture_output=True, timeout=5)
-            subprocess.run(["xdotool", "windowfocus", "--sync", found[0]], env=env, capture_output=True, timeout=5)
-            time.sleep(0.5)
         disp = env.get("DISPLAY", ":99")
         # --- real physical keyboard input through XTest of the X server: ---
         # libXtst key events are exactly what a keyboard produces; xdotool was

@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory(dir=work) as directory:
 
                 try:
                     window = xdo("search", "--sync", "--onlyvisible", "--pid", str(app.pid),
-                                 "--name", r"Notepad\+\+ для Linux").splitlines()[0]
+                                 "--name", r"Кусьпад\+\+").splitlines()[0]
                     xdo("windowfocus", "--sync", window)
                     for index, title in enumerate(expected):
                         if index:
