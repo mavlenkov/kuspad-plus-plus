@@ -99,7 +99,10 @@ python3 "$scratch/tree/linux-preview/packaging/ico-extract.py" "$scratch/tree/li
 install -m 0644 "$scratch/tree/linux-preview/packaging/notepad-plus-plus.desktop" "$root/share/applications/notepad-plus-plus.desktop"
 install -m 0644 "$scratch/tree/linux-preview/packaging/notepad-plus-plus.xml" "$root/share/mime/packages/notepad-plus-plus.xml" 2>/dev/null || true
 install -m 0644 "$scratch/tree/linux-preview/plugins/xmltools/README.md" "$root/share/doc/notepad-plus-plus/XMLTOOLS.md"
-install -m 0644 "$scratch/tree/LICENSE" "$root/share/doc/notepad-plus-plus/LICENSE" 2>/dev/null || true
+# GPLv3 text of the upstream project, shipped byte-exact and MANDATORY: the
+# License tag of the package is a promise this file must back up — a silent
+# skip would ship a license-less binary with false metadata.
+install -m 0644 "$scratch/tree/LICENSE" "$root/share/doc/notepad-plus-plus/LICENSE"
 install -m 0755 "$scratch/tree/linux-preview/packaging/install.sh" "$root/install.sh"
 install -m 0755 "$scratch/tree/linux-preview/packaging/uninstall.sh" "$root/uninstall.sh"
 install -m 0644 "$scratch/tree/linux-preview/packaging/INSTALL.md" "$root/share/doc/notepad-plus-plus/INSTALL.md"

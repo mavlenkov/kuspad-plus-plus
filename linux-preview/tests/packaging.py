@@ -141,6 +141,14 @@ def install_isolated(tarball, root):
                      "stylers.xml", "themes/Obsidian.xml", "themes/Monokai.xml", "themes/Black board.xml"):
         assert (libdir / required).exists(), f"runtime file installed: {required}"
     assert (target / "share/applications/notepad-plus-plus.desktop").exists()
+    # License metadata contract: the RPM/tarball promise GPL-3.0-or-later, so the
+    # upstream GPLv3 text MUST ship byte-exact — a silent skip of this install
+    # step once shipped a license-less payload behind a true License tag.
+    installed_license = target / "share/doc/notepad-plus-plus/LICENSE"
+    assert installed_license.exists(), "upstream LICENSE installed in the payload"
+    reference_license = (preview.parent / "LICENSE").read_bytes()
+    assert installed_license.read_bytes() == reference_license, "installed LICENSE byte-exact with the repository LICENSE"
+    assert b"Version 3, 29 June 2007" in reference_license, "repository LICENSE is GPLv3, matching the GPL-3.0-or-later tag"
     for sz in (16, 32, 48, 64, 128, 256):
         icon = target / f"share/icons/hicolor/{sz}x{sz}/apps/notepad-plus-plus.png"
         assert icon.exists(), f"missing {sz}x{sz} icon"
@@ -575,7 +583,29 @@ def wayland_scenarios(root, env, probe, binary):
     print("PASS nested KWin Wayland: same scenarios through the installed binary", flush=True)
 
 
+def static_metadata():
+    """Brand/license coherence of the packaging metadata themselves, verified
+    without any build: the spec carries the honest GPLv3 tag of the source
+    headers and the repository LICENSE (never the GPL-2.0-or-later once shipped
+    by mistake), the project URL, the unchanged technical package identity and
+    the .desktop contract the icon naming depends on."""
+    spec = (preview / "packaging/notepad-plus-plus.spec").read_text()
+    assert "\nLicense: GPL-3.0-or-later\n" in "\n" + spec, "RPM License tag follows the GPLv3 source headers"
+    assert "GPL-2.0" not in spec, "no stale GPL-2.0 license tag in the spec"
+    assert "\nURL: https://github.com/mavlenkov/kuspad-plus-plus\n" in "\n" + spec, "spec URL is the port repository"
+    assert "\nName: notepad-plus-plus\n" in "\n" + spec, "technical package name unchanged for upgrade compatibility"
+    license_bytes = (preview.parent / "LICENSE").read_bytes()
+    assert b"GNU GENERAL PUBLIC LICENSE" in license_bytes and b"Version 3, 29 June 2007" in license_bytes, \
+        "repository LICENSE is the GPLv3 text the License tag promises"
+    desktop = (preview / "packaging/notepad-plus-plus.desktop").read_text()
+    assert "\nIcon=notepad-plus-plus\n" in "\n" + desktop, "technical icon key unchanged (hicolor contract)"
+    assert "\nExec=notepad-plus-plus" in desktop, "technical launcher name unchanged"
+    print("PASS metadata: spec License GPL-3.0-or-later matches LICENSE/headers, "
+          "URL and technical names coherent with the .desktop contract", flush=True)
+
+
 def exercise(root, env):
+    static_metadata()
     tarball = build_package()
     target, binary, inner = install_isolated(tarball, root / "install-root")
     foreign_protection(inner, root)

@@ -28,7 +28,7 @@ Name: notepad-plus-plus
 Version: @UPSTREAM@
 Release: alt1.@COUNT@
 Summary: Кусьпад++ - free source code editor, unofficial Linux port of Notepad++
-License: GPL-2.0-or-later
+License: GPL-3.0-or-later
 Group: Editors
 URL: https://github.com/mavlenkov/kuspad-plus-plus
 Source0: @TARBALLNAME@

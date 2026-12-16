@@ -18,7 +18,8 @@ executable end to end:
      slots and the application must exit cleanly.
 
 A hostile mismatch (e.g. a solid-colour foreign icon) differs in most pixels
-and can never hide inside the tolerance.
+and can never hide inside the tolerance, and a degenerate fully transparent
+layer is rejected on the reference side outright.
 """
 
 import os
@@ -156,6 +157,8 @@ def compare(refs, frames):
                 if diff > COLOUR_TOLERANCE:
                     colour_bad += 1
         total = len(ref) // 4
+        opaque = sum(1 for i in range(0, len(ref), 4) if ref[i + 3] > 0)
+        assert opaque > 0, f"slot {size}: reference layer is 100% transparent — broken artwork, not a match"
         assert alpha_bad == 0, f"slot {size}: {alpha_bad}/{total} pixels have wrong alpha"
         assert colour_bad == 0, (f"slot {size}: {colour_bad}/{total} pixels differ beyond ±{COLOUR_TOLERANCE} "
                                  f"(max diff {max_diff}) — window icon is not the approved artwork")
