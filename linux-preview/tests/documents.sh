@@ -533,6 +533,31 @@ shortcutsTrustedHash=%s
     runp "$keyscfg" scintilla-keys english cyrillic.txt
     # Without the binding the same physical press is completely inert.
     runp "$(fresh)" scintilla-unbound english cyrillic.txt
+    # The shifted-key class over the single-paragraph fixture x80: Qt hands
+    # the shifted characters (BraceLeft/BraceRight/Question/Bar/Colon/Percent)
+    # where the bindings live on the physical VKs. SCI_CHARRIGHT is
+    # reassigned to Ctrl+Shift+semicolon with a NextKey of Ctrl+Shift+5.
+    python3 -c "
+import sys
+block = 'Первый\r\nsecond \U0001F600\r\n'
+open('shifted.txt', 'w', encoding='utf-8', newline='').write(block * 80)
+"
+    shiftcfg=$(fresh)
+    cat > "$shiftcfg/notepad-plus-plus/shortcuts.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus>
+	<ScintillaKeys>
+		<ScintillaKey ScintID="2306" menuCmdID="0" Ctrl="yes" Alt="no" Shift="yes" Key="186">
+			<NextKey Ctrl="yes" Alt="no" Shift="yes" Key="53" />
+		</ScintillaKey>
+	</ScintillaKeys>
+</NotepadPlus>
+XML
+    shifthash=$(sha256sum "$shiftcfg/notepad-plus-plus/shortcuts.xml" | cut -d' ' -f1)
+    printf '[run]
+shortcutsTrustedHash=%s
+' "$shifthash" > "$shiftcfg/notepad-plus-plus/linux-preview.ini"
+    runp "$shiftcfg" scintilla-shifted english shifted.txt
     # F10 deep inside a submenu closes the whole transient chain.
     subcfg=$(fresh)
     cat > "$subcfg/notepad-plus-plus/linux-preview.ini" <<'INI'

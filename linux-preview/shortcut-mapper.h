@@ -151,11 +151,41 @@ inline int qtKeyForVk(int vk, bool *keypad = nullptr)
 	return 0;
 }
 
+// Windows VK codes are physical-shift-independent: Ctrl+Shift+[ arrives as
+// VK_OEM_4 with the shift bit no matter which character the shift produces.
+// Qt instead delivers the SHIFTED character as the key itself — Ctrl+Shift+[
+// is Qt::Key_BraceLeft, Ctrl+Shift+; is Qt::Key_Colon, Ctrl+Shift+5 is
+// Qt::Key_Percent — so a binding stored against the unshifted VK never
+// matches. The pairs below reverse the shifted characters of the US layout
+// (the layout the VK assignments of shortcuts.xml are written against) back
+// to their physical-key VKs. Keypad keys are never involved: they carry the
+// keypad bit and resolve in the exact table above. Qt::Key_Less is
+// deliberately absent — it is the exact-table key of the <> OEM_102 key.
+inline const std::pair<int, int> shiftedKeyVks[] =
+{
+	{Qt::Key_BraceLeft, VK_OEM_4_}, {Qt::Key_BraceRight, VK_OEM_6_},
+	{Qt::Key_Question, VK_OEM_2_}, {Qt::Key_Bar, VK_OEM_5_},
+	{Qt::Key_Colon, VK_OEM_1_}, {Qt::Key_QuoteDbl, VK_OEM_7_},
+	{Qt::Key_AsciiTilde, VK_OEM_3_}, {Qt::Key_Underscore, VK_OEM_MINUS_},
+	{Qt::Key_Plus, VK_OEM_PLUS_}, {Qt::Key_Greater, VK_OEM_PERIOD_},
+	{Qt::Key_Exclam, 0x31}, {Qt::Key_At, 0x32}, {Qt::Key_NumberSign, 0x33},
+	{Qt::Key_Dollar, 0x34}, {Qt::Key_Percent, 0x35}, {Qt::Key_AsciiCircum, 0x36},
+	{Qt::Key_Ampersand, 0x37}, {Qt::Key_Asterisk, 0x38},
+	{Qt::Key_ParenLeft, 0x39}, {Qt::Key_ParenRight, 0x30},
+};
+
 inline int vkForQtKey(int qtKey, bool keypad = false)
 {
 	for (const auto &option : keyOptions)
 		if (option.qtKey == qtKey && option.keypad == keypad)
 			return option.vk;
+	// The shifted characters resolve to their physical-key VKs only when the
+	// press is NOT the keypad variant — keypad operators already matched
+	// exactly above, and a stray keypad-less lookup must not steal them.
+	if (!keypad)
+		for (const auto &[shifted, vk] : shiftedKeyVks)
+			if (shifted == qtKey)
+				return vk;
 	// Qt cannot represent the keypad bit of every key in all shortcut paths;
 	// prefer the normal-key mapping rather than dropping the key altogether.
 	for (const auto &option : keyOptions)

@@ -3,6 +3,7 @@
 // status bar, restart-applied dialog font, persistence across restarts and
 // the interaction with the special view modes.
 #include "menuCmdID.h"
+#include "shortcut-mapper.h"
 #include "ScintillaEditBase.h"
 
 #include <QApplication>
@@ -848,6 +849,89 @@ void stageScintillaUnbound(QMainWindow &window)
 	std::exit(0);
 }
 
+// The shifted-key class: Qt delivers the SHIFTED character as the key
+// (Ctrl+Shift+[ is Qt::Key_BraceLeft, Ctrl+Shift+; is Qt::Key_Colon,
+// Ctrl+Shift+5 is Qt::Key_Percent) while the bindings of shortcuts.xml are
+// stored against the shift-independent physical VK. Over the UTF-8 fixture
+// "Первый\r\nsecond 😀\r\n" x80 (2160 bytes, one single paragraph) the
+// extend bindings must move the caret exactly as on Windows, the reassigned
+// SCI_CHARRIGHT must answer both its ctrl+shift keys, and Shift-punctuation
+// typing must stay plain text input.
+void stageScintillaShifted(QMainWindow &window)
+{
+	// The capture path of the mapper (strokeFromSequence feeding vkForQtKey)
+	// resolves the same shifted characters to their physical VKs.
+	const auto stroke = NppShortcutMapper::strokeFromSequence(
+		QKeySequence(Qt::Key_BraceLeft | Qt::CTRL | Qt::SHIFT));
+	check(stroke.key == 0xdb && stroke.ctrl && stroke.shift && !stroke.alt,
+		"mapper capture: Ctrl+Shift+[ records VK_OEM_4 with exact modifiers");
+	check(NppShortcutMapper::vkForQtKey(Qt::Key_Percent, false) == 0x35,
+		"mapper capture: shifted percent resolves to the digit-five VK");
+	check(NppShortcutMapper::vkForQtKey(Qt::Key_Plus, true) == 0x6b,
+		"keypad plus still resolves to VK_ADD, never to the main-row plus");
+	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
+	check(editor, "editor exists");
+	const auto length = editor->send(SCI_GETLENGTH);
+	if (length != 2160)
+		qFatal("General preferences: shifted fixture must be 2160 bytes, got %lld", static_cast<long long>(length));
+	window.activateWindow();
+	editor->setFocus();
+	qApp->processEvents();
+	editor->send(SCI_SETSEL, 0, 0);
+	qApp->processEvents();
+	// SCI_CHARRIGHT reassigned to Ctrl+Shift+semicolon: one press, one step
+	// over one Cyrillic character — the press arrives as Qt::Key_Colon.
+	key(editor, Qt::Key_Colon, Qt::ControlModifier | Qt::ShiftModifier);
+	qApp->processEvents();
+	if (editor->send(SCI_GETCURRENTPOS) != 2)
+		qFatal("General preferences: Ctrl+Shift+semicolon must move one Cyrillic character: position 2, got %lld",
+			static_cast<long long>(editor->send(SCI_GETCURRENTPOS)));
+	// …and to its NextKey Ctrl+Shift+5, which arrives as Qt::Key_Percent.
+	key(editor, Qt::Key_Percent, Qt::ControlModifier | Qt::ShiftModifier);
+	qApp->processEvents();
+	check(editor->send(SCI_GETCURRENTPOS) == 4, "Ctrl+Shift+5 repeats the reassigned command exactly once more");
+	struct { int qtKey; const char *name; sptr_t caret; sptr_t anchor; } cases[] =
+	{
+		{Qt::Key_BraceLeft, "Ctrl+Shift+[ paraupextend", 0, 4},
+		{Qt::Key_BraceRight, "Ctrl+Shift+] paradownextend", 2160, 4},
+		{Qt::Key_Question, "Ctrl+Shift+/ wordpartleftextend", 0, 4},
+		{Qt::Key_Bar, "Ctrl+Shift+\\ wordpartrightextend", 12, 4},
+	};
+	for (const auto &one : cases)
+	{
+		editor->send(SCI_SETSEL, 4, 4);
+		editor->send(SCI_SETEMPTYSELECTION, 4);
+		qApp->processEvents();
+		key(editor, one.qtKey, Qt::ControlModifier | Qt::ShiftModifier);
+		qApp->processEvents();
+		const auto caret = editor->send(SCI_GETCURRENTPOS);
+		const auto anchorPos = editor->send(SCI_GETANCHOR);
+		if (caret != one.caret || anchorPos != one.anchor)
+			qFatal("General preferences: %s must select to %lld/%lld, got caret %lld anchor %lld", one.name,
+				static_cast<long long>(one.caret), static_cast<long long>(one.anchor),
+				static_cast<long long>(caret), static_cast<long long>(anchorPos));
+	}
+	// Exact modifiers only: Ctrl+Shift+brackets with Alt added have no binding.
+	editor->send(SCI_SETSEL, 4, 4);
+	editor->send(SCI_SETEMPTYSELECTION, 4);
+	qApp->processEvents();
+	key(editor, Qt::Key_BraceLeft, Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier);
+	qApp->processEvents();
+	check(editor->send(SCI_GETCURRENTPOS) == 4 && editor->send(SCI_GETANCHOR) == 4,
+		"Ctrl+Alt+Shift+[ is unbound and leaves caret and anchor alone");
+	// Shifted punctuation without Ctrl is plain typing — the text arrives.
+	editor->send(SCI_GOTOPOS, 0);
+	const auto beforeType = editor->send(SCI_GETLENGTH);
+	QKeyEvent typeColon(QEvent::KeyPress, Qt::Key_Colon, Qt::ShiftModifier, QStringLiteral(":"));
+	QApplication::sendEvent(editor, &typeColon);
+	qApp->processEvents();
+	check(editor->send(SCI_GETLENGTH) == beforeType + 1, "Shift+semicolon still types its colon");
+	std::puts("PASS shifted punctuation/keypad class: ctrl+shift bindings exact, reassignments delivered, typing intact");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
 // ini font sizes: invalid values fall back to the system size, valid ones off
 // the pickable list still apply — and in every case the displayed pair IS the
 // applied truth, the stored setting never rewritten by merely opening the page.
@@ -968,6 +1052,7 @@ void verify(QMainWindow &window)
 	else if (stage == "scintilla-f10") stageScintillaF10(window);
 	else if (stage == "scintilla-keys") stageScintillaKeys(window);
 	else if (stage == "scintilla-unbound") stageScintillaUnbound(window);
+	else if (stage == "scintilla-shifted") stageScintillaShifted(window);
 	else if (stage == "font-invalid") stageFontInvalid(window);
 	else if (stage == "zoom-keys") stageZoomKeys(window);
 	else if (stage == "f10-submenu") stageF10InSubmenu(window);
