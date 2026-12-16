@@ -34,6 +34,7 @@
 #include <QObject>
 #include <QSettings>
 #include <QSocketNotifier>
+#include <QTimer>
 
 namespace NppInstance
 {
@@ -144,26 +145,43 @@ inline bool decode(const QByteArray &message, QByteArray &cwd, QList<QByteArray>
 }
 } // namespace detail
 
-enum class Handoff { Delivered, NoServer, Failed };
+enum class Handoff { Delivered, NoServer, Failed, SentUnconfirmed };
 
 // The second-instance side of winmain.cpp: send the exact argument vector and
 // the caller's working directory, then wait for the receiver's confirmation.
-// The acknowledgement is written only after the receiving instance actually
-// processed the request — a timeout, a dead peer or a malformed answer means
-// the caller continues as a full independent instance, so a request is never
-// silently lost.
-inline Handoff send(const QByteArray &name, const QByteArray &cwd, const QList<QByteArray> &args, int timeoutMs = 30000)
+// The acknowledgement means the running instance has taken ownership of the
+// request (its processing is already queued in that instance's event loop —
+// a modal dialog or a long load there can never stall this sender). The
+// exchange is strictly bounded in time and strictly exactly-once: a request
+// whose bytes fully left this process is never transmitted again, because a
+// slow peer re-processing it later would mean duplicated execution. Partial
+// writes can never execute at all — the receiver decodes only a complete,
+// well-formed message — so a failure before the last byte is safe to treat
+// as not sent. SentUnconfirmed after a completed write therefore falls back
+// to a full instance: the peer either died before reading (execution is then
+// impossible) or is genuinely hung, and in both cases continuing locally
+// loses nothing; the running-instance dedup of repeated opens absorbs the
+// theoretical unstall race.
+inline Handoff send(const QByteArray &name, const QByteArray &cwd, const QList<QByteArray> &args, int timeoutMs = 5000)
 {
 	const int fd = detail::abstractSocket(name, false);
 	if (fd < 0)
 		return errno == ECONNREFUSED || errno == ENOENT ? Handoff::NoServer : Handoff::Failed;
 	const QByteArray message = detail::encode(cwd, args);
 	size_t sent = 0;
+	const qint64 writeDeadline = QDateTime::currentMSecsSinceEpoch() + timeoutMs;
 	while (sent < static_cast<size_t>(message.size()))
 	{
+		if (QDateTime::currentMSecsSinceEpoch() > writeDeadline)
+		{
+			::close(fd);
+			return Handoff::Failed;
+		}
 		const auto written = ::send(fd, message.constData() + sent, message.size() - sent, MSG_NOSIGNAL);
 		if (written <= 0)
 		{
+			if (written < 0 && errno == EINTR)
+				continue;
 			::close(fd);
 			return Handoff::Failed;
 		}
@@ -192,11 +210,11 @@ inline Handoff send(const QByteArray &name, const QByteArray &cwd, const QList<Q
 		if (received == 0 || (received < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
 		{
 			::close(fd);
-			return Handoff::Failed; // the peer died without confirming
+			return Handoff::SentUnconfirmed; // the peer died after the request fully arrived
 		}
 	}
 	::close(fd);
-	return Handoff::Failed;
+	return Handoff::SentUnconfirmed;
 }
 
 // The first-instance side: one listener inside the Qt event loop. Each
@@ -264,16 +282,20 @@ private:
 		}
 		if (received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
 			return;
-		// EOF (or fatal error): the complete request is in — process it in
-		// full, then confirm. A malformed request is dropped without an
-		// answer, which the sender correctly treats as not delivered.
+		// EOF (or fatal error): the complete request is in. Ownership moves to
+		// this instance NOW: the handler is queued into the event loop, so a
+		// modal dialog or a slow load inside the processing can never block the
+		// acknowledgement — the sender's confirmation is fast and bounded, and
+		// the request itself cannot be lost as long as this instance lives.
+		// A malformed request is dropped without an answer, which the sender
+		// correctly treats as not delivered.
 		const QByteArray message = *it;
 		QByteArray cwd;
 		QList<QByteArray> args;
 		const bool valid = received == 0 && detail::decode(message, cwd, args);
 		if (valid)
 		{
-			_handler(cwd, args);
+			QTimer::singleShot(0, this, [this, cwd, args] { _handler(cwd, args); });
 			const char answer = '1';
 			::send(connection, &answer, 1, MSG_NOSIGNAL);
 		}
@@ -283,7 +305,13 @@ private:
 	{
 		for (auto *notifier : findChildren<QSocketNotifier *>())
 			if (notifier->socket() == connection)
+			{
+				// Disable before the deferred deletion: the descriptor closes
+				// now and its number may be reused at once — a still-enabled
+				// notifier would otherwise fire against an unrelated socket.
+				notifier->setEnabled(false);
 				notifier->deleteLater();
+			}
 		_connections.remove(connection);
 		::close(connection);
 	}

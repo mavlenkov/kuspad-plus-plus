@@ -86,6 +86,7 @@
   "session.file-changed-during-copy": "the file changed while it was being copied",
   "session.files-changed-during-copy": "the set of files changed during copying",
   "session.files-missing": "Some files listed in the session could not be opened.",
+  "session.spawn-failed": "The session file could not be passed to a new instance. The file itself is unchanged; please try again.",
   "session.invalid-backup-reference": "The automatic session contains an invalid backup reference.",
   "session.invalid-data": "Invalid automatic session data.",
   "session.invalid-directory": "The automatic session directory is invalid or already open.",

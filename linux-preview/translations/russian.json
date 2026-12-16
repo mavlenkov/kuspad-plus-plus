@@ -88,6 +88,7 @@
   "session.file-changed-during-copy": "файл изменился во время копирования",
   "session.files-changed-during-copy": "изменился состав файлов во время копирования",
   "session.files-missing": "Не удалось открыть файлы из сессии.",
+  "session.spawn-failed": "Не удалось передать файл сеанса в новый экземпляр. Сам файл не изменён; повторите попытку.",
   "session.invalid-backup-reference": "Недопустимая ссылка на резервный текст автосессии.",
   "session.invalid-data": "Некорректные данные автосессии.",
   "session.invalid-directory": "Недопустимый или уже открытый каталог автосессии.",

@@ -144,18 +144,23 @@ void tick()
 			sessionPath = QString::fromUtf8(triggerFile.readAll()).trimmed();
 		QFile::remove(sessionTrigger);
 		// Drive the real Load Session dialog exactly like the user: menu
-		// command, modal picker, typed file name, accept.
-		driveFileDialog(sessionPath, false, "session dialog never appeared");
-		bool triggered = false;
-		for (auto *action : window->findChildren<QAction *>())
-			if (action->data().toInt() == IDM_FILE_LOADSESSION)
-			{
-				action->trigger();
-				triggered = true;
-				break;
-			}
-		if (!triggered)
-			std::fprintf(stderr, "probe: IDM_FILE_LOADSESSION missing\n");
+		// command, modal picker, typed file name, accept. Like the preferences
+		// trigger above this runs deferred: the menu command and any error
+		// dialog it produces are modal, and a blocking call inside this tick
+		// would freeze every other probe duty for the dialog's lifetime.
+		QTimer::singleShot(0, qApp, [window, sessionPath] {
+			driveFileDialog(sessionPath, false, "session dialog never appeared");
+			bool triggered = false;
+			for (auto *action : window->findChildren<QAction *>())
+				if (action->data().toInt() == IDM_FILE_LOADSESSION)
+				{
+					action->trigger();
+					triggered = true;
+					break;
+				}
+			if (!triggered)
+				std::fprintf(stderr, "probe: IDM_FILE_LOADSESSION missing\n");
+		});
 	}
 
 	QString out;
@@ -163,6 +168,21 @@ void tick()
 	out += QStringLiteral("args=") + QCoreApplication::arguments().mid(1).join(QStringLiteral("\x1f")) + QStringLiteral("\n");
 	out += QStringLiteral("minimized=%1\n").arg(window->isMinimized() ? 1 : 0);
 	out += QStringLiteral("active=%1\n").arg(window->isActiveWindow() ? 1 : 0);
+	// Caret of the currently focused document: a file-less handoff must never
+	// move it, a positioned handoff must move it exactly once.
+	for (const char *name : {"mainDocumentTabs"})
+	{
+		auto *tabs = window->findChild<QTabWidget *>(QLatin1String(name));
+		if (tabs && tabs->currentWidget())
+		{
+			auto *page = static_cast<ScintillaEditBase *>(tabs->currentWidget());
+			const auto pos = page->send(SCI_GETCURRENTPOS);
+			const auto line = page->send(SCI_LINEFROMPOSITION, static_cast<uptr_t>(pos));
+			const auto col = pos - page->send(SCI_POSITIONFROMLINE, static_cast<uptr_t>(line));
+			out += QStringLiteral("caretline=%1\n").arg(line);
+			out += QStringLiteral("caretcol=%1\n").arg(col);
+		}
+	}
 	int dirty = 0, docs = 0;
 	for (const char *name : {"mainDocumentTabs", "subDocumentTabs"})
 	{

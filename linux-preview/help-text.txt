@@ -5,7 +5,8 @@ Options accepted by this Linux binary:
   --help                     print this help and exit (only before "--")
   -multiInst                 force a separate instance, even in mono-instance mode
   -nosession                 start without restoring the previous session
-  -openSession               treat file arguments as session files to load
+  -openSession               treat a single file argument as a session file
+                               to load (several files open as ordinary documents)
   -openFoldersAsWorkspace    open folder arguments in the workspace panel
   -monitor                   open files in monitoring (tail) mode
   -l<name>                   apply the given language to the opened document

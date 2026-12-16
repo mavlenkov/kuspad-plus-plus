@@ -1382,10 +1382,13 @@ public:
 	void openWorkspace(const QStringList &directories, bool replace);
 	void finishStartup();
 	bool startSession(bool bypass, bool demo, bool monitorOnOpen);
-	bool loadSessionFile(const QString &path);
+	bool loadSessionFile(const QString &path, bool *complete = nullptr);
 	void openSessionInteractively(const QString &path);
 	bool writeLoadedSessionBack();
 	void trackLoadedSession(const QString &path);
+	// Notepad_plus_Window.cpp:93 of the original: the nosession mark starts
+	// from this process's own command line, before any handoff can reassign it.
+	void setCommandLineNoSession(bool on) { _forwardedNoSession = on; }
 	// WM_COPYDATA receiver of the original: another process asked this — the
 	// first — instance to open its command line. Paths are resolved against
 	// the caller's working directory, not this process's one.
@@ -1577,7 +1580,8 @@ private:
 	// setLoadedSessionFilePath of the original: a session file loaded into an
 	// otherwise empty instance under the multiInstOnSession choice is written
 	// back automatically on exit.
-	QString _loadedSessionFile, _loadedSessionStamp;
+	QString _loadedSessionFile;
+	QByteArray _loadedSessionHash;
 	bool _snapshotQueued = false;
 	bool _sessionChanged = true;
 	bool _retirePrevious = false;
@@ -2933,13 +2937,18 @@ void PreviewWindow::openSessionInteractively(const QString &path)
 	if (!empty && (mode == NppInstance::SessionInInstance || mode == NppInstance::Multi))
 	{
 		// Exactly the original's ShellExecute argument order — no shell, one
-		// argument each, spaces and Unicode travel verbatim.
+		// argument each, spaces and Unicode travel verbatim. A failed spawn
+		// never drops the user's request silently (the original cannot even
+		// report it): the failure is shown, the session file itself stays
+		// where it is for the next attempt.
 		qint64 pid = 0;
-		QProcess::startDetached(QCoreApplication::applicationFilePath(),
-			{QStringLiteral("-multiInst"), QStringLiteral("-nosession"), QStringLiteral("-openSession"), path}, QString(), &pid);
+		if (!QProcess::startDetached(QCoreApplication::applicationFilePath(),
+			{QStringLiteral("-multiInst"), QStringLiteral("-nosession"), QStringLiteral("-openSession"), path}, QString(), &pid))
+			showFileError(NppUiLanguage::commandCaption(IDM_FILE_LOADSESSION), NppUiLanguage::port("session.spawn-failed"), path);
 		return;
 	}
-	if (loadSessionFile(path) && empty && mode == NppInstance::SessionInInstance)
+	bool complete = false;
+	if (loadSessionFile(path, &complete) && complete && empty && mode == NppInstance::SessionInInstance)
 		trackLoadedSession(path);
 }
 
@@ -2960,19 +2969,29 @@ void PreviewWindow::receiveHandoff(const QByteArray &cwd, const QList<QByteArray
 			continue;
 		resolved.append(path.startsWith('/') ? path : QDir::cleanPath(base + '/' + path));
 	}
-	if (input.openSession)
+	// loadCommandlineParams of the original: the session interpretation is
+	// allowed only for exactly one file — several paths after -openSession
+	// are ordinary documents, exactly like the original's fnss.size() == 1.
+	if (input.openSession && resolved.size() == 1)
 	{
-		for (const auto &path : resolved)
-			if (loadSessionFile(path) && resolved.size() == 1 && NppInstance::mode(_preferences) == NppInstance::SessionInInstance)
-				trackLoadedSession(path);
+		bool complete = false;
+		if (loadSessionFile(resolved.first(), &complete) && complete && NppInstance::mode(_preferences) == NppInstance::SessionInInstance)
+			trackLoadedSession(resolved.first());
 	}
 	else if (input.foldersAsWorkspace)
 		openWorkspace(resolved, false);
 	else
 		openPaths(resolved, input.monitor);
-	applyCommandLineDocumentOptions(*this, input);
-	if (input.noSession)
-		_forwardedNoSession = true;
+	// winmain.cpp:924 of the original: the forwarded parameter block exists
+	// at all only when files travel with it — a file-less launch activates
+	// the running window and nothing else, so -n/-c/-l/-udl never reposition
+	// or restyle an unrelated document the user is editing.
+	if (!resolved.isEmpty())
+		applyCommandLineDocumentOptions(*this, input);
+	// NppBigSwitch.cpp:984 of the original assigns, never latches: every new
+	// handoff replaces the nosession mark, so an ordinary later launch fully
+	// restores the session-owning exit behaviour of this instance.
+	_forwardedNoSession = input.noSession;
 	// NPPM_INTERNAL_RESTOREFROMMINIMIZED + SetForegroundWindow of the
 	// original: even a file-less launch reactivates the running window.
 	if (isMinimized())
@@ -2983,8 +3002,10 @@ void PreviewWindow::receiveHandoff(const QByteArray &cwd, const QList<QByteArray
 	activateWindow();
 }
 
-bool PreviewWindow::loadSessionFile(const QString &path)
+bool PreviewWindow::loadSessionFile(const QString &path, bool *complete)
 {
+	if (complete)
+		*complete = false;
 	NppSession::Document session;
 	const auto error = NppSession::read(path, session);
 	if (!error.isEmpty())
@@ -3002,6 +3023,10 @@ bool PreviewWindow::loadSessionFile(const QString &path)
 	if (!rememberAbsent)
 		keepAbsent = false;
 	QStringList unsupported;
+	// Every session entry that does not become a document — for ANY reason,
+	// a temporarily unreachable disk included — means the in-memory state is
+	// not the file on disk anymore. Only complete reads may ever write back.
+	bool anySkipped = false;
 	for (int group = 0; group < 2; ++group)
 	{
 		auto *tabs = _views[group];
@@ -3014,6 +3039,7 @@ bool PreviewWindow::loadSessionFile(const QString &path)
 			{
 				if (!rememberAbsent)
 					unsupported.append(item.filename);
+				anySkipped = true;
 				continue;
 			}
 			selectView(tabs);
@@ -3024,13 +3050,19 @@ bool PreviewWindow::loadSessionFile(const QString &path)
 			{
 				const auto action = sessionFileAction(this, filename, keepAbsent, path);
 				if (action == SessionFileAction::Skip)
+				{
+					anySkipped = true;
 					continue;
+				}
 				const int encoding = item.encoding > 3 && NppEncodings::supported(item.encoding) ? item.encoding : -1;
 				if (addDocument(Source::File, filename, singleEmptyDraft(tabs), nullptr, encoding, action == SessionFileAction::Placeholder))
 					page = currentDocument();
 			}
 			if (!page)
+			{
+				anySkipped = true;
 				continue;
+			}
 			applySessionFile(page, item);
 			importedPins.insert(page->doc.get(), item.tabPinned);
 			if (!item.lang.isEmpty())
@@ -3092,6 +3124,12 @@ bool PreviewWindow::loadSessionFile(const QString &path)
 	queueSnapshot();
 	if (!unsupported.isEmpty())
 		showFileError(NppUiLanguage::message("FileInaccessibleUserSession", "title"), NppUiLanguage::port("session.files-missing"), unsupported.join('\n'));
+	// Only a completely read session is ever complete: any skipped entry —
+	// a file on a disconnected disk included — means the in-memory state no
+	// longer represents the file on disk, and an automatic writeback of it
+	// would silently destroy the skipped references.
+	if (complete)
+		*complete = unsupported.isEmpty() && !anySkipped;
 	return true;
 }
 
@@ -9514,28 +9552,37 @@ void PreviewWindow::changeEvent(QEvent *event)
 // final state of the tabs it started, silently like the original.
 void PreviewWindow::trackLoadedSession(const QString &path)
 {
-	const QFileInfo info(path);
+	// The identity of the writeback target is the CONTENT that was actually
+	// read — never size+mtime metadata, which a same-size replacement or a
+	// restored timestamp defeats trivially. Only bytes hashed here may later
+	// be replaced; anything else on disk belongs to someone else.
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly))
+		return;
 	_loadedSessionFile = path;
-	_loadedSessionStamp = QStringLiteral("%1:%2").arg(info.size()).arg(info.lastModified().toMSecsSinceEpoch());
+	_loadedSessionHash = QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256);
 }
 
 // writeSession back to the loaded session file of the original — with the
-// safeguards the silent original leaves to chance: only a file that still is
-// exactly the one successfully read may be replaced. An externally modified
-// or replaced file is left untouched (the user's editor state still exits
-// normally — overwriting someone else's data is the worse side), a vanished
-// file is skipped like the original's doesFileExist check, and a genuine
-// write failure is never silent: it aborts the close exactly like the
-// session-snapshot failure of this port, so nothing is lost inaudibly.
+// safeguards the silent original leaves to chance: only a file whose current
+// bytes are still exactly the ones successfully and completely read may be
+// replaced. An externally modified, replaced or timestamp-restored file is
+// left untouched (the editor still exits normally — overwriting someone
+// else's data is the worse side), a vanished file is skipped like the
+// original's doesFileExist check, and a genuine write failure is never
+// silent: it aborts the close exactly like the session-snapshot failure of
+// this port, so nothing is lost inaudibly.
 bool PreviewWindow::writeLoadedSessionBack()
 {
 	if (_loadedSessionFile.isEmpty())
 		return true;
-	const QFileInfo info(_loadedSessionFile);
-	if (!info.isFile())
+	QFile file(_loadedSessionFile);
+	if (!file.exists())
 		return true;
-	if (QStringLiteral("%1:%2").arg(info.size()).arg(info.lastModified().toMSecsSinceEpoch()) != _loadedSessionStamp)
+	if (!file.open(QIODevice::ReadOnly)
+		|| QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256) != _loadedSessionHash)
 		return true;
+	file.close();
 	NppSession::Document session;
 	collectSessionFile(session);
 	if (const auto error = NppSession::write(_loadedSessionFile, session); !error.isEmpty())
@@ -13154,6 +13201,7 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 			return 0;
 	}
 	PreviewWindow window(track, editorGone, forget, exportSpellings, load, restore, save, search, matches, stats, sort, fileLoader);
+	window.setCommandLineNoSession(noSession);
 	// The nppInstance mutex role of the original: every real editing process —
 	// including -multiInst and -nosession ones — may become the first instance
 	// later launches forward to. Only --demo scratch windows never serve.
@@ -13166,11 +13214,16 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 		// Someone else won the bind race while this process was starting: the
 		// handoff target does exist after all — deliver and leave, unless the
 		// channel stays broken, in which case continuing as a full instance is
-		// the documented safe side.
+		// the documented safe side. Retrying is only valid while nothing was
+		// transmitted: a request whose bytes fully left this process belongs
+		// to the winner already, and sending it again could execute it twice.
 		for (int attempt = 0; attempt < 10; ++attempt)
 		{
-			if (NppInstance::send(instanceSocket, rawCwd, rawArguments) == NppInstance::Handoff::Delivered)
+			const auto result = NppInstance::send(instanceSocket, rawCwd, rawArguments);
+			if (result == NppInstance::Handoff::Delivered)
 				return 0;
+			if (result == NppInstance::Handoff::SentUnconfirmed)
+				break;
 			QThread::msleep(200);
 		}
 		instanceServer.reset();
@@ -13180,17 +13233,17 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 		return 1;
 	if (foldersAsWorkspace)
 		window.openWorkspace(paths, true);
-	else if (openSession)
+	else if (openSession && paths.size() == 1)
 	{
-		for (const auto &path : paths)
-		{
-			// loadCommandlineParams of the original: a single session file
-			// successfully loaded in the session-in-instance mode is the one
-			// written back automatically on exit.
-			if (window.loadSessionFile(path) && paths.size() == 1 && instanceMode == NppInstance::SessionInInstance)
-				window.trackLoadedSession(path);
-		}
+		// loadCommandlineParams of the original: the session interpretation
+		// is allowed only for exactly one file, and only a completely read
+		// session may ever be written back automatically on exit.
+		bool complete = false;
+		if (window.loadSessionFile(paths.first(), &complete) && complete && instanceMode == NppInstance::SessionInInstance)
+			window.trackLoadedSession(paths.first());
 	}
+	else if (openSession)
+		window.openPaths(paths, monitor);
 	else
 		window.openPaths(paths, monitor);
 	applyCommandLineDocumentOptions(window, input);

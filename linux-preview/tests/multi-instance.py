@@ -584,6 +584,224 @@ def exercise(root, env):
     finally:
         cleanup(case, instances)
 
+    # ---- scenario fileless-options: a file-less handoff activates only, never repositions ----
+    case = root / "fileless"
+    case.mkdir()
+    profile = Profile(case / "profileF", env)
+    file_a = profile.directory / "a.txt"
+    file_a.write_bytes(b"line1\nline2\nline3\n")
+    file_b = profile.directory / "b.txt"
+    file_b.write_bytes(b"x\ny\nz\n")
+    instances = []
+    try:
+        primary = start(case, profile, file_a)
+        instances.append(primary)
+        wait_report(primary)
+        wait_for(lambda: primary.report() is not None and primary.report().fields.get("caretline") == "0",
+                 10, "caret starts at 0")
+        # file-less positioned relaunch: activation only — the caret of the
+        # document the user edits must stay exactly where it is
+        fileless = start(case, profile, "-n1", "-c3")
+        rc = fileless.proc.wait(timeout=25)
+        time.sleep(1.0)
+        rep = primary.report()
+        check(rc == 0 and rep is not None and rep.fields.get("caretline") == "0" and rep.fields.get("caretcol") == "0",
+              "file-less -n1 -c3 handoff activates without touching the caret")
+        # the positioned handoff WITH a file still applies exactly once
+        positioned = start(case, profile, "-n2", file_b)
+        rc = positioned.proc.wait(timeout=25)
+        wait_for(lambda: primary.report() is not None and str(file_b) in primary.report().paths(),
+                 10, "positioned handoff opened its file")
+        time.sleep(0.5)
+        rep = primary.report()
+        check(rc == 0 and rep is not None and rep.fields.get("caretline") == "1",
+              "positioned -n2 handoff with a file still moves the caret once")
+    finally:
+        cleanup(case, instances)
+
+    # ---- scenario nosession-reassignment: an ordinary later handoff restores normal saving ----
+    case = root / "nosessionreset"
+    case.mkdir()
+    profile = Profile(case / "profileN", env)
+    file_a = profile.directory / "a.txt"
+    file_a.write_bytes(b"a\n")
+    file_c = profile.directory / "c.txt"
+    file_c.write_bytes(b"c\n")
+    file_d = profile.directory / "d.txt"
+    file_d.write_bytes(b"d\n")
+    instances = []
+    try:
+        primary = start(case, profile, file_a)
+        instances.append(primary)
+        wait_report(primary)
+        start(case, profile, "-nosession", file_c).proc.wait(timeout=25)
+        wait_for(lambda: primary.report() is not None and str(file_c) in primary.report().paths(),
+                 10, "nosession file forwarded")
+        # the ordinary handoff after it reassigns the mark — the exit must write the session normally again
+        start(case, profile, file_d).proc.wait(timeout=25)
+        wait_for(lambda: primary.report() is not None and str(file_d) in primary.report().paths(),
+                 10, "ordinary file forwarded after nosession")
+        time.sleep(1.5)  # let the snapshot service the new tab first
+        (case / f"quit-{primary.pid}").write_text("q")
+        rc = primary.proc.wait(timeout=25)
+        instances.remove(primary)
+        xml = profile.session / "session.xml"
+        content = xml.read_bytes() if xml.exists() else b""
+        check(rc == 0 and b"c.txt" in content and b"d.txt" in content,
+              "ordinary handoff after -nosession restores normal session saving on exit")
+    finally:
+        cleanup(case, instances)
+
+    # ---- scenario opensession-multi: -openSession with several files means ordinary documents ----
+    case = root / "opensessionmulti"
+    case.mkdir()
+    profile = Profile(case / "profileO", env)
+    one = profile.directory / "one.txt"
+    one.write_bytes(b"one\n")
+    two = profile.directory / "two.txt"
+    two.write_bytes(b"two\n")
+    instances = []
+    try:
+        # first launch: no XML error dialogs, both files open as documents
+        first = start(case, profile, "-nosession", "-openSession", one, two)
+        instances.append(first)
+        wait_report(first)
+        wait_for(lambda: first.report() is not None and str(one) in first.report().paths() and str(two) in first.report().paths(),
+                 15, "first launch opened both as ordinary documents")
+        check(True, "-openSession with two regular files on first launch opens ordinary documents")
+        # forwarded: the sender must not hang on modal dialogs — bounded well below the old 10x30s
+        three = profile.directory / "three.txt"
+        three.write_bytes(b"three\n")
+        began = time.monotonic()
+        second = start(case, profile, "-nosession", "-openSession", one, three)
+        rc = second.proc.wait(timeout=30)
+        elapsed = time.monotonic() - began
+        wait_for(lambda: first.report() is not None and str(three) in first.report().paths(),
+                 10, "forwarded multi-file -openSession reached the running instance")
+        check(rc == 0 and elapsed < 10,
+              f"-openSession multi-file forward is bounded ({elapsed:.1f}s), files arrive as documents")
+    finally:
+        cleanup(case, instances)
+
+    # ---- scenario writeback-incomplete: a partially read session is never rewritten ----
+    case = root / "writebackpartial"
+    case.mkdir()
+    profile = Profile(case / "profileWP", env)
+    profile.write_ini("[MultiInstance]\nMode=1\n")
+    present = profile.directory / "present.txt"
+    present.write_bytes(b"here\n")
+    gone = profile.directory / "gone.txt"
+    gone.write_bytes(b"gone\n")
+    missing = profile.directory / "missing-disk" / "gone.txt"
+    instances = []
+    try:
+        # seed a real two-file session through the editor itself, then retarget
+        # one entry at a file on a "disconnected disk" — a guaranteed valid fixture
+        seeder = start(case, profile, present, gone)
+        instances.append(seeder)
+        wait_report(seeder)
+        (case / f"quit-{seeder.pid}").write_text("q")
+        seeder.proc.wait(timeout=25)
+        instances.remove(seeder)
+        bundle = profile.directory / "partial.xml"
+        shutil.copy(profile.session / "session.xml", bundle)
+        shutil.rmtree(profile.session)
+        gone.unlink()
+        content = bundle.read_bytes().replace(str(gone).encode(), str(missing).encode())
+        assert str(missing).encode() in content
+        bundle.write_bytes(content)
+        original_bytes = bundle.read_bytes()
+        for stale in case.glob("*.report"):
+            stale.unlink()
+        loader = start(case, profile, "-nosession", "-openSession", bundle)
+        instances.append(loader)
+        (case / f"dismiss-{loader.pid}").write_text("d")
+        wait_report(loader)
+        wait_for(lambda: loader.report() is not None and str(present) in loader.report().paths(),
+                 15, "partial session loaded what it could")
+        time.sleep(1.0)
+        (case / f"quit-{loader.pid}").write_text("q")
+        loader.proc.wait(timeout=25)
+        instances.remove(loader)
+        check(bundle.read_bytes() == original_bytes,
+              "writeback: a partially read session keeps its original bytes byte-exact")
+
+        # same-size replacement with a restored mtime: content identity, not metadata
+        profile2 = Profile(case / "profileWQ", env)
+        profile2.write_ini("[MultiInstance]\nMode=1\n")
+        in_session = profile2.directory / "in-session.txt"
+        in_session.write_bytes(b"inside\n")
+        other = profile2.directory / "other.txt"
+        other.write_bytes(b"other\n")
+        seeder = start(case, profile2, in_session, other)
+        instances.append(seeder)
+        wait_report(seeder)
+        (case / f"quit-{seeder.pid}").write_text("q")
+        seeder.proc.wait(timeout=25)
+        instances.remove(seeder)
+        bundle2 = profile2.directory / "bundle2.xml"
+        shutil.copy(profile2.session / "session.xml", bundle2)
+        shutil.rmtree(profile2.session)
+        for stale in case.glob("*.report"):
+            stale.unlink()
+        loader2 = start(case, profile2, "-nosession", "-openSession", bundle2)
+        instances.append(loader2)
+        wait_report(loader2)
+        wait_for(lambda: loader2.report() is not None and str(in_session) in loader2.report().paths(),
+                 15, "replacement-control session loaded")
+        # replace: different content, padded to the exact same size, original mtime restored
+        stat = bundle2.stat()
+        original = bundle2.read_bytes()
+        forged = original.replace(b"in-session.txt", b"twoxxxxxxxx.txtttttttt")[:len(original)]
+        forged = forged[:len(original)].ljust(len(original), b" ")
+        if len(forged) != len(original) or forged == original:
+            forged = bytes((b ^ 0x01 if i == 10 else b) for i, b in enumerate(original))
+        bundle2.write_bytes(forged)
+        import os as _os
+        _os.utime(bundle2, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        assert len(forged) == len(original)
+        (case / f"quit-{loader2.pid}").write_text("q")
+        loader2.proc.wait(timeout=25)
+        instances.remove(loader2)
+        check(bundle2.read_bytes() == forged,
+              "writeback: same-size same-mtime replacement is content-detected and left untouched")
+    finally:
+        cleanup(case, instances)
+
+    # ---- scenario modal-bounded: a handoff during a modal dialog is fast and exactly-once ----
+    case = root / "modalbounded"
+    case.mkdir()
+    profile = Profile(case / "profileM", env)
+    file_a = profile.directory / "a.txt"
+    file_a.write_bytes(b"a\n")
+    corrupt = profile.directory / "corrupt.xml"
+    corrupt.write_bytes(b"<NotepadPlus><Session>broken")
+    forwarded_file = profile.directory / "forwarded.txt"
+    forwarded_file.write_bytes(b"f\n")
+    instances = []
+    try:
+        primary = start(case, profile, file_a)
+        instances.append(primary)
+        wait_report(primary)
+        # drive the interactive session load of a corrupt file: the XML error
+        # dialog is modal inside the receiver — the exact reported hang setup
+        (case / f"session-open-{primary.pid}").write_text(str(corrupt))
+        time.sleep(3.0)  # the error dialog is up now
+        began = time.monotonic()
+        sender = start(case, profile, forwarded_file)
+        rc = sender.proc.wait(timeout=30)
+        elapsed = time.monotonic() - began
+        check(rc == 0 and elapsed < 10,
+              f"handoff during a modal error dialog stays bounded ({elapsed:.1f}s)")
+        (case / f"dismiss-{primary.pid}").write_text("d")
+        wait_for(lambda: primary.report() is not None and str(forwarded_file) in primary.report().paths(),
+                 15, "the forwarded file is processed exactly once after the dialog")
+        rep = primary.report()
+        check(rep is not None and rep.paths().count(str(forwarded_file)) == 1,
+              "the request executed exactly once — no duplicate re-execution")
+    finally:
+        cleanup(case, instances)
+
     if failures:
         raise RuntimeError(f"{len(failures)} multi-instance checks failed: {failures}")
     print("PASS multi-instance: mono handoff, activation, repeat-open, cwd/unicode resolution, dirty preservation, recovery, explicit keys, separate profiles, race, server death, preference modes")
