@@ -392,6 +392,30 @@ void ambiguousBytesSession(QMainWindow &window, QTabWidget &tabs, bool restart)
 	require(bytes("alias.txt") == u8"ⅰ!" && !window.isWindowModified(), "explicit conversion saves the recovered text");
 }
 
+
+void legacySingleByteSession(QMainWindow &window, QTabWidget &tabs, bool restart)
+{
+	require(tabs.count() == 1, "one auto-detected Windows-1251 file");
+	auto &page = pageAt(tabs, 0);
+	auto *charset = window.findChild<QLabel *>("statusCharset");
+	require(charset, "status bar encoding display");
+	const QByteArray expected = u8"Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. ";
+	if (!restart)
+	{
+		require(charset->text() == "Windows-1251", "auto-detection chose Windows-1251");
+		require(text(page) == expected && !window.isWindowModified(), "decoded Cyrillic exact and clean");
+		append(page, "!");
+		require(window.isWindowModified(), "the ASCII edit is dirty before the close");
+		return;
+	}
+	require(text(page) == expected + "!" && window.isWindowModified(),
+		"restart recovery restores the exact dirty text");
+	require(charset->text() == "Windows-1251", "recovered document keeps Windows-1251");
+	command(window, IDM_FILE_SAVE);
+	require(!window.isWindowModified(),
+		"a recovered single-byte legacy document saves — single-byte encodings are bijective, never ambiguous");
+}
+
 void spellingSession(QMainWindow &window, QTabWidget &tabs)
 {
 	require(tabs.count() == 1, "one mixed-spelling CP932 file");
@@ -867,6 +891,8 @@ void verify()
 		draftTitles(*window, *tabs, stage);
 	else if (stage.startsWith("alias-"))
 		ambiguousBytesSession(*window, *tabs, stage == "alias-recovered");
+	else if (stage.startsWith("legacy1251-"))
+		legacySingleByteSession(*window, *tabs, stage == "legacy1251-recovered");
 	else if (stage == "spell-life")
 		spellingLifecycle(*window, *tabs);
 	else if (stage == "spell-edit")

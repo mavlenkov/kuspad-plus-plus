@@ -158,6 +158,20 @@ def exercise(root, env):
     assert alias_file.read_bytes() == "ⅰ!".encode()
     print("PASS CP932 original spellings survive restart recovery, save and explicit UTF-8 conversion")
 
+    # Regression: a bijective single-byte legacy encoding (Windows-1251) must
+    # never be treated as ambiguous after session recovery — saving writes the
+    # exact original bytes plus the edit, without any dialog.
+    legacy = Profile(root / "legacy1251", env)
+    sentence = "Сегодня утром мы проверяем сохранение документа без потери данных. " * 8
+    legacy_bytes = sentence.encode("cp1251")
+    legacy_file = legacy.directory / "legacy.txt"
+    legacy_file.write_bytes(legacy_bytes)
+    legacy.run("legacy1251-edit", "legacy.txt")
+    assert legacy_file.read_bytes() == legacy_bytes  # source untouched while editing
+    legacy.run("legacy1251-recovered")
+    assert legacy_file.read_bytes() == legacy_bytes + b"!"
+    print("PASS recovered Windows-1251 document saves exact original bytes plus the edit")
+
     # Batch replacement crash consistency: the successful Replace in Files
     # publishes disk bytes, the live document and the save point before any
     # session snapshot — an immediate hard exit must recover exactly that.

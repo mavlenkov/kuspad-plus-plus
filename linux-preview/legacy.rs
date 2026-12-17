@@ -12,7 +12,7 @@ fn single_byte(page: u32) -> Option<&'static [u16; 128]> {
         .map(|i| &SINGLE_BYTE[i].1)
 }
 
-fn multibyte(page: u32) -> Option<&'static CStr> {
+pub(crate) fn multibyte(page: u32) -> Option<&'static CStr> {
     match page {
         932 => Some(c"CP932"),
         936 => Some(c"CP936"),

@@ -991,7 +991,7 @@ extern "C" fn restore_document(
     } else {
         None
     };
-    let reference = if !path.is_null() && encoding.0 > 4 {
+    let reference = if !path.is_null() && encoding.0 > 4 && legacy::multibyte(encoding.0).is_some() {
         let name = unsafe { CStr::from_ptr(path) };
         fs::read(OsStr::from_bytes(name.to_bytes())).ok()
     } else {
@@ -1095,7 +1095,7 @@ extern "C" fn save_document(
     let mut spelled = None;
     let mut unprovable = false;
     if let Some((page, tags, reference)) = snapshot {
-        if page == info.encoding.0 {
+        if page == info.encoding.0 && legacy::multibyte(page).is_some() {
             // The tags are authoritative even when the text coincides with
             // the initial content: a manual retype of the same Unicode text is
             // new canonical input, not the original bytes. Only undo-restored
