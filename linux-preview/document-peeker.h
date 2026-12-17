@@ -19,14 +19,20 @@
 // saveCurrentSnapshot of the original would have captured.
 //
 // Input safety: the whole popup is transparent for mouse events, can never
-// receive the keyboard focus, refuses drops and its view is read-only with
-// the modification mask off — nothing a user can do through it can reach the
-// shared document, its undo history or its savepoint.
+// receive the keyboard focus and refuses drops, and an event filter on the
+// view consumes every input event that could still be synthesised at it.
+// SCI_SETREADONLY is NOT part of the defence, on purpose: in this Scintilla
+// the read-only flag lives on the DOCUMENT (Message::SetReadOnly forwards to
+// pdoc->SetReadOnly), so setting it here would mark the user's shared document
+// read-only in the working editor too — the original snapshot never sets it
+// either. Nothing a user can do through the preview can reach the shared
+// document, its undo history or its savepoint.
 
 #include "ScintillaEditBase.h"
 #include "languages.h"
 
 #include <QGuiApplication>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QScreen>
 #include <QWidget>
@@ -58,9 +64,13 @@ public:
 		_view->send(SCI_SETINDENTATIONGUIDES, SC_IV_NONE);
 		_view->send(SCI_SETMARGINS, 0);
 		_view->send(SCI_SETCARETSTYLE, CARETSTYLE_INVISIBLE);
-		_view->send(SCI_SETREADONLY, 1);
 		_view->setFocusPolicy(Qt::NoFocus);
 		_view->setAcceptDrops(false);
+		// Defence in depth behind the transparency and the focus policy: any
+		// input event ever synthesised at the view directly is consumed here —
+		// the shared document is never a write target of this popup.
+		_view->installEventFilter(this);
+		_view->viewport()->installEventFilter(this);
 		layout->addWidget(_view);
 		// Scratch document the idle view points at: created once and kept for
 		// the whole session, so hiding the preview releases the reference to
@@ -118,8 +128,13 @@ public:
 		if (!screen)
 			screen = QGuiApplication::primaryScreen();
 		const QRect available = screen ? screen->availableGeometry() : QRect(0, 0, 1024, 768);
-		width = std::clamp(width, 120, available.width() * 9 / 10);
-		height = std::clamp(height, 60, available.height() / 2);
+		// std::clamp with lo > hi is undefined behaviour, so the minimum is
+		// capped by the available extent first — a tiny screen never inverts
+		// the range.
+		const int maxWidth = std::max(available.width() * 9 / 10, 1);
+		const int maxHeight = std::max(available.height() / 2, 1);
+		width = std::clamp(width, std::min(120, maxWidth), maxWidth);
+		height = std::clamp(height, std::min(60, maxHeight), maxHeight);
 		// goTo() of the original shows the snapshot 10 px under the tab; the
 		// port only keeps the whole popup inside the screen it appears on.
 		QPoint pos(tabGlobal.left(), tabGlobal.bottom() + 10);
@@ -152,6 +167,30 @@ public:
 			_language = -1;
 		}
 		hide();
+	}
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		if (watched == _view || watched == _view->viewport())
+			switch (event->type())
+			{
+				case QEvent::KeyPress:
+				case QEvent::KeyRelease:
+				case QEvent::MouseButtonPress:
+				case QEvent::MouseButtonRelease:
+				case QEvent::MouseButtonDblClick:
+				case QEvent::MouseMove:
+				case QEvent::Wheel:
+				case QEvent::DragEnter:
+				case QEvent::DragMove:
+				case QEvent::Drop:
+				case QEvent::InputMethod:
+					return true;
+				default:
+					break;
+			}
+		return QWidget::eventFilter(watched, event);
 	}
 
 private:

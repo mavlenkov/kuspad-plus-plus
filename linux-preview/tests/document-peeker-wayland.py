@@ -28,7 +28,7 @@ import private_desktop
 preview = Path(__file__).resolve().parents[1]
 work = preview / "work"
 
-STAGES = ["behavior", "map", "both", "views", "lifecycle", "geometry"]
+STAGES = ["behavior", "map", "both", "views", "lifecycle", "geometry", "immediate", "drag", "ctrltab"]
 
 
 def main():

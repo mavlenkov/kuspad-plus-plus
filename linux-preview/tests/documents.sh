@@ -625,6 +625,17 @@ if [[ $probe == document-peeker ]]; then
         runp "$(fresh)" lifecycle "$language"
         runp "$(fresh)" geometry "$language"
     done
+    # The regression block of the defect-fix pass: synchronous notifications
+    # without any hover delay, empty-strip leave, drag and Ctrl+Tab
+    # suppression, the consistent temporary map under real reload pressure
+    # with the close mid-preview, and the write protection of the popup.
+    for language in english russian; do
+        runp "$(fresh)" immediate "$language"
+        runp "$(fresh)" drag "$language"
+        runp "$(fresh)" ctrltab "$language"
+        runp "$(fresh)" mapreload "$language"
+        runp "$(fresh)" writeprotect "$language"
+    done
     exit 0
 fi
 if [[ $probe == document-switcher ]]; then

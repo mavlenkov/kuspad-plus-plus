@@ -186,6 +186,14 @@ public:
 	// language changed, replay the fold state and recompute the focus zone.
 	void reload()
 	{
+		// While a temporary hover preview owns the miniature, a reload must
+		// refresh THAT attachment — the original keeps showing the hovered
+		// buffer until the mouse leaves. Reattaching the active document here
+		// instead would fight the temporary state on every periodic sync:
+		// contractionDiffers compares against the temporary source, so the map
+		// would flap between the two documents on a 30 ms cycle.
+		if (_temporary)
+			return attach(_temporary, _temporaryLanguage);
 		auto *editor = currentEditor();
 		if (!editor)
 			return;
@@ -228,6 +236,7 @@ public:
 		if (!source)
 			return;
 		_temporary = source;
+		_temporaryLanguage = language;
 		attach(source, language);
 	}
 
@@ -247,7 +256,10 @@ public:
 	// WordStyleDlg performs this through ViewZoneDlg::setColour(focus, frost).
 	void refreshTheme()
 	{
-		const int language = _languageOf ? _languageOf() : -1;
+		// Same attachment discipline as reload(): the theme reapplication must
+		// target the lexer of the document the miniature actually shows —
+		// the temporary source during a hover preview, the active one else.
+		const int language = _temporary ? _temporaryLanguage : (_languageOf ? _languageOf() : -1);
 		if (language >= 0 && _language >= 0 && Languages::apply(*_map, language, true))
 			_language = language;
 		applyThemeColours();
@@ -753,6 +765,7 @@ private:
 	ActiveLanguage _languageOf;
 	int _language = -1;
 	QPointer<ScintillaEditBase> _temporary;
+	int _temporaryLanguage = -1;
 	QWidget *_body = nullptr;
 	ScintillaEditBase *_map = nullptr;
 	Overlay *_overlay = nullptr;

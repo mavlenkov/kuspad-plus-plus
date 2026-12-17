@@ -80,16 +80,35 @@ void typeText(ScintillaEditBase *page, const QByteArray &bytes)
 	page->send(SCI_ADDTEXT, bytes.size(), reinterpret_cast<sptr_t>(bytes.constData()));
 }
 
-// The real event path of the tab strip: a hover move onto the tab rect, then
-// the hover delay of the original. Resting 600 ms covers the 400 ms arm.
-void hoverTab(QTabWidget &tabs, int index)
+// The real event path of the tab strip: a hover move onto the tab rect. The
+// original notifies synchronously from the mouse move itself — there is no
+// hover delay anywhere in its design — so one event round is the whole cost.
+void hoverPoint(QTabWidget &tabs, const QPoint &pos)
 {
 	auto *bar = tabs.tabBar();
-	const QPoint pos = bar->tabRect(index).center();
 	QHoverEvent move(QEvent::HoverMove, pos, pos + QPoint(1, 0), bar->mapToGlobal(pos));
 	QApplication::sendEvent(bar, &move);
 	qApp->processEvents();
-	settle(600);
+}
+
+void hoverTab(QTabWidget &tabs, int index)
+{
+	hoverPoint(tabs, tabs.tabBar()->tabRect(index).center());
+	settle();
+}
+
+// A point of the strip occupied by no tab at all, or the middle of the strip
+// when the tabs fill it completely.
+QPoint emptyStripPoint(QTabWidget &tabs)
+{
+	auto *bar = tabs.tabBar();
+	for (int x = bar->width() - 4; x > 0; x -= 4)
+	{
+		const QPoint candidate(x, bar->height() / 2);
+		if (bar->tabAt(candidate) < 0)
+			return candidate;
+	}
+	return QPoint(bar->width() / 2, bar->height() / 2);
 }
 
 void leaveStrip(QTabWidget &tabs)
@@ -313,7 +332,7 @@ void stageBehavior(QMainWindow &window)
 	before.capture(*tabs);
 	const auto activeDoc = active->send(SCI_GETDOCPOINTER);
 	hoverTab(*tabs, 1);
-	check(peek->isVisible(), "preview visible after the hover delay");
+	check(peek->isVisible(), "preview visible synchronously with the hover");
 	check(view->send(SCI_GETDOCPOINTER) == background->send(SCI_GETDOCPOINTER),
 		"the preview shares the exact document pointer — no copying at any size");
 	const auto length = view->send(SCI_GETLENGTH);
@@ -356,7 +375,7 @@ void stageBehavior(QMainWindow &window)
 	leaveStrip(*tabs);
 	check(!peek->isVisible(), "preview hides after the tooltip coexistence pass");
 
-	std::printf("PASS %s tab peek: hover delay, shared unsaved content, no side effects, active/leave hide, tooltip coexistence\n",
+	std::printf("PASS %s tab peek: immediate shared unsaved content, no side effects, active/leave hide, tooltip coexistence\n",
 		qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
 	std::fflush(stdout);
 	std::exit(0);
@@ -696,6 +715,361 @@ void stageLifecycle(QMainWindow &window)
 	std::exit(0);
 }
 
+// WM_MOUSEMOVE of the original is synchronous: entering a tab zone notifies
+// TCN_MOUSEHOVERING in the same move, sliding into another tab notifies
+// TCN_MOUSEHOVERSWITCHING, and reaching the empty strip space — iTabNow == -1
+// of the original — notifies TCN_MOUSELEAVING at once. TrackMouseEvent only
+// ever arms TME_LEAVE, so no delay of any kind can exist. This stage proves
+// all three transitions against zero wait time.
+void stageImmediate(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->count() == 2, "two startup documents");
+	tabs->setCurrentIndex(0);
+	settle();
+	const bool russian = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian";
+	openPreferencesPage(window, russian ? QStringLiteral("Разное") : QStringLiteral("MISC"), [](QDialog *dialog) {
+		dialog->findChild<QCheckBox *>("docPeekOnTab")->click();
+		qApp->processEvents();
+		dialog->accept();
+		qApp->processEvents();
+	});
+	auto *peek = peeker(window);
+	auto *view = peekerView(window);
+	auto *background = pageAt(*tabs, 1);
+
+	// Entering the tab zone: visible within the very same event round — a
+	// timer of ANY duration could not have fired yet.
+	hoverPoint(*tabs, tabs->tabBar()->tabRect(1).center());
+	check(peek->isVisible(), "TCN_MOUSEHOVERING is synchronous with the entering move");
+	const auto shown = view->send(SCI_GETDOCPOINTER);
+	check(shown == background->send(SCI_GETDOCPOINTER), "the synchronous preview shares the document");
+
+	// Moving INSIDE the same tab rect does nothing at all in the original:
+	// no re-notification, no rebuild, no flicker. Several positions, the
+	// document pointer and visibility stay exactly as they were.
+	const QRect rect = tabs->tabBar()->tabRect(1);
+	for (const QPoint inside : { rect.center() + QPoint(-8, 0), rect.center() + QPoint(8, 0), rect.center() })
+		hoverPoint(*tabs, inside);
+	settle(120);
+	check(peek->isVisible() && view->send(SCI_GETDOCPOINTER) == shown,
+		"moving inside the same tab neither hides nor rebuilds the preview");
+
+	// Sliding into ANOTHER tab is the switching notification — immediate as
+	// well. Tab 0 is the active document, so the original hides there.
+	hoverPoint(*tabs, tabs->tabBar()->tabRect(0).center());
+	check(!peek->isVisible(), "sliding onto the active tab acts synchronously");
+
+	// And back onto the background tab — the switching notification in the
+	// other direction, again inside the same event round.
+	hoverPoint(*tabs, tabs->tabBar()->tabRect(1).center());
+	check(peek->isVisible() && view->send(SCI_GETDOCPOINTER) == background->send(SCI_GETDOCPOINTER),
+		"sliding back re-previews synchronously");
+
+	// The transition the original sends TCN_MOUSELEAVING for: the pointer
+	// slides off the last tab onto the EMPTY strip space — not even out of
+	// the control. The preview must be gone in the same event round; the
+	// previous port version stuck here because empty space merely disarmed
+	// its invented delay timer.
+	hoverPoint(*tabs, emptyStripPoint(*tabs));
+	check(!peek->isVisible(), "empty strip space hides the preview synchronously");
+	settle(160);
+	check(!peek->isVisible(), "nothing stuck after the empty-space leave");
+
+	// The close/pin buttons of the port live inside the tab rectangle, like
+	// the original close cross: hovering them is still hovering the tab.
+	hoverPoint(*tabs, QPoint(rect.right() - 3, rect.center().y()));
+	check(peek->isVisible(), "the in-tab button strip still counts as the tab");
+	leaveStrip(*tabs);
+	check(!peek->isVisible(), "final leave clean");
+
+	std::printf("PASS %s immediate: synchronous enter/switch/empty-leave, no-op inside one tab\n",
+		qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// WM_MOUSEMOVE of the original returns before any hover processing while a
+// drag is in progress: nothing switches, nothing peeks. Pressing the strip
+// already ends the gesture, and after the drag is over the next hover must
+// behave like a fresh one — no sticking either way.
+void stageDrag(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->count() == 2, "two startup documents");
+	tabs->setCurrentIndex(0);
+	settle();
+	const bool russian = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian";
+	openPreferencesPage(window, russian ? QStringLiteral("Разное") : QStringLiteral("MISC"), [](QDialog *dialog) {
+		dialog->findChild<QCheckBox *>("docPeekOnTab")->click();
+		qApp->processEvents();
+		dialog->accept();
+		qApp->processEvents();
+	});
+	auto *peek = peeker(window);
+	auto *bar = tabs->tabBar();
+
+	// Press on a tab and drag it across the strip: even hover notifications
+	// synthesised at the strip mid-drag must not raise the preview.
+	const QPoint start = bar->tabRect(0).center();
+	QMouseEvent pressEvent(QEvent::MouseButtonPress, start, bar->mapToGlobal(start), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+	QApplication::sendEvent(bar, &pressEvent);
+	qApp->processEvents();
+	const QPoint dragged = start + QPoint(QApplication::startDragDistance() + 30, 0);
+	QMouseEvent moveEvent(QEvent::MouseMove, dragged, bar->mapToGlobal(dragged), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+	QApplication::sendEvent(bar, &moveEvent);
+	qApp->processEvents();
+	// The reorder drag is live now: hover moves arriving at the strip — over
+	// the background tab included — are ignored entirely, like the early
+	// return of the original.
+	hoverPoint(*tabs, tabs->tabBar()->tabRect(1).center());
+	settle(120);
+	check(!peek->isVisible(), "no preview while the drag is in progress");
+	QMouseEvent releaseEvent(QEvent::MouseButtonRelease, dragged, bar->mapToGlobal(dragged), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+	QApplication::sendEvent(bar, &releaseEvent);
+	qApp->processEvents();
+	settle(60);
+	check(!peek->isVisible(), "the release itself previews nothing");
+
+	// After the drag the next hover is a fresh gesture: the preview comes up
+	// for whichever background tab the pointer rests on.
+	leaveStrip(*tabs);
+	int background = -1;
+	for (int i = 0; i < tabs->count(); ++i)
+		if (i != tabs->currentIndex())
+			background = i;
+	check(background >= 0, "a background tab exists after the reorder");
+	hoverTab(*tabs, background);
+	check(peek->isVisible(), "hover after the drag previews normally — nothing stuck");
+	leaveStrip(*tabs);
+	check(!peek->isVisible(), "final leave clean");
+
+	std::printf("PASS %s drag: suppressed mid-drag, fresh afterwards\n",
+		qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// The modal Ctrl+Tab task list owns the mouse gesture: opening it removes an
+// already shown preview at once, and no hover underneath it can raise a new
+// one while it stays open.
+void stageCtrlTab(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->count() == 2, "two startup documents");
+	command(window, IDM_FILE_NEW);
+	check(tabs->count() == 3, "three documents for the task list");
+	tabs->setCurrentIndex(0);
+	settle();
+	const bool russian = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian";
+	openPreferencesPage(window, russian ? QStringLiteral("Разное") : QStringLiteral("MISC"), [](QDialog *dialog) {
+		dialog->findChild<QCheckBox *>("docPeekOnTab")->click();
+		qApp->processEvents();
+		dialog->accept();
+		qApp->processEvents();
+	});
+	auto *peek = peeker(window);
+	auto *editor = pageAt(*tabs, 0);
+	check(editor, "editor target");
+
+	hoverTab(*tabs, 1);
+	check(peek->isVisible(), "preview up before the task list");
+	// One Ctrl+Tab step through the real key path, Ctrl held.
+	QKeyEvent tabDown(QEvent::KeyPress, Qt::Key_Tab, Qt::ControlModifier);
+	QApplication::sendEvent(editor, &tabDown);
+	qApp->processEvents();
+	settle(60);
+	QListWidget *switcher = nullptr;
+	for (auto *list : tabs->findChildren<QListWidget *>(QString(), Qt::FindDirectChildrenOnly))
+		if (list->objectName() != "uiLanguage")
+			switcher = list;
+	check(switcher && switcher->isVisible(), "the task list opened");
+	check(!peek->isVisible(), "opening the task list removes the shown preview");
+	// Hovering underneath the open list raises nothing new.
+	hoverPoint(*tabs, tabs->tabBar()->tabRect(1).center());
+	settle(120);
+	check(!peek->isVisible(), "no preview underneath the open task list");
+	// Releasing Ctrl accepts the selection and closes the list.
+	QKeyEvent ctrlUp(QEvent::KeyRelease, Qt::Key_Control, Qt::NoModifier);
+	QApplication::sendEvent(editor, &ctrlUp);
+	qApp->processEvents();
+	settle(90);
+	check(!switcher->isVisible(), "the task list closed");
+	check(!peek->isVisible(), "accepting the switch previews nothing by itself");
+	leaveStrip(*tabs);
+	// The next hover is fresh again.
+	int background = -1;
+	for (int i = 0; i < tabs->count(); ++i)
+		if (i != tabs->currentIndex())
+			background = i;
+	check(background >= 0, "a background tab exists");
+	hoverTab(*tabs, background);
+	check(peek->isVisible(), "hover after the task list previews normally");
+	leaveStrip(*tabs);
+
+	std::printf("PASS %s ctrl+tab: preview removed at opening, suppressed underneath, fresh after\n",
+		qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// The temporary attachment of the document map must be CONSISTENT: every
+// reload while the hover lasts re-attaches the same source with the same
+// language, the periodic sync compares against it, and folding or zooming
+// the ACTIVE document cannot flap the miniature between the two. Closing
+// the peeked tab mid-preview restores the active mirror with no dangling.
+void stageMapReload(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->count() == 2, "two startup documents");
+	command(window, IDM_FILE_NEW);
+	check(tabs->count() == 3, "three documents");
+	tabs->setCurrentIndex(0);
+	settle();
+	auto *first = pageAt(*tabs, 0);
+	auto *second = pageAt(*tabs, 1);
+	auto *third = pageAt(*tabs, 2);
+	typeText(third, "MAP-RELOAD-MARKER ");
+	const bool russian = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian";
+	openPreferencesPage(window, russian ? QStringLiteral("Разное") : QStringLiteral("MISC"), [](QDialog *dialog) {
+		dialog->findChild<QCheckBox *>("docPeekOnMap")->click();
+		qApp->processEvents();
+		dialog->accept();
+		qApp->processEvents();
+	});
+	command(window, IDM_VIEW_DOC_MAP);
+	settle(160);
+	auto *map = mapView(window);
+	check(map, "map view present");
+
+	hoverTab(*tabs, 2);
+	check(map->send(SCI_GETDOCPOINTER) == third->send(SCI_GETDOCPOINTER), "temporary mirror attached");
+	// Real reload pressure on the ACTIVE document while the hover lasts:
+	// zooming fires the original SCN_ZOOM reload path, edits fire the sync —
+	// across several 30 ms timer cycles the miniature must keep mirroring
+	// the temporary document instead of flapping to the active one.
+	first->send(SCI_SETZOOM, 4);
+	typeText(first, "active churn ");
+	qApp->processEvents();
+	for (int i = 0; i < 6; ++i)
+	{
+		settle(40);
+		check(map->send(SCI_GETDOCPOINTER) == third->send(SCI_GETDOCPOINTER),
+			"reload pressure keeps the consistent temporary attachment");
+	}
+	first->send(SCI_SETZOOM, 0);
+	qApp->processEvents();
+	// The miniature content really is the temporary document.
+	{
+		const auto length = map->send(SCI_GETLENGTH);
+		QByteArray mapBytes(length, '\0');
+		map->send(SCI_GETTEXT, length + 1, reinterpret_cast<sptr_t>(mapBytes.data()));
+		check(mapBytes.contains("MAP-RELOAD-MARKER"), "the consistent mirror shows the hovered content");
+		check(!mapBytes.startsWith("active churn"), "and not the churned active document");
+	}
+
+	// Closing the peeked background tab MID-preview: the restore returns the
+	// active document, no dangling attachment to the dying editor, no crash.
+	// The savepoint clears the modified flag of the typed marker so the close
+	// does not raise the save prompt — the content itself stays.
+	third->send(SCI_SETSAVEPOINT);
+	{
+		auto *bar = tabs->tabBar();
+		const QPoint pos = bar->tabRect(2).center();
+		QMouseEvent pressEvent(QEvent::MouseButtonPress, pos, bar->mapToGlobal(pos), Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+		QApplication::sendEvent(bar, &pressEvent);
+		QMouseEvent releaseEvent(QEvent::MouseButtonRelease, pos, bar->mapToGlobal(pos), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+		QApplication::sendEvent(bar, &releaseEvent);
+		qApp->processEvents();
+		settle(120);
+	}
+	check(tabs->count() == 2, "peeked tab closed mid-preview");
+	check(map->send(SCI_GETDOCPOINTER) == first->send(SCI_GETDOCPOINTER),
+		"the restore returns the active document even on close");
+	// The periodic sync keeps the active mirror healthy afterwards.
+	first->send(SCI_SETZOOM, 2);
+	qApp->processEvents();
+	settle(120);
+	check(map->send(SCI_GETDOCPOINTER) == first->send(SCI_GETDOCPOINTER), "the restored mirror survives further reloads");
+	first->send(SCI_SETZOOM, 0);
+	qApp->processEvents();
+	// And a fresh hover cycle still works — nothing stuck from the close.
+	hoverTab(*tabs, 1);
+	check(map->send(SCI_GETDOCPOINTER) == second->send(SCI_GETDOCPOINTER), "fresh temporary mirror after the close");
+	leaveStrip(*tabs);
+	check(map->send(SCI_GETDOCPOINTER) == first->send(SCI_GETDOCPOINTER), "final restore");
+
+	std::printf("PASS %s map consistency: reload pressure, close mid-preview, restore paths\n",
+		qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// SCI_SETREADONLY is a per-DOCUMENT property of this Scintilla, so the port
+// must never set it on the shared document: the working editors stay fully
+// writable while the preview is up. The popup instead relies on mouse
+// transparency, no focus, refused drops and its input filter — synthesised
+// input aimed straight at its view cannot write into the document either.
+void stageWriteProtect(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->count() == 2, "two startup documents");
+	tabs->setCurrentIndex(0);
+	settle();
+	auto *active = pageAt(*tabs, 0);
+	auto *background = pageAt(*tabs, 1);
+	const bool russian = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian";
+	openPreferencesPage(window, russian ? QStringLiteral("Разное") : QStringLiteral("MISC"), [](QDialog *dialog) {
+		dialog->findChild<QCheckBox *>("docPeekOnTab")->click();
+		qApp->processEvents();
+		dialog->accept();
+		qApp->processEvents();
+	});
+	auto *peek = peeker(window);
+	auto *view = peekerView(window);
+	hoverTab(*tabs, 1);
+	check(peek->isVisible(), "preview up");
+	check(view->send(SCI_GETDOCPOINTER) == background->send(SCI_GETDOCPOINTER), "shared attachment");
+
+	// The shared document must NOT be read-only anywhere: neither the working
+	// editor of the peeked document nor the active one is marked.
+	check(!background->send(SCI_GETREADONLY), "the shared document is never read-only in its own editor");
+	check(!active->send(SCI_GETREADONLY), "the active document untouched");
+
+	// Direct synthesised input at the popup view — bypassing the mouse
+	// transparency like a hostile event injection would: typing, clicking,
+	// wheeling and dropping all fail to modify the shared document.
+	const QByteArray before = bytesOf(background);
+	const QByteArray activeBefore = bytesOf(active);
+	const bool modifiedBefore = background->send(SCI_GETMODIFY) != 0;
+	QKeyEvent key(QEvent::KeyPress, Qt::Key_X, Qt::NoModifier, "x");
+	QApplication::sendEvent(view, &key);
+	QApplication::sendEvent(view->viewport(), &key);
+	QKeyEvent paste(QEvent::KeyPress, Qt::Key_V, Qt::ControlModifier, "v");
+	QApplication::sendEvent(view, &paste);
+	const QPoint inside(20, 20);
+	QMouseEvent click(QEvent::MouseButtonPress, inside, view->mapToGlobal(inside), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+	QApplication::sendEvent(view->viewport(), &click);
+	QApplication::sendEvent(view, &click);
+	QMimeData mime;
+	mime.setText(QStringLiteral("peeker drop payload"));
+	QDropEvent drop(inside, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+	QApplication::sendEvent(view, &drop);
+	QApplication::sendEvent(view->viewport(), &drop);
+	qApp->processEvents();
+	settle(90);
+	check(bytesOf(background) == before, "no input path through the peeker can write the shared document");
+	check((background->send(SCI_GETMODIFY) != 0) == modifiedBefore, "the modify flag is untouched");
+	check(bytesOf(active) == activeBefore, "active document intact");
+
+	leaveStrip(*tabs);
+	check(!peek->isVisible(), "final leave clean");
+	std::printf("PASS %s write protection: shared document never read-only, synthesised input inert\n",
+		qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
+	std::fflush(stdout);
+	std::exit(0);
+}
+
 // Geometry: the popup stays inside the available screen, sized after the
 // editor aspect of the original, even for a tab at the strip edge.
 void stageGeometry(QMainWindow &window)
@@ -739,6 +1113,11 @@ void verify(QMainWindow &window)
 	else if (stage == "both") stageBoth(window);
 	else if (stage == "views") stageViews(window);
 	else if (stage == "lifecycle") stageLifecycle(window);
+	else if (stage == "immediate") stageImmediate(window);
+	else if (stage == "drag") stageDrag(window);
+	else if (stage == "ctrltab") stageCtrlTab(window);
+	else if (stage == "mapreload") stageMapReload(window);
+	else if (stage == "writeprotect") stageWriteProtect(window);
 	else if (stage == "geometry") stageGeometry(window);
 	else qFatal("Document peeker: unknown stage %s", stage.toUtf8().constData());
 }
