@@ -438,6 +438,11 @@ if [[ $probe == general-preferences ]]; then
     for language in english russian; do
         runp "$(fresh)" ui "$language"
     done
+    # Category column width: real title-vs-viewport measurement in both
+    # languages, the live language switch and an enlarged dialog font.
+    for language in english russian; do
+        runp "$(fresh)" categorywidth "$language"
+    done
     # Seeded hidden profile: the persisted configuration of the ui stage, as
     # if the user had checked every Hide box in the real dialog.
     hiddencfg=$(fresh)

@@ -86,6 +86,7 @@
 #include <QScopedValueRollback>
 #include <QSet>
 #include <QSettings>
+#include <QStyle>
 #include <QPainter>
 #include <QtXml/QDomDocument>
 #include <QKeySequenceEdit>
@@ -5592,7 +5593,6 @@ void PreviewWindow::addPreferencesMenu()
 		dialog.setWindowTitle(NppUiLanguage::attribute("Preference", "title", "Preferences"));
 		auto *layout = new QGridLayout(&dialog);
 		auto *categories = new QListWidget(&dialog);
-		categories->setMaximumWidth(190);
 		layout->addWidget(categories, 0, 0);
 		auto *pages = new QStackedWidget(&dialog);
 		layout->addWidget(pages, 0, 1);
@@ -6534,6 +6534,21 @@ void PreviewWindow::addPreferencesMenu()
 		});
 		miscLayout->addStretch();
 		pages->addWidget(misc);
+			// The original fixes the category list at design time with
+			// WS_HSCROLL as the overflow fallback; a plain maximum width here
+			// let the grid squeeze the list below readability once the wide
+			// right pages demanded their minimum. Size the column from the
+			// widest localized title instead — recomputed on every rebuild,
+			// so live language switches and dialog font changes stay
+			// readable — with allowances for the frame and the vertical
+			// scrollbar, capped by the available screen so tight desktops
+			// elide or scroll horizontally rather than pushing the dialog
+			// off-screen.
+			int categoryWidth = categories->sizeHintForColumn(0) + categories->frameWidth() * 2
+				+ categories->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, categories);
+			if (const QScreen *screen = categories->screen())
+				categoryWidth = qMin(categoryWidth, qMax(140, screen->availableGeometry().width() / 3));
+			categories->setFixedWidth(categoryWidth);
 			categories->setCurrentRow(row >= 0 && row < categories->count() ? row : (_preferencePage < 0 ? pages->indexOf(misc) : qMin(_preferencePage, categories->count() - 1)));
 		};
 		rebuild();

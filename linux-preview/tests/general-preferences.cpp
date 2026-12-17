@@ -16,8 +16,11 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QMenuBar>
+#include <QScreen>
+#include <QScrollBar>
 #include <QSettings>
 #include <QStatusBar>
+#include <QStyle>
 #include <QTabWidget>
 #include <QTimer>
 #include <cstdio>
@@ -205,6 +208,104 @@ void stageUi(QMainWindow &window)
 			std::exit(0);
 		});
 	});
+}
+
+// Category column width regression of the Preferences dialog: the widest
+// localized title must fit the visible viewport in every language, a live
+// language switch resizes the column in place, enlarged dialog fonts stay
+// readable, and the pinned width never exceeds the screen cap — tight
+// desktops fall back to horizontal scrolling instead of pushing the dialog
+// off-screen or squeezing the column below readability.
+void stageCategoryWidth(QMainWindow &window)
+{
+	struct Measure {
+		int maxText = 0;
+		int contentHint = 0;
+		int viewportWidth = 0;
+		int fixedWidth = 0;
+		int cap = 0;
+	};
+	const auto measure = [](QDialog *dialog, const char *tag, Measure &out) {
+		auto *list = dialog->findChild<QListWidget *>();
+		check(list && list->count() > 10, "category list populated");
+		check(list->minimumWidth() == list->maximumWidth() && list->minimumWidth() > 0, "category column width is pinned");
+		check(list->horizontalScrollBarPolicy() != Qt::ScrollBarAlwaysOff, "horizontal scrolling stays available for tight screens");
+		for (int i = 0; i < list->count(); ++i)
+			out.maxText = qMax(out.maxText, list->fontMetrics().horizontalAdvance(list->item(i)->text()));
+		out.contentHint = list->sizeHintForColumn(0);
+		out.viewportWidth = list->viewport()->width();
+		// The pinned constraint is the design width; the realized width can
+		// still be smaller when the whole dialog is clamped to a tight screen,
+		// which no column sizing can prevent — the right pages have their own
+		// minimum. Assertions below separate the two.
+		out.fixedWidth = list->minimumWidth();
+		const QScreen *screen = list->screen();
+		if (screen)
+			out.cap = qMax(140, screen->availableGeometry().width() / 3);
+		if (out.fixedWidth > out.cap)
+			qFatal("Category width: %s column %dpx exceeds the screen cap %dpx", tag, out.fixedWidth, out.cap);
+		const bool screenClamped = screen && dialog->width() >= screen->availableGeometry().width() - 2;
+		if (out.fixedWidth < out.cap && !screenClamped)
+		{
+			// Uncapped and unclamped: the full content must be visible — this
+			// is the exact clipping the user reported.
+			if (out.viewportWidth < out.contentHint)
+				qFatal("Category width: %s viewport %dpx clips the content hint %dpx", tag, out.viewportWidth, out.contentHint);
+			if (out.viewportWidth < out.maxText)
+				qFatal("Category width: %s viewport %dpx clips the widest title %dpx", tag, out.viewportWidth, out.maxText);
+		}
+		else if (out.contentHint > out.viewportWidth && list->horizontalScrollBar()->maximum() <= 0)
+		{
+			// Tight-screen fallback: whatever does not fit must remain
+			// reachable through the horizontal scrollbar.
+			qFatal("Category width: %s clipped content %dpx without horizontal scrolling", tag, out.contentHint);
+		}
+	};
+
+	int measurePasses = 0;
+	int firstContentWidth = 0;
+	openPreferencesPage(window, [&](QDialog *dialog) {
+		Measure first;
+		measure(dialog, "initial", first);
+		firstContentWidth = first.fixedWidth;
+		measurePasses++;
+
+		// Live language switch inside the open dialog — the column must be
+		// re-sized by the rebuild, not frozen at the opening language.
+		auto *languages = dialog->findChild<QComboBox *>("uiLanguage");
+		check(languages && languages->count() > 1, "language combo exists");
+		const QString current = languages->currentData().toString();
+		int target = -1;
+		for (int i = 0; i < languages->count(); ++i)
+			if (!languages->itemData(i).toString().isEmpty() && languages->itemData(i).toString() != current)
+			{
+				target = i;
+				break;
+			}
+		check(target >= 0, "a non-English catalog language is available");
+		languages->setCurrentIndex(target);
+		qApp->processEvents();
+		Measure switched;
+		measure(dialog, "switched", switched);
+		check(switched.fixedWidth != 0, "column width survives the live language switch");
+		measurePasses++;
+	});
+	check(measurePasses == 2, "initial and language-switched measurements done");
+
+	// Enlarged application font: a reopened dialog must size the column from
+	// the wider metrics — nothing is cached across openings.
+	const QFont base = QApplication::font("QDialog");
+	QFont bigger(base);
+	bigger.setPointSize(qMax(6, base.pointSize() + 5));
+	QApplication::setFont(bigger, "QDialog");
+	openPreferencesPage(window, [&](QDialog *dialog) {
+		Measure wide;
+		measure(dialog, "enlarged font", wide);
+		check(wide.fixedWidth >= firstContentWidth, "enlarged font never shrinks the pinned column below the default");
+	});
+	std::printf("PASS %s preferences category column width\n", qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
+	std::fflush(stdout);
+	std::exit(0);
 }
 
 // Seeded hidden state at startup: everything hidden before the first show,
@@ -1116,6 +1217,7 @@ void verify(QMainWindow &window)
 	else if (stage == "f10-toggle") stageF10Toggle(window);
 	else if (stage == "scintilla-f10") stageScintillaF10(window);
 	else if (stage == "scintilla-keys") stageScintillaKeys(window);
+	else if (stage == "categorywidth") stageCategoryWidth(window);
 	else if (stage == "scintilla-unbound") stageScintillaUnbound(window);
 	else if (stage == "scintilla-shifted") stageScintillaShifted(window);
 	else if (stage == "font-invalid") stageFontInvalid(window);
