@@ -50,8 +50,13 @@ def build_prerename_package():
                               check=True, capture_output=True, text=True).stdout.strip()
     artifact = work / "packages" / f"{OLD_NAME}-linux-x86_64-{describe}.tar.xz"
     if artifact.exists() and upgrade.delivered(artifact):
-        upgrade.verify_pair(artifact)  # full decompress test + sha256 agreement, never bare existence
-        print(f"reusing pre-rename package {artifact.name}, sha256 verified", flush=True)
+        upgrade.verify_pair(artifact)  # sha256 agreement of the pair, never bare existence
+        # verify_pair checks the checksum only; a cached archive additionally
+        # earns reuse through the same full decompress test the builder ran.
+        probe = subprocess.run(["tar", "-tJf", str(artifact)], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE)
+        assert probe.returncode == 0, f"cached pre-rename artifact fails the full decompress test: {artifact}"
+        print(f"reusing pre-rename package {artifact.name}, sha256 and decompress verified", flush=True)
         return artifact
     print(f"building the pre-rename revision {describe} with its OWN packaging script "
           f"from a local clone (one-time, cached afterwards)", flush=True)

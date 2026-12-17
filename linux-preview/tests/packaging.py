@@ -369,6 +369,19 @@ def uninstall_guard(inner, scratch):
         result = uninstall()
         assert result.returncode != 0, f"poisoned manifest must refuse nonzero: {poison!r}"
         intact()
+    # 1b. A real directory as an entry passes every textual check but rm -f on
+    # it would error mid-loop — refused up front, again with valid entries first.
+    listpath.write_bytes(b"bin/kuspad-plus-plus\nlib/kuspad-plus-plus/kuspad-plus-plus\n"
+                         b"lib/kuspad-plus-plus/engines\n")
+    result = uninstall()
+    assert result.returncode != 0, "directory entry must refuse before any mutation"
+    intact()
+    # 1c. A truncated final line without LF is silently skipped by read — refused.
+    truncated = backup.read_bytes().rstrip(b"\n")
+    listpath.write_bytes(truncated)
+    result = uninstall()
+    assert result.returncode != 0, "truncated manifest without final LF must refuse"
+    intact()
     # 2. The manifest itself is a symlink.
     realcopy = scratch / "real-manifest-copy"
     realcopy.write_bytes(backup.read_bytes())

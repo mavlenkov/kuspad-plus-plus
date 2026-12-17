@@ -54,7 +54,7 @@ components_clean() {
 	# and "." or ".." in any component position (whole, prefix, middle, suffix).
 	case "$1" in
 		/*|*//*|*/) return 1;;
-		.|..|./|../*|*/.|*/..|*/./*|*/../*) return 1;;
+		.|..|./*|../*|*/.|*/..|*/./*|*/../*) return 1;;
 	esac
 	return 0
 }
@@ -78,11 +78,19 @@ components_clean "lib/kuspad-plus-plus/install-manifest.txt" || refuse "internal
 no_intermediate_symlink "lib/kuspad-plus-plus/install-manifest.txt" || \
 	refuse "an intermediate component of the manifest path inside the prefix is a symlink"
 
+# A truncated final line without its LF is never iterated by read at all — a
+# torn write would silently skip entries and leave a half-install behind.
+[[ -s $list && -n $(tail -c 1 -- "$list") ]] && refuse "manifest truncated: final line has no LF"
+
 while read -r entry; do
 	[[ -z $entry ]] && refuse "empty entry in the manifest"
 	components_clean "$entry" || refuse "entry with absolute, empty, . or .. components: $entry"
 	shape_ok "$entry" || refuse "entry outside the package footprint: $entry"
 	no_intermediate_symlink "$entry" || refuse "intermediate symlink inside the prefix for: $entry"
+	# A real directory passes every textual check above, but rm -f on it errors
+	# out mid-loop — tearing the removal in half. Refuse it up front; a final
+	# symlink is never a problem because rm unlinks the link itself.
+	[[ -d $target/$entry && ! -L $target/$entry ]] && refuse "entry is a directory, not a payload file: $entry"
 done < "$list"
 
 # Compute the owned directories FIRST: the manifest itself is a payload file
