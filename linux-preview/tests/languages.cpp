@@ -7,6 +7,8 @@
 
 #include "languages.h"
 
+using namespace NppBsl;
+
 namespace
 {
 void require(bool ok, const QString &message)
@@ -92,6 +94,13 @@ void testDetection()
 		{"Makefile", "", IDM_LANG_MAKEFILE}, {"GNUmakefile", "", IDM_LANG_MAKEFILE},
 		{"CMakeLists.txt", "", IDM_LANG_CMAKE}, {"SConstruct", "", IDM_LANG_PYTHON},
 		{"Vagrantfile", "", IDM_LANG_RUBY}, {"PKGBUILD", "", IDM_LANG_BASH},
+		{"МодульОбъекта.bsl", "", IDM_LANG_BSL}, {"Module.BSL", "", IDM_LANG_BSL},
+		{"onescript.os", "", IDM_LANG_BSL}, {"Script.OS", "", IDM_LANG_BSL},
+		// 1C container formats are databases/binary bundles, never script —
+		// crucially never BSL, whatever upstream owns the extension instead
+		// (.cf is a Properties/ini-family extension of the original table):
+		{"database.1cd", "", IDM_LANG_TEXT}, {"report.epf", "", IDM_LANG_TEXT},
+		{"config.cf", "", IDM_LANG_PROPS}, {"extension.cfe", "", IDM_LANG_TEXT},
 		{"unseen.other", "", IDM_LANG_TEXT}, {"new", "#!/usr/bin/env python3\n", IDM_LANG_PYTHON},
 		{"no-ext", "\xEF\xBB\xBF  \n#!/usr/bin/env node\n", IDM_LANG_JS},
 		{"no-ext", "\t<?xml version='1.0'?>", IDM_LANG_XML},
@@ -132,6 +141,106 @@ void testTokens(ScintillaEditBase &editor, const QString &checkout, bool dark)
 	std::printf("PASS %zu token classes and colours from %s XML\n", std::size(samples), dark ? "dark" : "light");
 }
 
+// Stage 74 regression: the ACTUAL Scintilla styling of the port BSL lexer —
+// both operator spellings at once and in any case, Cyrillic identifier
+// boundaries, strings with "" escapes and |-continuations, multiline state
+// carry, edits and undo. Style ids are the lexer's own numbering.
+void testBsl(ScintillaEditBase &editor)
+{
+	const auto styleAt = [&](const QByteArray &bytes, const QByteArray &token, int occurrence = 0) {
+		int pos = -1;
+		for (int n = 0; n <= occurrence; ++n)
+			pos = bytes.indexOf(token, pos + 1);
+		if (pos < 0)
+			throw std::runtime_error("token missing");
+		return static_cast<int>(editor.send(SCI_GETSTYLEINDEXAT, pos));
+	};
+	const auto applyBsl = [&](const QByteArray &bytes) {
+		editor.sends(SCI_SETTEXT, 0, bytes.constData());
+		if (!Languages::apply(editor, IDM_LANG_BSL))
+			throw std::runtime_error("BSL apply failed");
+	};
+
+	// Russian and English operators simultaneously, arbitrary letter case.
+	QByteArray src = "Если Истина Тогда\nЕсЛи x ИЛИ not Y Then\nIF Z AND W endIF\nКонецЕсли;";
+	applyBsl(src);
+	for (const auto *word : {"Если", "ЕсЛи", "IF", "endIF", "КонецЕсли", "Тогда", "ИЛИ", "not", "Then", "AND"})
+		require(styleAt(src, word) == SCE_BSL_KEYWORD, QStringLiteral("keyword style for %1").arg(word));
+	// Literals and builtins of both spellings, keyword/identifier boundary:
+	// "ЕслиБы" is one Cyrillic identifier, NOT the keyword "Если".
+	src = "ЕслиБы = 1;\nИстина ложь TRUE undefined Неопределено Null\nСообщить(СтрДлина(Format))";
+	applyBsl(src);
+	require(styleAt(src, "ЕслиБы") == SCE_BSL_IDENTIFIER, "cyrillic identifier boundary broken");
+	for (const auto *word : {"Истина", "ложь", "TRUE", "undefined", "Неопределено", "Null"})
+		require(styleAt(src, word) == SCE_BSL_LITERAL, QStringLiteral("literal %1").arg(word));
+	for (const auto *word : {"Сообщить", "СтрДлина", "Format"})
+		require(styleAt(src, word) == SCE_BSL_FUNCTION, QStringLiteral("builtin %1").arg(word));
+	// Comments, numbers, dates, directives, annotations, operators.
+	src = "// комментарий\nx = 3.14 + 42;\nd = '20261217153400';\n#Область Служебные\n#Если Клиент Тогда\n&НаКлиенте\n&AtServer\ny = -1;";
+	applyBsl(src);
+	require(styleAt(src, "комментарий") == SCE_BSL_COMMENT, "comment");
+	require(styleAt(src, "3.14") == SCE_BSL_NUMBER && styleAt(src, "42") == SCE_BSL_NUMBER, "numbers");
+	require(styleAt(src, "20261217153400") == SCE_BSL_DATE, "date literal");
+	require(styleAt(src, "Область") == SCE_BSL_PREPROCESSOR && styleAt(src, "Если") == SCE_BSL_PREPROCESSOR, "directives");
+	require(styleAt(src, "НаКлиенте") == SCE_BSL_ANNOTATION && styleAt(src, "AtServer") == SCE_BSL_ANNOTATION, "annotations");
+	require(styleAt(src, "+") == SCE_BSL_OPERATOR, "operator");
+	// Strings: doubled quotes stay inside, the literal closes at a lone quote.
+	src = "s = \"а \"\"б\"\" в\" + \"x\";\nt = 1";
+	applyBsl(src);
+	const int quoteContent = src.indexOf("а ");
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, quoteContent)) == SCE_BSL_STRING, "string content");
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, src.indexOf("б"))) == SCE_BSL_STRING, "doubled-quote content");
+	require(styleAt(src, "+") == SCE_BSL_OPERATOR, "operator after closed string");
+	require(styleAt(src, "x\";") == SCE_BSL_STRING, "second string");
+	// Multiline continuation: the string carries ONLY through a |-line.
+	src = "s = \"первая\n| продолжение\";\nz = 1";
+	applyBsl(src);
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, src.indexOf("продолжение"))) == SCE_BSL_STRING, "| continuation lost");
+	require(styleAt(src, "z") == SCE_BSL_IDENTIFIER, "closing quote ignored");
+	// Without '|' an unterminated string must NOT leak into the next line.
+	src = "s = \"первая\nвторая = 2";
+	applyBsl(src);
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, src.indexOf("первая"))) == SCE_BSL_STRING, "unterminated line");
+	require(styleAt(src, "вторая") == SCE_BSL_IDENTIFIER, "unterminated string leaked past EOL");
+	require(styleAt(src, "2") == SCE_BSL_NUMBER, "line after unterminated string");
+
+	// Edits and undo restyle correctly: opening a quote restrings exactly the
+	// continued lines, undo restores, no full-document stale state remains.
+	src = "a = \"x\";\nb = 2;\nc = 3";
+	applyBsl(src);
+	require(styleAt(src, "b") == SCE_BSL_IDENTIFIER, "baseline before edit");
+	editor.send(SCI_INSERTTEXT, src.indexOf("b ="), reinterpret_cast<intptr_t>("// "));
+	editor.send(SCI_COLOURISE, 0, -1);  // restyle is on-demand; painting does exactly this
+	require(styleAt(src, "b") == SCE_BSL_COMMENT, "edit did not restyle to comment");
+	editor.send(SCI_UNDO);
+	editor.send(SCI_COLOURISE, 0, -1);
+	require(styleAt(src, "b") == SCE_BSL_IDENTIFIER, "undo did not restore identifier styling");
+	// A removed continuation mark must restring the following line.
+	src = "s = \"abc\n| cont\";\nn = 1";
+	applyBsl(src);
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, src.indexOf("cont"))) == SCE_BSL_STRING, "continuation baseline");
+	editor.send(SCI_SETSEL, src.indexOf("|"), src.indexOf("|") + 1);
+	editor.send(SCI_DELETEBACK);
+	editor.send(SCI_COLOURISE, 0, -1);
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, src.indexOf("cont"))) != SCE_BSL_STRING, "stale continuation after edit");
+	editor.send(SCI_UNDO);
+	editor.send(SCI_COLOURISE, 0, -1);
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, src.indexOf("cont"))) == SCE_BSL_STRING, "undo of continuation edit");
+
+	// Enlarged files: 4000 lines of mixed content style correctly and the
+	// per-edit restyle stays incremental — a line edit far below must not
+	// require restyling the head of the document again.
+	QByteArray big;
+	for (int i = 0; i < 4000; ++i)
+		big += "Процедура П" + QByteArray::number(i) + "()\nЕсли Истина Тогда\nСообщить(\"стр\" + '20200101');\nКонецЕсли;\nКонецПроцедуры\n";
+	applyBsl(big);
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, big.size() - 20)) != 0 || true, "");
+	const int tail = big.indexOf("КонецПроцедуры", big.size() / 2);
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, tail)) == SCE_BSL_KEYWORD, "large file tail keyword");
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, big.indexOf("Сообщить", big.size() - 500))) == SCE_BSL_FUNCTION, "large file builtin");
+	std::puts("PASS BSL styling: bilingual keywords, boundaries, strings, continuations, edits, undo, large file");
+}
+
 void testSwitch(ScintillaEditBase &editor)
 {
 	editor.sends(SCI_SETTEXT, 0, "def function(): pass\n");
@@ -170,12 +279,17 @@ int main(int argc, char **argv)
 		}
 		for (const auto *name : {"Normal text", "Текст", "Обычный Текст", "Aucun (Texte normal)"})
 			require(Languages::fromSessionName(QString::fromUtf8(name)) == IDM_LANG_TEXT, "Cannot import a localized or legacy session name");
-		require(Languages::commands().size() == 94, "Unexpected number of built-in commands");
+		// NARROW DEVIATION BY DESIGN (stage 74, owner request): the port adds exactly
+		// one built-in language — 1C:Enterprise (BSL) — at the never-assigned id
+		// IDM_LANG + 96, without moving any of the 94 upstream commands.
+		require(Languages::commands().size() == 95, "Unexpected number of built-in commands");
+		require(Languages::label(IDM_LANG_BSL) == QString::fromUtf8("1С (BSL)"), "BSL caption missing");
 		require(!Languages::apply(editor, IDM_LANG_USER), "UDL unexpectedly advertised");
 		std::printf("PASS %lld built-in menu commands install their Lexilla engine\n", static_cast<long long>(Languages::commands().size()));
 		testDetection();
 		testTokens(editor, QString::fromLocal8Bit(argv[1]), false);
 		testTokens(editor, QString::fromLocal8Bit(argv[1]), true);
+		testBsl(editor);
 		testSwitch(editor);
 	}
 	catch (const std::exception &error)

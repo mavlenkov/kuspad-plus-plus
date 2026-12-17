@@ -156,6 +156,12 @@ def port_context_features():
 
 def command_values():
     header = (REPO / "PowerEditor/src/menuCmdID.h").read_text(encoding="utf-8")
+    # Port extension (stage 74, owner request): the one port-added command id
+    # lives in linux-preview/port-languages.h because the upstream header must
+    # not be modified. It is evaluated with the same arithmetic so the menu
+    # parity check verifies the BSL row exactly — position, label,
+    # multiplicity — instead of exempting it.
+    header += "\n" + (PREVIEW / "port-languages.h").read_text(encoding="utf-8")
     values = {}
     for name, expr in re.findall(r'#define\s+(I\w+)\s+\(?([\w\s+|]+?)\)?\s*(?://.*)?$', header, re.M):
         expr = expr.strip()

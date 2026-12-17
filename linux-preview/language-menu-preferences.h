@@ -27,6 +27,7 @@
 #include <QWidget>
 
 #include "ui-language.h"
+#include "port-languages.h"
 #include "../PowerEditor/src/menuCmdID.h"
 #include "../PowerEditor/src/WinControls/Preference/preference_rc.h"
 

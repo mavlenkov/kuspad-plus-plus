@@ -22,6 +22,9 @@
 #include "user-defined-languages.h"
 #include "style-theme.h"
 
+#include "port-languages.h"
+#include "bsl-lexer.h"
+
 namespace Languages
 {
 namespace Detail
@@ -296,7 +299,10 @@ inline bool apply(ScintillaEditBase &editor, int command, bool sharedLexer = fal
 		return false;
 	if (!sharedLexer)
 	{
-		auto *lexer = CreateLexer(lang->lexer);
+		// The port-added BSL language is not a Lexilla module: its lexer is
+		// constructed inside the bridge. Everything else keeps the exact
+		// upstream factory path.
+		auto *lexer = !std::strcmp(lang->lexer, "bsl") ? static_cast<Scintilla::ILexer5 *>(NppBsl::createLexer()) : CreateLexer(lang->lexer);
 		if (!lexer)
 			return false;
 		editor.send(SCI_SETILEXER, 0, reinterpret_cast<intptr_t>(lexer));

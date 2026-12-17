@@ -282,6 +282,53 @@ def generate():
     if len(definitions) != len(commands):
         raise ValueError(f"Missing built-in local language models: {set(by_key) - set(xml)}")
 
+    # ------------------------------------------------------------------
+    # Port extension (stage 74, owner request): the built-in 1C:Enterprise
+    # (BSL / OneScript) language. Upstream has no such language, so there is
+    # nothing to extract — the rows below are the port's own, written out
+    # through the very same table machinery. NARROW DEVIATION BY DESIGN:
+    # nothing upstream is altered, the id is a never-assigned gap slot and
+    # existing languages keep every row and number they had.
+    def bgr(rgb_hex):
+        return int.from_bytes(bytes.fromhex(rgb_hex), "little")
+
+    BSL_LIGHT = {
+        2: (bgr("0000FF"), -1, 1),   # keyword: bold blue
+        1: (bgr("008000"), -1, 0),   # comment: green
+        5: (bgr("A31515"), -1, 0),   # string: dark red
+        6: (bgr("808000"), -1, 0),   # date: olive
+        7: (bgr("800080"), -1, 0),   # number: purple
+        3: (bgr("008080"), -1, 1),   # literal: bold teal
+        4: (bgr("000080"), -1, 0),   # builtin function: navy
+        8: (bgr("804000"), -1, 1),   # preprocessor: bold brown
+        9: (bgr("008080"), -1, 0),   # annotation: teal
+        11: (bgr("000000"), -1, 0),  # operator: black
+    }
+    BSL_DARK = {
+        2: (bgr("6A9FFF"), -1, 1),   # keyword: light blue
+        1: (bgr("6A9955"), -1, 0),   # comment: light green
+        5: (bgr("CE9178"), -1, 0),   # string: warm sand
+        6: (bgr("D7BA7D"), -1, 0),   # date: pale olive
+        7: (bgr("B5CEA8"), -1, 0),   # number: pale green
+        3: (bgr("4EC9B0"), -1, 1),   # literal: bold cyan
+        4: (bgr("DCDCAA"), -1, 0),   # builtin function: pale yellow
+        8: (bgr("C586C0"), -1, 1),   # preprocessor: violet
+        9: (bgr("9CDCFE"), -1, 0),   # annotation: light cyan
+        11: (bgr("D4D4D4"), -1, 0),  # operator: light grey
+    }
+    bsl_light_rows = sorted((sid,) + tuple(values) for sid, values in BSL_LIGHT.items())
+    bsl_dark_rows = sorted((sid,) + tuple(values) for sid, values in BSL_DARK.items())
+    definitions.append((
+        "IDM_LANG_BSL", "portBslLangType", literal("1С (BSL)"), literal("bsl"),
+        literal("1C:Enterprise (BSL) script file"), literal("bsl"), literal("bsl os"), literal(""),
+        literal("//"), literal(""), literal(""),
+        -1, 0,
+        styles.add(bsl_light_rows), styles.add(bsl_dark_rows),
+        keywords.add(()), substyles.add(()), properties.add(()), fills.add(()),
+    ))
+    session_aliases["1С (BSL)"] = "IDM_LANG_BSL"
+    # ------------------------------------------------------------------
+
     print("// Generated from Notepad++ model XML, menu command mapping and lexer configuration.")
     print("inline constexpr Detection sessionNames[] = {")
     for name, cmd in sorted(session_aliases.items()):

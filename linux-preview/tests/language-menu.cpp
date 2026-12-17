@@ -183,8 +183,10 @@ void stageUi(QMainWindow &window)
 		check(sql.isChecked(), "sql.backslash.escapes is the upstream factory default");
 		check(!remove.isEnabled() && !restore.isEnabled(), "both move buttons disabled without a selection");
 		check(disabled.count() == 0, "disabled list empty on a factory profile");
-		// 93 languages plus None (Normal Text), case-insensitively sorted.
-		check(available.count() == 94, qPrintable(QStringLiteral("available rows count 94, got %1").arg(available.count())));
+		// 93 upstream languages plus None (Normal Text) — and, as a NARROW DEVIATION
+		// BY DESIGN (stage 74, owner request), the one port-added language
+		// "1С (BSL)" — case-insensitively sorted.
+		check(available.count() == 95, qPrintable(QStringLiteral("available rows count 95, got %1").arg(available.count())));
 		check(findRow(available, russian() ? available.item(0)->text() : QStringLiteral("None (Normal Text)")), "None (Normal Text) is part of the pool");
 		QStringList names;
 		for (int i = 0; i < available.count(); ++i)
@@ -591,7 +593,7 @@ void stageLocale(QMainWindow &window)
 			if (disabled.item(i)->text().contains(u'&'))
 				clean = false;
 		check(clean, "list names carry no mnemonic ampersands");
-		check(available.count() + disabled.count() == 94, qPrintable(QStringLiteral("pool size survives the switch, got %1").arg(available.count() + disabled.count())));
+		check(available.count() + disabled.count() == 95, qPrintable(QStringLiteral("pool size survives the switch, got %1").arg(available.count() + disabled.count())));
 	});
 	std::printf("PASS %s live locale switch preserves the restructured menu\n", russian() ? "Russian-started" : "English-started");
 }

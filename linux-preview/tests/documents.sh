@@ -1843,6 +1843,51 @@ if [[ $probe == system-readonly ]]; then
     exit 0
 fi
 
+if [[ $probe == bsl-language ]]; then
+    # Behavioural fixtures: real BSL content under script extensions of both
+    # letter cases, binary junk under the 1C container extensions and BSL
+    # content under a neutral .txt name for the manual-choice session proof.
+    printf '%s\n' 'Процедура Основная()' 'Если Истина Тогда' 'Сообщить("привет");' 'КонецЕсли;' 'КонецПроцедуры' > "модуль.bsl"
+    printf '%s\n' 'Перем Счёт;' 'Для Каждого Строка Из Таблица Цикл' 'Продолжить;' 'КонецЦикла;' > script.OS
+    printf '\x00\x01\x02binary-container' > data.1cd
+    printf '\x00\x03container' > notes.epf
+    printf '%s\n' 'Если Ложь Тогда' 'Возврат;' 'КонецЕсли;' > draft.txt
+    bsl_env() {
+        local cfg="$1"
+        mkdir -m 700 -p "$cfg/kuspad-plus-plus"
+        printf '[Backup]\nIntervalSeconds=1\n' > "$cfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+    }
+    bsl_run() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_BSL_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/kuspad-plus-plus" "$@"
+    }
+    # Detection and the exact menu caption on factory profiles, EN and RU.
+    for language in english russian; do
+        cfg="$case_dir/bsl-detect-$language"
+        bsl_env "$cfg"
+        bsl_run "$cfg" detect "$language" -nosession "модуль.bsl" script.OS data.1cd notes.epf
+    done
+    # Manual menu selection on a new document, EN and RU.
+    for language in english russian; do
+        cfg="$case_dir/bsl-manual-$language"
+        bsl_env "$cfg"
+        bsl_run "$cfg" manual "$language" -nosession
+    done
+    # Session round trip: manual choice on an extensionless file and the
+    # detected .bsl both survive the restart of one profile.
+    cfg="$case_dir/bsl-session"
+    bsl_env "$cfg"
+    bsl_run "$cfg" session-save english draft.txt "модуль.bsl"
+    bsl_run "$cfg" session-restore english
+    # Clone and document map share the lexer without disturbing the document.
+    cfg="$case_dir/bsl-clone"
+    bsl_env "$cfg"
+    bsl_run "$cfg" clone english -nosession "модуль.bsl"
+    exit 0
+fi
+
 if [[ $probe == language-menu ]]; then
     printf "SELECT * FROM records WHERE name = 'x';
 " > demo.sql
