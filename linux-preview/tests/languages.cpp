@@ -227,6 +227,44 @@ void testBsl(ScintillaEditBase &editor)
 	editor.send(SCI_COLOURISE, 0, -1);
 	require(int(editor.send(SCI_GETSTYLEINDEXAT, src.indexOf("cont"))) == SCE_BSL_STRING, "undo of continuation edit");
 
+	// Stage 74 rework (acceptance defect 2): the exact CRLF report — a string
+	// continued through a leading '|' must restyle INCREMENTALLY when the mark
+	// itself is edited: the continuation decision is a fact of the continuation
+	// line's own text, so restyling forward from the edit — exactly what
+	// painting does — fixes it WITHOUT any forced whole-document pass.
+	src = QByteArray("Сообщить(") + "\"Текст \"\"внутри\"\" // не комментарий\r\n\t|продолжение\");\r\n";
+	applyBsl(src);
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, src.indexOf("продолжение"))) == SCE_BSL_STRING, "CRLF continuation baseline");
+	// Delete ONLY the mark, then restyle only up to the end of the edited
+	// line — the bounded forward pass painting performs — never the document.
+	const int mark = src.indexOf("|");
+	const int editedLine = int(editor.send(SCI_LINEFROMPOSITION, mark));
+	const int editedLineStart = int(editor.send(SCI_POSITIONFROMLINE, editedLine));
+	const int editedEnd = int(editor.send(SCI_GETLINEENDPOSITION, editedLine)) + 2;  // past the CRLF
+	editor.send(SCI_DELETERANGE, mark, 1);
+	// Painting restyles forward from where the edit retreated the styled
+	// frontier — the edited line itself, NEVER the document head. The carry
+	// state read across the line boundary must therefore be enough on its
+	// own; with the look-ahead design of the first implementation this very
+	// pass kept the stale string style forever.
+	// SCI_COLOURISE positions are absolute and -1 only means "to the end";
+	// the incrementality being proven is the START at the edited line.
+	const int restyleFrom = int(editor.send(SCI_POSITIONFROMLINE, editedLine));
+	editor.send(SCI_COLOURISE, restyleFrom, -1);
+	const QByteArray cont = "продолжение";
+	const int contPos = int(QByteArray(src).remove(mark, 1).indexOf(cont));
+	require(contPos > 0, "continuation text still present");
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, contPos)) != SCE_BSL_STRING,
+		"stale string style survived incremental restyle after deleting the continuation mark");
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, 1)) == SCE_BSL_IDENTIFIER || int(editor.send(SCI_GETSTYLEINDEXAT, 1)) == SCE_BSL_FUNCTION,
+		"head of document unaffected by the line-local restyle");
+	// Undo restores the mark; the same bounded forward pass restrings it.
+	editor.send(SCI_UNDO);
+	editor.send(SCI_COLOURISE, restyleFrom, -1);
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, contPos)) == SCE_BSL_STRING, "undo of the mark deletion did not restring incrementally");
+	(void)editedLineStart;
+	(void)editedEnd;
+
 	// Enlarged files: 4000 lines of mixed content style correctly and the
 	// per-edit restyle stays incremental — a line edit far below must not
 	// require restyling the head of the document again.
@@ -239,6 +277,72 @@ void testBsl(ScintillaEditBase &editor)
 	require(int(editor.send(SCI_GETSTYLEINDEXAT, tail)) == SCE_BSL_KEYWORD, "large file tail keyword");
 	require(int(editor.send(SCI_GETSTYLEINDEXAT, big.indexOf("Сообщить", big.size() - 500))) == SCE_BSL_FUNCTION, "large file builtin");
 	std::puts("PASS BSL styling: bilingual keywords, boundaries, strings, continuations, edits, undo, large file");
+}
+
+// Stage 74 rework (acceptance defect 3): termination proofs for the inputs
+// that looped the look-ahead design — an unterminated string followed by a
+// blank or whitespace-only last line, incremental typing at the end of the
+// buffer, truncated UTF-8 and partial colourise ranges. This function runs
+// in a dedicated process invocation wrapped in a shell timeout, so any
+// regression to unbounded scanning fails the suite instead of hanging it.
+void testBslHang(ScintillaEditBase &editor)
+{
+	const auto lex = [&](const QByteArray &bytes) {
+		editor.sends(SCI_SETTEXT, 0, bytes.constData());
+		if (!Languages::apply(editor, IDM_LANG_BSL))
+			throw std::runtime_error("BSL apply failed");
+		editor.send(SCI_COLOURISE, 0, -1);
+	};
+	// Unterminated string, then Enter at the very end: the trailing line is
+	// empty; the whitespace variant follows the same carry-in scan path.
+	lex("s = \"abc\n");
+	lex("s = \"abc\n   \t  ");
+	lex("s = \"abc\n\t");
+	// Incremental typing exactly as the report described: open the string,
+	// press Enter, type spaces — every step restyles through the editor path.
+	editor.sends(SCI_SETTEXT, 0, "s = \"abc");
+	if (!Languages::apply(editor, IDM_LANG_BSL))
+		throw std::runtime_error("BSL apply failed");
+	editor.send(SCI_COLOURISE, 0, -1);
+	editor.sends(SCI_APPENDTEXT, 1, "\n");
+	editor.send(SCI_COLOURISE, 0, -1);
+	editor.sends(SCI_APPENDTEXT, 3, "   ");
+	editor.send(SCI_COLOURISE, 0, -1);
+	editor.sends(SCI_APPENDTEXT, 2, "\t ");
+	editor.send(SCI_COLOURISE, 0, -1);
+	// A continued string truncated by the buffer end, line by line.
+	editor.sends(SCI_APPENDTEXT, 5, "\n|xy\"");
+	editor.send(SCI_COLOURISE, 0, -1);
+	// Truncated UTF-8: half of a two-byte Cyrillic sequence at the buffer end,
+	// in plain code, inside a string and on a continuation line.
+	lex(QByteArray("x = \xd0", 5));
+	lex(QByteArray("s = \"\xd0", 6));
+	lex(QByteArray("s = \"abc\n|\xd0", 11));
+	lex(QByteArray("\xd0", 1));
+	// Partial colourise ranges ending mid-line must terminate and must not
+	// publish the carry state of a line they never scanned whole.
+	if (!Languages::apply(editor, IDM_LANG_BSL))
+		throw std::runtime_error("BSL apply failed");
+	// SETTEXT after the applying rebuilds the line index, so the carry slots
+	// start unpublished again; whatever that initial value is, a range that
+	// never scans a line whole must leave the line's state exactly there.
+	const QByteArray multi = "s = \"abc\n| cont\";\nx = 1\n";
+	editor.sends(SCI_SETTEXT, 0, multi.constData());
+	const int initial0 = int(editor.send(SCI_GETLINESTATE, 0));
+	const int initial1 = int(editor.send(SCI_GETLINESTATE, 1));
+	editor.send(SCI_COLOURISE, 0, 3);   // ends inside line 0
+	require(int(editor.send(SCI_GETLINESTATE, 0)) == initial0,
+		"state published for a line the range never scanned whole");
+	editor.send(SCI_COLOURISE, 5, 12);  // ends inside line 1
+	require(int(editor.send(SCI_GETLINESTATE, 1)) == initial1,
+		"state of the unfinished continuation line published early");
+	editor.send(SCI_COLOURISE, 0, -1);  // finish normally afterwards
+	require(int(editor.send(SCI_GETLINESTATE, 0)) == 1, "open-string carry of line 0 wrong after the full pass");
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, multi.indexOf("cont"))) == SCE_BSL_STRING,
+		"continuation lost after partial colourise ranges");
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, multi.indexOf("x ="))) == SCE_BSL_IDENTIFIER,
+		"tail mis-styled after partial colourise ranges");
+	std::puts("PASS BSL lexer termination: blank/whitespace tails, incremental typing, truncated UTF-8, partial ranges");
 }
 
 void testSwitch(ScintillaEditBase &editor)
@@ -269,9 +373,15 @@ int main(int argc, char **argv)
 	QApplication app(argc, argv);
 	try
 	{
-		require(argc == 2, "Expected checkout location");
+		require(argc == 2 || argc == 3, "Expected checkout location");
 		ScintillaEditBase editor;
 		editor.send(SCI_SETCODEPAGE, SC_CP_UTF8);
+		if (argc == 3)
+		{
+			require(QString::fromLatin1(argv[2]) == QStringLiteral("bsl-hang"), "unknown mode");
+			testBslHang(editor);
+			return 0;
+		}
 		for (int command : Languages::commands())
 		{
 			require(Languages::apply(editor, command), "Could not install " + Languages::label(command));

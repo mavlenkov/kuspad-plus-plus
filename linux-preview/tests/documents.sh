@@ -46,12 +46,12 @@ trap 'npp_isolate_end; stop_scheduler || true; rm -rf -- "$case_dir"' EXIT
 # the supervisor then owns. editor-context can opt into the same desktop for
 # real XTest right-button input; every other probe is offscreen.
 isolation_mode=offscreen
-if [[ ($probe == binary-clipboard || ($probe == editor-context && "${NPP_CONTEXT_DESKTOP:-}" == x11) || ($probe == searching && "${NPP_SEARCHING_DESKTOP:-}" == x11) || ($probe == document-peeker && "${NPP_PEEKER_DESKTOP:-}" == x11)) ]] && command -v Xvfb >/dev/null; then
+if [[ ($probe == binary-clipboard || $probe == bsl-language || ($probe == editor-context && "${NPP_CONTEXT_DESKTOP:-}" == x11) || ($probe == searching && "${NPP_SEARCHING_DESKTOP:-}" == x11) || ($probe == document-peeker && "${NPP_PEEKER_DESKTOP:-}" == x11)) ]] && command -v Xvfb >/dev/null; then
     isolation_mode=x11
 fi
 npp_isolate_begin "$case_dir" "$isolation_mode"
 export TMPDIR="$case_dir"
-if [[ ($probe == editor-context || $probe == searching || $probe == document-peeker) && $isolation_mode == x11 ]]; then
+if [[ ($probe == editor-context || $probe == searching || $probe == document-peeker || $probe == bsl-language) && $isolation_mode == x11 ]]; then
     export QT_QPA_PLATFORM=xcb
     [[ $probe == editor-context ]] && export NPP_CONTEXT_XDOTOOL=1
 else
@@ -1885,6 +1885,21 @@ if [[ $probe == bsl-language ]]; then
     cfg="$case_dir/bsl-clone"
     bsl_env "$cfg"
     bsl_run "$cfg" clone english -nosession "модуль.bsl"
+    # Stage 74 rework (acceptance defect 1): the ACTUAL configured colours,
+    # read from the live style table after the window is shown — on the
+    # factory light theme and on the seeded DarkModeDefault.xml alike, in
+    # both localizations. The dark XML under the default light Qt palette is
+    # exactly the combination the acceptance found broken.
+    for language in english russian; do
+        for theme in light dark; do
+            cfg="$case_dir/bsl-colors-$theme-$language"
+            bsl_env "$cfg"
+            if [[ $theme == dark ]]; then
+                cp "$preview/work/themes/DarkModeDefault.xml" "$cfg/kuspad-plus-plus/stylers.xml"
+            fi
+            env PREVIEW_BSL_THEME="$theme" timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_BSL_STAGE=colors NPP_UI_LANGUAGE="$language"                 "$preview/work/kuspad-plus-plus" -nosession "модуль.bsl"
+        done
+    done
     exit 0
 fi
 

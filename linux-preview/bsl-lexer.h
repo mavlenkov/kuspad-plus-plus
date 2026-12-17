@@ -184,14 +184,20 @@ public:
 	{
 		Lexilla::LexAccessor styler(pAccess);
 		const Sci_PositionU endPos = startPos + lengthDoc;
+		const Sci_PositionU docLength = static_cast<Sci_PositionU>(styler.Length());
 		Sci_Position line = styler.GetLine(startPos);
-		// The only multiline construct is the string: the per-line state is
-		// simply whether the line STARTS inside one. Scintilla propagates the
-		// restyle while this state keeps changing, so editing a quote repaints
-		// exactly the lines the string spans — never the whole document.
-		bool inString = line > 0 && styler.GetLineState(line - 1) == 1;
+		// Per-line carry state, exactly one bit: line N stores whether its scan
+		// ENDED inside an open string literal. The continuation decision itself
+		// is NEVER taken here — a string in BSL carries onto the next line only
+		// when that line's first non-blank character is '|', and that is a fact
+		// of the NEXT line's own text. Therefore the decision is made when the
+		// continuation line itself is scanned: the carry of line N never depends
+		// on the content of line N+1, so editing the continuation mark re-lexes
+		// exactly the edited line forward — Scintilla's usual incremental
+		// propagation, no stale state, no full-document restyle per character.
+		bool openAtLineEnd = line > 0 && styler.GetLineState(line - 1) == 1;
 		Sci_PositionU pos = static_cast<Sci_PositionU>(styler.LineStart(line));
-		int state = inString ? SCE_BSL_STRING : SCE_BSL_DEFAULT;
+		int state = SCE_BSL_DEFAULT;
 		styler.StartAt(pos);
 		styler.StartSegment(pos);
 
@@ -200,7 +206,11 @@ public:
 			// and the styling cursor only ever moves forward — so the signed
 			// at-1 must be passed exactly, never clamped to 0: clamping would
 			// colour byte 0 twice and desynchronise the style stream.
-			styler.ColourTo(static_cast<Sci_PositionU>(static_cast<Sci_Position>(at) - 1), style);
+			// The upper side is clamped to the range end instead: a truncated
+			// multi-byte character at the buffer end advances the scan past the
+			// document, and ColourTo rightfully rejects painting past Length().
+			const Sci_PositionU clamped = at > endPos ? endPos : at;
+			styler.ColourTo(static_cast<Sci_PositionU>(static_cast<Sci_Position>(clamped) - 1), style);
 		};
 		auto switchState = [&](int next, Sci_PositionU at) {
 			if (next == state)
@@ -210,41 +220,64 @@ public:
 			state = next;
 		};
 
+		bool inString = false;
+		bool lineStartPending = true;  // continuation of this line not resolved yet
 		while (pos < endPos)
 		{
 			const Sci_PositionU lineEnd = static_cast<Sci_PositionU>(styler.LineEnd(line));
+			if (lineStartPending)
+			{
+				lineStartPending = false;
+				inString = false;
+				if (openAtLineEnd)
+				{
+					// The previous line ended inside an open string. This line
+					// continues it ONLY when its own first non-blank character is
+					// the continuation mark '|'; the scan is bounded by this line's
+					// end, so a trailing blank-only line at end of document can
+					// never loop (a look-ahead past the buffer end would answer
+					// blanks forever).
+					Sci_PositionU scan = pos;
+					while (scan < lineEnd)
+					{
+						const unsigned char blank = static_cast<unsigned char>(styler[scan]);
+						if (blank != ' ' && blank != '\t')
+							break;
+						++scan;
+					}
+					if (scan < lineEnd && static_cast<unsigned char>(styler[scan]) == '|')
+					{
+						inString = true;
+						// Leading blanks and the mark itself are part of the
+						// continued literal's surface.
+						switchState(SCE_BSL_STRING, pos);
+						pos = scan + 1;
+					}
+					// Without the mark the literal ended unterminated at the
+					// previous line end; this line scans as ordinary code.
+				}
+				if (!inString && state == SCE_BSL_STRING)
+					// The scan of the previous line ended inside the literal, so the
+					// machine is still in the string state; the continuation was not
+					// confirmed by THIS line's own text, hence the state resets. The
+					// switch at the exact segment start paints nothing.
+					switchState(SCE_BSL_DEFAULT, pos);
+				if (pos >= endPos)
+					break;
+			}
 			if (pos >= lineEnd)
 			{
-				// The newline bytes themselves keep the current segment (a
-				// string visually continues onto them); then the carry state
-				// of this line is committed and the scan resumes at the start
-				// of the next one.
+				// The newline bytes themselves keep the current segment; then the
+				// carry state of this FULLY scanned line is committed and the scan
+				// resumes at the start of the next one.
 				const Sci_PositionU nextStart = static_cast<Sci_PositionU>(styler.LineStart(line + 1));
 				const Sci_PositionU painted = nextStart < endPos ? nextStart : endPos;
 				colourBefore(painted, state);
-				// A string carries onto the next line ONLY when that line's
-				// first non-blank character is the continuation mark '|'.
-				// Otherwise the literal ended unterminated at this line end.
-				bool continues = false;
-				if (inString)
-				{
-					Sci_PositionU scan = nextStart;
-					for (;;)
-					{
-						const unsigned char ahead = static_cast<unsigned char>(styler.SafeGetCharAt(scan));
-						if (ahead == ' ' || ahead == '\t')
-						{
-							++scan;
-							continue;
-						}
-						continues = ahead == '|';
-						break;
-					}
-				}
-				inString = inString && continues;
 				styler.SetLineState(line, inString ? 1 : 0);
+				openAtLineEnd = inString;
 				++line;
 				pos = nextStart;
+				lineStartPending = true;
 				if (pos < endPos)
 					styler.StartSegment(pos);
 				continue;
@@ -364,13 +397,15 @@ public:
 			pos += widthOf(ch);
 		}
 
-		// Tail: commit whatever the range ended with and the carry state of
-		// the final line — Scintilla extends the restyle when it changed.
-		// The range may end inside the newline bytes already covered by the
-		// line-end block — never move the styling cursor backwards.
+		// Tail: commit whatever the range ended with. The line state is written
+		// ONLY for lines fully scanned inside this range — a line the range
+		// leaves unfinished keeps its previous state until a later pass scans
+		// it whole, so no state of an unprocessed line is ever published.
 		if (static_cast<Sci_Position>(endPos) > static_cast<Sci_Position>(styler.GetStartSegment()))
 			colourBefore(endPos, state);
-		styler.SetLineState(line, inString ? 1 : 0);
+		if (pos >= static_cast<Sci_PositionU>(styler.LineEnd(line)) && endPos <= docLength)
+			if (static_cast<Sci_PositionU>(styler.LineStart(line)) < endPos)
+				styler.SetLineState(line, inString ? 1 : 0);
 		styler.Flush();
 		(void)initStyle;
 	}

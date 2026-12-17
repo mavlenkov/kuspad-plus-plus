@@ -393,15 +393,48 @@ inline bool apply(ScintillaEditBase &editor, int command, bool sharedLexer = fal
 		if (id < STYLE_DEFAULT || id > STYLE_LASTPREDEFINED)
 			editor.send(SCI_STYLESETEOLFILLED, id, false);
 	const auto lexerGroups = styleGroups(*lang);
-	for (const auto &style : (dark ? lang->darkStyles : lang->lightStyles).in(styles))
+	// Port extension support (stage 74 rework): every upstream XML theme
+	// predates the port-only languages such as 1C/BSL and therefore carries no
+	// lexer rows for them at all. Strict upstream inheritance — an absent lexer
+	// row falling through to Default Style after STYLE_CLEARALL — would render
+	// such a language completely colourless, so when the active theme does not
+	// know the lexer AT ALL the compile-time fallback rows are applied instead.
+	// Languages the theme knows even partially keep the exact upstream
+	// per-row inheritance, so nothing changes for any upstream language.
+	bool themeKnowsLanguage = false;
+	if (NppStyleTheme::Store::instance().active.valid)
+		for (const auto &group : lexerGroups)
+		{
+			const auto found = NppStyleTheme::Store::instance().active.lexers.constFind(group);
+			if (found != NppStyleTheme::Store::instance().active.lexers.constEnd() && !found.value().isEmpty())
+			{
+				themeKnowsLanguage = true;
+				break;
+			}
+		}
+	// The fallback rows exist in a light and a dark variant; the variant must
+	// follow the background the editor will ACTUALLY show. With no XML theme
+	// that is the palette-derived base colour, with a theme it is the theme's
+	// own Default Style background — a dark XML under a light desktop palette
+	// must still pick the dark rows and vice versa. Colours are stored as
+	// Windows COLORREF (red in the low byte), matching rgb() of style-theme.h.
+	const int effectiveBackground = baseStyle.background >= 0 ? baseStyle.background : base[1];
+	const int lumRed = effectiveBackground & 0xff, lumGreen = (effectiveBackground >> 8) & 0xff, lumBlue = (effectiveBackground >> 16) & 0xff;
+	const bool fallbackDark = (lumRed * 299 + lumGreen * 587 + lumBlue * 114) / 1000 < 128;
+	for (const auto &style : (fallbackDark ? lang->darkStyles : lang->lightStyles).in(styles))
 	{
 		NppStyleTheme::XmlStyle fallback;
 		fallback.foreground = style.foreground;
 		fallback.background = style.background;
 		fallback.fontStyle = style.fontStyle;
+		// A -1 background means "inherit Default Style", it must never be
+		// written into Scintilla as a raw colour.
+		fallback.colorStyle = 1 | (style.background >= 0 ? 2 : 0);
 		NppStyleTheme::XmlStyle value;
 		if (NppStyleTheme::mergedLexerValue(lexerGroups, style.id, fallback, value))
 			setThemeStyle(editor, styleIds[style.id], value);
+		else if (!themeKnowsLanguage)
+			setThemeStyle(editor, styleIds[style.id], fallback);
 	}
 	if (NppStyleTheme::Store::instance().active.valid)
 		NppStyleTheme::applyGlobalFrame(editor, false);

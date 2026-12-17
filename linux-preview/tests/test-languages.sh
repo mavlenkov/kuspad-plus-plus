@@ -24,3 +24,7 @@ c++ -std=c++17 -fPIC -DSCINTILLA_QT=1 -include cstdint -include cstring \
     "-Wl,-rpath,\$ORIGIN/../engines" -o "$work/test-languages"
 export QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=generic XDG_CURRENT_DESKTOP=generic
 "$work/test-languages" "$repo"
+# Stage 74 rework: lexer termination scenarios run in a dedicated process
+# under a hard timeout — a regression to unbounded scanning fails the suite
+# here instead of hanging it (acceptance defect 3).
+timeout 20s "$work/test-languages" "$repo" bsl-hang
