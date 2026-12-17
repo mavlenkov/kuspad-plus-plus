@@ -23,6 +23,68 @@ if [[ ! -f "$list" ]]; then
 	exit 1
 fi
 
+# The manifest is the deletion authority, so a corrupted or hostile one must
+# never cause ANY removal outside the package payload. EVERYTHING is validated
+# before the first mutation — a single bad entry refuses the whole run with
+# nothing deleted:
+#   * the manifest itself must not be a symlink, and no intermediate component
+#     of its path inside the prefix may be one either;
+#   * every entry must be a relative path without empty, "." or ".." components
+#     and must match the package footprint exactly — absolute or otherwise
+#     disallowed paths refuse the run instead of being silently skipped;
+#   * no intermediate component of an entry inside the prefix may be a symlink
+#     (an attacker- or accident-planted link would redirect the removal outside
+#     the package). The FINAL component may legitimately be the package's own
+#     symlink (bin/kuspad-plus-plus): rm never follows final links, it removes
+#     the link itself.
+refuse() {
+	echo "refusing uninstall: $1" >&2
+	exit 1
+}
+
+shape_ok() {
+	case "$1" in
+		lib/kuspad-plus-plus/*|bin/kuspad-plus-plus|share/applications/kuspad-plus-plus.desktop|share/icons/hicolor/*/apps/kuspad-plus-plus.png|share/mime/packages/kuspad-plus-plus.xml|share/doc/kuspad-plus-plus/*) return 0;;
+	esac
+	return 1
+}
+
+components_clean() {
+	# Reject absolute paths, empty components (leading/trailing/double slash),
+	# and "." or ".." in any component position (whole, prefix, middle, suffix).
+	case "$1" in
+		/*|*//*|*/) return 1;;
+		.|..|./|../*|*/.|*/..|*/./*|*/../*) return 1;;
+	esac
+	return 0
+}
+
+no_intermediate_symlink() {
+	# Walk every component of the relative path except the final one inside
+	# the target; any symlink there redirects removal outside the package.
+	local rest=$1 part path="$target"
+	while [[ $rest == */* ]]; do
+		part=${rest%%/*}
+		path="$path/$part"
+		rest=${rest#*/}
+		[[ -L $path ]] && return 1
+		[[ -e $path ]] || return 0  # nothing below a missing component can exist
+	done
+	return 0
+}
+
+components_clean "lib/kuspad-plus-plus/install-manifest.txt" || refuse "internal manifest path shape"
+[[ -L $list ]] && refuse "manifest $list is a symlink"
+no_intermediate_symlink "lib/kuspad-plus-plus/install-manifest.txt" || \
+	refuse "an intermediate component of the manifest path inside the prefix is a symlink"
+
+while read -r entry; do
+	[[ -z $entry ]] && refuse "empty entry in the manifest"
+	components_clean "$entry" || refuse "entry with absolute, empty, . or .. components: $entry"
+	shape_ok "$entry" || refuse "entry outside the package footprint: $entry"
+	no_intermediate_symlink "$entry" || refuse "intermediate symlink inside the prefix for: $entry"
+done < "$list"
+
 # Compute the owned directories FIRST: the manifest itself is a payload file
 # and disappears in the removal loop below, so it cannot be re-read afterwards.
 dirs=$(

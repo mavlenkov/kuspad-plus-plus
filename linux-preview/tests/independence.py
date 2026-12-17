@@ -50,7 +50,8 @@ def build_prerename_package():
                               check=True, capture_output=True, text=True).stdout.strip()
     artifact = work / "packages" / f"{OLD_NAME}-linux-x86_64-{describe}.tar.xz"
     if artifact.exists() and upgrade.delivered(artifact):
-        print(f"reusing pre-rename package {artifact.name}", flush=True)
+        upgrade.verify_pair(artifact)  # full decompress test + sha256 agreement, never bare existence
+        print(f"reusing pre-rename package {artifact.name}, sha256 verified", flush=True)
         return artifact
     print(f"building the pre-rename revision {describe} with its OWN packaging script "
           f"from a local clone (one-time, cached afterwards)", flush=True)
@@ -81,9 +82,15 @@ def build_prerename_package():
         digest = _hashlib.sha256(built.read_bytes()).hexdigest()
         recorded = checksum.read_text().split()[0]
         assert digest == recorded, f"pre-rename artifact digest {digest} != recorded {recorded}"
-        (work / "packages").mkdir(parents=True, exist_ok=True)
-        artifact.write_bytes(built.read_bytes())
-        Path(str(artifact) + ".sha256").write_bytes(checksum.read_bytes())
+        packages = work / "packages"
+        packages.mkdir(parents=True, exist_ok=True)
+        # Publish through temporary files + rename, never partial bytes in the
+        # final names: the archive first (complete after one atomic rename),
+        # its checksum strictly after it — the protocol of publish-package.sh.
+        for source, final in ((built, artifact), (checksum, Path(str(artifact) + ".sha256"))):
+            tmp = final.with_name(final.name + f".incoming-{os.getpid()}")
+            tmp.write_bytes(source.read_bytes())
+            os.replace(tmp, final)
     assert artifact.exists(), \
         f"pre-rename build did not produce {artifact.name} — see work/independence-parent-build.log"
     upgrade.verify_pair(artifact)

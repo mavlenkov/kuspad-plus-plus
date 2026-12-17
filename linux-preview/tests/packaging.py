@@ -320,6 +320,88 @@ def foreign_protection(inner, scratch):
           "pre/post-install foreign bytes intact, reinstall safe, caches regenerated", flush=True)
 
 
+def uninstall_guard(inner, scratch):
+    """The manifest is the deletion authority of uninstall.sh: a corrupted or
+    hostile one must never cause ANY removal outside the package payload. Every
+    refusal happens before the first mutation — even with valid entries leading
+    the list nothing may be deleted, and foreign bytes stay bit-exact. The
+    control run on an intact manifest still uninstalls cleanly."""
+    prefix = "/opt/Страж префикс"  # cyrillic and a space, as with foreign_protection
+    destdir = scratch / "guard destdir"
+    target = destdir / prefix.lstrip("/")
+
+    def install():
+        result = subprocess.run([inner / "install.sh", "--prefix", prefix, "--destdir", str(destdir)],
+                                capture_output=True, text=True)
+        assert result.returncode == 0, f"guard install failed:\n{result.stdout}{result.stderr}"
+
+    def uninstall():
+        return subprocess.run([inner / "uninstall.sh", "--prefix", prefix, "--destdir", str(destdir)],
+                              capture_output=True, text=True)
+
+    install()
+    binary = target / "lib/kuspad-plus-plus/kuspad-plus-plus"
+    launcher = target / "bin/kuspad-plus-plus"
+    sentinel = target / "lib/kuspad-plus-plus/plugins/foreign-sentinel.txt"
+    sentinel.write_bytes("sentinel\n".encode())
+    listpath = target / "lib/kuspad-plus-plus/install-manifest.txt"
+    backup = scratch / "manifest-backup"
+    backup.write_bytes(listpath.read_bytes())
+
+    def intact():
+        assert launcher.is_symlink() or launcher.exists(), "PARTIAL REMOVAL: launcher must survive a refused run"
+        assert binary.exists(), "PARTIAL REMOVAL: payload binary must survive a refused run"
+
+    # 1. Valid leading entries, then poison of every class: full refusal, zero removal.
+    poisons = [
+        "lib/kuspad-plus-plus/../../../etc/passwd",  # traversal escape
+        "/etc/passwd",                               # absolute
+        "lib/kuspad-plus-plus/./x",                  # dot component
+        "lib/kuspad-plus-plus//x.so",                # empty component
+        "lib/kuspad-plus-plus/x/../y",               # inner traversal
+        "../escape", "./rel",                        # prefix components
+        "share/other/file",                          # outside the package footprint
+        "",                                          # empty entry (blank line)
+    ]
+    for poison in poisons:
+        listpath.write_bytes(b"bin/kuspad-plus-plus\nlib/kuspad-plus-plus/kuspad-plus-plus\n" +
+                             (poison + "\n").encode())
+        result = uninstall()
+        assert result.returncode != 0, f"poisoned manifest must refuse nonzero: {poison!r}"
+        intact()
+    # 2. The manifest itself is a symlink.
+    realcopy = scratch / "real-manifest-copy"
+    realcopy.write_bytes(backup.read_bytes())
+    listpath.unlink()
+    listpath.symlink_to(realcopy)
+    assert uninstall().returncode != 0, "symlink manifest must refuse"
+    intact()
+    listpath.unlink()
+    listpath.write_bytes(backup.read_bytes())
+    # 3. An intermediate symlink inside the prefix redirects a payload directory.
+    engines_real = scratch / "engines-real"
+    (target / "lib/kuspad-plus-plus/engines").rename(engines_real)
+    (target / "lib/kuspad-plus-plus/engines").symlink_to(engines_real)
+    assert uninstall().returncode != 0, "intermediate symlink inside the prefix must refuse"
+    intact()
+    assert engines_real.is_dir() and any(engines_real.iterdir()), "foreign target of the intermediate symlink intact"
+    (target / "lib/kuspad-plus-plus/engines").unlink()
+    engines_real.rename(target / "lib/kuspad-plus-plus/engines")
+    # 4. Control: intact manifest uninstalls cleanly, empty payload dirs go away,
+    #    the foreign sentinel keeps its directory chain alive bit-exact.
+    result = uninstall()
+    assert result.returncode == 0, f"control uninstall failed:\n{result.stdout}{result.stderr}"
+    assert not binary.exists(), "control removes the payload binary"
+    assert not launcher.exists(), "control removes the package's own launcher symlink"
+    assert not (target / "lib/kuspad-plus-plus/engines").exists(), "empty engines dir removed"
+    assert not (target / "lib/kuspad-plus-plus/functionList").exists(), "empty functionList dir removed"
+    assert sentinel.read_bytes() == b"sentinel\n", "foreign sentinel bit-exact after control uninstall"
+    assert (target / "lib/kuspad-plus-plus").is_dir(), "non-empty payload root survives because of foreign bytes"
+    print("PASS uninstall guard: corrupted/absolute/traversal/dotted/empty/outside entries refuse before any "
+          "mutation, symlink manifest and intermediate symlinks refuse, no partial removal, control uninstall "
+          "clean with foreign bytes intact", flush=True)
+
+
 def verify_uninstall(inner, target):
     prefix = "/opt/npp-test"
     destdir = target.parent.parent  # strip /opt/npp-test
@@ -629,6 +711,7 @@ def exercise(root, env):
     verified_pair["digest"] = verify_pair(tarball)
     target, binary, inner = install_isolated(tarball, root / "install-root")
     foreign_protection(inner, root)
+    uninstall_guard(inner, root)
     verify_uninstall(inner, target)
     probe = root / "libsession-probe.so"  # built by sessions.main from PROBE_SOURCE
     x11_scenarios(root, env, probe, binary)
