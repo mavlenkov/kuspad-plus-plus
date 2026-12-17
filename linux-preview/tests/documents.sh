@@ -443,6 +443,14 @@ if [[ $probe == general-preferences ]]; then
     for language in english russian; do
         runp "$(fresh)" categorywidth "$language"
     done
+    # The same measurement with a large dialog font already saved in the
+    # profile: the column must be sized from the font the polish actually
+    # applies, not from the construction-time default.
+    for language in english russian; do
+        bigcfg=$(fresh)
+        printf '[Interface]\nDialogFontSize=14\n' > "$bigcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+        runp "$bigcfg" categorywidth "$language"
+    done
     # Seeded hidden profile: the persisted configuration of the ui stage, as
     # if the user had checked every Hide box in the real dialog.
     hiddencfg=$(fresh)

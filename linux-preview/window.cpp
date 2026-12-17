@@ -82,6 +82,7 @@
 #include <QRegularExpressionValidator>
 #include <QSaveFile>
 #include <QScreen>
+#include <QScrollArea>
 #include <QScopeGuard>
 #include <QScopedValueRollback>
 #include <QSet>
@@ -1357,6 +1358,51 @@ protected:
 		if (event->type() == QEvent::PaletteChange && refresh)
 			refresh();
 		return QObject::eventFilter(watched, event);
+	}
+};
+
+// Preferences category column: the configured dialog font reaches the
+// dialog only at polish time (DialogFontFilter), after the construction-time
+// rebuild has already measured the titles — the width must follow the font
+// whenever it actually changes, not whenever the dialog happened to be built.
+class FontChangeHook final : public QObject
+{
+public:
+	std::function<void()> hook;
+	using QObject::QObject;
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		if (event->type() == QEvent::FontChange && hook)
+			hook();
+		return QObject::eventFilter(watched, event);
+	}
+};
+
+// Scrollable container of the Preferences pages: reports the natural size
+// of the wrapped page so the dialog opens at content size on roomy desktops
+// exactly like before, but its small minimum lets tight screens shrink the
+// window and scroll instead of pushing it off the desktop. Focused controls
+// are scrolled into view by QScrollArea itself when tabbing through the page.
+class PageScrollArea final : public QScrollArea
+{
+public:
+	using QScrollArea::QScrollArea;
+
+	QSize sizeHint() const override
+	{
+		if (widget())
+		{
+			const QSize inner = widget()->sizeHint();
+			return inner + QSize(frameWidth() * 2, frameWidth() * 2);
+		}
+		return QScrollArea::sizeHint();
+	}
+
+	QSize minimumSizeHint() const override
+	{
+		return QSize(80, 60);
 	}
 };
 
@@ -5595,15 +5641,42 @@ void PreviewWindow::addPreferencesMenu()
 		auto *categories = new QListWidget(&dialog);
 		layout->addWidget(categories, 0, 0);
 		auto *pages = new QStackedWidget(&dialog);
-		layout->addWidget(pages, 0, 1);
+		auto *pageScroll = new PageScrollArea(&dialog);
+		pageScroll->setObjectName(QStringLiteral("preferencesPageScroll"));
+		pageScroll->setFrameShape(QFrame::NoFrame);
+		pageScroll->setWidgetResizable(true);
+		pageScroll->setWidget(pages);
+		layout->addWidget(pageScroll, 0, 1);
 		connect(categories, &QListWidget::currentRowChanged, pages, &QStackedWidget::setCurrentIndex);
 		auto *close = new QPushButton(&dialog);
+		close->setObjectName(QStringLiteral("preferencesClose"));
 		connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
 		layout->addWidget(close, 1, 1, Qt::AlignRight);
 		// changePreferenceDlgLang of the original: the dialog stays open and is
 		// re-read in the new language in place. Only the content widgets are
 		// recreated — categories/pages/close survive, so their connections are
 		// never duplicated, and the current row is restored around the rebuild.
+		// The original fixes the category list at design time with WS_HSCROLL
+		// as the overflow fallback; a plain maximum width here let the grid
+		// squeeze the list below readability once the wide right pages
+		// demanded their minimum. Size the column from the widest localized
+		// title instead — recomputed on every rebuild AND on every font change,
+		// because the configured dialog font only arrives at polish time,
+		// after the construction-time rebuild has measured the titles — so
+		// live language switches, dialog fonts and scaled desktops stay
+		// readable. Allowances cover the frame and the vertical scrollbar;
+		// the available screen caps the width so tight desktops elide or
+		// scroll horizontally rather than pushing the dialog off-screen.
+		const auto fitCategoriesWidth = [categories] {
+			int categoryWidth = categories->sizeHintForColumn(0) + categories->frameWidth() * 2
+				+ categories->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, categories);
+			if (const QScreen *screen = categories->screen())
+				categoryWidth = qMin(categoryWidth, qMax(140, screen->availableGeometry().width() / 3));
+			categories->setFixedWidth(categoryWidth);
+		};
+		auto *fontHook = new FontChangeHook(categories);
+		fontHook->hook = fitCategoriesWidth;
+		categories->installEventFilter(fontHook);
 		std::function<void()> rebuild = [&] {
 			const int row = categories->currentRow();
 			while (auto *stale = pages->widget(0))
@@ -6534,24 +6607,21 @@ void PreviewWindow::addPreferencesMenu()
 		});
 		miscLayout->addStretch();
 		pages->addWidget(misc);
-			// The original fixes the category list at design time with
-			// WS_HSCROLL as the overflow fallback; a plain maximum width here
-			// let the grid squeeze the list below readability once the wide
-			// right pages demanded their minimum. Size the column from the
-			// widest localized title instead — recomputed on every rebuild,
-			// so live language switches and dialog font changes stay
-			// readable — with allowances for the frame and the vertical
-			// scrollbar, capped by the available screen so tight desktops
-			// elide or scroll horizontally rather than pushing the dialog
-			// off-screen.
-			int categoryWidth = categories->sizeHintForColumn(0) + categories->frameWidth() * 2
-				+ categories->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, categories);
-			if (const QScreen *screen = categories->screen())
-				categoryWidth = qMin(categoryWidth, qMax(140, screen->availableGeometry().width() / 3));
-			categories->setFixedWidth(categoryWidth);
+			fitCategoriesWidth();
 			categories->setCurrentRow(row >= 0 && row < categories->count() ? row : (_preferencePage < 0 ? pages->indexOf(misc) : qMin(_preferencePage, categories->count() - 1)));
 		};
 		rebuild();
+		// Never open wider or taller than the available desktop: the pages
+		// scroll inside their scroll area, the category column and the Close
+		// button stay reachable, and roomy desktops are unaffected because
+		// the cap only ever shrinks the natural content size.
+		if (const QScreen *screen = dialog.screen())
+		{
+			const QRect available = screen->availableGeometry();
+			const QSize hint = dialog.sizeHint();
+			if (hint.width() > available.width() || hint.height() > available.height())
+				dialog.resize(qMin(hint.width(), available.width()), qMin(hint.height(), available.height()));
+		}
 		dialog.exec();
 		_preferencePage = categories->currentRow();
 	});

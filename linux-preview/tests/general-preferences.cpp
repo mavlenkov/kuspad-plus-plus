@@ -16,7 +16,9 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QMenuBar>
+#include <QPushButton>
 #include <QScreen>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
 #include <QStatusBar>
@@ -230,6 +232,21 @@ void stageCategoryWidth(QMainWindow &window)
 		check(list && list->count() > 10, "category list populated");
 		check(list->minimumWidth() == list->maximumWidth() && list->minimumWidth() > 0, "category column width is pinned");
 		check(list->horizontalScrollBarPolicy() != Qt::ScrollBarAlwaysOff, "horizontal scrolling stays available for tight screens");
+		// Tight-screen accessibility structure: the pages live inside a
+		// resizable scroll area and the Close button is inside the visible
+		// dialog rect, so neither is ever pushed off the window.
+		auto *scroll = dialog->findChild<QScrollArea *>("preferencesPageScroll");
+		check(scroll && scroll->widgetResizable() && scroll->widget(), "pages scroll area exists and resizes");
+		auto *closeButton = dialog->findChild<QPushButton *>("preferencesClose");
+		check(closeButton, "close button exists");
+		const QRect closeRect(closeButton->mapTo(dialog, QPoint(0, 0)), closeButton->size());
+		check(dialog->rect().contains(closeRect), "close button fully inside the dialog");
+		if (const QScreen *screen = dialog->screen())
+		{
+			const QRect available = screen->availableGeometry();
+			check(dialog->width() <= available.width() && dialog->height() <= available.height(),
+				"dialog never exceeds the available desktop");
+		}
 		for (int i = 0; i < list->count(); ++i)
 			out.maxText = qMax(out.maxText, list->fontMetrics().horizontalAdvance(list->item(i)->text()));
 		out.contentHint = list->sizeHintForColumn(0);
