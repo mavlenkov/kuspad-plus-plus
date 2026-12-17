@@ -7,7 +7,12 @@
 #include "ScintillaEditBase.h"
 
 #include <QApplication>
+#include <QAbstractButton>
 #include <QCheckBox>
+#include <QDir>
+#include <QMouseEvent>
+#include <QTabBar>
+#include <QWheelEvent>
 #include <QDialog>
 #include <QGroupBox>
 #include <QKeyEvent>
@@ -139,9 +144,9 @@ void stageBehavior(QMainWindow &window)
 	check(popup->count() == 3, "popup lists every document of the view");
 	// MRU ordering of the original: the active document first, then by
 	// recency; the FIRST press already stands on the next document.
-	const QString name0 = tabs->tabText(2).replace("&&", "&");
-	const QString name1 = tabs->tabText(1).replace("&&", "&");
-	const QString name2 = tabs->tabText(0).replace("&&", "&");
+	const QString name0 = tabs->tabToolTip(2);
+	const QString name1 = tabs->tabToolTip(1);
+	const QString name2 = tabs->tabToolTip(0);
 	check(popup->item(0)->text() == name0 && popup->item(1)->text() == name1 && popup->item(2)->text() == name2,
 		"popup rows follow the MRU order exactly");
 	check(popup->currentRow() == 1, "exactly one step for one Ctrl+Tab — no double processing");
@@ -236,7 +241,19 @@ void stageCrossView(QMainWindow &window)
 	auto *clone = pageAt(*sub, 0);
 	check(clone, "clone editor exists");
 
-	// Activate doc1 in the main view, so the MRU order is doc1, clone, ...
+	// The clone shares the recency tag of doc0 — among equal tags the active
+	// view comes first, so while the main representation exists it always
+	// outranks the clone in the main view's list. Close it (inactive close
+	// through the tab button): the document itself survives in the sub view.
+	auto *group = main->tabBar()->tabButton(0, QTabBar::RightSide);
+	auto *close = group ? group->findChild<QAbstractButton *>("tabCloseButton") : nullptr;
+	check(close, "close button of doc0");
+	close->click();
+	qApp->processEvents();
+	check(main->count() == 1 && sub->count() == 1, "only the sub representation of doc0 remains");
+
+	// Activate doc1 in the main view: the MRU order is doc1, then the clone —
+	// the first row after the current document belongs to the OTHER view.
 	main->setCurrentWidget(doc1);
 	doc1->setFocus();
 	qApp->processEvents();
@@ -247,8 +264,6 @@ void stageCrossView(QMainWindow &window)
 	check(popup && popup->isVisible(), "popup opens for the active view");
 	check(popup->count() == main->count() + sub->count(), "popup spans the documents of both views");
 	ctrlRelease(target);
-	// The clone was activated before doc1, so the first MRU row after doc1 is
-	// the clone in the sub view: committing it must move the activation.
 	check(sub->currentWidget() == clone && QApplication::focusWidget() && clone->isAncestorOf(QApplication::focusWidget()),
 		"committing a document of the other view switches the activation there");
 
@@ -269,9 +284,9 @@ void stageTabOrder(QMainWindow &window)
 	auto *doc0 = pageAt(*tabs, 0);
 	tabs->setCurrentIndex(0);
 	qApp->processEvents();
-	const QString name0 = tabs->tabText(0).replace("&&", "&");
-	const QString name1 = tabs->tabText(1).replace("&&", "&");
-	const QString name2 = tabs->tabText(2).replace("&&", "&");
+	const QString name0 = tabs->tabToolTip(0);
+	const QString name1 = tabs->tabToolTip(1);
+	const QString name2 = tabs->tabToolTip(2);
 	auto *target = focused(doc0);
 	press(target, Qt::Key_Control, Qt::ControlModifier);
 	ctrlTab(target);
@@ -398,6 +413,251 @@ void stagePrefs(QMainWindow &window)
 	command(window, IDM_SETTING_PREFERENCE);
 }
 
+
+// fileClose of the original with _styleMRU: closing the active document
+// activates the most recently used one of the SAME view — while closing an
+// inactive tab changes no activation at all.
+void stageCloseMru(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->count() == 2, "two startup documents");
+	command(window, IDM_FILE_NEW);
+	command(window, IDM_FILE_NEW);
+	check(tabs->count() == 4, "A B C D present");
+	auto *a = pageAt(*tabs, 0);
+	auto *b = pageAt(*tabs, 1);
+	auto *c = pageAt(*tabs, 2);
+	auto *d = pageAt(*tabs, 3);
+	// Controlled recency: C, then A — everything else is older.
+	tabs->setCurrentWidget(c);
+	qApp->processEvents();
+	tabs->setCurrentWidget(a);
+	qApp->processEvents();
+	check(tabs->currentWidget() == a, "A active");
+	command(window, IDM_FILE_CLOSE);
+	check(tabs->count() == 3 && tabs->currentWidget() == c,
+		"closing the active document activates the MRU candidate of the same view, not the neighbour");
+
+	// Inactive close through the tab close button: the activation stays put.
+	auto *group = tabs->tabBar()->tabButton(tabs->count() - 1, QTabBar::RightSide);
+	auto *close = group ? group->findChild<QAbstractButton *>("tabCloseButton") : nullptr;
+	check(close, "close button of the inactive last tab exists");
+	auto *before = tabs->currentWidget();
+	close->click();
+	qApp->processEvents();
+	check(tabs->count() == 2 && tabs->currentWidget() == before,
+		"closing an inactive tab never moves the activation");
+	(void)b; (void)d;
+	std::printf("PASS %s MRU close activation and inactive close\n", qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// The same closing with Enable MRU behaviour cleared — but the task list
+// itself still enabled: Notepad_plus.cpp:4992 — the neighbour on the RIGHT
+// activates, closing the last tab falls back to the left one.
+void stageCloseTabOrder(QMainWindow &window)
+{
+	check(settings().value("DocumentSwitcher", true).toBool(), "task list itself stays enabled");
+	check(!settings().value("DocumentSwitcherMRU", true).toBool(), "MRU seeded off");
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->count() == 2, "two startup documents");
+	command(window, IDM_FILE_NEW);
+	command(window, IDM_FILE_NEW);
+	auto *a = pageAt(*tabs, 0);
+	auto *b = pageAt(*tabs, 1);
+	auto *c = pageAt(*tabs, 2);
+	// The same misleading recency as in the acceptance scenario: visit C,
+	// then A — with MRU off the recency must not matter at all.
+	tabs->setCurrentWidget(c);
+	qApp->processEvents();
+	tabs->setCurrentWidget(a);
+	qApp->processEvents();
+	command(window, IDM_FILE_CLOSE);
+	check(tabs->count() == 3 && tabs->currentWidget() == b,
+		"closing A with MRU off activates the right neighbour B, not the recent C");
+	// Closing the LAST tab falls back to the left neighbour.
+	tabs->setCurrentIndex(tabs->count() - 1);
+	qApp->processEvents();
+	auto *last = pageAt(*tabs, tabs->count() - 1);
+	auto *left = pageAt(*tabs, tabs->count() - 2);
+	check(tabs->currentWidget() == last, "last tab active");
+	command(window, IDM_FILE_CLOSE);
+	check(tabs->currentWidget() == left, "closing the last tab activates the left neighbour");
+	std::printf("PASS %s tab-order close activation with MRU off\n", qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// The recent tag of the original lives on the shared Buffer: main A B with
+// the clone of B in the sub view — visiting A and then the main B puts BOTH
+// representations of B at the top, the active view first, so the first
+// Ctrl+Tab row after the current one is the clone — not A.
+void stageCloneRecency(QMainWindow &window)
+{
+	auto *main = window.findChild<QTabWidget *>("mainDocumentTabs");
+	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
+	check(main && main->count() == 2, "startup documents A B in the main view");
+	auto *a = pageAt(*main, 0);
+	auto *b = pageAt(*main, 1);
+	main->setCurrentWidget(b);
+	qApp->processEvents();
+	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	qApp->processEvents();
+	check(sub->isVisible() && sub->count() == 1, "clone of B in the sub view");
+	auto *clone = pageAt(*sub, 0);
+	// Visit A, then the main representation of B.
+	main->setCurrentWidget(a);
+	a->setFocus();
+	qApp->processEvents();
+	main->setCurrentWidget(b);
+	b->setFocus();
+	qApp->processEvents();
+	auto *target = focused(b);
+	press(target, Qt::Key_Control, Qt::ControlModifier);
+	ctrlTab(target);
+	auto *popup = switcherPopup(*main);
+	check(popup && popup->isVisible() && popup->count() == 3, "popup lists both representations and A");
+	ctrlRelease(target);
+	check(sub->currentWidget() == clone && QApplication::focusWidget() && clone->isAncestorOf(QApplication::focusWidget()),
+		"Ctrl+Tab selects the sub-view clone of the just activated document, not A");
+	// The representations share one document: edits in the clone are edits
+	// of B, and closing the clone keeps both content and recency identity.
+	typeText(clone, "shared-b");
+	qApp->processEvents();
+	check(contents(b) == contents(clone), "clone edits reach the same document");
+	const QByteArray sharedBefore = contents(b);
+	command(window, IDM_FILE_CLOSE);
+	qApp->processEvents();
+	check(main->indexOf(b) >= 0 && contents(b) == sharedBefore,
+		"closing the clone representation keeps the document in the main view");
+	std::printf("PASS %s clone-shared recency tag across views\n", qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// TaskListDlg.cpp:171,228 — the rows carry the full path of the document:
+// same-named files of different directories stay distinguishable, ampersands
+// and Unicode survive verbatim, untitled documents show their real name.
+void stageRows(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->count() == 2, "two same-named startup documents");
+	const QString path0 = tabs->tabToolTip(0);
+	const QString path1 = tabs->tabToolTip(1);
+	check(path0 != path1 && path0.endsWith(QStringLiteral("samé&n.txt")) && path1.endsWith(QStringLiteral("samé&n.txt")),
+		"fixtures are same-named files of different directories");
+	auto *target = focused(pageAt(*tabs, 0));
+	press(target, Qt::Key_Control, Qt::ControlModifier);
+	ctrlTab(target);
+	auto *popup = switcherPopup(*tabs);
+	check(popup && popup->isVisible() && popup->count() == 2, "popup lists both documents");
+	const QString row0 = popup->item(0)->text();
+	const QString row1 = popup->item(1)->text();
+	check(row0 != row1, "same-named rows differ by directory");
+	check((row0 == path0 && row1 == path1) || (row0 == path1 && row1 == path0),
+		"rows are the verbatim full paths of the documents");
+	check(row0.contains('/') && row0.contains('&') && row0.contains(QStringLiteral("é")),
+		"the row is a full path with the ampersand and Unicode verbatim");
+	ctrlRelease(target);
+
+	// An untitled document shows its real name, not a path.
+	command(window, IDM_FILE_NEW);
+	qApp->processEvents();
+	const int untitled = tabs->count() - 1;
+	tabs->setCurrentIndex(untitled);
+	qApp->processEvents();
+	target = focused(pageAt(*tabs, untitled));
+	press(target, Qt::Key_Control, Qt::ControlModifier);
+	ctrlTab(target);
+	popup = switcherPopup(*tabs);
+	const QString untitledName = tabs->tabToolTip(untitled);
+	bool untitledRow = false;
+	for (int row = 0; row < popup->count(); ++row)
+		if (popup->item(row)->text() == untitledName)
+			untitledRow = true;
+	check(!untitledName.contains('/') && untitledRow, "untitled document row is its real name");
+	ctrlRelease(target);
+
+	// Reordering the tabs keeps every row resolved to the right page.
+	tabs->tabBar()->moveTab(0, 1);
+	qApp->processEvents();
+	target = focused(tabs->currentWidget());
+	press(target, Qt::Key_Control, Qt::ControlModifier);
+	ctrlTab(target);
+	popup = switcherPopup(*tabs);
+	check(popup && popup->isVisible() && popup->count() == 3, "rows rebuild after the reorder");
+	ctrlRelease(target);
+	check(tabs->currentWidget() != nullptr, "commit after reorder still activates a live document");
+	std::printf("PASS %s full-path rows, same names, ampersand, untitled, reorder\n",
+		qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// The modal absorption of the original: while the list is open a click past
+// it is eaten — it must not close or activate anything underneath — and the
+// wheel moves the selection only inside the owner window.
+void stageInputModal(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->count() == 2, "two startup documents");
+	command(window, IDM_FILE_NEW);
+	check(tabs->count() == 3, "three documents");
+	tabs->setCurrentIndex(2);
+	qApp->processEvents();
+	auto *target = focused(tabs->currentWidget());
+
+	// Clicking the close button of another tab while the list is open must
+	// not close anything — the press only dismisses the list.
+	press(target, Qt::Key_Control, Qt::ControlModifier);
+	ctrlTab(target);
+	auto *popup = switcherPopup(*tabs);
+	check(popup && popup->isVisible(), "popup open");
+	auto *group = tabs->tabBar()->tabButton(0, QTabBar::RightSide);
+	auto *close = group ? group->findChild<QAbstractButton *>("tabCloseButton") : nullptr;
+	check(close, "close button of the first tab");
+	const QPoint center = close->rect().center();
+	QMouseEvent pressEvent(QEvent::MouseButtonPress, center, close->mapToGlobal(center), Qt::LeftButton, Qt::LeftButton, Qt::ControlModifier);
+	QApplication::sendEvent(close, &pressEvent);
+	qApp->processEvents();
+	check(tabs->count() == 3, "the eaten click never reaches the close button");
+	check(!popup->isVisible(), "the click dismisses the list");
+	ctrlRelease(target);
+	check(tabs->currentIndex() == 2, "no activation changed underneath");
+
+	// The wheel moves the selection inside the owner window…
+	press(target, Qt::Key_Control, Qt::ControlModifier);
+	ctrlTab(target);
+	popup = switcherPopup(*tabs);
+	check(popup && popup->isVisible() && popup->currentRow() == 1, "popup reopened on row one");
+	auto *page = pageAt(*tabs, 2);
+	QWheelEvent wheelInWindow(page->rect().center(), page->mapToGlobal(page->rect().center()),
+		QPoint(), QPoint(0, 120), Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+	QApplication::sendEvent(page, &wheelInWindow);
+	qApp->processEvents();
+	check(popup->currentRow() == 0, "wheel inside the owner window moves the selection");
+
+	// …but nothing is absorbed out of another window of the application.
+	// The dialog never shows: showing it would deactivate the main window
+	// and dismiss the list for an unrelated reason — direct delivery still
+	// exercises exactly the filter branch of the foreign window.
+	QDialog otherWindow;
+	QWheelEvent wheelOutside(QPoint(20, 20), QPoint(200, 200),
+		QPoint(), QPoint(0, 120), Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+	QApplication::sendEvent(&otherWindow, &wheelOutside);
+	qApp->processEvents();
+	check(popup->isVisible() && popup->currentRow() == 0, "wheel in another window is not absorbed");
+	// The list is still alive: the wheel inside the owner window keeps working.
+	QApplication::sendEvent(page, &wheelInWindow);
+	qApp->processEvents();
+	check(popup->currentRow() == 2, "wheel inside the owner window moves the selection down again");
+	ctrlRelease(target);
+	std::printf("PASS %s modal clicks and window-scoped wheel\n", qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
+	std::fflush(stdout);
+	std::exit(0);
+}
+
 void verify(QMainWindow &window)
 {
 	const auto stage = qEnvironmentVariable("PREVIEW_SWITCHER_STAGE");
@@ -406,6 +666,11 @@ void verify(QMainWindow &window)
 	else if (stage == "taborder") stageTabOrder(window);
 	else if (stage == "direct") stageDirect(window);
 	else if (stage == "prefs") stagePrefs(window);
+	else if (stage == "closemru") stageCloseMru(window);
+	else if (stage == "closetaborder") stageCloseTabOrder(window);
+	else if (stage == "clonerecency") stageCloneRecency(window);
+	else if (stage == "rows") stageRows(window);
+	else if (stage == "inputmodal") stageInputModal(window);
 	else qFatal("Document switcher: unknown stage %s", stage.toUtf8().constData());
 }
 

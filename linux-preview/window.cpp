@@ -552,6 +552,9 @@ public:
 	explicit DocumentPage(QWidget *parent, std::shared_ptr<DocumentState> state = std::make_shared<DocumentState>()) :
 		ScintillaEditBase(parent), doc(std::move(state))
 	{
+		// Buffer::getRecentTag of the original lives on the shared document:
+		// every representation of a clone carries one recency identity.
+		setProperty("nppRecentKey", QVariant::fromValue(reinterpret_cast<quintptr>(doc.get())));
 		send(SCI_USEPOPUP, SC_POPUP_NEVER);
 		// The pixel-copy scroll of the Qt backend translates the backing store
 		// wholesale — the painted frame ring along with the text, since the
@@ -13246,6 +13249,8 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 		view->setCommandsActive(view == _tabs);
 		view->activated = [this, view] { selectView(view); };
 		view->canTransfer = [](QWidget *page) { return !static_cast<DocumentPage *>(page)->doc->unavailable; };
+		// TaskListDlg rows of the original show Buffer::getFullPathName.
+		view->switcherPath = [](QWidget *page) { return printFilePath(static_cast<DocumentPage *>(page)); };
 		view->transferRequested = [this](QWidget *page, bool clone) { transferPage(static_cast<DocumentPage *>(page), clone); };
 		view->pinnedChanged = [this, view](QWidget *widget, bool pinned) {
 			auto *page = static_cast<DocumentPage *>(widget);

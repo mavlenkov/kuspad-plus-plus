@@ -621,6 +621,31 @@ if [[ $probe == document-switcher ]]; then
         printf 'DocumentSwitcher=false\n' > "$listoff/kuspad-plus-plus/kuspad-plus-plus.ini"
         runp "$listoff" direct "$language"
     done
+    # Closing the active document: the MRU candidate of the same view with
+    # the factory defaults, the right/left neighbour of Notepad_plus.cpp:4992
+    # with MRU cleared while the task list itself stays enabled.
+    runp "$(fresh)" closemru english
+    runp "$(fresh)" closemru russian
+    for language in english russian; do
+        closecfg=$(fresh)
+        printf 'DocumentSwitcherMRU=false\n' > "$closecfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+        runp "$closecfg" closetaborder "$language"
+    done
+    # The recent tag lives on the shared buffer of the clones.
+    runp "$(fresh)" clonerecency english
+    runp "$(fresh)" clonerecency russian
+    # Full-path rows of the original list: same-named files in different
+    # directories, ampersand and Unicode verbatim, untitled names, reorder.
+    rowsdir="$case_dir/rowsfixture"
+    mkdir -p "$rowsdir/один" "$rowsdir/dва&x"
+    printf 'alpha\n' > "$rowsdir/один/samé&n.txt"
+    printf 'beta\n' > "$rowsdir/dва&x/samé&n.txt"
+    runp "$(fresh)" rows english "$rowsdir/один/samé&n.txt" "$rowsdir/dва&x/samé&n.txt"
+    runp "$(fresh)" rows russian "$rowsdir/один/samé&n.txt" "$rowsdir/dва&x/samé&n.txt"
+    # The modal absorption: clicks past the open list are eaten, the wheel
+    # moves the selection only inside the owner window.
+    runp "$(fresh)" inputmodal english
+    runp "$(fresh)" inputmodal russian
     exit 0
 fi
 if [[ $probe == toolbar-preferences ]]; then

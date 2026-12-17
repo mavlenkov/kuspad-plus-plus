@@ -39,14 +39,19 @@ public:
 		tabBar()->setMouseTracking(true);
 		connect(this, &QTabWidget::currentChanged, this, [this](int index) {
 			_switcher->hide();
-			repaintButtons(_shared->history.value(0));
+			if (!_shared->history.isEmpty())
+				for (int i = 0; i < count(); ++i)
+					if (recentKey(widget(i)) == _shared->history.first())
+					{
+						repaintButtons(widget(i));
+						break;
+					}
 			if (auto *page = widget(index))
 			{
 				// buf->increaseRecentTag() of the original: activation recency
 				// is tracked across BOTH views in one list, because the Ctrl+Tab
 				// task list of the original spans the main and the sub view.
-				_shared->history.removeOne(page);
-				_shared->history.prepend(page);
+				noteRecency(page);
 				repaintButtons(page);
 			}
 		});
@@ -68,6 +73,9 @@ public:
 	// the factory default of the original: both enabled.
 	std::function<bool()> taskListEnabled;
 	std::function<bool()> mruEnabled;
+	// Buffer::getFullPathName of the original: the task list rows show the
+	// real file path, the untitled name otherwise — never the bare tab label.
+	std::function<QString(QWidget *)> switcherPath;
 
 	void setPeer(DocumentTabs *peer)
 	{
@@ -160,17 +168,52 @@ public:
 		if (!page || indexOf(page) < 0)
 			return;
 		_switcher->hide();
-		_shared->history.removeOne(page);
-		if (page == currentWidget() && !_shared->history.isEmpty())
-			for (auto *candidate : std::as_const(_shared->history))
-				if (indexOf(candidate) >= 0)
+		const int index = indexOf(page);
+		QWidget *target = nullptr;
+		if (page == currentWidget() && count() > 1)
+		{
+			// fileClose of the original without _styleMRU: the neighbour on
+			// the right activates (the same post-removal index); closing the
+			// last tab falls back to the left one.
+			target = widget(index == count() - 1 ? index - 1 : index + 1);
+			if (useMru())
+			{
+				// With _styleMRU the MRU-sorted task list decides instead:
+				// the first entry of THIS view that is not the closing one.
+				for (const quintptr key : std::as_const(_shared->history))
 				{
-					// fileClose of the original with _styleMRU: after closing,
-					// the most recently used document of THIS view activates.
-					setCurrentWidget(candidate);
-					break;
+					QWidget *candidate = nullptr;
+					for (int i = 0; i < count(); ++i)
+						if (widget(i) != page && recentKey(widget(i)) == key)
+						{
+							candidate = widget(i);
+							break;
+						}
+					if (candidate)
+					{
+						target = candidate;
+						break;
+					}
 				}
-		removeTab(indexOf(page));
+			}
+		}
+		// Activate the successor BEFORE the removal: once the closing page is
+		// no longer current, Qt does not auto-activate a neighbour and the
+		// recency history is not polluted by a tab the user never chose.
+		if (target)
+			setCurrentWidget(target);
+		removeTab(index);
+		// Closing one representation of a clone keeps the buffer of the
+		// original alive — the recency tag dies only with the last one.
+		const quintptr key = recentKey(page);
+		bool alive = false;
+		for (int i = 0; i < count() && !alive; ++i)
+			alive = recentKey(widget(i)) == key;
+		if (!alive && _peer)
+			for (int i = 0; i < _peer->count() && !alive; ++i)
+				alive = recentKey(_peer->widget(i)) == key;
+		if (!alive)
+			_shared->history.removeOne(key);
 	}
 
 protected:
@@ -228,7 +271,14 @@ protected:
 		{
 			auto *target = qobject_cast<QWidget *>(receiver);
 			if (target && target != _switcher && !_switcher->isAncestorOf(target))
+			{
 				_switcher->hide();
+				// The task list of the original is modal: the click that
+				// dismisses it never reaches the tab bar or the editor
+				// underneath — it must not close or activate anything.
+				if (target->window() == window())
+					return true;
+			}
 			else if (target && _switcher->isAncestorOf(target) && static_cast<QMouseEvent *>(event)->button() == Qt::RightButton)
 			{
 				// NM_RCLICK of the original list control picks the row under
@@ -244,7 +294,12 @@ protected:
 		}
 		if (type == QEvent::Wheel && _switcher->isVisible())
 		{
-			// WM_MOUSEWHEEL of the original list control moves the selection.
+			// WM_MOUSEWHEEL of the original moves the selection only inside
+			// the Notepad++ window itself: the low-level hook of TaskListDlg
+			// forwards nothing that happens in another window.
+			const auto *target = qobject_cast<QWidget *>(receiver);
+			if (!target || target->window() != window())
+				return false;
 			const auto *wheel = static_cast<QWheelEvent *>(event);
 			moveSelection(wheel->angleDelta().y() > 0 ? -1 : 1);
 			return true;
@@ -342,11 +397,29 @@ protected:
 private:
 	static constexpr auto pinnedProperty = "nppTabPinned";
 	// Cross-view activation recency, most-recent-first — one list per window,
-	// shared between the main and the sub view through setPeer.
+	// shared between the main and the sub view through setPeer. The entries
+	// are document keys, not pages: the recent tag of the original lives on
+	// the Buffer, so the clones of one document share a single tag.
 	struct SwitcherShared
 	{
-		QList<QWidget *> history;
+		QList<quintptr> history;
 	};
+	// The document identity of a page: clonePage of the window shares one
+	// DocumentState between the representations, published as a property.
+	// Pages without it (tests, foreign widgets) key by themselves.
+	static quintptr recentKey(const QWidget *page)
+	{
+		if (!page)
+			return 0;
+		const QVariant key = page->property("nppRecentKey");
+		return key.isValid() ? key.value<quintptr>() : reinterpret_cast<quintptr>(page);
+	}
+	void noteRecency(QWidget *page)
+	{
+		const quintptr key = recentKey(page);
+		_shared->history.removeOne(key);
+		_shared->history.prepend(key);
+	}
 	std::shared_ptr<SwitcherShared> _shared = std::make_shared<SwitcherShared>();
 	// The displayed ordering of the open Ctrl+Tab list — page pointers into
 	// either view, resolved at commit time.
@@ -640,8 +713,7 @@ private:
 		// even when the target already is the current tab of its view and
 		// no currentChanged fires — otherwise the next Ctrl+Tab would not
 		// toggle back to the document just left.
-		_shared->history.removeOne(page);
-		_shared->history.prepend(page);
+		noteRecency(page);
 	}
 
 	// IDC_NEXT_DOC/IDC_PREV_DOC with the task list disabled: activateNextDoc
@@ -694,32 +766,37 @@ private:
 			if (peerUsable())
 				for (int index = 0; index < _peer->count(); ++index)
 					other.append(_peer->widget(index));
-			auto &history = _shared->history;
-			for (auto it = history.begin(); it != history.end();)
-				if (!own.contains(*it) && !other.contains(*it))
-					it = history.erase(it);
-				else
-					++it;
+			const QList<QWidget *> all = own + other;
 			if (useMru())
 			{
 				// _styleMRU of the original: sorted by the activation recency
-				// tag; documents never activated keep their tab order at the
-				// end of the list.
+				// tag of the Buffer. Clones share the tag, and among equal
+				// tags the stable sort keeps the pre-sort order — the current
+				// view first, exactly as getTaskListInfo lists it.
 				_switchEntries.clear();
-				for (const auto *page : std::as_const(history))
-					_switchEntries.append(const_cast<QWidget *>(page));
-				for (const auto *page : std::as_const(own) + std::as_const(other))
+				for (const quintptr key : std::as_const(_shared->history))
+					for (const auto *page : all)
+						if (!_switchEntries.contains(const_cast<QWidget *>(page)) && recentKey(page) == key)
+							_switchEntries.append(const_cast<QWidget *>(page));
+				// Documents never activated keep their tab order at the end.
+				for (const auto *page : all)
 					if (!_switchEntries.contains(const_cast<QWidget *>(page)))
 						_switchEntries.append(const_cast<QWidget *>(page));
 			}
 			else
-				_switchEntries = own + other;
+				_switchEntries = all;
 			_switcher->clear();
 			for (const auto *page : std::as_const(_switchEntries))
 			{
 				auto *owner = indexOf(const_cast<QWidget *>(page)) >= 0 ? this : static_cast<QTabWidget *>(_peer);
 				const int index = owner->indexOf(const_cast<QWidget *>(page));
-				auto *item = new QListWidgetItem(owner->tabIcon(index), owner->tabText(index).replace("&&", "&"), _switcher);
+				// TaskListDlg.cpp:171,228 of the original: the row text is the
+				// FULL path of the document — same-named files of different
+				// directories stay distinguishable — regardless of the tab
+				// tooltip setting. Untitled documents show their real name.
+				const QString text = switcherPath ? switcherPath(const_cast<QWidget *>(page))
+					: owner->tabText(index).replace("&&", "&");
+				auto *item = new QListWidgetItem(owner->tabIcon(index), text, _switcher);
 				item->setToolTip(owner->tabToolTip(index));
 			}
 			const int frame = 2 * _switcher->frameWidth();
