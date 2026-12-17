@@ -51,6 +51,7 @@ struct FileReadOptions {
     ansi_codepage: i32,
     open_ansi_as_utf8: bool,
     need_digest: bool,
+    detect_encoding: bool,
 }
 
 impl Default for FileReadOptions {
@@ -61,6 +62,7 @@ impl Default for FileReadOptions {
             ansi_codepage: -1,
             open_ansi_as_utf8: true,
             need_digest: false,
+            detect_encoding: true,
         }
     }
 }

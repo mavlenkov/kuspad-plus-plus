@@ -13,6 +13,8 @@
 #include <QInputMethodEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QCheckBox>
+#include <QListWidget>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
@@ -151,6 +153,137 @@ void menu(QMainWindow &window, bool ru)
 	check(count == 46, "all 46 regional menu entries are present");
 }
 
+
+// The MISC "Autodetect character encoding" checkbox of the original
+// (preference.rc IDC_CHECK_DETECTENCODING, GUIConfig DetectEncoding, default
+// yes): it gates only the uchardet heuristic of FUTURE reads — BOM, valid
+// UTF-8, an explicit menu choice and already open documents never depend on it.
+QCheckBox &detectionBox(QMainWindow &window, bool ru, bool expectChecked)
+{
+	QCheckBox *found = nullptr;
+	QTimer::singleShot(0, [&] {
+		auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		check(dlg, "Preferences is visible");
+		auto *categories = dlg->findChild<QListWidget *>();
+		const auto misc = categories->findItems(ru ? QStringLiteral("Разное") : QStringLiteral("MISC."), Qt::MatchExactly);
+		check(misc.size() == 1, "MISC preferences category");
+		categories->setCurrentItem(misc.first());
+		found = dlg->findChild<QCheckBox *>("detectEncoding");
+		check(found && found->isVisible(), "autodetect checkbox on the MISC page");
+		const auto caption = found->text().remove('&');
+		check(caption == (ru ? QStringLiteral("Авто-определение кодировки символов") : QStringLiteral("Autodetect character encoding")),
+			"localized autodetect caption");
+		check(found->isChecked() == expectChecked, "checkbox state matches the stored preference");
+		dlg->accept();
+	});
+	command(window, IDM_SETTING_PREFERENCE);
+	check(found, "checkbox resolved inside the dialog");
+	return *found;
+}
+
+void setDetection(QMainWindow &window, bool ru, bool expectWas, bool enable)
+{
+	QTimer::singleShot(0, [&] {
+		auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		check(dlg, "Preferences is visible");
+		auto *categories = dlg->findChild<QListWidget *>();
+		const auto misc = categories->findItems(ru ? QStringLiteral("Разное") : QStringLiteral("MISC."), Qt::MatchExactly);
+		categories->setCurrentItem(misc.first());
+		auto *box = dlg->findChild<QCheckBox *>("detectEncoding");
+		check(box && box->isChecked() == expectWas, "stored state before toggling");
+		if (box->isChecked() != enable)
+			box->click();
+		check(box->isChecked() == enable, "click applies the requested state");
+		dlg->accept();
+	});
+	command(window, IDM_SETTING_PREFERENCE);
+}
+
+void verifyDetectionUi(QMainWindow &window, QTabWidget &main, QTemporaryDir &dir, bool ru)
+{
+	const QByteArray russian = "Вечером редактор открыл старый журнал. В нём сохранились заметки о работе и письма друзей.\r\n";
+	// The exact byte set of the main scenario, proven to be detected as Windows-1251.
+	const auto cp1251 = QByteArray::fromHex("c2e5f7e5f0eeec20f0e5e4e0eaf2eef020eef2eaf0fbeb20f1f2e0f0fbe920e6f3f0ede0eb2e20"
+		"c220edb8ec20f1eef5f0e0ede8ebe8f1fc20e7e0ece5f2eae820ee20f0e0e1eef2e520e820efe8f1fcece020e4f0f3e7e5e92e0d0a");
+	const auto firstPath = fixture(dir, "auto.txt", cp1251);
+	auto &first = open(window, main, firstPath);
+	check(text(first) == russian, "default preference auto-detects Windows-1251");
+	format(window, IDM_FORMAT_WIN_1251, "Windows-1251");
+
+	detectionBox(window, ru, true);
+	setDetection(window, ru, true, false);
+
+	// Toggling the preference must not re-decode the document already open.
+	check(text(first) == russian && !window.isWindowModified(), "unchecking does not touch the open document");
+	format(window, IDM_FORMAT_WIN_1251, "Windows-1251");
+
+	const auto secondPath = fixture(dir, "plain.txt", cp1251);
+	auto &second = open(window, main, secondPath);
+	check(text(second) != russian, "with detection off the same bytes are no longer Cyrillic");
+	format(window, IDM_FORMAT_WIN_1252, "Windows-1252");
+
+	// Byte safety of the mis-decoded read: appending one ASCII character and
+	// saving must reproduce every original byte exactly, plus the new one.
+	append(second, "!");
+	command(window, IDM_FILE_SAVE);
+	check(read(secondPath) == cp1251 + "!" && !window.isWindowModified(), "save after a legacy fallback read is byte-exact");
+	check(read(firstPath) == cp1251, "the first fixture is never written");
+	std::printf("PASS %s detection preference: checkbox, no retroactive recode, byte-exact fallback save\n", ru ? "Russian" : "English");
+	qApp->quit();
+}
+
+void verifyDetectionPersist(QMainWindow &window, QTabWidget &main, QTemporaryDir &dir, bool ru)
+{
+	// Same profile as the ui stage left it: detection off across the restart.
+	detectionBox(window, ru, false);
+
+	const QByteArray russian = "Вечером редактор открыл старый журнал. В нём сохранились заметки о работе и письма друзей.\r\n";
+	// The exact byte set of the main scenario, proven to be detected as Windows-1251.
+	const auto cp1251 = QByteArray::fromHex("c2e5f7e5f0eeec20f0e5e4e0eaf2eef020eef2eaf0fbeb20f1f2e0f0fbe920e6f3f0ede0eb2e20"
+		"c220edb8ec20f1eef5f0e0ede8ebe8f1fc20e7e0ece5f2eae820ee20f0e0e1eef2e520e820efe8f1fcece020e4f0f3e7e5e92e0d0a");
+	const auto legacyPath = fixture(dir, "restarted.txt", cp1251);
+	auto &legacy = open(window, main, legacyPath);
+	check(text(legacy) != russian, "the off state survives the restart and reads stay undetected");
+	format(window, IDM_FORMAT_WIN_1252, "Windows-1252");
+
+	// An explicit menu choice still reinterprets — it never depended on the box.
+	command(window, IDM_FORMAT_WIN_1251);
+	format(window, IDM_FORMAT_WIN_1251, "Windows-1251");
+	check(text(legacy) == russian && !window.isWindowModified() && read(legacyPath) == cp1251,
+		"explicit Windows-1251 reinterpretation works with detection off and writes nothing");
+
+	// BOM wins over everything, in either state of the checkbox.
+	const auto bomBytes = QByteArray::fromHex("efbbbf") + "Я\r\n";
+	const auto bomPath = fixture(dir, "bom.txt", bomBytes);
+	auto &bom = open(window, main, bomPath);
+	check(text(bom) == "Я\r\n", "UTF-8 BOM is honored with detection off");
+	format(window, IDM_FORMAT_UTF_8, "UTF-8-BOM");
+
+	// Valid non-ASCII UTF-8 is recognized without any heuristic as well.
+	const QByteArray cafe = "café\r\n";
+	const auto utf8Path = fixture(dir, "utf8.txt", cafe);
+	auto &utf8 = open(window, main, utf8Path);
+	check(text(utf8) == cafe, "valid UTF-8 stays correct with detection off");
+	format(window, IDM_FORMAT_AS_UTF_8, "UTF-8");
+
+	// Re-enabling affects only future reads: a document read as mojibake while
+	// the box was off keeps exactly its decoded text, never a silent recode.
+	const auto extraPath = fixture(dir, "extra.txt", cp1251);
+	auto &extra = open(window, main, extraPath);
+	const QByteArray mojibake = text(extra);
+	check(!mojibake.isEmpty() && mojibake != russian, "second fallback read before re-enabling");
+	setDetection(window, ru, false, true);
+	check(text(extra) == mojibake && text(legacy) == russian && text(utf8) == cafe, "re-enabling does not re-decode open documents");
+	const auto thirdPath = fixture(dir, "third.txt", cp1251);
+	auto &third = open(window, main, thirdPath);
+	check(text(third) == russian, "re-enabled detection applies to the next open");
+	format(window, IDM_FORMAT_WIN_1251, "Windows-1251");
+	check(read(legacyPath) == cp1251 && read(bomPath) == bomBytes && read(utf8Path) == cafe && read(thirdPath) == cp1251 && read(extraPath) == cp1251,
+		"no fixture byte was written by any read or reinterpretation");
+	std::printf("PASS %s detection persistence: restart keeps the off state, BOM/UTF-8/explicit unaffected, re-enable is future-only\n", ru ? "Russian" : "English");
+	qApp->quit();
+}
+
 void verifySystemAnsi(QMainWindow &window, QTabWidget &tabs, QTemporaryDir &dir)
 {
 	// In Windows-1251, the same bytes D0 AF spell РЇ when read as ANSI, and Я when read as UTF-8.
@@ -203,6 +336,17 @@ void verify(QMainWindow &window)
 	{
 		verifySystemAnsi(window, *main, dir);
 		qApp->quit();
+		return;
+	}
+	const auto stage = qEnvironmentVariable("PREVIEW_ENCODING_STAGE");
+	if (stage == "ui")
+	{
+		verifyDetectionUi(window, *main, dir, ru);
+		return;
+	}
+	if (stage == "persist")
+	{
+		verifyDetectionPersist(window, *main, dir, ru);
 		return;
 	}
 	menu(window, ru);

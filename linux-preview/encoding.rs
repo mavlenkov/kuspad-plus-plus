@@ -84,7 +84,11 @@ impl Encoding {
         if let Some(text) = utf8.filter(|s| !s.is_ascii()) {
             return Ok(Decoded::utf8(text));
         }
+        // Buffer.cpp: uchardet runs only under the MISC "Autodetect character
+        // encoding" preference; BOM, an explicit request and the XML/HTML
+        // declaration are decided before it and never depend on the checkbox.
         if !bytes.is_empty()
+            && options.detect_encoding
             && let Some(page) = Self::detected(detect(bytes))
         {
             match page.decode_body(bytes) {
@@ -356,6 +360,46 @@ mod tests {
                 (Encoding(1252), false)
             );
         }
+    }
+
+    #[test]
+    fn disabled_detection_skips_the_detector_but_keeps_bom_declaration_and_explicit() {
+        let read = FileReadOptions {
+            ansi_codepage: -1,
+            detect_encoding: false,
+            ..options(AUTO)
+        };
+        let unreachable = |_: &[u8]| -> i32 { panic!("detector must not run when the preference is off") };
+        // A distinguishable legacy-only byte: detection would name 1251, with the
+        // checkbox off the document falls back to the byte-preserving ANSI path.
+        let raw = &[0xdf];
+        assert_eq!(
+            Encoding::decode(raw, FileReadOptions { detect_encoding: true, ..read }, |_| -1, |_| 1251)
+                .unwrap()
+                .encoding,
+            Encoding(1251)
+        );
+        let off = Encoding::decode(raw, read, |_| -1, unreachable).unwrap();
+        assert_eq!((off.encoding, off.text.as_ref()), (Encoding(1252), "\u{df}"));
+        // Explicitly requested and declared encodings never consult the detector.
+        for (requested, declared) in [(1251, -1), (AUTO, 1251)] {
+            let known = Encoding::decode(raw, FileReadOptions { requested, ..read }, |_| declared, unreachable).unwrap();
+            assert_eq!(known.encoding, Encoding(1251));
+        }
+        // BOM wins exactly as before, in both toggle states.
+        for detect in [true, false] {
+            let bom = Encoding::decode(
+                b"\xff\xfeA\0",
+                FileReadOptions { detect_encoding: detect, ..read },
+                |_| -1,
+                unreachable,
+            )
+            .unwrap();
+            assert_eq!(bom.encoding, Encoding::UTF16_LE);
+        }
+        // Valid non-ASCII UTF-8 is recognized before the detector either way.
+        let utf8 = Encoding::decode("Я".as_bytes(), read, |_| -1, unreachable).unwrap();
+        assert_eq!(utf8.encoding, Encoding::UTF8);
     }
 
     #[test]

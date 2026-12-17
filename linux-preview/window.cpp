@@ -223,10 +223,11 @@ struct FileReadOptions
 	int32_t ansiCodepage;
 	bool openAnsiAsUtf8;
 	bool needDigest;
+	bool detectEncoding;
 };
-FileReadOptions readOptions(int requested, const NppNewDocument::Values &defaults)
+FileReadOptions readOptions(int requested, const NppNewDocument::Values &defaults, bool detectEncoding)
 {
-	return {requested, static_cast<uint32_t>(defaults.eolMode), NppEncodings::systemAnsi(), defaults.openAnsiAsUtf8, false};
+	return {requested, static_cast<uint32_t>(defaults.eolMode), NppEncodings::systemAnsi(), defaults.openAnsiAsUtf8, false, detectEncoding};
 }
 using Load = const char *(*)(void *, const char *, FileReadOptions, DocumentInfo *);
 struct FileIdentity { uint64_t device, inode; };
@@ -395,6 +396,8 @@ using Source = SessionStore::Kind;
 enum class CloseChoice { Ask, Save, Discard };
 enum class ReloadMode { KeepPosition, GoToEnd, Monitor };
 constexpr auto saveAllConfirmation = "SaveAllConfirm";
+// GUIConfig "DetectEncoding" of the original, defaulting to yes like NppGUI.
+constexpr auto detectEncodingKey = "DetectEncoding";
 constexpr auto multiSelectionKey = "Editing/multiSelection";
 constexpr auto columnToMultiEditKey = "Editing/columnSel2MultiEdit";
 constexpr auto rememberSession = "Backup/RememberSession";
@@ -4046,7 +4049,7 @@ bool PreviewWindow::addDocument(Source source, const QString &path, DocumentPage
 			page->doc->diskStamp = entry->diskStamp;
 	}
 	else
-		error = _load(page.get(), input, readOptions(requested, defaults), &page->doc->info);
+		error = _load(page.get(), input, readOptions(requested, defaults, _preferences.value(detectEncodingKey, true).toBool()), &page->doc->info);
 	if (error)
 	{
 		showFileError(NppUiLanguage::message("OpenFileNoFolderError", "title"), NppUiLanguage::port(error), path);
@@ -4604,7 +4607,7 @@ void PreviewWindow::pollMonitor(DocumentPage *page)
 	});
 	const int requested = page->doc->diskEncoding < 0 ? -2 : page->doc->diskEncoding;
 	job->setFuture(QtConcurrent::run(readMonitoredFile, _fileLoader, path, baseline, monitor->failedStamp, visibleInView(page),
-		readOptions(requested, NppNewDocument::settings(_preferences))));
+		readOptions(requested, NppNewDocument::settings(_preferences), _preferences.value(detectEncodingKey, true).toBool())));
 }
 
 bool PreviewWindow::reloadDocument(DocumentPage *page, const NppFileStatus::Observation &disk, ReloadMode mode, const void *prepared, std::optional<int> requested)
@@ -4618,7 +4621,7 @@ bool PreviewWindow::reloadDocument(DocumentPage *page, const NppFileStatus::Obse
 	const auto path = QFile::encodeName(page->doc->path);
 	const int decoder = requested.value_or(page->doc->diskEncoding);
 	const char *error = prepared ? _fileLoader.install(page, prepared, &page->doc->info, true)
-		: _load(page, path.constData(), readOptions(decoder, NppNewDocument::settings(_preferences)), &page->doc->info);
+		: _load(page, path.constData(), readOptions(decoder, NppNewDocument::settings(_preferences), _preferences.value(detectEncodingKey, true).toBool()), &page->doc->info);
 	if (error)
 	{
 		if (mode != ReloadMode::Monitor)
@@ -6400,6 +6403,16 @@ void PreviewWindow::addPreferencesMenu()
 		auto *misc = new QWidget(pages);
 		auto *miscLayout = new QVBoxLayout(misc);
 		miscLayout->addWidget(NppFileDetection::group(misc, _preferences), 0, Qt::AlignLeading);
+		// preference.rc order of the original: the encoding autodetection box
+		// sits above Save All confirm. Toggling it only decides FUTURE reads —
+		// exactly like upstream, already open documents are never re-decoded.
+		auto *detect = new QCheckBox(NppUiLanguage::dialog("Preference/MISC", IDC_CHECK_DETECTENCODING), misc);
+		detect->setObjectName(QStringLiteral("detectEncoding"));
+		detect->setChecked(_preferences.value(detectEncodingKey, true).toBool());
+		connect(detect, &QCheckBox::toggled, &dialog, [this](bool checked) {
+			_preferences.setValue(detectEncodingKey, checked);
+		});
+		miscLayout->addWidget(detect);
 		auto *confirm = new QCheckBox(NppUiLanguage::dialog("Preference/MISC", IDC_CHECK_SAVEALLCONFIRM), misc);
 		confirm->setChecked(_preferences.value(saveAllConfirmation, true).toBool());
 		connect(confirm, &QCheckBox::toggled, &dialog, [this](bool checked) {
@@ -12016,7 +12029,7 @@ QString PreviewWindow::findFiles(const FindDialog::FileRequest &request)
 	});
 	const auto needle = request.pattern.toUtf8();
 	const auto flags = (request.flags | FindDialog::Wrap) & ~(FindDialog::InSelection | FindDialog::Backwards);
-	const auto options = readOptions(-1, NppNewDocument::settings(_preferences));
+	const auto options = readOptions(-1, NppNewDocument::settings(_preferences), _preferences.value(detectEncodingKey, true).toBool());
 	_results->beginSearch(request.pattern);
 	qsizetype searched = 0;
 	for (const auto &path : files->files)
@@ -12137,7 +12150,7 @@ QString PreviewWindow::replaceFiles(const FindDialog::FileRequest &request)
 	const auto needle = request.pattern.toUtf8();
 	const auto insert = request.replacement.toUtf8();
 	const auto flags = (request.flags | FindDialog::Wrap) & ~(FindDialog::InSelection | FindDialog::Backwards);
-	auto options = readOptions(-1, NppNewDocument::settings(_preferences));
+	auto options = readOptions(-1, NppNewDocument::settings(_preferences), _preferences.value(detectEncodingKey, true).toBool());
 	// Batch replacement writes the files it reads, so the background loader also hashes
 	// the exact bytes it read. The hash never runs on the interface thread.
 	options.needDigest = true;

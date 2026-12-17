@@ -412,6 +412,18 @@ if [[ $probe == preferences-language || $probe == file-language || $probe == doc
         timeout 30s "${probe_env[@]}" LC_ALL=ru_RU.cp1251 NPP_UI_LANGUAGE=russian PREVIEW_TEST_SYSTEM_ANSI=1 \
             "$preview/work/npp-linux-preview" -nosession second.txt
     fi
+    if [[ $probe == encodings ]]; then
+        # The MISC autodetect checkbox: both languages exercise the real control
+        # on independent fresh profiles, then the english profile is restarted —
+        # the ui stage leaves the box unchecked on purpose, so the persist stage
+        # proves the off state and its behavior survive a restart.
+        echofresh() { local d; d=$(mktemp -d -p "$case_dir" ecfg.XXXXXX); mkdir -m 700 -p "$d/notepad-plus-plus"; printf '%s' "$d"; }
+        encfg_en=$(echofresh)
+        encfg_ru=$(echofresh)
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$encfg_en" PREVIEW_ENCODING_STAGE=ui NPP_UI_LANGUAGE=english             "$preview/work/npp-linux-preview" -multiInst -nosession second.txt
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$encfg_ru" PREVIEW_ENCODING_STAGE=ui NPP_UI_LANGUAGE=russian             "$preview/work/npp-linux-preview" -multiInst -nosession second.txt
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$encfg_en" PREVIEW_ENCODING_STAGE=persist NPP_UI_LANGUAGE=english             "$preview/work/npp-linux-preview" -multiInst -nosession second.txt
+    fi
     exit 0
 fi
 if [[ $probe == general-preferences ]]; then
