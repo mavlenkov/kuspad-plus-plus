@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
-  <mime-type type="application/x-notepad-plus-plus-workspace">
+  <mime-type type="application/x-kuspad-plus-plus-workspace">
     <comment>Notepad++ project workspace</comment>
     <glob pattern="*.nppwsp"/>
   </mime-type>

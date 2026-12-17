@@ -54,7 +54,7 @@ with open(os.environ["NPP_VIEWER_RECEIPTS"], "a", encoding="utf-8") as stream:
     recorder.chmod(0o700)
     program = recorder
     if mode == "self-binary":
-        program = work / "npp-linux-preview"
+        program = work / "kuspad-plus-plus"
     elif mode == "self-launcher":
         program = preview / "run.sh"
     applications = data / "applications"
@@ -78,7 +78,7 @@ with open(os.environ["NPP_VIEWER_RECEIPTS"], "a", encoding="utf-8") as stream:
             assert DESKTOP not in answer and ".desktop" not in answer, answer
         else:
             assert DESKTOP in answer.splitlines()[0], answer
-    prefs = Path(profile.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus/linux-preview.ini"
+    prefs = Path(profile.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus/kuspad-plus-plus.ini"
     prefs.parent.mkdir()
     prefs.write_text("[File]\nAuto-detection=no\n")
     return files, log

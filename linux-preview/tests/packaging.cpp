@@ -102,7 +102,7 @@ void installed(QMainWindow &window)
 	auto &tabs = *window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
 	auto &editor = *static_cast<ScintillaEditBase *>(tabs.currentWidget());
 
-	check(QCoreApplication::applicationDirPath().contains("lib/notepad-plus-plus"), "running from the installed libdir");
+	check(QCoreApplication::applicationDirPath().contains("lib/kuspad-plus-plus"), "running from the installed libdir");
 	bool found = false;
 	for (auto *menu : window.menuBar()->findChildren<QMenu *>())
 		if (menu->title() == QStringLiteral("XML Tools"))

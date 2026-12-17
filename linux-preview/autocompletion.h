@@ -229,7 +229,7 @@ struct Settings
 	static Settings load()
 	{
 		Settings settings;
-		const QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+		const QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 		const bool enabled = prefs.value(QStringLiteral("AutoCompletion/enabled"), true).toBool();
 		settings.action = enabled ? prefs.value(QStringLiteral("AutoCompletion/autoCAction"), 3).toInt() : 0;
 		settings.fromLen = std::clamp(prefs.value(QStringLiteral("AutoCompletion/triggerFromNbChar"), 1).toInt(), 1, 9);

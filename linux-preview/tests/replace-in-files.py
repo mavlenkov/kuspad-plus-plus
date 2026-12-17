@@ -125,7 +125,7 @@ def exercise_stale(root, env):
         folder.mkdir()
         document = folder / "document.txt"
         document.write_bytes(b"alpha HIT\n")
-        settings = Path(profile.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus/linux-preview.ini"
+        settings = Path(profile.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus/kuspad-plus-plus.ini"
         settings.parent.mkdir(exist_ok=True)
         settings.write_text("[File]\nAuto-detection=no\n")
         profile.run(f"replace-files-{mode}", "-nosession", str(document))

@@ -222,7 +222,7 @@ report();
         exe.chmod(0o755)
         (profile / "payload").write_bytes(str(exe).encode())
 
-        binary = preview / "work" / "npp-linux-preview"
+        binary = preview / "work" / "kuspad-plus-plus"
         client = dict(env, XDG_RUNTIME_DIR=str(runtime), HOME=str(profile),
                       XDG_CONFIG_HOME=str(profile / ".config"), XDG_DATA_HOME=str(profile / ".local/share"),
                       QT_QPA_PLATFORM="wayland", WAYLAND_DISPLAY=socket_name,

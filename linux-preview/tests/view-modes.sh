@@ -19,4 +19,4 @@ c++ -std=c++17 -fPIC -shared -Wall -Wextra -DSCINTILLA_QT=1 \
 cd -- "$case_dir"
 touch fixture.txt
 QT_QPA_PLATFORM=offscreen timeout 60s env LD_LIBRARY_PATH="$case_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD=test.so \
-    NPP_UI_LANGUAGE=english "$preview/work/npp-linux-preview" -nosession fixture.txt
+    NPP_UI_LANGUAGE=english "$preview/work/kuspad-plus-plus" -nosession fixture.txt

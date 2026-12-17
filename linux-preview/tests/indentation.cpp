@@ -97,7 +97,7 @@ void resetEditor(ScintillaEditBase &page, const QByteArray &bytes)
 
 QSettings iniStore()
 {
-	return QSettings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+	return QSettings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 }
 
 int lineIndent(ScintillaEditBase &page, int line)

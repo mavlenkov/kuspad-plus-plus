@@ -430,7 +430,7 @@ void spellingSnapshotSession(QMainWindow &window, QTabWidget &tabs, bool restart
 		// Mirror the acceptance repro exactly: IntervalSeconds=1 in the profile,
 		// then keep the editor alive until the PERIODIC snapshot captures the
 		// edit. The close afterwards reuses that backup instead of re-capturing.
-		const QString sessionDir = QString::fromLocal8Bit(qgetenv("XDG_CONFIG_HOME")) + "/notepad-plus-plus/session";
+		const QString sessionDir = QString::fromLocal8Bit(qgetenv("XDG_CONFIG_HOME")) + "/kuspad-plus-plus/session";
 		const QByteArray wanted = u8"ⅰⅰⅰ!";
 		bool captured = false;
 		QElapsedTimer deadline;
@@ -1288,7 +1288,7 @@ void verify()
 		tabs->setCurrentIndex(1);
 		append(pageAt(*tabs, 1), "Z");
 		QCoreApplication::processEvents();
-		const QString sessionDir = QString::fromLocal8Bit(qgetenv("XDG_CONFIG_HOME")) + "/notepad-plus-plus/session";
+		const QString sessionDir = QString::fromLocal8Bit(qgetenv("XDG_CONFIG_HOME")) + "/kuspad-plus-plus/session";
 		const QByteArray wanted = original + "Z";
 		QString backupPath;
 		QElapsedTimer deadline;

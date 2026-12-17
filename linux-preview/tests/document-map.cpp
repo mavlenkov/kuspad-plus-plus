@@ -183,7 +183,7 @@ void exercise(QMainWindow &window)
 			});
 			run(action(window, IDM_SETTING_PREFERENCE));
 			settle(90);
-			QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+			QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 			check(prefs.value("Panels/KeepDocumentMap", false).toBool(), "keep-state persisted through the Preferences dialog");
 		}
 		check(window.close(), "normal close of the layout stage");

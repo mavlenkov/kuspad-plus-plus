@@ -17,6 +17,6 @@ c++ -std=c++17 -fPIC -shared -Wall -Wextra -I"$repo/PowerEditor/src" "$preview/t
 cd -- "$case_dir"
 touch first.txt second.txt
 probe=(env LD_LIBRARY_PATH="$case_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD=test.so)
-editor=("$preview/work/npp-linux-preview" -nosession first.txt second.txt)
+editor=("$preview/work/kuspad-plus-plus" -nosession first.txt second.txt)
 timeout 20s "${probe[@]}" "${editor[@]}"
 timeout 20s "${probe[@]}" PREVIEW_TEST_RESTART=1 "${editor[@]}"

@@ -772,13 +772,13 @@ public:
 		layout->addWidget(_results);
 		setWidget(body);
 
-		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 		_initialSort->setChecked(prefs.value(QStringLiteral("FunctionList/InitialSort"), false).toBool());
 
 		connect(_reload, &QAction::triggered, this, [this] { reload(); });
 		connect(_sort, &QAction::toggled, this, [this] { applySortOrder(); });
 		connect(_initialSort, &QAction::toggled, this, [this](bool enabled) {
-			QSettings prefs(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+			QSettings prefs(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 			prefs.setValue(QStringLiteral("FunctionList/InitialSort"), enabled);
 		});
 		connect(_filter, &QLineEdit::textChanged, this, [this] { searchFuncAndSwitchView(); });

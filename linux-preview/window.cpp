@@ -1567,7 +1567,7 @@ private:
 	FindCharsInRangeDialog *_findCharsDialog = nullptr;
 	QAction *_saveAction;
 	QAction *_saveAllAction;
-	QSettings _preferences{QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview"};
+	QSettings _preferences{QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus"};
 	std::unique_ptr<SessionStore> _session;
 	QTimer _backupTimer;
 	bool _monitorOnOpen = false;
@@ -3345,7 +3345,7 @@ void PreviewWindow::pluginReplaceDocument(const char *text, intptr_t length)
 
 QString PreviewWindow::userPluginsDirectory() const
 {
-	return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + QStringLiteral("/notepad-plus-plus/plugins");
+	return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + QStringLiteral("/kuspad-plus-plus/plugins");
 }
 
 void PreviewWindow::openPluginsFolder()
@@ -3559,7 +3559,7 @@ bool compatibleNativePlugin(const QString &path, PluginCandidate &candidate)
 	const uint64_t size = static_cast<uint64_t>(sourceStat.st_size);
 	if (size > static_cast<uint64_t>(std::numeric_limits<size_t>::max()))
 		return false;
-	candidate.snapshotFd = ::memfd_create("npp-plugin-import", MFD_CLOEXEC);
+	candidate.snapshotFd = ::memfd_create("kuspad-plugin-import", MFD_CLOEXEC);
 	if (candidate.snapshotFd < 0)
 		return false;
 	if (!streamPluginBytes(input, size, candidate.snapshotFd, &candidate.digest).isEmpty())
@@ -7700,7 +7700,7 @@ int transferSocket(const QByteArray &name, bool server)
 
 QByteArray transferChannelName()
 {
-	return QByteArray("npp-transfer-") + QUuid::createUuid().toString(QUuid::WithoutBraces).toUtf8();
+	return QByteArray("kuspad-transfer-") + QUuid::createUuid().toString(QUuid::WithoutBraces).toUtf8();
 }
 
 } // namespace
@@ -8384,7 +8384,7 @@ bool PreviewWindow::trustedShortcutsBytes(QByteArray *bytesOut)
 	openShortcutsForReview();
 	// The upstream nativeLang texts, with the real Linux settings file name.
 	QString text = NppUiLanguage::message(key.toLatin1().constData(), "message")
-		.replace(QStringLiteral("config.xml"), QStringLiteral("linux-preview.ini"));
+		.replace(QStringLiteral("config.xml"), QStringLiteral("kuspad-plus-plus.ini"));
 	// The review can be showing unsaved buffer edits while the mismatch
 	// concerns the disk bytes: say so explicitly instead of letting the two
 	// versions be confused, and point at the way out before validating.
@@ -8994,7 +8994,7 @@ bool PreviewWindow::runCommandLine(const QString &cmdline, bool reportError)
 // (a file name may contain anything but NUL and slash), empty output means
 // cancellation; the exit code is 0 in both cases because any abnormal exit
 // IS the failure the parent must report. Usage is internal:
-//   npp-linux-preview --linux-run-picker <transient-winid-hex> <title>
+//   kuspad-plus-plus --linux-run-picker <transient-winid-hex> <title>
 static int runFilePickerMain(int argc, char **argv)
 {
 	QApplication app(argc, argv);
@@ -9313,8 +9313,8 @@ void PreviewWindow::showRunDialog()
 			{"NAME_PART", "File name without extension"},
 			{"EXT_PART", "File extension (with .)"},
 			{"CURRENT_WORD", "Selected word or word under caret"},
-			{"NPP_DIRECTORY", "notepad++.exe directory"},
-			{"NPP_FULL_FILE_PATH", "Full path of notepad++.exe"},
+			{"NPP_DIRECTORY", "Editor executable directory"},
+			{"NPP_FULL_FILE_PATH", "Full path of the editor executable"},
 			{"CURRENT_LINE", "Line number of caret"},
 			{"CURRENT_COLUMN", "Column number of caret"},
 			{"CURRENT_LINESTR", "Current line text"},
@@ -13265,7 +13265,7 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 	qtPlatformLanguage().applyEnvironment(locale);
 	QApplication app(argc, argv);
 	if (QGuiApplication::desktopFileName().isEmpty())
-		QGuiApplication::setDesktopFileName(QStringLiteral("notepad-plus-plus"));
+		QGuiApplication::setDesktopFileName(QStringLiteral("kuspad-plus-plus"));
 	{
 		// Dialog Font of the General page, applied once at startup exactly like
 		// the original's restart requirement. Family and size are independent
@@ -13276,7 +13276,7 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 		// instead of silently substituting a lookalike — the configured size
 		// still applies — and the size is clamped to the original's 8..24
 		// combo range.
-		const QSettings startupSettings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+		const QSettings startupSettings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 		const QString configuredFamily = startupSettings.value(dialogFontNameKey).toString();
 		const int configuredSize = startupSettings.value(dialogFontSizeKey, 0).toInt();
 		if (!configuredFamily.isEmpty() || configuredSize)
@@ -13295,7 +13295,7 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 	app.setLayoutDirection(language.value("rtl").toBool() ? Qt::RightToLeft : Qt::LeftToRight);
 	qtPlatformLanguage().install(locale);
 	auto loadAppIcon = []() {
-		QImageReader reader(QStringLiteral(":/app/npp.ico"));
+		QImageReader reader(QStringLiteral(":/app/kuspad.ico"));
 		QMap<int, QImage> best;
 		const int count = reader.imageCount();
 		for (int i = 0; i < count; ++i)
@@ -13312,14 +13312,14 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 		QIcon icon;
 		for (const QImage &img : std::as_const(best))
 			icon.addPixmap(QPixmap::fromImage(img));
-		return icon.isNull() ? QIcon(QStringLiteral(":/app/npp.ico")) : icon;
+		return icon.isNull() ? QIcon(QStringLiteral(":/app/kuspad.ico")) : icon;
 	};
 	// The embedded approved artwork is the primary icon, not a fallback: a
 	// theme lookup would gladly pick a stale chameleon of an older system-wide
 	// installation from /usr/share/icons/hicolor, and the portable build must
 	// never present itself with the wrong product image. The hicolor files of
-	// the package keep their technical notepad-plus-plus name for the desktop
-	// contract — the window icon simply no longer depends on what happens to
+	// the package use the machine name kuspad-plus-plus for the desktop
+	// contract — the window icon simply never depends on what happens to
 	// be installed there.
 	app.setWindowIcon(loadAppIcon());
 	const auto input = parseCommandLineArgs(app.arguments().mid(1));
@@ -13337,7 +13337,7 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 	// route of the original. The acknowledgement comes back only after the
 	// receiver really processed the request; without it this process simply
 	// continues as a full instance of its own, so a request is never lost.
-	const QSettings instanceSettings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	const QSettings instanceSettings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	const int instanceMode = NppInstance::mode(instanceSettings);
 	const bool mayForward = !demo && !input.multiInst && instanceMode != NppInstance::Multi;
 	const QByteArray instanceSocket = NppInstance::socketName(instanceSettings);
@@ -13406,7 +13406,7 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 		// is therefore both exactly-once and never a silent loss. This
 		// instance simply cannot serve as the handoff target itself.
 		instanceServer.reset();
-		std::fprintf(stderr, "npp-linux-preview: the running instance did not accept the handoff; continuing as a separate instance\n");
+		std::fprintf(stderr, "kuspad-plus-plus: the running instance did not accept the handoff; continuing as a separate instance\n");
 	}
 	if (!window.startSession(noSession || demo, demo, monitor))
 		return 1;

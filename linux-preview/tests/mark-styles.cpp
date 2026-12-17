@@ -132,7 +132,7 @@ void preferences(QMainWindow &window, bool restart)
 	});
 	run(window, IDM_SETTING_PREFERENCE);
 	check(visited, "highlighting preferences opened");
-	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	check(settings.value("MarkAll/matchCase").toBool() && !settings.value("MarkAll/wholeWordOnly", true).toBool(), "chosen menu options in QSettings");
 }
 

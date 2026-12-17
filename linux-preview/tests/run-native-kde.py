@@ -79,7 +79,7 @@ def main():
         original = "первая строка\n".encode()
         doc.write_bytes(original)
         profile = root / "profile"
-        (profile / "notepad-plus-plus").mkdir(parents=True)
+        (profile / "kuspad-plus-plus").mkdir(parents=True)
         # The kde platformtheme applies ONLY to the editor client — the harness
         # itself stays generic, per the desktop-isolation rules.
         ce = dict(env, QT_QPA_PLATFORMTHEME="kde", XDG_CURRENT_DESKTOP="KDE",
@@ -88,7 +88,7 @@ def main():
                   RECEIVER_OUT=str(out))
         log = open(root / "editor.log", "w+b")
         with private_desktop.deferred_signals():
-            editor = private_desktop.spawn([work / "npp-linux-preview", "-nosession", str(doc)],
+            editor = private_desktop.spawn([work / "kuspad-plus-plus", "-nosession", str(doc)],
                                            env=ce, stdout=log, stderr=subprocess.STDOUT)
             procs.append(editor)
         time.sleep(4)

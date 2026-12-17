@@ -34,11 +34,11 @@ class Profile:
             path = directory / var.lower()
             path.mkdir(mode=0o700)
             self.env[var] = str(path)
-        self.session = Path(self.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "session"
+        self.session = Path(self.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus" / "session"
         (directory / clean).write_bytes(b"external line one\nline two\n")
         (directory / edited).write_bytes(original)
 
-    binary = work / "npp-linux-preview"
+    binary = work / "kuspad-plus-plus"
 
     def run(self, stage, *paths):
         env = dict(self.env, NPP_SESSION_TEST_STAGE=stage)
@@ -103,7 +103,7 @@ def exercise(root, env):
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.strip() != b"CP1251":
             print(f"SKIP {stage} requires the ru_RU.cp1251 locale")
             continue
-        ini = Path(profile.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "linux-preview.ini"
+        ini = Path(profile.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus" / "kuspad-plus-plus.ini"
         ini.parent.mkdir()
         ini.write_text(f"[NewDocDefaultSettings]\nformat=1\nencoding=4\ncodepage={page}\nopenAnsiAsUTF8={option}\n")
         (profile.directory / "input.txt").write_bytes(contents)
@@ -111,7 +111,7 @@ def exercise(root, env):
         print(f"PASS {stage} on named files, EOL for single-line input, actual saved bytes and reload")
 
     titles = Profile(root / "draft-titles", env)
-    ini = Path(titles.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "linux-preview.ini"
+    ini = Path(titles.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus" / "kuspad-plus-plus.ini"
     ini.parent.mkdir()
     options = "[NewDocDefaultSettings]\naddNewDocumentOnStartup=true\nuseContentAsTabName="
     ini.write_text(options + "true\n")
@@ -199,7 +199,7 @@ def exercise(root, env):
     # to that exact text generation. Before the fix linuxSpellings silently
     # disappeared and the restored document refused Ctrl+S.
     snap = Profile(root / "spellsnap", env)
-    snap_ini = Path(snap.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "linux-preview.ini"
+    snap_ini = Path(snap.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus" / "kuspad-plus-plus.ini"
     snap_ini.parent.mkdir(exist_ok=True)
     snap_ini.write_text("[Backup]\nIntervalSeconds=1\n", encoding="utf-8")
     snap_bytes = bytes.fromhex("eeeffa40eeef")
@@ -237,7 +237,7 @@ def exercise(root, env):
 
     write_session(sext.directory / "x.mysession", ["файл.txt"])
     sext.run("sext-ui", "-nosession")
-    ini = Path(sext.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "linux-preview.ini"
+    ini = Path(sext.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus" / "kuspad-plus-plus.ini"
     assert "sessionExt=mysession" in ini.read_text(encoding="utf-8"), "preferences field persists the extension at once"
     sext.run("sext-save", "-nosession", "документ.txt")
     saved = (sext.directory / "keep.mysession").read_bytes()
@@ -408,7 +408,7 @@ def exercise(root, env):
         if option == "RememberSession":
             profile.run("edit-close", clean, edited)
             assert profile.has_draft(), "previous session exists before turning off session memory"
-        settings = Path(profile.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "linux-preview.ini"
+        settings = Path(profile.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus" / "kuspad-plus-plus.ini"
         settings.parent.mkdir(exist_ok=True)
         settings.write_text("[Backup]\n" + option + "=false\n", encoding="utf-8")
         profile.run("ask-on-exit", clean, edited)

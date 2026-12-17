@@ -653,7 +653,7 @@ void verify()
 			// Same-process QSettings objects on one file share the backing store, so
 			// syncing this sibling instance flushes the product's pending writes
 			// (the bar position) even though the probe exits without destructors.
-			QSettings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview").sync();
+			QSettings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus").sync();
 			// The probe leaves dirty documents on purpose (dirty-state protection
 			// checks); quitting through the event loop would block on the very
 			// save prompts the test just proved correct.

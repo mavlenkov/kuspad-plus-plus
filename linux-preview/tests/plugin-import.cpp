@@ -62,7 +62,7 @@ QByteArray contents(ScintillaEditBase &editor)
 
 QString pluginsRoot()
 {
-	return qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/notepad-plus-plus/plugins");
+	return qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/kuspad-plus-plus/plugins");
 }
 
 QAction *menuCommand(QMainWindow &window, int id)

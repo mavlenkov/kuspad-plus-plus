@@ -106,7 +106,7 @@ def reference_artwork(directory):
                     str(PREVIEW / "branding/kuspad.ico"), str(out_root)], check=True)
     refs = {}
     for size in SIZES:
-        data = (out_root / f"{size}x{size}/apps/notepad-plus-plus.png").read_bytes()
+        data = (out_root / f"{size}x{size}/apps/kuspad-plus-plus.png").read_bytes()
         w, h, pixels = decode_png(data)
         assert (w, h) == (size, size), f"reference {size} is {w}x{h}"
         refs[size] = pixels
@@ -124,7 +124,7 @@ def run_probe(probe, directory):
     for var in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "SESSION_MANAGER",
                 "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE"):
         env.pop(var, None)
-    result = subprocess.run([str(PREVIEW / "work/npp-linux-preview"), "-nosession"],
+    result = subprocess.run([str(PREVIEW / "work/kuspad-plus-plus"), "-nosession"],
                             env=env, cwd=directory, capture_output=True, timeout=40)
     assert result.returncode == 0, f"application exit status {result.returncode}: {result.stderr.decode()[-300:]}"
     frames = {}

@@ -17,7 +17,7 @@ DRAFT_TEXT = "Первая строка документа\nЗдесь сохр�
 
 def fixture(directory, env):
     profile = Profile(directory, env)
-    ini = Path(profile.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus/linux-preview.ini"
+    ini = Path(profile.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus/kuspad-plus-plus.ini"
     ini.parent.mkdir()
     ini.write_text("[Backup]\nKeepSessionAbsentFileEntries=true\n[File]\nAuto-detection=no\n"
                    "[NewDocDefaultSettings]\nuseContentAsTabName=true\n")

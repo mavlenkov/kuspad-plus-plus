@@ -110,7 +110,7 @@ void preferences(QMainWindow &window, const std::function<void(QWidget &)> &use)
 
 struct Store : QSettings
 {
-	Store() : QSettings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview")) { sync(); }
+	Store() : QSettings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus")) { sync(); }
 };
 
 QDialog &findDialog(QMainWindow &window)

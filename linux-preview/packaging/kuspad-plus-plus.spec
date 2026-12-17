@@ -16,15 +16,15 @@
 # relative symlinks only inside their own subtree, and nothing is lost - the real
 # binary is scanned at its own path, where $ORIGIN finds the private libs and
 # every genuine system dependency is captured.
-%add_findreq_skiplist /usr/bin/notepad-plus-plus
+%add_findreq_skiplist /usr/bin/kuspad-plus-plus
 
-# Payload layout: private binaries and engines live in /usr/lib64/notepad-plus-plus
+# Payload layout: private binaries and engines live in /usr/lib64/kuspad-plus-plus
 # and resolve each other through their own $ORIGIN rpath - the installed editor
 # never references the source or build tree. System-level dependencies (Qt6
 # including PrintSupport, Qt5Compat, glib/gio, X11) are provided by the
 # distribution and captured by the automatic dependency generator.
 
-Name: notepad-plus-plus
+Name: kuspad-plus-plus
 Version: @UPSTREAM@
 Release: alt1.@COUNT@
 Summary: Кусьпад++ - free source code editor, unofficial Linux port of Notepad++
@@ -53,23 +53,23 @@ cd %buildroot
 mkdir -p usr/bin usr/lib64 usr/share/applications usr/share/icons/hicolor \
     usr/share/mime/packages usr/share/doc/%name
 tar -xJf %SOURCE0
-inner=$(echo notepad-plus-plus-linux-x86_64-*)
+inner=$(echo kuspad-plus-plus-linux-x86_64-*)
 # Private payload under the ALT libdir convention.
 mkdir -p usr/lib64/%name
-cp -a "$inner"/lib/notepad-plus-plus/. usr/lib64/%name/
-ln -sfn ../lib64/%name/npp-linux-preview usr/bin/notepad-plus-plus
-cp -a "$inner"/share/applications/notepad-plus-plus.desktop usr/share/applications/
+cp -a "$inner"/lib/kuspad-plus-plus/. usr/lib64/%name/
+ln -sfn ../lib64/%name/kuspad-plus-plus usr/bin/kuspad-plus-plus
+cp -a "$inner"/share/applications/kuspad-plus-plus.desktop usr/share/applications/
 cp -a "$inner"/share/icons/hicolor/. usr/share/icons/hicolor/
-cp -a "$inner"/share/mime/packages/notepad-plus-plus.xml usr/share/mime/packages/
-cp -a "$inner"/share/doc/notepad-plus-plus/. usr/share/doc/%name/
+cp -a "$inner"/share/mime/packages/kuspad-plus-plus.xml usr/share/mime/packages/
+cp -a "$inner"/share/doc/kuspad-plus-plus/. usr/share/doc/%name/
 rm -rf "$inner"
 
 %files
-/usr/bin/notepad-plus-plus
+/usr/bin/kuspad-plus-plus
 /usr/lib64/%name
-/usr/share/applications/notepad-plus-plus.desktop
-/usr/share/icons/hicolor/*/apps/notepad-plus-plus.png
-/usr/share/mime/packages/notepad-plus-plus.xml
+/usr/share/applications/kuspad-plus-plus.desktop
+/usr/share/icons/hicolor/*/apps/kuspad-plus-plus.png
+/usr/share/mime/packages/kuspad-plus-plus.xml
 /usr/share/doc/%name
 
 %changelog

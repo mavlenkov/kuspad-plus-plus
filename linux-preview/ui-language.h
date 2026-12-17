@@ -45,7 +45,7 @@ struct Catalog
 		const auto index = read("languages");
 		languages = index.value("languages").toObject();
 		codes = index.value("codes").toObject();
-		const QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+		const QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 		// Snapshot before the process overrides LANGUAGE for the platform theme:
 		// the system choice of the localization combo must mean the user's
 		// desktop, not the language already selected in the application. Parsed

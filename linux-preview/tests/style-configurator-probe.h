@@ -122,7 +122,7 @@ inline void writeFile(const QString &path, const QByteArray &bytes)
 
 inline QString profileDir()
 {
-	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 	return QFileInfo(settings.fileName()).absolutePath();
 }
 
@@ -471,7 +471,7 @@ inline void setup(QMainWindow &window)
 		// Exercise the upstream selection-text preference without opening the
 		// separate Preferences stage, then restore the default before proceeding.
 		{
-			QSettings prefs(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+			QSettings prefs(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 			prefs.setValue(QStringLiteral("Scintilla/selectedTextForegroundSingleColor"), true);
 			prefs.sync();
 		}
@@ -483,7 +483,7 @@ inline void setup(QMainWindow &window)
 		check((page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_SELECTION_TEXT) & 0xffffff) == xmlColour("C00000"),
 			"selection foreground is applied only when the upstream preference is enabled");
 		{
-			QSettings prefs(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+			QSettings prefs(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 			prefs.setValue(QStringLiteral("Scintilla/selectedTextForegroundSingleColor"), false);
 			prefs.sync();
 		}
@@ -663,7 +663,7 @@ inline void setup(QMainWindow &window)
 	const QByteArray savedUser = fileBytes(imported);
 	check(savedUser.contains("ForeignThemeNode") && savedUser.contains("Nested value=\"1\""), "save preserves foreign XML nodes in the user theme");
 	check(savedUser.contains("name=\"NUMBER\""), "save keeps the edited lexer style element");
-	check(QFileInfo(profileDir() + QStringLiteral("/linux-preview.ini")).exists(), "user selection is persisted in profile settings");
+	check(QFileInfo(profileDir() + QStringLiteral("/kuspad-plus-plus.ini")).exists(), "user selection is persisted in profile settings");
 	check(contents(page).endsWith("//x") && contents(page).startsWith(originalBytes), "save never rewrites document bytes");
 	check(page.send(SCI_GETCURRENTPOS) == originalPos && page.send(SCI_CANUNDO), "save preserves caret position and undo history");
 
@@ -672,7 +672,7 @@ inline void setup(QMainWindow &window)
 	// external state untouched, and Cancel still rolls back the in-memory
 	// preview without touching the document draft or Undo history.
 	const QByteArray importedBaseline = fileBytes(imported);
-	const QString settingsPath = profileDir() + QStringLiteral("/linux-preview.ini");
+	const QString settingsPath = profileDir() + QStringLiteral("/kuspad-plus-plus.ini");
 	const QByteArray settingsBeforeConflicts = fileBytes(settingsPath);
 	withDialog(window, [&](QDialog &dialog) {
 		chooseTheme(dialog, QStringLiteral("Тема Импорт"));
@@ -733,7 +733,7 @@ inline void setup(QMainWindow &window)
 	check(fileBytes(monokaiTarget) == fileBytes(QCoreApplication::applicationDirPath() + QStringLiteral("/themes/Obsidian.xml")),
 		"externally appeared profile copy of a bank theme remains byte-exact");
 	{
-		const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+		const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 		check(settings.value(QStringLiteral("Style/ThemeFile")).toString() != monokaiTarget,
 			"refused save of an externally appeared bank-theme copy does not change the selected theme setting");
 	}

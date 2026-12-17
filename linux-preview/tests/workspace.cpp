@@ -464,7 +464,7 @@ void verifyRestart(QMainWindow &w, QDockWidget &dock, QTreeWidget &tree, QTabWid
 		run(toggle);
 	else if (stage == "workspace-hidden")
 	{
-		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 		prefs.setValue("Panels/KeepFolderWorkspace", true);
 		prefs.sync();
 		// Leave with the panel visible: the original opens a keep-state panel

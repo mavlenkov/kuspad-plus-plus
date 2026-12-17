@@ -35,7 +35,7 @@ void check(bool ok, const char *message)
 
 QSettings settings()
 {
-	return QSettings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	return QSettings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 }
 
 void command(QMainWindow &window, int id)

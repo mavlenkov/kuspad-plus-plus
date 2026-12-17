@@ -32,7 +32,7 @@ srcdir=${1:-$repo}
 # v8.9.9.1-<count>-g<hash>, or build-rpm.sh refuses the tarball.
 version=$(bash "$preview/version-describe.sh" "$srcdir")
 [[ -n "$version" && "$version" != unknown ]] || version=$(git -C "$srcdir" rev-parse --short HEAD)
-name="notepad-plus-plus-linux-x86_64-$version"
+name="kuspad-plus-plus-linux-x86_64-$version"
 
 scratch=$(mktemp -d -- "$out/build.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
@@ -53,12 +53,12 @@ cd "$scratch/tree/linux-preview"
 
 echo "== assembling package layout"
 root="$scratch/package/$name"
-lib="$root/lib/notepad-plus-plus"
+lib="$root/lib/kuspad-plus-plus"
 mkdir -p -- "$lib/engines" "$lib/plugins/xmltools" "$lib/plugins/mimetools" "$lib/plugins/converter" "$lib/plugins/jsontools" "$lib/plugins/nppexport" "$lib/plugins/compareplus" "$root/bin" \
 	"$root/share/applications" "$root/share/icons/hicolor" \
-	"$root/share/doc/notepad-plus-plus" "$root/share/mime/packages"
+	"$root/share/doc/kuspad-plus-plus" "$root/share/mime/packages"
 work="$scratch/tree/linux-preview/work"
-install -m 0755 "$work/npp-linux-preview" "$lib/npp-linux-preview"
+install -m 0755 "$work/kuspad-plus-plus" "$lib/kuspad-plus-plus"
 install -m 0755 "$work/libpreview-window.so" "$lib/libpreview-window.so"
 install -m 0755 "$work/engines/libScintillaEditBase.so.5" "$lib/engines/libScintillaEditBase.so.5"
 ln -sfn libScintillaEditBase.so.5 "$lib/engines/libScintillaEditBase.so"
@@ -86,38 +86,38 @@ install -m 0755 "$work/plugins/converter/converter.so" "$lib/plugins/converter/c
 install -m 0755 "$work/plugins/jsontools/jsontools.so" "$lib/plugins/jsontools/jsontools.so"
 install -m 0755 "$work/plugins/nppexport/nppexport.so" "$lib/plugins/nppexport/nppexport.so"
 install -m 0755 "$work/plugins/compareplus/compareplus.so" "$lib/plugins/compareplus/compareplus.so"
-ln -sfn "../lib/notepad-plus-plus/npp-linux-preview" "$root/bin/notepad-plus-plus"
+ln -sfn "../lib/kuspad-plus-plus/kuspad-plus-plus" "$root/bin/kuspad-plus-plus"
 
 # The application icon is the approved Кусьпад++ artwork of branding/kuspad.ico —
 # a multi-size 32-bit .ico with a dedicated layer per size. Extract all layers
 # into the freedesktop hicolor theme so desktops never downscale the detailed
 # 256px image into small taskbar/menu slots. The hicolor file NAME stays
-# notepad-plus-plus on purpose: it is the technical icon key the unchanged
-# .desktop file and StartupWMClass contract already refer to.
+# kuspad-plus-plus on purpose: it is the machine icon key the
+# .desktop file and StartupWMClass contract refer to.
 python3 "$scratch/tree/linux-preview/packaging/ico-extract.py" "$scratch/tree/linux-preview/branding/kuspad.ico" "$root/share/icons/hicolor"
 
-install -m 0644 "$scratch/tree/linux-preview/packaging/notepad-plus-plus.desktop" "$root/share/applications/notepad-plus-plus.desktop"
-install -m 0644 "$scratch/tree/linux-preview/packaging/notepad-plus-plus.xml" "$root/share/mime/packages/notepad-plus-plus.xml" 2>/dev/null || true
-install -m 0644 "$scratch/tree/linux-preview/plugins/xmltools/README.md" "$root/share/doc/notepad-plus-plus/XMLTOOLS.md"
+install -m 0644 "$scratch/tree/linux-preview/packaging/kuspad-plus-plus.desktop" "$root/share/applications/kuspad-plus-plus.desktop"
+install -m 0644 "$scratch/tree/linux-preview/packaging/kuspad-plus-plus.xml" "$root/share/mime/packages/kuspad-plus-plus.xml" 2>/dev/null || true
+install -m 0644 "$scratch/tree/linux-preview/plugins/xmltools/README.md" "$root/share/doc/kuspad-plus-plus/XMLTOOLS.md"
 # GPLv3 text of the upstream project, shipped byte-exact and MANDATORY: the
 # License tag of the package is a promise this file must back up — a silent
 # skip would ship a license-less binary with false metadata.
-install -m 0644 "$scratch/tree/LICENSE" "$root/share/doc/notepad-plus-plus/LICENSE"
+install -m 0644 "$scratch/tree/LICENSE" "$root/share/doc/kuspad-plus-plus/LICENSE"
 # Attribution of the bundled editor engines, byte-exact and equally mandatory:
 # the binaries of Scintilla and Lexilla link into every package, and the
 # embedded Boost.Regex of scintilla/include/BoostRegexSearch.h carries the
 # Boost Software License 1.0 referenced by the boostregex headers (in-tree
 # text at scintilla/test/unit/LICENSE_1_0.txt). Distinct file names keep the
 # upstream LICENSE and XMLTOOLS.md company without collisions.
-install -m 0644 "$scratch/tree/scintilla/License.txt" "$root/share/doc/notepad-plus-plus/License-scintilla.txt"
-install -m 0644 "$scratch/tree/lexilla/License.txt" "$root/share/doc/notepad-plus-plus/License-lexilla.txt"
-install -m 0644 "$scratch/tree/scintilla/test/unit/LICENSE_1_0.txt" "$root/share/doc/notepad-plus-plus/License-boostregex.txt"
+install -m 0644 "$scratch/tree/scintilla/License.txt" "$root/share/doc/kuspad-plus-plus/License-scintilla.txt"
+install -m 0644 "$scratch/tree/lexilla/License.txt" "$root/share/doc/kuspad-plus-plus/License-lexilla.txt"
+install -m 0644 "$scratch/tree/scintilla/test/unit/LICENSE_1_0.txt" "$root/share/doc/kuspad-plus-plus/License-boostregex.txt"
 install -m 0755 "$scratch/tree/linux-preview/packaging/install.sh" "$root/install.sh"
 install -m 0755 "$scratch/tree/linux-preview/packaging/uninstall.sh" "$root/uninstall.sh"
-install -m 0644 "$scratch/tree/linux-preview/packaging/INSTALL.md" "$root/share/doc/notepad-plus-plus/INSTALL.md"
+install -m 0644 "$scratch/tree/linux-preview/packaging/INSTALL.md" "$root/share/doc/kuspad-plus-plus/INSTALL.md"
 
 # No build-machine paths may leak into runtime resources.
-if grep -rIl --exclude='*.so' --exclude='npp-linux-preview' "$scratch" "$root" 2>/dev/null | grep -v '^$'; then
+if grep -rIl --exclude='*.so' --exclude='kuspad-plus-plus' "$scratch" "$root" 2>/dev/null | grep -v '^$'; then
 	echo "package contains references to the build directory" >&2
 	exit 1
 fi

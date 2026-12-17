@@ -161,7 +161,7 @@ void stageUi(QMainWindow &window)
 	check(fullPath.isChecked() && !onlyName.isChecked() && !customize.isChecked(), "factory displays full paths");
 	check(lengthEdit.text() == QStringLiteral("0") && !lengthEdit.isEnabled(), "custom length edit disabled at zero");
 
-	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	// The entries edit: empty restores, above 30 clamps, zero is a valid limit.
 	entriesEdit.setText(QString());
 	emit entriesEdit.editingFinished();

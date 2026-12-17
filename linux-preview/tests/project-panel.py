@@ -21,7 +21,7 @@ def workspace(path, project, entries):
 
 
 def use_workspace_extension(profile, value="nppwsp"):
-    ini = Path(profile.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "linux-preview.ini"
+    ini = Path(profile.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus" / "kuspad-plus-plus.ini"
     ini.parent.mkdir(exist_ok=True)
     ini.write_text(f"[GUI]\nworkspaceExt={value}\n", encoding="utf-8")
 

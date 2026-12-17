@@ -72,7 +72,7 @@ void holdNextRead(QMainWindow &window, const QByteArray &value)
 
 void verify()
 {
-	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	settings.setValue("File/Auto-detection", "no");
 	auto *pool = QThreadPool::globalInstance();
 	pool->setMaxThreadCount(std::max(2, pool->maxThreadCount()));

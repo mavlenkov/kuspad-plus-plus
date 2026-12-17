@@ -131,7 +131,7 @@ class Profile:
             path = directory / var.lower()
             path.mkdir(mode=0o700, exist_ok=True)
             self.env[var] = str(path)
-        self.session = Path(self.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "session"
+        self.session = Path(self.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus" / "session"
 
 
 def cut_lines(data, limit):

@@ -235,7 +235,7 @@ void verify(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
 	auto &pluginsDir = command(window, IDM_SETTING_OPENPLUGINSDIR);
 	check(pluginsDir.isEnabled() && plain(pluginsDir.text()) == label("Open Plugins Folder...", "Открыть папку плагинов..."),
 		"Plugins / Open Plugins Folder... is localized and enabled");
-	const QString expectedPluginsDir = qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/notepad-plus-plus/plugins");
+	const QString expectedPluginsDir = qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/kuspad-plus-plus/plugins");
 	QDir(expectedPluginsDir).removeRecursively();
 	check(!QFileInfo::exists(expectedPluginsDir), "user plugins directory does not exist before trigger");
 	pluginsDir.trigger();

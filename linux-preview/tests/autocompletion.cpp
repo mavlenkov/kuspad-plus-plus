@@ -413,7 +413,7 @@ void sqlOverloadsAndRealBracket(QMainWindow &window, ScintillaEditBase &page)
 
 	// funcParams=off in the same ini the page writes: no hint on typed brackets.
 	{
-		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 		prefs.setValue(QStringLiteral("AutoCompletion/funcParams"), false);
 	}
 	reset(page, "SELECT SUBSTR");
@@ -423,7 +423,7 @@ void sqlOverloadsAndRealBracket(QMainWindow &window, ScintillaEditBase &page)
 	QCoreApplication::processEvents();
 	check(!page.send(SCI_CALLTIPACTIVE), "funcParams=off disables the typed-bracket hint");
 	{
-		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 		prefs.setValue(QStringLiteral("AutoCompletion/funcParams"), true);
 	}
 	page.send(SCI_UNDO);
@@ -493,7 +493,7 @@ void pathCompletionSpaces(QMainWindow &window, ScintillaEditBase &page)
 void preferencesPage(QMainWindow &window, ScintillaEditBase &page)
 {
 	const auto readback = [](const char *key, const QVariant &fallback = {}) {
-		const QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+		const QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 		return prefs.value(QLatin1String(key), fallback);
 	};
 
@@ -568,7 +568,7 @@ void preferencesPage(QMainWindow &window, ScintillaEditBase &page)
 void preferencesRestart(QMainWindow &window, ScintillaEditBase &page)
 {
 	const auto readback = [](const char *key, const QVariant &fallback = {}) {
-		const QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+		const QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 		return prefs.value(QLatin1String(key), fallback);
 	};
 	check(readback("AutoCompletion/enabled", true).toBool() == false, "the first run left the feature disabled");
@@ -627,7 +627,7 @@ void preferencesRestart(QMainWindow &window, ScintillaEditBase &page)
 
 	// ENTER disabled through the ini key of the page control: newline instead of completion.
 	{
-		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 		prefs.setValue(QStringLiteral("AutoCompletion/insertSelectedItemUseENTER"), false);
 		prefs.setValue(QStringLiteral("AutoCompletion/triggerFromNbChar"), 1);
 	}
@@ -640,7 +640,7 @@ void preferencesRestart(QMainWindow &window, ScintillaEditBase &page)
 	check(afterEnter == "epsilonword epsilonxeno\neps\n",
 		"ENTER inserts a plain newline instead of the completion");
 	{
-		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 		prefs.setValue(QStringLiteral("AutoCompletion/insertSelectedItemUseENTER"), true);
 	}
 	page.send(SCI_CLEARALL);

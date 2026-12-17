@@ -896,7 +896,7 @@ inline bool isCommand(int command)
 
 inline void configureFromSettings()
 {
-	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	Store::instance().configure(QFileInfo(settings.fileName()).absolutePath());
 }
 

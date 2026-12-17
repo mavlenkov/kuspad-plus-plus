@@ -57,7 +57,7 @@ import private_desktop
 QF = "%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}"
 
 def query_installed():
-    q = subprocess.run(["rpm", "-q", "--qf", QF, "notepad-plus-plus"], capture_output=True, text=True)
+    q = subprocess.run(["rpm", "-q", "--qf", QF, "kuspad-plus-plus"], capture_output=True, text=True)
     return q.stdout.strip() if q.returncode == 0 else None
 
 def query_file(rpmfile):
@@ -94,7 +94,7 @@ def main():
     # The exact starting state is restored at the end of the test.
     baseline = query_installed()
     if baseline:
-        remove = subprocess.run(["rpm", "-e", "notepad-plus-plus"], capture_output=True, text=True)
+        remove = subprocess.run(["rpm", "-e", "kuspad-plus-plus"], capture_output=True, text=True)
         assert remove.returncode == 0, \
             f"private baseline erase failed:\n{remove.stdout}\n{remove.stderr}"
         assert query_installed() is None, "baseline still present after the private erase"
@@ -117,7 +117,7 @@ def main():
         install = subprocess.run(["rpm", "-Uvh", "--nosignature", "--ignoresize", str(scratch / "old.rpm")],
                                  capture_output=True, text=True)
         assert install.returncode == 0, f"rpm -U of the older package failed:\n{install.stdout}\n{install.stderr}"
-        binary = Path("/usr/bin/notepad-plus-plus")
+        binary = Path("/usr/bin/kuspad-plus-plus")
         assert binary.exists(), "rpm payload did not land in the namespace /usr"
         real = binary.resolve()
         assert real.read_bytes()[:4] == b"\x7fELF", "installed binary is the ELF payload"
@@ -130,7 +130,7 @@ def main():
         print(f"installed: {version.stdout.strip()}", flush=True)
 
         # Foreign file inside the payload tree, planted before any transactions.
-        foreign = Path("/usr/lib64/notepad-plus-plus/plugins/separate-plugin/personal.txt")
+        foreign = Path("/usr/lib64/kuspad-plus-plus/plugins/separate-plugin/personal.txt")
         foreign.parent.mkdir(parents=True, exist_ok=True)
         foreign.write_bytes("мои личные данные плагина\n".encode())
 
@@ -184,14 +184,14 @@ def main():
               "survive rpm -U into the new binary", flush=True)
 
         # 5. Erase: rpm removes exactly its own files.
-        erase = subprocess.run(["rpm", "-e", "notepad-plus-plus"], capture_output=True, text=True)
+        erase = subprocess.run(["rpm", "-e", "kuspad-plus-plus"], capture_output=True, text=True)
         assert erase.returncode == 0, f"rpm -e failed:\n{erase.stdout}\n{erase.stderr}"
         assert foreign.read_bytes() == "мои личные данные плагина\n".encode(), \
             "foreign file survives rpm -e"
-        assert not Path("/usr/bin/notepad-plus-plus").exists(), "package symlink removed"
-        assert not (Path("/usr/lib64/notepad-plus-plus") / "npp-linux-preview").exists(), \
+        assert not Path("/usr/bin/kuspad-plus-plus").exists(), "package symlink removed"
+        assert not (Path("/usr/lib64/kuspad-plus-plus") / "kuspad-plus-plus").exists(), \
             "package payload removed"
-        ghost = subprocess.run(["rpm", "-q", "notepad-plus-plus"], capture_output=True, text=True)
+        ghost = subprocess.run(["rpm", "-q", "kuspad-plus-plus"], capture_output=True, text=True)
         assert ghost.returncode != 0, "package absent from the rpmdb copy after erase"
         print("PASS rpm erase: own files removed, foreign file intact, rpmdb consistent", flush=True)
 
@@ -388,7 +388,7 @@ def resolve_pair():
     if old and new:
         return Path(old).resolve(), Path(new).resolve()
     rpm_dir = work / "packages" / "rpm"
-    tarballs = sorted((work / "packages").glob("notepad-plus-plus-linux-x86_64-*.tar.xz"))
+    tarballs = sorted((work / "packages").glob("kuspad-plus-plus-linux-x86_64-*.tar.xz"))
     built = {}
     for tarball in tarballs:
         parsed = upgrade.parse_describe(tarball.name)

@@ -268,7 +268,7 @@ void history(QMainWindow &w, ScintillaEditBase &editor)
 		s.dir.findText(filters) < 0 && s.patterns.findText(absolute(project)) < 0 && s.what.findText(hiddenWord) >= 0 &&
 		s.recursive.isChecked() && s.hidden.isChecked(), "separate directory, filter and query histories and flags survive restart");
 
-	QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	prefs.setValue("Search/FiF_ignoreunsavedChangesInOpenedFiles", true);
 	prefs.setValue("Search/fillDirFieldFromActiveDoc", true);
 	prefs.setValue("Search/fifFilterFollowsDoc", true);

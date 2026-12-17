@@ -17,7 +17,7 @@ INPUT = "исходная сессия.xml"
 
 
 def settings(profile, keep=True, detection="no"):
-    path = Path(profile.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "linux-preview.ini"
+    path = Path(profile.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus" / "kuspad-plus-plus.ini"
     path.parent.mkdir(exist_ok=True)
     ini = ConfigParser(interpolation=None, strict=False)
     ini.optionxform = str

@@ -209,7 +209,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
         mv -- "$cmp_plugin.new" "$cmp_plugin"
     fi
 
-    binary="$work/npp-linux-preview"
+    binary="$work/kuspad-plus-plus"
     if [[ ! -x "$binary" || "$preview/main.rs" -nt "$binary" || "$preview/sort_lines.rs" -nt "$binary" || "$preview/summary.rs" -nt "$binary" || "$preview/search_results.rs" -nt "$binary" || "$preview/encoding.rs" -nt "$binary" || "$preview/search.rs" -nt "$binary" || "$preview/пример.rs" -nt "$binary" ||
         "$preview/legacy.rs" -nt "$binary" || "$work/legacy-tables.rs" -nt "$binary" || "$work/version.rs" -nt "$binary" || ! -s "$work/version.rs" ||
         "$scih" -nt "$binary" || "$boosth" -nt "$binary" || "$bridge" -nt "$binary" ]]; then
@@ -229,4 +229,4 @@ if [[ $# == 1 && $1 == --build-only ]]; then
     exit 0
 fi
 export NPP_PREVIEW_LAUNCHER="$preview/run.sh"
-exec "$work/npp-linux-preview" "$@"
+exec "$work/kuspad-plus-plus" "$@"

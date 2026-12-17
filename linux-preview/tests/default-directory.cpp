@@ -227,7 +227,7 @@ void stageUi(QMainWindow &window)
 		// Factory defaults of NppGUI: follow current, empty custom text.
 		check(follow.isChecked() && !remember.isChecked() && !custom.isChecked(), "factory follows the current document");
 		check(edit.text().isEmpty() && !edit.isEnabled() && !browse.isEnabled(), "custom row disabled empty at factory");
-		QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+		QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 		// Radio wiring persists immediately and gates the custom row.
 		remember.click();
 		check(settings.value("DefaultDir/openSaveDir").toInt() == 1, "remember persisted");
@@ -321,7 +321,7 @@ void stageRemember(QMainWindow &window)
 	command(window, IDM_FILE_SAVECOPYAS);
 	settle(400);
 	check(QFile::exists(dirOut + QStringLiteral("/copy-two.txt")), "copy written in the chosen directory");
-	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	settings.sync();
 	check(QDir::cleanPath(settings.value("DefaultDir/lastUsedDir").toString()) == QDir::cleanPath(dirOut), "confirmed folder remembered persistently");
 	// Switching to a tab of another directory changes nothing.
@@ -416,7 +416,7 @@ void stageProjects(QMainWindow &window)
 	navigateAndCancel(dirA, "Open Workspace displayed for the navigation test");
 	trigger(IDM_PROJECT_OPENWS);
 	settle();
-	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	settings.sync();
 	check(QDir::cleanPath(settings.value("DefaultDir/lastUsedDir").toString()) == QDir::cleanPath(dirA),
 		"project open cancellation after navigation reseeds the memory");

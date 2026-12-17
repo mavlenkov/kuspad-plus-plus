@@ -171,7 +171,7 @@ void run()
 	// sticks, exactly like upstream SCN_PAINTED. The fixture therefore hides
 	// the margin through the real preference, which the same paint hook
 	// honours; the remaining margins are zeroed directly as before.
-	QSettings marginPrefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings marginPrefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	marginPrefs.setValue(QStringLiteral("Margins/lineNumberMargin"), false);
 	for (int margin = 0; margin < 5; ++margin)
 		page->send(SCI_SETMARGINWIDTHN, margin, 0);

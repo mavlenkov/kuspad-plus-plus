@@ -18,15 +18,15 @@ compares version/release numerically.
 ## Layout and dependencies
 
 ```
-/usr/bin/notepad-plus-plus                 symlink to the payload binary
-/usr/lib64/notepad-plus-plus/              npp-linux-preview, libpreview-window.so,
+/usr/bin/kuspad-plus-plus                 symlink to the payload binary
+/usr/lib64/kuspad-plus-plus/              kuspad-plus-plus, libpreview-window.so,
                                            engines/ (Scintilla, Lexilla),
                                            ui-languages.rcc, api-dictionaries.rcc,
                                            plugins/xmltools/
 /usr/share/applications/… .desktop         freedesktop/KDE integration
 /usr/share/icons/hicolor/256x256/apps/…    icon
 /usr/share/mime/packages/… .xml            workspace MIME type
-/usr/share/doc/notepad-plus-plus/          documentation
+/usr/share/doc/kuspad-plus-plus/          documentation
 ```
 
 Private libraries resolve through the `$ORIGIN` rpath — the installed editor
@@ -36,8 +36,8 @@ versioned soname requires — Qt6 (Widgets/Gui/Core/DBus + **PrintSupport**),
 **Qt6Core5Compat**, glib2/gio, libc/libstdc++/libgcc. Verify with:
 
 ```
-rpm -qp --requires work/packages/rpm/notepad-plus-plus-8.9.9.1-alt1.141.x86_64.rpm
-rpm -qpl          work/packages/rpm/notepad-plus-plus-8.9.9.1-alt1.141.x86_64.rpm
+rpm -qp --requires work/packages/rpm/kuspad-plus-plus-8.9.9.1-alt1.141.x86_64.rpm
+rpm -qpl          work/packages/rpm/kuspad-plus-plus-8.9.9.1-alt1.141.x86_64.rpm
 ```
 
 ## Private rpmbuild toolchain (host untouched)
@@ -55,14 +55,14 @@ the MD5 field in the binary pkglist record), and extracts everything with
 ```
 packaging/fetch-rpmbuild.sh /tmp/rpmbuild-toolchain          # once per machine
 packaging/build-rpm.sh <portable.tar.xz> /tmp/rpmbuild-toolchain
-# artifact: work/packages/rpm/notepad-plus-plus-8.9.9.1-alt1.<count>.x86_64.rpm
+# artifact: work/packages/rpm/kuspad-plus-plus-8.9.9.1-alt1.<count>.x86_64.rpm
 ```
 
 The build runs inside a bubblewrap namespace: the toolchain additions are merged
 into a private copy of `/usr/lib/rpm` bound over the real one (overlay copy-up of
 host directories is impossible in this doubly-namespaced environment, but a
 complete merged replacement needs no copy-up). ALT policy refuses builds as
-root, so the namespace keeps the real user id. `notepad-plus-plus.spec` is the
+root, so the namespace keeps the real user id. `kuspad-plus-plus.spec` is the
 template — pure ASCII, because rpm 4.13 rejects spec files with non-printable
 bytes in the C locale.
 
@@ -110,9 +110,9 @@ PKG_CONFIG_PATH=… NPP_QT_CORE5COMPAT_INCLUDE=… python3 -B tests/rpm-package.
 ## User installation (documented, not performed here)
 
 ```
-sudo rpm -Uvh notepad-plus-plus-8.9.9.1-alt1.141.x86_64.rpm      # install or upgrade
-notepad-plus-plus                                              # run
-sudo rpm -e notepad-plus-plus                                  # erase (own files only)
+sudo rpm -Uvh kuspad-plus-plus-8.9.9.1-alt1.141.x86_64.rpm      # install or upgrade
+kuspad-plus-plus                                              # run
+sudo rpm -e kuspad-plus-plus                                  # erase (own files only)
 ```
 
 On ALT p11 the requires are satisfied by the standard branch packages

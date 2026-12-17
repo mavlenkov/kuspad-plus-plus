@@ -219,7 +219,7 @@ void stageUi(QMainWindow &window)
 			check(warning.text() == wantWarning, "exact space warning of the original");
 		else
 			check(warning.text().contains(QStringLiteral("1")), "translated space warning present");
-		QSettings store(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+		QSettings store(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 		store.sync();
 		check(store.value(QStringLiteral("WordChars/useDefault")).toBool() == false, "custom mode persisted");
 		check(store.value(QStringLiteral("WordChars/charsAdded")).toString() == QStringLiteral("- "), "custom characters persisted verbatim");

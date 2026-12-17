@@ -263,7 +263,7 @@ void schedule()
 	if (qEnvironmentVariableIsSet("PREVIEW_FIND_HISTORY_LIMIT"))
 	{
 		const int limit = qEnvironmentVariableIntValue("PREVIEW_FIND_HISTORY_LIMIT");
-		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 		if (!limit)
 			check(!prefs.value("Search/Finds").toStringList().isEmpty()
 				&& prefs.value("Search/Replacements").toStringList().size() > 1, "both histories exist before setting the limit to zero");

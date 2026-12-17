@@ -69,4 +69,4 @@ python3 -B tests/xmltools.py   # full regression on a private X11 display
 Manual check: `printf '<a x="1" y="2"><b>hi</b></a>' > /tmp/t.xml`, start
 `./run.sh -nosession /tmp/t.xml`, then use **Plugins → XML Tools**. Plugins load
 from `<binary>/plugins/<name>/<name>.so` and from the user config plugins
-directory (`$XDG_CONFIG_HOME/notepad-plus-plus/linux-preview/plugins/`).
+directory (`$XDG_CONFIG_HOME/kuspad-plus-plus/linux-preview/plugins/`).

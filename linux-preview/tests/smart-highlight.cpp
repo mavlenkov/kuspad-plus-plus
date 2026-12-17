@@ -72,7 +72,7 @@ void settle(int ms = 150)
 
 struct Store : QSettings
 {
-	Store() : QSettings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview")) { sync(); }
+	Store() : QSettings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus")) { sync(); }
 };
 
 void selectIn(ScintillaEditBase &page, sptr_t anchor, sptr_t caret)

@@ -84,7 +84,7 @@ void setup(QMainWindow &window, QTabWidget &tabs, const QString &docPath)
 	// A normal unsaved edit, then wait for the automatic checkpoint to commit it.
 	page->send(SCI_GOTOPOS, page->send(SCI_GETLENGTH));
 	page->sends(SCI_ADDTEXT, 9, "goodedit\n");
-	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	const QDir session(QFileInfo(settings.fileName()).dir().filePath("session"));
 	QByteArray checkpoint;
 	QString backupFile;

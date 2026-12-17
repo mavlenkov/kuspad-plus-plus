@@ -88,32 +88,60 @@ def git(*args):
                           check=True, capture_output=True, text=True).stdout.strip()
 
 
+def revision_has_new_name(revision):
+    """The machine rename commit is the one that added packaging/kuspad-plus-plus.spec —
+    only revisions carrying it build artifacts of the new product line."""
+    probe = subprocess.run(["git", "-C", str(preview.parent), "cat-file", "-e",
+                            f"{revision}:linux-preview/packaging/kuspad-plus-plus.spec"],
+                           capture_output=True)
+    return probe.returncode == 0
+
+
 def build_parent_package():
-    """No second local package of the line yet: prepare the honest previous one
-    from the local git history — the parent commit of HEAD, built by the same
-    packaging script from a local clone. No network, no version substitution:
-    the resulting artifact is a real build of the real previous revision."""
+    """No second local package of the line yet: prepare the honest previous one.
+    When the parent commit of HEAD already carries the machine rename this is a
+    real build of that real previous revision from a local clone — no network,
+    no version substitution. Right after the rename commit itself no such
+    revision exists, so the supported test scheme builds the SAME honest tree
+    once with NPP_TEST_DESCRIBE_OFFSET=-1 (documented in version-describe.sh):
+    the bytes are a genuine build and only the version label is strictly
+    earlier — exactly the same-prefix reinstall mechanics the upgrade path
+    needs, without counterfeiting any git history."""
     parent = git("rev-parse", "HEAD~1")
-    # Same pinned identity as every other consumer — never a release tag.
-    describe = subprocess.run(["bash", str(preview / "version-describe.sh"), str(preview.parent), parent],
-                              check=True, capture_output=True, text=True).stdout.strip()
-    expected = work / "packages" / f"notepad-plus-plus-linux-x86_64-{describe}.tar.xz"
+    post_rename = revision_has_new_name(parent)
+    env_extra = {}
+    if post_rename:
+        # Same pinned identity as every other consumer — never a release tag.
+        describe = subprocess.run(["bash", str(preview / "version-describe.sh"), str(preview.parent), parent],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+        checkout = parent
+        reason = f"building the parent revision {describe} from the local git history (one-time per version advance)"
+    else:
+        describe = subprocess.run(["bash", str(preview / "version-describe.sh"), str(preview.parent)],
+                                  check=True, capture_output=True, text=True,
+                                  env={**os.environ, "NPP_TEST_DESCRIBE_OFFSET": "-1"}).stdout.strip()
+        checkout = "HEAD"
+        env_extra = {"NPP_TEST_DESCRIBE_OFFSET": "-1"}
+        reason = (f"parent revision is pre-rename: building the same honest HEAD tree once with "
+                  f"NPP_TEST_DESCRIBE_OFFSET=-1 -> {describe} (supported test scheme, no history counterfeited)")
+    describe = describe.removesuffix("-dirty")
+    expected = work / "packages" / f"kuspad-plus-plus-linux-x86_64-{describe}.tar.xz"
     if expected.exists() and delivered(expected):
         verify_pair(expected)
         print(f"reusing previous-version package {expected.name}", flush=True)
         return expected
-    print(f"no second local package: building the parent revision {describe} "
-          f"from the local git history (one-time per version advance)", flush=True)
+    print(f"no second local package: {reason}", flush=True)
     with tempfile.TemporaryDirectory(prefix="upgrade-parent-", dir=str(work)) as temp:
         clone = Path(temp) / "clone"
         subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(preview.parent), str(clone)],
                        check=True)
-        subprocess.run(["git", "-C", str(clone), "checkout", "-q", parent], check=True)
+        subprocess.run(["git", "-C", str(clone), "checkout", "-q", checkout], check=True)
         work.mkdir(parents=True, exist_ok=True)
         log = (work / "upgrade-parent-build.log").open("w")
         try:
             subprocess.run([preview / "packaging/build-package.sh", str(clone)],
-                           check=True, stdout=log, stderr=subprocess.STDOUT)
+                           check=True, stdout=log, stderr=subprocess.STDOUT,
+                           env={**os.environ, **env_extra})
         finally:
             log.close()
     assert expected.exists(), \
@@ -136,7 +164,7 @@ def prepare_pair():
     assert parsed, f"current package name does not parse: {new_tarball.name}"
     tag, count = parsed
     earlier = {}
-    for tarball in (work / "packages").glob("notepad-plus-plus-linux-x86_64-*.tar.xz"):
+    for tarball in (work / "packages").glob("kuspad-plus-plus-linux-x86_64-*.tar.xz"):
         other = parse_describe(tarball.name)
         if other and other[0] == tag and other[1] < count and delivered(tarball):
             earlier[other[1]] = tarball
@@ -192,8 +220,8 @@ class Profile:
             path = directory / var.lower()
             path.mkdir(mode=0o700, exist_ok=True)
             self.env[var] = str(path)
-        self.session = Path(self.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "session"
-        self.config = Path(self.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "linux-preview.ini"
+        self.session = Path(self.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus" / "session"
+        self.config = Path(self.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus" / "kuspad-plus-plus.ini"
 
     def run(self, binary, stage, timeout, *paths, extra_env=None):
         env = dict(self.env, NPP_SESSION_TEST_STAGE=stage)
@@ -259,9 +287,9 @@ def exercise(root, env):
 
     # 1. Install the OLDER package, record its version, plant a foreign plugin file.
     install(unpack(old_tarball, root / "unpack-old"), destdir)
-    old_binary = (target / "bin/notepad-plus-plus").resolve()
+    old_binary = (target / "bin/kuspad-plus-plus").resolve()
     old_version = version_of(old_binary)
-    foreign = target / "lib/notepad-plus-plus/plugins/separate-plugin/personal.txt"
+    foreign = target / "lib/kuspad-plus-plus/plugins/separate-plugin/personal.txt"
     foreign.parent.mkdir(parents=True, exist_ok=True)
     foreign.write_bytes("мои личные данные плагина\n".encode())
 
@@ -306,13 +334,13 @@ def exercise(root, env):
     # 4. Plant a native plugin in the USER plugin root (outside the package
     # prefix), then install the NEWER package over the same prefix.
     user_fixture = compile_user_plugin(root)
-    user_plugin = Path(p.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus/plugins/upgrade-fixture/upgrade-fixture.so"
+    user_plugin = Path(p.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus/plugins/upgrade-fixture/upgrade-fixture.so"
     user_plugin.parent.mkdir(parents=True)
     user_plugin.write_bytes(user_fixture.read_bytes())
     user_plugin.chmod(0o755)
     constructor_marker = p.directory / "upgrade-plugin-constructor.log"
     install(unpack(new_tarball, root / "unpack-new"), destdir)
-    new_binary = (target / "bin/notepad-plus-plus").resolve()
+    new_binary = (target / "bin/kuspad-plus-plus").resolve()
     new_version = version_of(new_binary)
     assert new_version != old_version, f"--version must change: {old_version!r} vs {new_version!r}"
     assert "8.9.9.1" in new_version

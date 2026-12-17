@@ -4,7 +4,7 @@
 Shared by build-package.sh (payload assembly) and tests/app-icon.py (the
 reference artwork the Qt window icon is compared against), so both always
 mean exactly the same pixels. Usage: ico-extract.py <input.ico> <out_root>;
-writes <out_root>/<size>x<size>/apps/notepad-plus-plus.png for each of
+writes <out_root>/<size>x<size>/apps/kuspad-plus-plus.png for each of
 16/32/48/64/128/256 and fails if any layer is missing."""
 import os
 import struct
@@ -60,7 +60,7 @@ def extract(ico_path, out_root):
             raise SystemExit(f'missing {expected}x{expected} 32-bit layer in {os.path.basename(ico_path)}')
         dst_dir = os.path.join(out_root, f'{expected}x{expected}', 'apps')
         os.makedirs(dst_dir, exist_ok=True)
-        with open(os.path.join(dst_dir, 'notepad-plus-plus.png'), 'wb') as out:
+        with open(os.path.join(dst_dir, 'kuspad-plus-plus.png'), 'wb') as out:
             out.write(extracted[expected])
     return sorted(extracted)
 

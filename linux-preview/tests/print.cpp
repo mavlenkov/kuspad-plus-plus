@@ -431,7 +431,7 @@ bool waitFile(const QString &path, int timeoutMs)
 QString iniPath()
 {
 	return QSettings(QSettings::IniFormat, QSettings::UserScope,
-		QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview")).fileName();
+		QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus")).fileName();
 }
 
 void writePrintSetting(const QString &key, const QVariant &value)

@@ -92,7 +92,7 @@ void dateTime(QMainWindow &window, ScintillaEditBase &page)
 	check(contents(page) == "ab\n", "selection replacement is one undo step");
 
 	// Reverse order setting: date then time.
-	QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	prefs.setValue(QStringLiteral("dateTime/reverseDefaultOrder"), true);
 	prefs.sync();
 	page.send(SCI_SETSELECTION, 0, 0);
@@ -460,7 +460,7 @@ void searchInternet(QMainWindow &window, QTabWidget &tabs, ScintillaEditBase &pa
 	check(contents(page) == "search hello world end\n", "document untouched by the search");
 
 	// Engine choice from the settings: StackOverflow.
-	QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	prefs.setValue(QStringLiteral("searchEngine/choice"), 5);
 	prefs.sync();
 	page.send(SCI_SETSELECTION, 7, 12); // "hello"
@@ -508,7 +508,7 @@ void searchInternet(QMainWindow &window, QTabWidget &tabs, ScintillaEditBase &pa
 
 	// A template with its own parameters and fragment keeps them; multiple
 	// $(CURRENT_WORD) occurrences are all substituted.
-	QSettings prefs2(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings prefs2(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	prefs2.setValue(QStringLiteral("searchEngine/choice"), 0);
 	prefs2.setValue(QStringLiteral("searchEngine/custom"), QStringLiteral("https://example.com/find?lang=cpp&q=$(CURRENT_WORD)&x=$(CURRENT_WORD)#sec"));
 	prefs2.sync();

@@ -28,7 +28,7 @@ def exercise(root, env):
     source = profile.directory / sessions.edited
     current = profile.session / "session.xml"
     previous = profile.session / "session.xml.bak"
-    config = Path(profile.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "linux-preview.ini"
+    config = Path(profile.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus" / "kuspad-plus-plus.ini"
     config.parent.mkdir()
     config.write_text("[Backup]\nIntervalSeconds=1\n", encoding="utf-8")
     base = source.read_bytes()
@@ -54,7 +54,7 @@ def exercise(root, env):
 
     env = dict(profile.env, NPP_SESSION_TEST_STAGE="fallback-use", NPP_FALLBACK_EXPECT=(base + first).decode(),
                NPP_FALLBACK_ADD=resumed.decode())
-    with subprocess.Popen([sessions.work / "npp-linux-preview"], cwd=profile.directory, env=env) as app:
+    with subprocess.Popen([sessions.work / "kuspad-plus-plus"], cwd=profile.directory, env=env) as app:
         try:
             until = time.monotonic() + 15
             while True:

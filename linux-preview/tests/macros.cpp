@@ -103,7 +103,7 @@ struct Editor
 };
 
 
-QString configDir() { return qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/notepad-plus-plus"); }
+QString configDir() { return qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/kuspad-plus-plus"); }
 
 // Drives the modal sequence of ONE save attempt and nothing else. The whole
 // sequence of the original — the name dialog, then the refusal warning when
@@ -199,7 +199,7 @@ void writeShortcuts(const QByteArray &bytes)
 	check(file.open(QIODevice::WriteOnly | QIODevice::Truncate), "shortcuts.xml writable");
 	check(file.write(bytes) == bytes.size(), "shortcuts.xml fully written");
 	file.close();
-	QSettings settings(configDir() + QStringLiteral("/linux-preview.ini"), QSettings::IniFormat);
+	QSettings settings(configDir() + QStringLiteral("/kuspad-plus-plus.ini"), QSettings::IniFormat);
 	settings.setValue(QStringLiteral("run/shortcutsTrustedHash"),
 		QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex()));
 	settings.sync();
@@ -1398,7 +1398,7 @@ void fileOperations(Editor &e)
 	openTab->sends(SCI_REPLACESEL, 0, dirtyExtra.constData());
 	check(openTab->send(SCI_GETMODIFY), "buffer dirty for the disk-preference check");
 	{
-		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 		prefs.setValue(QStringLiteral("Search/FiF_ignoreunsavedChangesInOpenedFiles"), true);
 		prefs.sync();
 	}
@@ -1423,7 +1423,7 @@ void fileOperations(Editor &e)
 		check(buffer == dirtyBuffer && openTab->send(SCI_GETMODIFY), "disk preference leaves the dirty buffer untouched");
 	}
 	{
-		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+		QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 		prefs.remove(QStringLiteral("Search/FiF_ignoreunsavedChangesInOpenedFiles"));
 		prefs.sync();
 	}
@@ -1910,7 +1910,7 @@ void shortwriteChecks(Editor &e)
 	check(after.contains("pad0"), "retry preserves the padding commands");
 	check(after.contains("<PluginCommands"), "retry preserves foreign sections");
 	// The trust channel confirms exactly these bytes.
-	QSettings settings(configDir() + QStringLiteral("/linux-preview.ini"), QSettings::IniFormat);
+	QSettings settings(configDir() + QStringLiteral("/kuspad-plus-plus.ini"), QSettings::IniFormat);
 	const QString trusted = settings.value(QStringLiteral("run/shortcutsTrustedHash")).toString();
 	check(trusted == QString::fromLatin1(QCryptographicHash::hash(after, QCryptographicHash::Sha256).toHex()),
 		"trust hash matches the published bytes");

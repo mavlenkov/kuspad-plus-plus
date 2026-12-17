@@ -131,7 +131,7 @@ def run_editor(env, stage, root, probe):
         log = open(os.path.join(os.environ["VM_LOGDIR"], f"editor-{platform_tag}-{stage}.log"), "wb")
     else:
         log = (root / f"editor-{stage}.log").open("wb")
-    return subprocess.Popen([str(preview / "work/npp-linux-preview"), "-nosession"],
+    return subprocess.Popen([str(preview / "work/kuspad-plus-plus"), "-nosession"],
                             env=env, stdout=log, stderr=subprocess.STDOUT), log
 
 

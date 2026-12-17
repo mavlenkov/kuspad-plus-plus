@@ -128,10 +128,10 @@ with open("большой.py", "w", encoding="utf-8") as out:
 PYFIX
     for language in english russian; do
         timeout 30s "${probe_env[@]}" PREVIEW_FL_STAGE=behave NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -multiInst -nosession "классы.cpp" "датчики.py" plain.txt
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "классы.cpp" "датчики.py" plain.txt
     done
     timeout 40s "${probe_env[@]}" PREVIEW_FL_STAGE=big NPP_UI_LANGUAGE=english \
-        "$preview/work/npp-linux-preview" -multiInst -nosession "большой.py"
+        "$preview/work/kuspad-plus-plus" -multiInst -nosession "большой.py"
 
     # The original command-line language route: getLangIDFromStr resolves the
     # hidden embedded-JavaScript name "javascript" before the standalone
@@ -151,15 +151,15 @@ Path("jscli/expected-extension.json").write_text(json.dumps(expected, ensure_asc
 JSEXPECTED
     timeout 30s "${probe_env[@]}" PREVIEW_FL_STAGE=cli-javascript PREVIEW_FL_ROUTE=cli \
         PREVIEW_FL_EXPECTED=jscli/expected-cli.json NPP_UI_LANGUAGE=english \
-        "$preview/work/npp-linux-preview" -nosession -ljavascript jscli/unitTest
+        "$preview/work/kuspad-plus-plus" -nosession -ljavascript jscli/unitTest
     timeout 30s "${probe_env[@]}" PREVIEW_FL_STAGE=cli-javascript PREVIEW_FL_ROUTE=extension \
         PREVIEW_FL_EXPECTED=jscli/expected-extension.json NPP_UI_LANGUAGE=english \
-        "$preview/work/npp-linux-preview" -nosession jscli/unitTest.js
+        "$preview/work/kuspad-plus-plus" -nosession jscli/unitTest.js
 
     # The user profile functionList directory wins over the installed rules
     # for its language; every other language keeps the installed definition.
     ovrcfg="$case_dir/ovrcfg"
-    user_rules="$ovrcfg/notepad-plus-plus/functionList"
+    user_rules="$ovrcfg/kuspad-plus-plus/functionList"
     mkdir -m 700 -p "$user_rules"
     cat > "$user_rules/python.xml" <<'OVRX'
 <?xml version="1.0" encoding="UTF-8" ?>
@@ -178,23 +178,23 @@ OVRX
     printf '## MARKER-CUSTOM-RULE\ndef alpha():\n    pass\n' > "замена.py"
     printf 'int installedAlpha() { return 0; }\n' > "установленный.cpp"
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$ovrcfg" PREVIEW_FL_STAGE=override NPP_UI_LANGUAGE=english \
-        "$preview/work/npp-linux-preview" -nosession "замена.py" "установленный.cpp"
+        "$preview/work/kuspad-plus-plus" -nosession "замена.py" "установленный.cpp"
 
     # Layout boundary of the original in ordinary and temporary windows.
     cfg="$case_dir/flcfg"
     mkdir -m 700 -p "$cfg"
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_FL_STAGE=layout NPP_UI_LANGUAGE=english \
-        "$preview/work/npp-linux-preview" "классы.cpp"
+        "$preview/work/kuspad-plus-plus" "классы.cpp"
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_FL_STAGE=layout PREVIEW_FL_EXPECT_VISIBLE=1 NPP_UI_LANGUAGE=english \
-        "$preview/work/npp-linux-preview"
+        "$preview/work/kuspad-plus-plus"
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_FL_STAGE=nosession-off NPP_UI_LANGUAGE=english \
-        "$preview/work/npp-linux-preview" -nosession
+        "$preview/work/kuspad-plus-plus" -nosession
     for language in english russian; do
         timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_FL_STAGE=layout PREVIEW_FL_EXPECT_VISIBLE=1 PREVIEW_FL_SET_KEEP=1 NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview"
+            "$preview/work/kuspad-plus-plus"
     done
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_FL_STAGE=nosession-on NPP_UI_LANGUAGE=english \
-        "$preview/work/npp-linux-preview" -nosession
+        "$preview/work/kuspad-plus-plus" -nosession
 
     # Upstream fixture coverage: every language directory of
     # PowerEditor/Test/FunctionList with a unitTest pair is parsed through the
@@ -220,7 +220,7 @@ OVRX
         [[ $name == javascript ]] && langname="javascript.js"
         if timeout 30s "${probe_env[@]}" PREVIEW_FL_STAGE=coverage PREVIEW_FL_LANG_NAME="$langname" \
             PREVIEW_FL_EXPECTED="$cov/expected.json" NPP_UI_LANGUAGE=english \
-            "$preview/work/npp-linux-preview" -nosession "$cov/unitTest" > "$cov/out.log" 2>&1; then
+            "$preview/work/kuspad-plus-plus" -nosession "$cov/unitTest" > "$cov/out.log" 2>&1; then
             covered=$((covered + 1))
         else
             echo "COVERAGE-FAIL $name" >&2
@@ -246,7 +246,7 @@ Path(sys.argv[2]).write_text(json.dumps(expected, ensure_ascii=False, separators
 LFEXPECTED
     timeout 30s "${probe_env[@]}" PREVIEW_FL_STAGE=coverage PREVIEW_FL_LANG_NAME=bash \
         PREVIEW_FL_EXPECTED="$lf/expected.json" NPP_UI_LANGUAGE=english \
-        "$preview/work/npp-linux-preview" -nosession "$lf/unitTest" > "$lf/out.log" 2>&1 || {
+        "$preview/work/kuspad-plus-plus" -nosession "$lf/unitTest" > "$lf/out.log" 2>&1 || {
             echo "COVERAGE-FAIL bash-lf" >&2
             cat "$lf/out.log" >&2
             exit 1
@@ -296,7 +296,7 @@ FIXTURE
     for clone in no yes; do
         for language in english russian; do
             timeout 50s "${probe_env[@]}" PREVIEW_MAP_STAGE=operate PREVIEW_MAP_CLONE="$clone" NPP_UI_LANGUAGE="$language" \
-                "$preview/work/npp-linux-preview" -multiInst -nosession "Первый.txt" "Второй.txt" "код.cpp" "перенос.txt" "одна-строка.txt" "карта-конец.txt" "карта-конец-2.txt" "карта-конец-3.txt"
+                "$preview/work/kuspad-plus-plus" -multiInst -nosession "Первый.txt" "Второй.txt" "код.cpp" "перенос.txt" "одна-строка.txt" "карта-конец.txt" "карта-конец-2.txt" "карта-конец-3.txt"
         done
     done
     # The docking boundary of the original on ordinary and temporary windows,
@@ -307,31 +307,31 @@ FIXTURE
         cfg="$case_dir/mapcfg-$language"
         mkdir -m 700 -p "$cfg"
         timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_MAP_STAGE=layoutopen NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" "Первый.txt"
+            "$preview/work/kuspad-plus-plus" "Первый.txt"
         timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_MAP_STAGE=layoutverify NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview"
+            "$preview/work/kuspad-plus-plus"
         timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_MAP_STAGE=tempoff NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -nosession
+            "$preview/work/kuspad-plus-plus" -nosession
         timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_MAP_STAGE=layoutverify PREVIEW_MAP_SET_KEEP=1 NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview"
+            "$preview/work/kuspad-plus-plus"
         timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_MAP_STAGE=tempon NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -nosession
+            "$preview/work/kuspad-plus-plus" -nosession
         fresh="$case_dir/mapfresh-$language"
         mkdir -m 700 -p "$fresh"
         timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$fresh" PREVIEW_MAP_STAGE=freshtemp NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -nosession
+            "$preview/work/kuspad-plus-plus" -nosession
         timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$fresh" PREVIEW_MAP_STAGE=layoutverify NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview"
+            "$preview/work/kuspad-plus-plus"
     done
     exit 0
 fi
 if [[ $probe == window-order-session ]]; then
-    mkdir -p notepad-plus-plus
-    printf '[Backup]\nIntervalSeconds=1\n' > notepad-plus-plus/linux-preview.ini
+    mkdir -p kuspad-plus-plus
+    printf '[Backup]\nIntervalSeconds=1\n' > kuspad-plus-plus/kuspad-plus-plus.ini
     touch -d '@1700000000.123456800' second.txt
     touch -d '@1700000000.123456700' unicode.txt
-    timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE=english "$preview/work/npp-linux-preview" second.txt unicode.txt
-    timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE=english PREVIEW_TEST_RESTART=1 "$preview/work/npp-linux-preview"
+    timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE=english "$preview/work/kuspad-plus-plus" second.txt unicode.txt
+    timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE=english PREVIEW_TEST_RESTART=1 "$preview/work/kuspad-plus-plus"
     exit 0
 fi
 if [[ $probe == dock-layout ]]; then
@@ -339,7 +339,7 @@ if [[ $probe == dock-layout ]]; then
         args=()
         case $stage in isolated|keep-document) args=(-nosession) ;; esac
         timeout 30s "${probe_env[@]}" PREVIEW_DOCK_STAGE="$stage" NPP_UI_LANGUAGE=english \
-            "$preview/work/npp-linux-preview" "${args[@]}"
+            "$preview/work/kuspad-plus-plus" "${args[@]}"
     done
     exit 0
 fi
@@ -354,12 +354,12 @@ if [[ $probe == platform-language ]]; then
         desktop=ru_RU
         [[ $language == english ]] || desktop=en_US
         timeout 20s env HOME="$case_dir/home" "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop" \
-            NPP_UI_LANGUAGE="$language" "$preview/work/npp-linux-preview" -nosession second.txt
+            NPP_UI_LANGUAGE="$language" "$preview/work/kuspad-plus-plus" -nosession second.txt
     done
     # The live EN→RU switch on the same private KDE session: a native chooser
     # is opened before and after the in-place language switch.
-    timeout 25s env HOME="$case_dir/home" "${probe_env[@]}" LC_ALL=en_US.UTF-8 LANGUAGE=en_US         NPP_UI_LANGUAGE=english PREVIEW_PLATFORM_LIVE=first-use "$preview/work/npp-linux-preview" -nosession second.txt
-    timeout 25s env HOME="$case_dir/home" "${probe_env[@]}" LC_ALL=en_US.UTF-8 LANGUAGE=en_US         NPP_UI_LANGUAGE=english PREVIEW_PLATFORM_LIVE=after-open "$preview/work/npp-linux-preview" -nosession second.txt
+    timeout 25s env HOME="$case_dir/home" "${probe_env[@]}" LC_ALL=en_US.UTF-8 LANGUAGE=en_US         NPP_UI_LANGUAGE=english PREVIEW_PLATFORM_LIVE=first-use "$preview/work/kuspad-plus-plus" -nosession second.txt
+    timeout 25s env HOME="$case_dir/home" "${probe_env[@]}" LC_ALL=en_US.UTF-8 LANGUAGE=en_US         NPP_UI_LANGUAGE=english PREVIEW_PLATFORM_LIVE=after-open "$preview/work/kuspad-plus-plus" -nosession second.txt
     exit 0
 fi
 if [[ $probe == new-document ]]; then
@@ -367,13 +367,13 @@ if [[ $probe == new-document ]]; then
         export NPP_UI_LANGUAGE="$language" XDG_CONFIG_HOME="$case_dir/$language"
         mkdir -m 700 "$XDG_CONFIG_HOME"
         for stage in setup restart; do
-            timeout 30s "${probe_env[@]}" LC_ALL=C.UTF-8 PREVIEW_NEW_DOCUMENT_STAGE="$stage" "$preview/work/npp-linux-preview" -nosession
+            timeout 30s "${probe_env[@]}" LC_ALL=C.UTF-8 PREVIEW_NEW_DOCUMENT_STAGE="$stage" "$preview/work/kuspad-plus-plus" -nosession
         done
     done
     if [[ $(LC_ALL=ru_RU.cp1251 locale charmap 2>/dev/null) == CP1251 ]]; then
         mkdir -m 700 "$case_dir/ansi"
         timeout 30s "${probe_env[@]}" LC_ALL=ru_RU.cp1251 NPP_UI_LANGUAGE=russian XDG_CONFIG_HOME="$case_dir/ansi" \
-            PREVIEW_NEW_DOCUMENT_STAGE=ansi "$preview/work/npp-linux-preview" -nosession
+            PREVIEW_NEW_DOCUMENT_STAGE=ansi "$preview/work/kuspad-plus-plus" -nosession
     fi
     exit 0
 fi
@@ -381,10 +381,10 @@ if [[ $probe == editor-context ]]; then
     custom_xml='<NotepadPlus><ScintillaContextMenu><Item MenuEntryName="Edit" MenuItemName="Paste"/><Item MenuEntryName="Edit" MenuItemName="Cut"/><Item id="0"/><Item MenuEntryName="Edit" MenuItemName="Copy" ItemNameAs="Copy Alias"/><Item FolderName="Style all occurrences of token" TranslateID="contextMenu-styleAlloccurrencesOfToken" id="43022" ItemNameAs="Mark Alias"/><Item FolderName="Style all occurrences of token" TranslateID="contextMenu-styleAlloccurrencesOfToken" PluginEntryName="XML Tools" PluginCommandItemName="Pretty print" ItemNameAs="Pretty Alias"/><Item FolderName="Операции QA" MenuEntryName="Edit" MenuItemName="Delete" ItemNameAs="Delete Alias"/><Item id="0"/><Item MenuEntryName="Edit" MenuItemName="Undo"/><Item MenuEntryName="Edit" MenuItemName="Redo"/><Item MenuEntryName="Edit" MenuItemName="Select all"/></ScintillaContextMenu></NotepadPlus>'''
     reordered_xml='<NotepadPlus><ScintillaContextMenu><Item MenuEntryName="Edit" MenuItemName="Undo"/><Item MenuEntryName="Edit" MenuItemName="Paste"/><Item MenuEntryName="Edit" MenuItemName="Cut"/><Item id="0"/><Item MenuEntryName="Edit" MenuItemName="Copy" ItemNameAs="Copy Alias"/><Item FolderName="Style all occurrences of token" TranslateID="contextMenu-styleAlloccurrencesOfToken" id="43022" ItemNameAs="Mark Alias"/><Item FolderName="Style all occurrences of token" TranslateID="contextMenu-styleAlloccurrencesOfToken" PluginEntryName="XML Tools" PluginCommandItemName="Pretty print" ItemNameAs="Pretty Alias"/><Item FolderName="Операции QA" MenuEntryName="Edit" MenuItemName="Delete" ItemNameAs="Delete Alias"/><Item id="0"/><Item MenuEntryName="Edit" MenuItemName="Redo"/><Item MenuEntryName="Edit" MenuItemName="Select all"/></ScintillaContextMenu></NotepadPlus>'''
     reordered_b64=$(printf '%s' "$reordered_xml" | base64 -w0)
-    binary=${NPP_CONTEXT_BINARY:-$preview/work/npp-linux-preview}
+    binary=${NPP_CONTEXT_BINARY:-$preview/work/kuspad-plus-plus}
     for language in english russian; do
         export XDG_CONFIG_HOME="$case_dir/$language/настройки с пробелами"
-        config="$XDG_CONFIG_HOME/notepad-plus-plus"
+        config="$XDG_CONFIG_HOME/kuspad-plus-plus"
         mkdir -p "$config"
         timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="$language" PREVIEW_CONTEXT_STAGE=default             "$binary" -nosession second.txt unicode.txt
         printf '%s' "$custom_xml" > "$config/contextMenu.xml"
@@ -392,8 +392,8 @@ if [[ $probe == editor-context ]]; then
         timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="$language" PREVIEW_CONTEXT_STAGE=restart             "$binary" -nosession second.txt unicode.txt
         broken_profile="$case_dir/$language/битый профиль"
         export XDG_CONFIG_HOME="$broken_profile"
-        mkdir -p "$broken_profile/notepad-plus-plus"
-        printf '<NotepadPlus><ScintillaContextMenu>' > "$broken_profile/notepad-plus-plus/contextMenu.xml"
+        mkdir -p "$broken_profile/kuspad-plus-plus"
+        printf '<NotepadPlus><ScintillaContextMenu>' > "$broken_profile/kuspad-plus-plus/contextMenu.xml"
         timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="$language" PREVIEW_CONTEXT_STAGE=broken             "$binary" -nosession second.txt unicode.txt
     done
     unset XDG_CONFIG_HOME
@@ -406,23 +406,23 @@ if [[ $probe == preferences-language || $probe == file-language || $probe == doc
     fi
     for index in "${!languages[@]}"; do
         timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="${languages[index]}" PREVIEW_FILE_DETECTION_STAGE="$((index + 1))" \
-            "$preview/work/npp-linux-preview" -nosession second.txt unicode.txt
+            "$preview/work/kuspad-plus-plus" -nosession second.txt unicode.txt
     done
     if [[ $probe == encodings && $(LC_ALL=ru_RU.cp1251 locale charmap 2>/dev/null) == CP1251 ]]; then
         timeout 30s "${probe_env[@]}" LC_ALL=ru_RU.cp1251 NPP_UI_LANGUAGE=russian PREVIEW_TEST_SYSTEM_ANSI=1 \
-            "$preview/work/npp-linux-preview" -nosession second.txt
+            "$preview/work/kuspad-plus-plus" -nosession second.txt
     fi
     if [[ $probe == encodings ]]; then
         # The MISC autodetect checkbox: both languages exercise the real control
         # on independent fresh profiles, then the english profile is restarted —
         # the ui stage leaves the box unchecked on purpose, so the persist stage
         # proves the off state and its behavior survive a restart.
-        echofresh() { local d; d=$(mktemp -d -p "$case_dir" ecfg.XXXXXX); mkdir -m 700 -p "$d/notepad-plus-plus"; printf '%s' "$d"; }
+        echofresh() { local d; d=$(mktemp -d -p "$case_dir" ecfg.XXXXXX); mkdir -m 700 -p "$d/kuspad-plus-plus"; printf '%s' "$d"; }
         encfg_en=$(echofresh)
         encfg_ru=$(echofresh)
-        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$encfg_en" PREVIEW_ENCODING_STAGE=ui NPP_UI_LANGUAGE=english             "$preview/work/npp-linux-preview" -multiInst -nosession second.txt
-        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$encfg_ru" PREVIEW_ENCODING_STAGE=ui NPP_UI_LANGUAGE=russian             "$preview/work/npp-linux-preview" -multiInst -nosession second.txt
-        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$encfg_en" PREVIEW_ENCODING_STAGE=persist NPP_UI_LANGUAGE=english             "$preview/work/npp-linux-preview" -multiInst -nosession second.txt
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$encfg_en" PREVIEW_ENCODING_STAGE=ui NPP_UI_LANGUAGE=english             "$preview/work/kuspad-plus-plus" -multiInst -nosession second.txt
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$encfg_ru" PREVIEW_ENCODING_STAGE=ui NPP_UI_LANGUAGE=russian             "$preview/work/kuspad-plus-plus" -multiInst -nosession second.txt
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$encfg_en" PREVIEW_ENCODING_STAGE=persist NPP_UI_LANGUAGE=english             "$preview/work/kuspad-plus-plus" -multiInst -nosession second.txt
     fi
     exit 0
 fi
@@ -432,16 +432,16 @@ if [[ $probe == general-preferences ]]; then
         shift 3
         [[ $# -gt 0 ]] || set -- second.txt unicode.txt
         timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_GENERAL_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
     }
-    fresh() { local d; d=$(mktemp -d -p "$case_dir" cfg.XXXXXX); mkdir -m 700 -p "$d/notepad-plus-plus"; printf '%s' "$d"; }
+    fresh() { local d; d=$(mktemp -d -p "$case_dir" cfg.XXXXXX); mkdir -m 700 -p "$d/kuspad-plus-plus"; printf '%s' "$d"; }
     for language in english russian; do
         runp "$(fresh)" ui "$language"
     done
     # Seeded hidden profile: the persisted configuration of the ui stage, as
     # if the user had checked every Hide box in the real dialog.
     hiddencfg=$(fresh)
-    cat > "$hiddencfg/notepad-plus-plus/linux-preview.ini" <<'INI'
+    cat > "$hiddencfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<'INI'
 [Interface]
 HideMenuBar=true
 HideMenuRightShortcuts=true
@@ -456,13 +456,13 @@ INI
     # its own seeded hidden profile because the persist stage restores the
     # visibility of the shared one at its end.
     guardcfg=$(fresh)
-    cat > "$guardcfg/notepad-plus-plus/linux-preview.ini" <<'INI'
+    cat > "$guardcfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<'INI'
 [Interface]
 HideMenuBar=true
 INI
     runp "$guardcfg" modal-guard english
     navcfg=$(fresh)
-    cat > "$navcfg/notepad-plus-plus/linux-preview.ini" <<'INI'
+    cat > "$navcfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<'INI'
 [Interface]
 HideMenuBar=true
 INI
@@ -477,7 +477,7 @@ INI
     runp "$namecfg" fontverify-name english
     # A vanished family degrades to the system family, the size survives.
     boguscfg=$(fresh)
-    cat > "$boguscfg/notepad-plus-plus/linux-preview.ini" <<'INI'
+    cat > "$boguscfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<'INI'
 [Interface]
 DialogFontName=NoSuchFamilyAnywhere123
 DialogFontSize=12
@@ -487,7 +487,7 @@ INI
     runp "$(fresh)" modes-live english
     # Fast independent F10 presses toggle the loop; copies of one press don't.
     togglecfg=$(fresh)
-    cat > "$togglecfg/notepad-plus-plus/linux-preview.ini" <<'INI'
+    cat > "$togglecfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<'INI'
 [Interface]
 HideMenuBar=true
 INI
@@ -496,7 +496,7 @@ INI
     printf 'Первый
 ' > cyrillic.txt
     scicfg=$(fresh)
-    cat > "$scicfg/notepad-plus-plus/shortcuts.xml" <<'XML'
+    cat > "$scicfg/kuspad-plus-plus/shortcuts.xml" <<'XML'
 <?xml version="1.0" encoding="UTF-8" ?>
 <NotepadPlus>
 	<ScintillaKeys>
@@ -504,12 +504,12 @@ INI
 	</ScintillaKeys>
 </NotepadPlus>
 XML
-    scihash=$(sha256sum "$scicfg/notepad-plus-plus/shortcuts.xml" | cut -d' ' -f1)
+    scihash=$(sha256sum "$scicfg/kuspad-plus-plus/shortcuts.xml" | cut -d' ' -f1)
     printf '[Interface]
 HideMenuBar=true
 [run]
 shortcutsTrustedHash=%s
-' "$scihash" > "$scicfg/notepad-plus-plus/linux-preview.ini"
+' "$scihash" > "$scicfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     runp "$scicfg" scintilla-f10 english cyrillic.txt
     # ini font sizes: invalid 99 falls back to the system size, valid unlisted
     # 13 applies — displayed truth and settings integrity in both.
@@ -517,7 +517,7 @@ shortcutsTrustedHash=%s
         badcfg=$(fresh)
         printf '[Interface]
 DialogFontSize=%s
-' "$bad" > "$badcfg/notepad-plus-plus/linux-preview.ini"
+' "$bad" > "$badcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
         runp "$badcfg" font-invalid english
     done
     # Zoom punctuation keys survive the F-key VK re-dispatch.
@@ -527,7 +527,7 @@ DialogFontSize=%s
     # keypad divide resets the zoom the keypad plus raised, plain input is
     # intact and unbound modifier combinations stay inert.
     keyscfg=$(fresh)
-    cat > "$keyscfg/notepad-plus-plus/shortcuts.xml" <<'XML'
+    cat > "$keyscfg/kuspad-plus-plus/shortcuts.xml" <<'XML'
 <?xml version="1.0" encoding="UTF-8" ?>
 <NotepadPlus>
 	<ScintillaKeys>
@@ -538,10 +538,10 @@ DialogFontSize=%s
 	</ScintillaKeys>
 </NotepadPlus>
 XML
-    keyshash=$(sha256sum "$keyscfg/notepad-plus-plus/shortcuts.xml" | cut -d' ' -f1)
+    keyshash=$(sha256sum "$keyscfg/kuspad-plus-plus/shortcuts.xml" | cut -d' ' -f1)
     printf '[run]
 shortcutsTrustedHash=%s
-' "$keyshash" > "$keyscfg/notepad-plus-plus/linux-preview.ini"
+' "$keyshash" > "$keyscfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     runp "$keyscfg" scintilla-keys english cyrillic.txt
     # Without the binding the same physical press is completely inert.
     runp "$(fresh)" scintilla-unbound english cyrillic.txt
@@ -555,7 +555,7 @@ block = 'Первый\r\nsecond \U0001F600\r\n'
 open('shifted.txt', 'w', encoding='utf-8', newline='').write(block * 80)
 "
     shiftcfg=$(fresh)
-    cat > "$shiftcfg/notepad-plus-plus/shortcuts.xml" <<'XML'
+    cat > "$shiftcfg/kuspad-plus-plus/shortcuts.xml" <<'XML'
 <?xml version="1.0" encoding="UTF-8" ?>
 <NotepadPlus>
 	<ScintillaKeys>
@@ -565,14 +565,14 @@ open('shifted.txt', 'w', encoding='utf-8', newline='').write(block * 80)
 	</ScintillaKeys>
 </NotepadPlus>
 XML
-    shifthash=$(sha256sum "$shiftcfg/notepad-plus-plus/shortcuts.xml" | cut -d' ' -f1)
+    shifthash=$(sha256sum "$shiftcfg/kuspad-plus-plus/shortcuts.xml" | cut -d' ' -f1)
     printf '[run]
 shortcutsTrustedHash=%s
-' "$shifthash" > "$shiftcfg/notepad-plus-plus/linux-preview.ini"
+' "$shifthash" > "$shiftcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     runp "$shiftcfg" scintilla-shifted english shifted.txt
     # F10 deep inside a submenu closes the whole transient chain.
     subcfg=$(fresh)
-    cat > "$subcfg/notepad-plus-plus/linux-preview.ini" <<'INI'
+    cat > "$subcfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<'INI'
 [Interface]
 HideMenuBar=true
 INI
@@ -583,9 +583,9 @@ if [[ $probe == toolbar-preferences ]]; then
     runp() {
         local cfg="$1" stage="$2" language="$3"
         timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_TOOLBAR_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -multiInst -nosession second.txt unicode.txt
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession second.txt unicode.txt
     }
-    fresh() { local d; d=$(mktemp -d -p "$case_dir" cfg.XXXXXX); mkdir -m 700 -p "$d/notepad-plus-plus"; printf '%s' "$d"; }
+    fresh() { local d; d=$(mktemp -d -p "$case_dir" cfg.XXXXXX); mkdir -m 700 -p "$d/kuspad-plus-plus"; printf '%s' "$d"; }
     # Page composition in both languages: exact captions, factory defaults,
     # the Standard-disabled colorization of the original.
     for language in english russian; do
@@ -601,7 +601,7 @@ if [[ $probe == toolbar-preferences ]]; then
     # Seeded visual configuration applied at startup: hidden large toolbar
     # with complete purple recoloring.
     restartcfg=$(fresh)
-    cat > "$restartcfg/notepad-plus-plus/linux-preview.ini" <<'INI'
+    cat > "$restartcfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<'INI'
 [Interface]
 HideToolBar=true
 LightToolBarIconSet=1
@@ -638,7 +638,7 @@ if [[ $probe == ui-language ]]; then
         integrity_env=()
         [[ $expected != german ]] || integrity_env=(PREVIEW_INTEGRITY=1)
         timeout 30s "${probe_env[@]}" LC_ALL="$locale_name" PREVIEW_EXPECT_LANGUAGE="$expected" "${integrity_env[@]}" \
-            PREVIEW_SELECT_LANGUAGE="$choice" "$preview/work/npp-linux-preview" -nosession livetest.txt
+            PREVIEW_SELECT_LANGUAGE="$choice" "$preview/work/kuspad-plus-plus" -nosession livetest.txt
     done
     exit 0
 fi
@@ -652,17 +652,17 @@ int main()
 CPP
     printf '<html>\n</html>\n' > sample.html
     printf '<root>\n</root>\n' > sample.xml
-    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    ini_env() { mkdir -m 700 -p "$1/kuspad-plus-plus"; }
     run_probe() {
         local cfg="$1" stage="$2" language="$3"
         shift 3
         timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_AUTOINSERT_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
     }
     seed_all() {
         # Every auto-insert toggle of the page plus the first user pair, as if
         # the user enabled them all in the real dialog.
-        cat > "$1/notepad-plus-plus/linux-preview.ini" <<'INI'
+        cat > "$1/kuspad-plus-plus/kuspad-plus-plus.ini" <<'INI'
 [AutoInsert]
 parentheses=true
 brackets=true
@@ -698,7 +698,7 @@ INI
     for variant in html xml cpp; do
         tagcfg="$case_dir/ai-tagcfg-$variant"
         ini_env "$tagcfg"
-        printf '[AutoInsert]\nhtmlXmlTag=true\n' > "$tagcfg/notepad-plus-plus/linux-preview.ini"
+        printf '[AutoInsert]\nhtmlXmlTag=true\n' > "$tagcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
         PREVIEW_AUTOINSERT_FILE="$variant" run_probe "$tagcfg" tags english "sample.$variant"
     done
     # Interaction with maintainIndentation, undo, misc and the list icons.
@@ -713,12 +713,12 @@ fi
 if [[ $probe == delimiter ]]; then
     printf 'plain text\n' > sample.txt
     printf 'second tab\n' > tabtwo.txt
-    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    ini_env() { mkdir -m 700 -p "$1/kuspad-plus-plus"; }
     run_probe() {
         local cfg="$1" stage="$2" language="$3"
         shift 3
         timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_DELIM_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
     }
     # Page composition, exact EN/RU labels, warning, live persistence.
     for language in english russian; do
@@ -734,18 +734,18 @@ if [[ $probe == delimiter ]]; then
     run_probe "$defcfg" collapse english sample.txt
     offd="$case_dir/delim-offd"
     ini_env "$offd"
-    printf '[Delimiter]\nleftmost=0\nrightmost=0\n' > "$offd/notepad-plus-plus/linux-preview.ini"
+    printf '[Delimiter]\nleftmost=0\nrightmost=0\n' > "$offd/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$offd" collapse-disabled english sample.txt
     # Custom angle delimiters on several lines; then again after a restart.
     anglecfg="$case_dir/delim-anglecfg"
     ini_env "$anglecfg"
-    printf '[Delimiter]\nleftmost=60\nrightmost=62\nonEntireDocument=true\n' > "$anglecfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Delimiter]\nleftmost=60\nrightmost=62\nonEntireDocument=true\n' > "$anglecfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$anglecfg" custom english sample.txt
     run_probe "$anglecfg" custom english sample.txt
     # Identical quote delimiters with the escape rule.
     quotecfg="$case_dir/delim-quotecfg"
     ini_env "$quotecfg"
-    printf '[Delimiter]\nleftmost=34\nrightmost=34\n' > "$quotecfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Delimiter]\nleftmost=34\nrightmost=34\n' > "$quotecfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$quotecfg" quotes english sample.txt
     # Word characters: default list vs the custom addition.
     wordcfg="$case_dir/delim-wordcfg"
@@ -753,7 +753,7 @@ if [[ $probe == delimiter ]]; then
     run_probe "$wordcfg" wordchars english sample.txt
     customcfg="$case_dir/delim-customcfg"
     ini_env "$customcfg"
-    printf '[WordChars]\nuseDefault=false\ncharsAdded=-\n' > "$customcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[WordChars]\nuseDefault=false\ncharsAdded=-\n' > "$customcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     PREVIEW_DELIM_VARIANT=custom run_probe "$customcfg" wordchars english sample.txt
     # Live broadcast across two open tabs and the misc preservation contracts.
     livecfg="$case_dir/delim-livecfg"
@@ -771,14 +771,14 @@ if [[ $probe == default-directory ]]; then
     printf 'OTHER\n' > ddout/two.txt
     abs() { printf '%s' "$(cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")"; }
     dira=$(abs dda); dirb=$(abs ddb); dirout=$(abs ddout); dirlast=$(abs ddlast)
-    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    ini_env() { mkdir -m 700 -p "$1/kuspad-plus-plus"; }
     run_probe() {
         local cfg="$1" stage="$2" language="$3"
         shift 3
         timeout 60s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_DD_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
             PREVIEW_DD_DIRA="$dira" PREVIEW_DD_DIRB="$dirb" PREVIEW_DD_DIROUT="$dirout" PREVIEW_DD_REMEMBER="$dirlast" \
             PREVIEW_DD_CWD="$(pwd)" NPP_DD_OUT="$dirout" \
-            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
     }
     # Page composition EN/RU, factory defaults, wiring, raw persistence.
     for language in english russian; do
@@ -797,22 +797,22 @@ if [[ $probe == default-directory ]]; then
     # Remember-last mode: seeded memory, confirmation reseeds, tabs irrelevant.
     rcfg="$case_dir/dd-rcfg"
     ini_env "$rcfg"
-    printf '[DefaultDir]\nopenSaveDir=1\nlastUsedDir=%s\n' "$dirlast" > "$rcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[DefaultDir]\nopenSaveDir=1\nlastUsedDir=%s\n' "$dirlast" > "$rcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$rcfg" remember english dda/one.txt ddb/two.txt
     # Custom mode: Windows-style env expansion, missing-path fallback.
     ccfg="$case_dir/dd-ccfg"
     ini_env "$ccfg"
-    printf '[DefaultDir]\nopenSaveDir=2\ndefaultDir=%%NPP_DD_OUT%%\n' > "$ccfg/notepad-plus-plus/linux-preview.ini"
+    printf '[DefaultDir]\nopenSaveDir=2\ndefaultDir=%%NPP_DD_OUT%%\n' > "$ccfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$ccfg" custom english ddb/two.txt
     # Session dialogs share the directory rules in remember mode.
     xcfg="$case_dir/dd-xcfg"
     ini_env "$xcfg"
-    printf '[DefaultDir]\nopenSaveDir=1\nlastUsedDir=%s\n' "$dirlast" > "$xcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[DefaultDir]\nopenSaveDir=1\nlastUsedDir=%s\n' "$dirlast" > "$xcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$xcfg" sessions english ddb/two.txt
     # Project panel dialogs share the rules incl. the cancel memory.
     pcfg="$case_dir/dd-pcfg"
     ini_env "$pcfg"
-    printf '[DefaultDir]\nopenSaveDir=1\nlastUsedDir=%s\n' "$dirlast" > "$pcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[DefaultDir]\nopenSaveDir=1\nlastUsedDir=%s\n' "$dirlast" > "$pcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$pcfg" projects english ddb/two.txt
     exit 0
 fi
@@ -828,12 +828,12 @@ if [[ $probe == recent-history ]]; then
     deep=$(python3 -c "print('/'.join(['d'*40]*6))")
     mkdir -p "$deep"
     printf 'l' > "$deep/leaf.txt"
-    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    ini_env() { mkdir -m 700 -p "$1/kuspad-plus-plus"; }
     run_probe() {
         local cfg="$1" stage="$2" language="$3"
         shift 3
         timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_RECENT_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
     }
     abs() { printf '%s' "$(cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")"; }
     # Page composition, exact EN/RU labels, clamps, radio wiring, persistence.
@@ -851,7 +851,7 @@ if [[ $probe == recent-history ]]; then
             printf 'Files=%s, %s\n' "$(abs exists.txt)" "$case_dir/missing.txt"
             [[ $variant == check ]] && printf 'checkHistoryFiles=true\n'
             [[ $variant == dontcheck ]] && printf 'checkHistoryFiles=false\n'
-        } > "$scfg/notepad-plus-plus/linux-preview.ini"
+        } > "$scfg/kuspad-plus-plus/kuspad-plus-plus.ini"
         PREVIEW_RECENT_VARIANT=$variant run_probe "$scfg" startup-check english neutral.txt
     done
     # Display modes: duplicates, ampersand, unicode, long path, live switching.
@@ -860,7 +860,7 @@ if [[ $probe == recent-history ]]; then
     {
         printf '[History]\n'
         printf 'Files=%s, %s, %s, %s, %s\n' "$(abs "alpha/одинаково.txt")" "$(abs "beta/одинаково.txt")" "$(abs 'a&b.txt')" "$(abs 'файл-ё.txt')" "$(abs "$deep/leaf.txt")"
-    } > "$dcfg/notepad-plus-plus/linux-preview.ini"
+    } > "$dcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$dcfg" display english neutral.txt
     # The entries limit incl. shrinking without resurrection, and zero.
     lcfg="$case_dir/recent-lcfg"
@@ -881,28 +881,28 @@ if [[ $probe == recent-history ]]; then
         seeds+=("$(abs "e$n.txt")")
     done
     joined=$(IFS=', '; printf '%s' "${seeds[*]}")
-    printf '[History]\nnbMaxFile=5\nFiles=%s\n' "$joined" > "$lcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[History]\nnbMaxFile=5\nFiles=%s\n' "$joined" > "$lcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$lcfg" limit english neutral.txt
     zcfg="$case_dir/recent-zcfg"
     ini_env "$zcfg"
-    printf '[History]\nnbMaxFile=0\nFiles=%s\n' "${seeds[0]}" > "$zcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[History]\nnbMaxFile=0\nFiles=%s\n' "${seeds[0]}" > "$zcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$zcfg" limit-zero english neutral.txt
     # The submenu mode and the live switch.
     mcfg="$case_dir/recent-mcfg"
     ini_env "$mcfg"
-    printf '[History]\ninSubMenu=true\nFiles=%s, %s\n' "${seeds[0]}" "${seeds[1]}" > "$mcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[History]\ninSubMenu=true\nFiles=%s, %s\n' "${seeds[0]}" "${seeds[1]}" > "$mcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$mcfg" submenu english neutral.txt
     exit 0
 fi
 if [[ $probe == searching ]]; then
     printf 'plain text\n' > sample.txt
     printf 'second tab\n' > tabtwo.txt
-    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    ini_env() { mkdir -m 700 -p "$1/kuspad-plus-plus"; }
     run_probe() {
         local cfg="$1" stage="$2" language="$3"
         shift 3
         timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_SEARCHING_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
     }
     # Page composition, exact EN/RU labels, clamps, gating and persistence.
     for language in english russian; do
@@ -913,30 +913,30 @@ if [[ $probe == searching ]]; then
     # Fill behaviour with a seeded threshold of 3 characters.
     fillcfg="$case_dir/search-fillcfg"
     ini_env "$fillcfg"
-    printf '[Search]\nfillFindWhatThreshold=3\n' > "$fillcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Search]\nfillFindWhatThreshold=3\n' > "$fillcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$fillcfg" fill english sample.txt
     # The select-caret gate off; then the master fill checkbox off.
     gatecfg="$case_dir/search-gatecfg"
     ini_env "$gatecfg"
-    printf '[Search]\nfillFindWhatThreshold=12\nfillFindFieldSelectCaret=false\n' > "$gatecfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Search]\nfillFindWhatThreshold=12\nfillFindFieldSelectCaret=false\n' > "$gatecfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$gatecfg" fill-gates english sample.txt
     offcfg="$case_dir/search-offcfg"
     ini_env "$offcfg"
-    printf '[Search]\nfillFindFieldWithSelected=false\n' > "$offcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Search]\nfillFindFieldWithSelected=false\n' > "$offcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$offcfg" fill-disabled english sample.txt
     # In-selection auto-checking with a seeded threshold of 3, then disabled.
     selcfg="$case_dir/search-selcfg"
     ini_env "$selcfg"
-    printf '[Search]\ninSelectionAutocheckThreshold=3\n' > "$selcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Search]\ninSelectionAutocheckThreshold=3\n' > "$selcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$selcfg" insel english sample.txt
     zerocfg="$case_dir/search-zerocfg"
     ini_env "$zerocfg"
-    printf '[Search]\ninSelectionAutocheckThreshold=0\n' > "$zerocfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Search]\ninSelectionAutocheckThreshold=0\n' > "$zerocfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$zerocfg" insel-zero english sample.txt
     # Monospaced find field on the seeded profile.
     monocfg="$case_dir/search-monocfg"
     ini_env "$monocfg"
-    printf '[Search]\nmonospacedFontFindDlg=true\n' > "$monocfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Search]\nmonospacedFontFindDlg=true\n' > "$monocfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$monocfg" mono english sample.txt
     # Result merging on (factory) and off, each on its own profile.
     mergecfg="$case_dir/search-mergecfg"
@@ -944,7 +944,7 @@ if [[ $probe == searching ]]; then
     run_probe "$mergecfg" results-merge english sample.txt
     splitcfg="$case_dir/search-splitcfg"
     ini_env "$splitcfg"
-    printf '[Search]\nfinderShowOnlyOneEntryPerFoundLine=false\n' > "$splitcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Search]\nfinderShowOnlyOneEntryPerFoundLine=false\n' > "$splitcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$splitcfg" results-split english sample.txt
     # Coordinate picking on merged rows with real mouse clicks, EN and RU.
     for language in english russian; do
@@ -954,7 +954,7 @@ if [[ $probe == searching ]]; then
     done
     splitclick="$case_dir/search-splitclickcfg"
     ini_env "$splitclick"
-    printf '[Search]\nfinderShowOnlyOneEntryPerFoundLine=false\n' > "$splitclick/notepad-plus-plus/linux-preview.ini"
+    printf '[Search]\nfinderShowOnlyOneEntryPerFoundLine=false\n' > "$splitclick/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$splitclick" results-click-split english sample.txt
     # Scroll persistence across activations, EN and RU.
     for language in english russian; do
@@ -979,7 +979,7 @@ if [[ $probe == autocompletion ]]; then
     for run in "${NPP_UI_LANGUAGE:-russian}" english; do
         restart_env=()
         [[ $first == 1 ]] || restart_env=(PREVIEW_AC_RESTART=1)
-        timeout 120s "${probe_env[@]}" "${restart_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/npp-linux-preview" -nosession second.txt unicode.txt cp932ac.txt
+        timeout 120s "${probe_env[@]}" "${restart_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/kuspad-plus-plus" -nosession second.txt unicode.txt cp932ac.txt
         first=0
     done
     exit 0
@@ -987,7 +987,7 @@ fi
 if [[ $probe == multiselect ]]; then
     printf '\x09\xee\xef\x09\xfa\x40\x0d\x0a' > cp932ms.txt
     for run in "${NPP_UI_LANGUAGE:-russian}" english; do
-        timeout 60s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/npp-linux-preview" -nosession second.txt unicode.txt cp932ms.txt
+        timeout 60s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/kuspad-plus-plus" -nosession second.txt unicode.txt cp932ms.txt
     done
     exit 0
 fi
@@ -995,11 +995,11 @@ if [[ $probe == binary-refusal ]]; then
     printf '\xef\xbb\xbfvalid start\n' > bomdoc.txt
     for run in "${NPP_UI_LANGUAGE:-russian}" english; do
         printf '\xef\xbb\xbfvalid start\n' > bomdoc.txt
-        rm -rf "cfg-$run" && mkdir -p "cfg-$run/notepad-plus-plus"
-        printf '[Backup]\nIntervalSeconds=1\n' > "cfg-$run/notepad-plus-plus/linux-preview.ini"
+        rm -rf "cfg-$run" && mkdir -p "cfg-$run/kuspad-plus-plus"
+        printf '[Backup]\nIntervalSeconds=1\n' > "cfg-$run/kuspad-plus-plus/kuspad-plus-plus.ini"
         # Stage 1 hard-exits simulating a crash after the refusal proofs.
-        timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/cfg-$run" NPP_UI_LANGUAGE="$run"             "$preview/work/npp-linux-preview" bomdoc.txt
-        timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/cfg-$run" NPP_UI_LANGUAGE="$run" PREVIEW_REFUSAL_RESTART=1             "$preview/work/npp-linux-preview"
+        timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/cfg-$run" NPP_UI_LANGUAGE="$run"             "$preview/work/kuspad-plus-plus" bomdoc.txt
+        timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/cfg-$run" NPP_UI_LANGUAGE="$run" PREVIEW_REFUSAL_RESTART=1             "$preview/work/kuspad-plus-plus"
     done
     exit 0
 fi
@@ -1011,7 +1011,7 @@ if [[ $probe == edit-extras ]]; then
         printf 'keep ab cd tail\n' > cp1251red.txt
         printf 'keep ab cd tail\n' > cp932red.txt
         printf 'keep ab cd tail\n' > big5red.txt
-        timeout 90s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/npp-linux-preview" -nosession second.txt unicode.txt cp1251red.txt cp932red.txt big5red.txt
+        timeout 90s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/kuspad-plus-plus" -nosession second.txt unicode.txt cp1251red.txt cp932red.txt big5red.txt
     done
     exit 0
 fi
@@ -1024,20 +1024,20 @@ if [[ $probe == binary-clipboard ]]; then
         # fragment already — this phase only flips the platform to xcb.
         # First pass: offscreen in-process semantics in both languages.
         for run in "${NPP_UI_LANGUAGE:-russian}" english; do
-            timeout 60s env -u DISPLAY "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/npp-linux-preview" -nosession second.txt unicode.txt cp932bc.txt
+            timeout 60s env -u DISPLAY "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/kuspad-plus-plus" -nosession second.txt unicode.txt cp932bc.txt
         done
         # Cross-process proof on the real X11 clipboard: writer then reader.
         export QT_QPA_PLATFORM=xcb
         # Writer stays alive in the background holding the X11 selection.
-        NPP_BINCLIP_WRITE=1 timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE=english "$preview/work/npp-linux-preview" -multiInst -nosession second.txt unicode.txt cp932bc.txt &
+        NPP_BINCLIP_WRITE=1 timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE=english "$preview/work/kuspad-plus-plus" -multiInst -nosession second.txt unicode.txt cp932bc.txt &
         writer_pid=$!
         sleep 8
-        timeout 60s "${probe_env[@]}" NPP_BINCLIP_READ=1 NPP_UI_LANGUAGE=english "$preview/work/npp-linux-preview" -multiInst -nosession second.txt unicode.txt cp932bc.txt
+        timeout 60s "${probe_env[@]}" NPP_BINCLIP_READ=1 NPP_UI_LANGUAGE=english "$preview/work/kuspad-plus-plus" -multiInst -nosession second.txt unicode.txt cp932bc.txt
         kill "$writer_pid" 2>/dev/null || true
         wait "$writer_pid" 2>/dev/null || true
     else
         for run in "${NPP_UI_LANGUAGE:-russian}" english; do
-            timeout 60s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/npp-linux-preview" -nosession second.txt unicode.txt cp932bc.txt
+            timeout 60s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/kuspad-plus-plus" -nosession second.txt unicode.txt cp932bc.txt
         done
         echo "SKIP cross-process clipboard (Xvfb unavailable)"
     fi
@@ -1048,7 +1048,7 @@ if [[ $probe == comments ]]; then
         printf '\x09\xee\xef\x09\xfa\x40\x0d\x0a' > cp932c.txt
         printf '\x09\xa2\xa4\x09\xf9\xf9\x0d\x0a' > cp950c.txt
         printf '  #cS word #Ce\r\n' > a.au3
-        timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/npp-linux-preview" -nosession second.txt unicode.txt cp932c.txt cp950c.txt a.au3
+        timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/kuspad-plus-plus" -nosession second.txt unicode.txt cp932c.txt cp950c.txt a.au3
     done
     exit 0
 fi
@@ -1077,7 +1077,7 @@ if [[ $probe == print ]]; then
         for pass in first restart; do
             restart_env=()
             [[ $pass == restart ]] && restart_env=(PREVIEW_PRINT_RESTART=1)
-            timeout 300s env "${capture_env[@]}" "${restart_env[@]}" LD_LIBRARY_PATH="$case_dir" LD_PRELOAD=test.so                 NPP_UI_LANGUAGE="$run" "$preview/work/npp-linux-preview" -nosession second.txt || {
+            timeout 300s env "${capture_env[@]}" "${restart_env[@]}" LD_LIBRARY_PATH="$case_dir" LD_PRELOAD=test.so                 NPP_UI_LANGUAGE="$run" "$preview/work/kuspad-plus-plus" -nosession second.txt || {
                 stop_scheduler; exit 1; }
         done
     done
@@ -1100,7 +1100,7 @@ if [[ $probe == plugin-import ]]; then
             rm -f "$case_dir/ctor-$run.log"
             timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" NPP_UI_LANGUAGE="$run" \
                 PREVIEW_IMPORT_PHASE="$phase" NPP_IMPORT_FIXTURE_MARK="$case_dir/ctor-$run.log" \
-                "$preview/work/npp-linux-preview" -nosession pretty.xml
+                "$preview/work/kuspad-plus-plus" -nosession pretty.xml
         done
     done
     exit 0
@@ -1111,7 +1111,7 @@ if [[ $probe == hash-tools ]]; then
 import sys
 sys.stdout.buffer.write(bytes(range(256)) + b'\x00TAIL-AFTER-NUL\xff\xfe' + bytes(range(256)) * 3)" > 'hash binary.bin'
         printf 'spaces in name content\x00\x01\x02tail' > 'name with spaces.txt'
-        timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/npp-linux-preview" -nosession second.txt
+        timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/kuspad-plus-plus" -nosession second.txt
     done
     exit 0
 fi
@@ -1119,7 +1119,7 @@ if [[ $probe == about-tools ]]; then
     # Headless regressions: --help/--version answer before Qt and its platform
     # plugin exist, so a terminal without any display must not abort.
     for args in --help --version; do
-        env -u DISPLAY -u WAYLAND_DISPLAY -u QT_QPA_PLATFORM timeout 15s "$preview/work/npp-linux-preview" "$args" > "headless-$args.out" || {
+        env -u DISPLAY -u WAYLAND_DISPLAY -u QT_QPA_PLATFORM timeout 15s "$preview/work/kuspad-plus-plus" "$args" > "headless-$args.out" || {
             echo "FAIL headless $args" >&2; exit 1; }
     done
     cmp --silent "headless---help.out" "$preview/help-text.txt" || { echo "FAIL --help differs from canonical help-text.txt" >&2; exit 1; }
@@ -1128,11 +1128,11 @@ if [[ $probe == about-tools ]]; then
     # A file literally called --help after the separator opens as a document:
     # the process keeps running the GUI instead of printing and exiting.
     touch -- ./--help
-    if env -u DISPLAY -u WAYLAND_DISPLAY timeout 15s "$preview/work/npp-linux-preview" -nosession -- --help < /dev/null > /dev/null 2>&1; then
+    if env -u DISPLAY -u WAYLAND_DISPLAY timeout 15s "$preview/work/kuspad-plus-plus" -nosession -- --help < /dev/null > /dev/null 2>&1; then
         echo "FAIL file named --help after the separator did not open as a document" >&2; exit 1
     fi
     for run in "$NPP_UI_LANGUAGE" english; do
-        timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/npp-linux-preview" -nosession second.txt
+        timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/kuspad-plus-plus" -nosession second.txt
     done
     exit 0
 fi
@@ -1150,18 +1150,18 @@ if [[ $probe == run ]]; then
     export NPP_RUN_DOC="$case_dir/документы probe/файл тест.txt"
     export NPP_RUN_DOC2="$case_dir/документы probe/архив тест.tar.GZ"
     for run in english russian; do
-        rm -rf "runprof-$run" && mkdir -p "runprof-$run/notepad-plus-plus"
+        rm -rf "runprof-$run" && mkdir -p "runprof-$run/kuspad-plus-plus"
         for stage in main restart; do
             echo "run-harness: starting $run/$stage"
             timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/runprof-$run" NPP_UI_LANGUAGE="$run" \
-                PREVIEW_RUN_STAGE="$stage" "$preview/work/npp-linux-preview" -nosession "документы probe/файл тест.txt" "документы probe/архив тест.tar.GZ"
+                PREVIEW_RUN_STAGE="$stage" "$preview/work/kuspad-plus-plus" -nosession "документы probe/файл тест.txt" "документы probe/архив тест.tar.GZ"
             echo "run-harness: finished $run/$stage rc=$?"
         done
     done
     # Foreign profile: a hand-written shortcuts.xml with foreign sections and a
     # user command the instance never confirmed.
-    rm -rf runprof-foreign && mkdir -p runprof-foreign/notepad-plus-plus
-    cat > runprof-foreign/notepad-plus-plus/shortcuts.xml <<EOFXML
+    rm -rf runprof-foreign && mkdir -p runprof-foreign/kuspad-plus-plus
+    cat > runprof-foreign/kuspad-plus-plus/shortcuts.xml <<EOFXML
 <?xml version="1.0" encoding="UTF-8" ?>
 <NotepadPlus>
 	<Macros>
@@ -1176,19 +1176,19 @@ if [[ $probe == run ]]; then
 </NotepadPlus>
 EOFXML
     timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/runprof-foreign" NPP_UI_LANGUAGE=english \
-        PREVIEW_RUN_STAGE=foreign "$preview/work/npp-linux-preview" -nosession "документы probe/файл тест.txt"
+        PREVIEW_RUN_STAGE=foreign "$preview/work/kuspad-plus-plus" -nosession "документы probe/файл тест.txt"
     # Corrupted file: never overwritten, commands never load.
-    rm -rf runprof-corrupt && mkdir -p runprof-corrupt/notepad-plus-plus
-    printf '<<< broken xml not a document' > runprof-corrupt/notepad-plus-plus/shortcuts.xml
+    rm -rf runprof-corrupt && mkdir -p runprof-corrupt/kuspad-plus-plus
+    printf '<<< broken xml not a document' > runprof-corrupt/kuspad-plus-plus/shortcuts.xml
     timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/runprof-corrupt" NPP_UI_LANGUAGE=english \
-        PREVIEW_RUN_STAGE=corrupt "$preview/work/npp-linux-preview" -nosession "документы probe/файл тест.txt"
+        PREVIEW_RUN_STAGE=corrupt "$preview/work/kuspad-plus-plus" -nosession "документы probe/файл тест.txt"
     # Concurrent modification is never clobbered; peer-instance saves merge.
-    rm -rf runprof-concurrent && mkdir -p runprof-concurrent/notepad-plus-plus
+    rm -rf runprof-concurrent && mkdir -p runprof-concurrent/kuspad-plus-plus
     timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/runprof-concurrent" NPP_UI_LANGUAGE=english \
-        PREVIEW_RUN_STAGE=concurrent "$preview/work/npp-linux-preview" -nosession "документы probe/файл тест.txt"
+        PREVIEW_RUN_STAGE=concurrent "$preview/work/kuspad-plus-plus" -nosession "документы probe/файл тест.txt"
     # Valid XML with a foreign root element: never replaced.
-    rm -rf runprof-wrongroot && mkdir -p runprof-wrongroot/notepad-plus-plus
-    cat > runprof-wrongroot/notepad-plus-plus/shortcuts.xml <<'EOFROOT'
+    rm -rf runprof-wrongroot && mkdir -p runprof-wrongroot/kuspad-plus-plus
+    cat > runprof-wrongroot/kuspad-plus-plus/shortcuts.xml <<'EOFROOT'
 <?xml version="1.0" encoding="UTF-8" ?>
 <NotepadPlusPlus>
 	<UserDefinedCommands>
@@ -1197,10 +1197,10 @@ EOFXML
 </NotepadPlusPlus>
 EOFROOT
     timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/runprof-wrongroot" NPP_UI_LANGUAGE=english \
-        PREVIEW_RUN_STAGE=wrongroot "$preview/work/npp-linux-preview" -nosession "документы probe/файл тест.txt"
+        PREVIEW_RUN_STAGE=wrongroot "$preview/work/kuspad-plus-plus" -nosession "документы probe/файл тест.txt"
     # A correct but never confirmed file: listed, blocked, then validated.
-    rm -rf runprof-unreviewed && mkdir -p runprof-unreviewed/notepad-plus-plus
-    cat > runprof-unreviewed/notepad-plus-plus/shortcuts.xml <<EOFUNREV
+    rm -rf runprof-unreviewed && mkdir -p runprof-unreviewed/kuspad-plus-plus
+    cat > runprof-unreviewed/kuspad-plus-plus/shortcuts.xml <<EOFUNREV
 <?xml version="1.0" encoding="UTF-8" ?>
 <NotepadPlus>
 	<UserDefinedCommands>
@@ -1209,14 +1209,14 @@ EOFROOT
 </NotepadPlus>
 EOFUNREV
     timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/runprof-unreviewed" NPP_UI_LANGUAGE=english \
-        PREVIEW_RUN_STAGE=unreviewed "$preview/work/npp-linux-preview" -nosession "документы probe/файл тест.txt"
+        PREVIEW_RUN_STAGE=unreviewed "$preview/work/kuspad-plus-plus" -nosession "документы probe/файл тест.txt"
     # The file appears while the save dialog is open: never overwritten.
-    rm -rf runprof-latecreate && mkdir -p runprof-latecreate/notepad-plus-plus
+    rm -rf runprof-latecreate && mkdir -p runprof-latecreate/kuspad-plus-plus
     timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/runprof-latecreate" NPP_UI_LANGUAGE=english \
-        PREVIEW_RUN_STAGE=latecreate "$preview/work/npp-linux-preview" -nosession "документы probe/файл тест.txt"
+        PREVIEW_RUN_STAGE=latecreate "$preview/work/kuspad-plus-plus" -nosession "документы probe/файл тест.txt"
     # The ordinary case: a pre-confirmed file gains exactly one node.
-    rm -rf runprof-regular && mkdir -p runprof-regular/notepad-plus-plus
-    cat > runprof-regular/notepad-plus-plus/shortcuts.xml <<EOFREG
+    rm -rf runprof-regular && mkdir -p runprof-regular/kuspad-plus-plus
+    cat > runprof-regular/kuspad-plus-plus/shortcuts.xml <<EOFREG
 <?xml version="1.0" encoding="UTF-8" ?>
 <NotepadPlus>
 	<Macros>
@@ -1230,20 +1230,20 @@ EOFUNREV
 	</UserDefinedCommands>
 </NotepadPlus>
 EOFREG
-    hash=$(sha256sum runprof-regular/notepad-plus-plus/shortcuts.xml | cut -d' ' -f1)
-    printf '[run]\nshortcutsTrustedHash=%s\n' "$hash" > runprof-regular/notepad-plus-plus/linux-preview.ini
+    hash=$(sha256sum runprof-regular/kuspad-plus-plus/shortcuts.xml | cut -d' ' -f1)
+    printf '[run]\nshortcutsTrustedHash=%s\n' "$hash" > runprof-regular/kuspad-plus-plus/kuspad-plus-plus.ini
     timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/runprof-regular" NPP_UI_LANGUAGE=english \
-        PREVIEW_RUN_STAGE=regular "$preview/work/npp-linux-preview" -nosession "документы probe/файл тест.txt"
+        PREVIEW_RUN_STAGE=regular "$preview/work/kuspad-plus-plus" -nosession "документы probe/файл тест.txt"
     # Two real instances of one profile saving through their own dialogs.
     # Explicit -multiInst: the port defaults to mono-instance routing like the
     # original, so without the flag the second launch would forward into the
     # first instead of being the independent peer this scenario needs.
-    rm -rf runprof-pair && mkdir -p runprof-pair/notepad-plus-plus
+    rm -rf runprof-pair && mkdir -p runprof-pair/kuspad-plus-plus
     timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/runprof-pair" NPP_UI_LANGUAGE=english \
-        PREVIEW_RUN_STAGE=pair-a "$preview/work/npp-linux-preview" -multiInst -nosession "документы probe/файл тест.txt" &
+        PREVIEW_RUN_STAGE=pair-a "$preview/work/kuspad-plus-plus" -multiInst -nosession "документы probe/файл тест.txt" &
     pair_a=$!
     timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/runprof-pair" NPP_UI_LANGUAGE=english \
-        PREVIEW_RUN_STAGE=pair-b "$preview/work/npp-linux-preview" -multiInst -nosession "документы probe/файл тест.txt" &
+        PREVIEW_RUN_STAGE=pair-b "$preview/work/kuspad-plus-plus" -multiInst -nosession "документы probe/файл тест.txt" &
     pair_b=$!
     rc_a=0; rc_b=0
     wait "$pair_a" || rc_a=$?
@@ -1252,7 +1252,7 @@ EOFREG
     [[ $rc_a == 0 && $rc_b == 0 ]] || { echo "FAIL pair instances rc=$rc_a/$rc_b" >&2; exit 1; }
     # UTF-16 shortcuts.xml with BOM, cyrillic, macro, comment and foreign
     # whitespace: the saved file must stay consistently encoded.
-    rm -rf runprof-utfxml && mkdir -p runprof-utfxml/notepad-plus-plus
+    rm -rf runprof-utfxml && mkdir -p runprof-utfxml/kuspad-plus-plus
     NPP_RUN_RECEIVER="$NPP_RUN_RECEIVER" python3 - <<'EOFUTF'
 import os
 receiver = os.environ["NPP_RUN_RECEIVER"]
@@ -1271,17 +1271,17 @@ xml = """<?xml version="1.0" encoding="UTF-16" ?>
 </NotepadPlus>
 """ % receiver
 data = b"\xff\xfe" + xml.encode("utf-16-le")
-open("runprof-utfxml/notepad-plus-plus/shortcuts.xml", "wb").write(data)
+open("runprof-utfxml/kuspad-plus-plus/shortcuts.xml", "wb").write(data)
 import hashlib
 digest = hashlib.sha256(data).hexdigest()
-open("runprof-utfxml/notepad-plus-plus/linux-preview.ini", "w").write("[run]\nshortcutsTrustedHash=%s\n" % digest)
+open("runprof-utfxml/kuspad-plus-plus/kuspad-plus-plus.ini", "w").write("[run]\nshortcutsTrustedHash=%s\n" % digest)
 EOFUTF
     timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/runprof-utfxml" NPP_UI_LANGUAGE=english \
-        PREVIEW_RUN_STAGE=utfxml "$preview/work/npp-linux-preview" -nosession "документы probe/файл тест.txt"
+        PREVIEW_RUN_STAGE=utfxml "$preview/work/kuspad-plus-plus" -nosession "документы probe/файл тест.txt"
     # Independent verification with python's expat: the file parses whole.
     python3 -c "
 import xml.dom.minidom
-with open('runprof-utfxml/notepad-plus-plus/shortcuts.xml','rb') as f: data=f.read()
+with open('runprof-utfxml/kuspad-plus-plus/shortcuts.xml','rb') as f: data=f.read()
 doc=xml.dom.minidom.parseString(data)
 names=[n.getAttribute('name') for n in doc.getElementsByTagName('Command')]
 assert any('Команда сохранена' in n for n in names), names
@@ -1292,7 +1292,7 @@ print('PASS run utf16 independent expat parse')
 "
     # Confirmed replacement racing an open save dialog: only the intended
     # command joins; execution binds the confirmed version.
-    rm -rf runprof-reviewedreplace && mkdir -p runprof-reviewedreplace/notepad-plus-plus
+    rm -rf runprof-reviewedreplace && mkdir -p runprof-reviewedreplace/kuspad-plus-plus
     NPP_RUN_RECEIVER="$NPP_RUN_RECEIVER" python3 - <<'EOFRR'
 import os, hashlib
 receiver = os.environ["NPP_RUN_RECEIVER"]
@@ -1304,19 +1304,19 @@ xml = """<?xml version="1.0" encoding="UTF-8" ?>
 </NotepadPlus>
 """ % receiver
 data = xml.encode("utf-8")
-open("runprof-reviewedreplace/notepad-plus-plus/shortcuts.xml", "wb").write(data)
+open("runprof-reviewedreplace/kuspad-plus-plus/shortcuts.xml", "wb").write(data)
 digest = hashlib.sha256(data).hexdigest()
-open("runprof-reviewedreplace/notepad-plus-plus/linux-preview.ini", "w").write("[run]\nshortcutsTrustedHash=%s\n" % digest)
+open("runprof-reviewedreplace/kuspad-plus-plus/kuspad-plus-plus.ini", "w").write("[run]\nshortcutsTrustedHash=%s\n" % digest)
 EOFRR
     timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/runprof-reviewedreplace" NPP_UI_LANGUAGE=english \
-        PREVIEW_RUN_STAGE=reviewedreplace "$preview/work/npp-linux-preview" -nosession "документы probe/файл тест.txt"
+        PREVIEW_RUN_STAGE=reviewedreplace "$preview/work/kuspad-plus-plus" -nosession "документы probe/файл тест.txt"
     exit 0
 fi
 if [[ $probe == blank-operations ]]; then
     for run in "$NPP_UI_LANGUAGE" english; do
         printf '\x09\xee\xef\x09\xfa\x40\x09\x0d\x0a' > cp932.txt
         printf '\x09\xa2\xa4\x09\xf9\xf9\x09\x0d\x0a' > cp950.txt
-        timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/npp-linux-preview" -nosession second.txt unicode.txt cp932.txt cp950.txt
+        timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/kuspad-plus-plus" -nosession second.txt unicode.txt cp932.txt cp950.txt
     done
     exit 0
 fi
@@ -1330,20 +1330,20 @@ STYLECPP
         cfg="$case_dir/stylecfg-$language"
         mkdir -p "$cfg"
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=setup \
-            "$preview/work/npp-linux-preview" -nosession sample.cpp
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=verify \
-            "$preview/work/npp-linux-preview" -nosession sample.cpp
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
         broken="$case_dir/stylecfg-broken-$language"
         mkdir -p "$broken"
         rm -rf -- "каталог с пробелами"
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$broken" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=broken \
-            "$preview/work/npp-linux-preview" -nosession sample.cpp
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
 
         racecfg="$case_dir/stylecfg-race-$language"
         racedir="$case_dir/style-race-$language"
-        mkdir -p "$racecfg/notepad-plus-plus/themes" "$racedir"
-        cp -- "$preview/work/themes/Black board.xml" "$racecfg/notepad-plus-plus/themes/Океан QA.xml"
-        python3 - "$racecfg/notepad-plus-plus/themes/Океан QA.xml" <<'PYRACE'
+        mkdir -p "$racecfg/kuspad-plus-plus/themes" "$racedir"
+        cp -- "$preview/work/themes/Black board.xml" "$racecfg/kuspad-plus-plus/themes/Океан QA.xml"
+        python3 - "$racecfg/kuspad-plus-plus/themes/Океан QA.xml" <<'PYRACE'
 import sys
 from pathlib import Path
 path = Path(sys.argv[1])
@@ -1352,10 +1352,10 @@ data = data.replace(b"</NotepadPlus>", b'<ThirdParty owner="retain-me"/></Notepa
 path.write_bytes(data)
 PYRACE
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$racecfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=race-first \
-            NPP_STYLE_RACE_DIR="$racedir" "$preview/work/npp-linux-preview" -multiInst -nosession sample.cpp >"$racedir/first.log" 2>&1 &
+            NPP_STYLE_RACE_DIR="$racedir" "$preview/work/kuspad-plus-plus" -multiInst -nosession sample.cpp >"$racedir/first.log" 2>&1 &
         first_pid=$!
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$racecfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=race-second \
-            NPP_STYLE_RACE_DIR="$racedir" "$preview/work/npp-linux-preview" -multiInst -nosession sample.cpp >"$racedir/second.log" 2>&1 &
+            NPP_STYLE_RACE_DIR="$racedir" "$preview/work/kuspad-plus-plus" -multiInst -nosession sample.cpp >"$racedir/second.log" 2>&1 &
         second_pid=$!
         set +e
         wait "$second_pid"
@@ -1373,12 +1373,12 @@ PYRACE
         cleancfg="$case_dir/stylecfg-clean-$language"
         mkdir -p "$cleancfg"
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$cleancfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=builtin-clean \
-            "$preview/work/npp-linux-preview" -nosession sample.cpp
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
     done
     exit 0
 fi
 if [[ $probe == user-defined-languages ]]; then
-    cfg="$case_dir/udlcfg/notepad-plus-plus"
+    cfg="$case_dir/udlcfg/kuspad-plus-plus"
     mkdir -m 700 -p "$cfg/functionList" "$cfg/userDefineLangs"
     cat > "$cfg/userDefineLangs/regexGlobalTest.xml" <<'UDLX'
 <?xml version="1.0" encoding="UTF-8" ?>
@@ -1419,84 +1419,84 @@ PYNPPUDL
     sha256sum "$cfg/userDefineLangs/regexGlobalTest.xml" "$cfg/userDefineLangs/NppExec.xml" "$cfg/functionList/overrideMap.xml" > xml-before.sha
     for run in english russian; do
         timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/udlcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=lex \
-            "$preview/work/npp-linux-preview" -nosession sample.rgt
+            "$preview/work/kuspad-plus-plus" -nosession sample.rgt
         timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/udlcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=function PREVIEW_UDL_NAME=regexGlobalTest PREVIEW_UDL_EXPECTED="$case_dir/regex-expected.json" \
-            "$preview/work/npp-linux-preview" -nosession -udl=regexGlobalTest regexcase/unitTest
+            "$preview/work/kuspad-plus-plus" -nosession -udl=regexGlobalTest regexcase/unitTest
         timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/udlcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=function PREVIEW_UDL_NAME=NppExec PREVIEW_UDL_EXPECTED="$case_dir/nppexec-expected.json" \
-            "$preview/work/npp-linux-preview" -nosession -udl=NppExec nppexeccase/unitTest
+            "$preview/work/kuspad-plus-plus" -nosession -udl=NppExec nppexeccase/unitTest
     done
     # Ordinary session round trip (not -nosession): the UDL is serialized by
     # its NAME, restored after restart, and the cloned second view is restored too.
     mkdir -p "$case_dir/sessionudlcfg"
-    cp -a "$case_dir/udlcfg/notepad-plus-plus" "$case_dir/sessionudlcfg/"
+    cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$case_dir/sessionudlcfg/"
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/sessionudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=lex \
-        "$preview/work/npp-linux-preview" sample.rgt
+        "$preview/work/kuspad-plus-plus" sample.rgt
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/sessionudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=lex \
-        "$preview/work/npp-linux-preview"
+        "$preview/work/kuspad-plus-plus"
     mkdir -p "$case_dir/editudlcfg"
-    cp -a "$case_dir/udlcfg/notepad-plus-plus" "$case_dir/editudlcfg/"
+    cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$case_dir/editudlcfg/"
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/editudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=editor \
-        "$preview/work/npp-linux-preview" -nosession sample.rgt
+        "$preview/work/kuspad-plus-plus" -nosession sample.rgt
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/editudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=preservation \
-        "$preview/work/npp-linux-preview" -nosession second.txt
+        "$preview/work/kuspad-plus-plus" -nosession second.txt
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/editudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=restart \
-        "$preview/work/npp-linux-preview" -nosession sample.rgt
+        "$preview/work/kuspad-plus-plus" -nosession sample.rgt
     # The complete public editor workflow is driven only through the modeless
     # panel buttons, modal name/export/import dialogs and the Language menu. The
     # first process leaves workflow-export.xml and workflow-transfer.xml in this
     # private case directory for restart and independent-profile transfer runs.
     mkdir -p "$case_dir/workflowudlcfg"
-    cp -a "$case_dir/udlcfg/notepad-plus-plus" "$case_dir/workflowudlcfg/"
+    cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$case_dir/workflowudlcfg/"
     timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/workflowudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=workflow \
-        "$preview/work/npp-linux-preview" -nosession sample.rgt second.txt
+        "$preview/work/kuspad-plus-plus" -nosession sample.rgt second.txt
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/workflowudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=workflow-restart \
-        "$preview/work/npp-linux-preview" -nosession sample.rgt
+        "$preview/work/kuspad-plus-plus" -nosession sample.rgt
     mkdir -p "$case_dir/transferudlcfg"
-    cp -a "$case_dir/udlcfg/notepad-plus-plus" "$case_dir/transferudlcfg/"
+    cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$case_dir/transferudlcfg/"
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/transferudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=workflow-transfer \
-        "$preview/work/npp-linux-preview" -nosession second.txt
+        "$preview/work/kuspad-plus-plus" -nosession second.txt
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/transferudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=workflow-transfer-restart \
-        "$preview/work/npp-linux-preview" -nosession second.txt
+        "$preview/work/kuspad-plus-plus" -nosession second.txt
     mkdir -p "$case_dir/workflowrucfg"
-    cp -a "$case_dir/udlcfg/notepad-plus-plus" "$case_dir/workflowrucfg/"
+    cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$case_dir/workflowrucfg/"
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/workflowrucfg" NPP_UI_LANGUAGE=russian PREVIEW_UDL_MODE=workflow-russian \
-        "$preview/work/npp-linux-preview" -nosession sample.rgt second.txt
+        "$preview/work/kuspad-plus-plus" -nosession sample.rgt second.txt
     # Two simultaneous editor processes sharing one profile. A holds an open
     # dirty dialog, B commits first; A must get a freshness refusal without
     # erasing B's accepted edit or exposing neither input nor foreign bytes.
     mkdir -p "$case_dir/concurrentudlcfg" "$case_dir/udl-sync"
-    cp -a "$case_dir/udlcfg/notepad-plus-plus" "$case_dir/concurrentudlcfg/"
+    cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$case_dir/concurrentudlcfg/"
     timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/concurrentudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=concurrent PREVIEW_UDL_ROLE=a PREVIEW_UDL_SYNC="$case_dir/udl-sync" \
-        "$preview/work/npp-linux-preview" -multiInst -nosession second.txt >proc-a.log 2>&1 & pid_a=$!
+        "$preview/work/kuspad-plus-plus" -multiInst -nosession second.txt >proc-a.log 2>&1 & pid_a=$!
     timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/concurrentudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=concurrent PREVIEW_UDL_ROLE=b PREVIEW_UDL_SYNC="$case_dir/udl-sync" \
-        "$preview/work/npp-linux-preview" -multiInst -nosession second.txt >proc-b.log 2>&1 & pid_b=$!
+        "$preview/work/kuspad-plus-plus" -multiInst -nosession second.txt >proc-b.log 2>&1 & pid_b=$!
     rc_a=0; rc_b=0
     wait "$pid_a" || rc_a=$?
     wait "$pid_b" || rc_b=$?
     cat proc-a.log proc-b.log
     [[ $rc_a == 0 && $rc_b == 0 ]] || { echo "FAIL concurrent UDL processes rc_a=$rc_a rc_b=$rc_b" >&2; cat proc-a.log proc-b.log >&2; exit 1; }
     mkdir -p "$case_dir/operationudlcfg"
-    cp -a "$case_dir/udlcfg/notepad-plus-plus" "$case_dir/operationudlcfg/"
+    cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$case_dir/operationudlcfg/"
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/operationudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=operation-safety \
-        "$preview/work/npp-linux-preview" -nosession second.txt
+        "$preview/work/kuspad-plus-plus" -nosession second.txt
     # Destructive-file boundaries in separate profiles: malformed XML is never
     # rewritten, and a refused write rolls back instead of leaving a memory-only UDL.
     printf '<NotepadPlus><UserLang name="broken"' > invalid-import.xml
-    badroot="$case_dir/badudlcfg/notepad-plus-plus"
+    badroot="$case_dir/badudlcfg/kuspad-plus-plus"
     mkdir -m 700 -p "$badroot"
     printf '<NotepadPlus><UserLang name="broken"' > "$badroot/userDefineLang.xml"
     badbefore=$(sha256sum "$badroot/userDefineLang.xml" | cut -d' ' -f1)
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/badudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=safety PREVIEW_UDL_SAFETY=malformed \
-        "$preview/work/npp-linux-preview" -nosession second.txt
+        "$preview/work/kuspad-plus-plus" -nosession second.txt
     badafter=$(sha256sum "$badroot/userDefineLang.xml" | cut -d' ' -f1)
     [[ $badbefore == $badafter ]] || { echo "FAIL malformed UDL XML was rewritten" >&2; exit 1; }
-    nowriteroot="$case_dir/nowriteudlcfg/notepad-plus-plus"
+    nowriteroot="$case_dir/nowriteudlcfg/kuspad-plus-plus"
     mkdir -m 700 -p "$nowriteroot"
     printf '<NotepadPlus/>\n' > "$nowriteroot/userDefineLang.xml"
     writebefore=$(sha256sum "$nowriteroot/userDefineLang.xml" | cut -d' ' -f1)
     chmod 555 "$nowriteroot"
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/nowriteudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=safety PREVIEW_UDL_SAFETY=nowrite \
-        "$preview/work/npp-linux-preview" -nosession second.txt
+        "$preview/work/kuspad-plus-plus" -nosession second.txt
     write_rc=$?
     chmod 700 "$nowriteroot"
     [[ $write_rc == 0 ]] || exit "$write_rc"
@@ -1515,7 +1515,7 @@ fi
 if [[ $probe == shortcut-mapper ]]; then
     printf 'alpha beta gamma\nsecond line\n' > sm-doc.txt
     for lang in english russian; do
-        cfg="$case_dir/sm-$lang/notepad-plus-plus"
+        cfg="$case_dir/sm-$lang/kuspad-plus-plus"
         mkdir -m 700 -p "$cfg"
         cat > "$cfg/shortcuts.xml" <<'EOFSM'
 <?xml version="1.0" encoding="UTF-8" ?>
@@ -1544,20 +1544,20 @@ if [[ $probe == shortcut-mapper ]]; then
 </NotepadPlus>
 EOFSM
         hash=$(sha256sum "$cfg/shortcuts.xml" | cut -d' ' -f1)
-        printf '[run]\nshortcutsTrustedHash=%s\n' "$hash" > "$cfg/linux-preview.ini"
+        printf '[run]\nshortcutsTrustedHash=%s\n' "$hash" > "$cfg/kuspad-plus-plus.ini"
         timeout 60s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/sm-$lang" LC_ALL=C.UTF-8 \
             NPP_UI_LANGUAGE="$lang" PREVIEW_SM_STAGE=main \
-            "$preview/work/npp-linux-preview" -nosession sm-doc.txt
+            "$preview/work/kuspad-plus-plus" -nosession sm-doc.txt
         timeout 60s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/sm-$lang" LC_ALL=C.UTF-8 \
             NPP_UI_LANGUAGE="$lang" PREVIEW_SM_STAGE=restart \
-            "$preview/work/npp-linux-preview" -nosession sm-doc.txt
+            "$preview/work/kuspad-plus-plus" -nosession sm-doc.txt
 
-        corrupt_cfg="$case_dir/sm-corrupt-$lang/notepad-plus-plus"
+        corrupt_cfg="$case_dir/sm-corrupt-$lang/kuspad-plus-plus"
         mkdir -m 700 -p "$corrupt_cfg"
         printf '<<< broken xml not a document' > "$corrupt_cfg/shortcuts.xml"
         timeout 60s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/sm-corrupt-$lang" LC_ALL=C.UTF-8 \
             NPP_UI_LANGUAGE="$lang" PREVIEW_SM_STAGE=corrupt \
-            "$preview/work/npp-linux-preview" -nosession sm-doc.txt
+            "$preview/work/kuspad-plus-plus" -nosession sm-doc.txt
     done
     exit 0
 fi
@@ -1566,7 +1566,7 @@ if [[ $probe == compareplus ]]; then
         export XDG_CONFIG_HOME="$case_dir/cmp-$lang"
         mkdir -m 700 -p "$XDG_CONFIG_HOME"
         timeout 30s "${probe_env[@]}" LC_ALL=C.UTF-8 NPP_UI_LANGUAGE="$lang" \
-            "$preview/work/npp-linux-preview" -nosession second.txt unicode.txt
+            "$preview/work/kuspad-plus-plus" -nosession second.txt unicode.txt
     done
     exit 0
 fi
@@ -1575,7 +1575,7 @@ if [[ $probe == mimetools || $probe == converter || $probe == jsontools || $prob
         export XDG_CONFIG_HOME="$case_dir/$probe-$lang"
         mkdir -m 700 -p "$XDG_CONFIG_HOME"
         timeout 30s "${probe_env[@]}" LC_ALL=C.UTF-8 NPP_UI_LANGUAGE="$lang" \
-            "$preview/work/npp-linux-preview" -nosession second.txt
+            "$preview/work/kuspad-plus-plus" -nosession second.txt
     done
     exit 0
 fi
@@ -1587,7 +1587,7 @@ EOFCHARFIX
     for run in russian english; do
         rm -f legacy.txt
         timeout 60s "${probe_env[@]}" LC_ALL=C.UTF-8 NPP_UI_LANGUAGE="$run" \
-            "$preview/work/npp-linux-preview" -nosession second.txt target.txt
+            "$preview/work/kuspad-plus-plus" -nosession second.txt target.txt
     done
     exit 0
 fi
@@ -1615,10 +1615,10 @@ EOFMACROFIX
     for run in russian english; do
         make_user_fixtures
         timeout 60s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" PREVIEW_REGEX_STAGE=user \
-            "$preview/work/npp-linux-preview" -nosession regexwords.txt second-regex.txt
+            "$preview/work/kuspad-plus-plus" -nosession regexwords.txt second-regex.txt
         make_macro_fixtures
         prof="$case_dir/macroprof-$run"
-        mkdir -p -m 700 "$prof/notepad-plus-plus"
+        mkdir -p -m 700 "$prof/kuspad-plus-plus"
         python3 - "$PWD" "$prof" <<'EOFMACROXML'
 import hashlib
 import sys
@@ -1672,13 +1672,13 @@ xml = f'''<?xml version="1.0" encoding="UTF-8" ?>
 </NotepadPlus>
 '''
 data = xml.encode("utf-8")
-target = prof / "notepad-plus-plus"
+target = prof / "kuspad-plus-plus"
 (target / "shortcuts.xml").write_bytes(data)
 digest = hashlib.sha256(data).hexdigest()
-(target / "linux-preview.ini").write_text("[run]\nshortcutsTrustedHash=%s\n" % digest, encoding="utf-8")
+(target / "kuspad-plus-plus.ini").write_text("[run]\nshortcutsTrustedHash=%s\n" % digest, encoding="utf-8")
 EOFMACROXML
         timeout 60s "${probe_env[@]}" XDG_CONFIG_HOME="$prof" NPP_UI_LANGUAGE="$run" PREVIEW_REGEX_STAGE=macro \
-            "$preview/work/npp-linux-preview" -nosession regexmacro-doc.txt
+            "$preview/work/kuspad-plus-plus" -nosession regexmacro-doc.txt
     done
     exit 0
 fi
@@ -1705,10 +1705,10 @@ if [[ $probe == system-readonly ]]; then
     fixture_args=(cycle.txt group.txt exec.txt unknown.txt other.txt link.txt blockeddir/denied.txt)
     make_system_fixtures
     timeout 60s "${probe_env[@]}" PREVIEW_SYSTEM_STAGE=full NPP_UI_LANGUAGE=english \
-        "$preview/work/npp-linux-preview" -nosession "${fixture_args[@]}"
+        "$preview/work/kuspad-plus-plus" -nosession "${fixture_args[@]}"
     make_system_fixtures
     timeout 30s "${probe_env[@]}" PREVIEW_SYSTEM_STAGE=errors NPP_UI_LANGUAGE=russian \
-        "$preview/work/npp-linux-preview" -nosession "${fixture_args[@]}"
+        "$preview/work/kuspad-plus-plus" -nosession "${fixture_args[@]}"
     exit 0
 fi
 
@@ -1717,13 +1717,13 @@ if [[ $probe == language-menu ]]; then
 " > demo.sql
     lm_env() {
         local cfg="$1"
-        mkdir -m 700 -p "$cfg/notepad-plus-plus"
+        mkdir -m 700 -p "$cfg/kuspad-plus-plus"
     }
     lm_run() {
         local cfg="$1" stage="$2" language="$3"
         shift 3
         timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_LM_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
     }
     # Page composition and exact EN/RU labels on factory profiles.
     for language in english russian; do
@@ -1784,12 +1784,12 @@ PYEOF
     printf 'key: value\n' > sample.yaml
     ini_env() {
         local cfg="$1"
-        mkdir -m 700 -p "$cfg/notepad-plus-plus"
+        mkdir -m 700 -p "$cfg/kuspad-plus-plus"
     }
     run_probe() {
         local cfg="$1" stage="$2" language="$3"
         shift 3
-        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_INDENT_STAGE="$stage" NPP_UI_LANGUAGE="$language"             "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_INDENT_STAGE="$stage" NPP_UI_LANGUAGE="$language"             "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
     }
     # Page composition and exact EN/RU labels on a factory profile.
     for language in english russian; do
@@ -1813,41 +1813,41 @@ PYEOF
     done
     ovcfg="$case_dir/indent-lang-override"
     ini_env "$ovcfg"
-    printf "[Indentation/lang/cpp]\nuseDefault=false\nsize=2\nreplaceBySpace=true\nbackspaceUnindent=false\n" > "$ovcfg/notepad-plus-plus/linux-preview.ini"
+    printf "[Indentation/lang/cpp]\nuseDefault=false\nsize=2\nreplaceBySpace=true\nbackspaceUnindent=false\n" > "$ovcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     PREVIEW_INDENT_FILE=cpp-override run_probe "$ovcfg" perlang english sample.cpp
     # Behavioural typing probes: autocompletion off, so the completion list
     # never steals Return mid-scenario.
     noauto='[AutoCompletion]\nenabled=false\n'
     typecfg="$case_dir/indent-typecpp"
     ini_env "$typecfg"
-    printf "$noauto" > "$typecfg/notepad-plus-plus/linux-preview.ini"
+    printf "$noauto" > "$typecfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$typecfg" typing-cpp english sample.cpp
     pycfg="$case_dir/indent-typepy"
     ini_env "$pycfg"
-    printf "$noauto" > "$pycfg/notepad-plus-plus/linux-preview.ini"
+    printf "$noauto" > "$pycfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$pycfg" typing-python english sample.py
     for mode in none basic; do
         mcfg="$case_dir/indent-mode-$mode"
         ini_env "$mcfg"
         if [[ $mode == none ]]; then value=0; else value=1; fi
-        printf "[Indentation]\nautoIndent=$value\n$noauto" > "$mcfg/notepad-plus-plus/linux-preview.ini"
+        printf "[Indentation]\nautoIndent=$value\n$noauto" > "$mcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
         PREVIEW_INDENT_MODE="$mode" run_probe "$mcfg" modes english sample.cpp
     done
     offcfg="$case_dir/indent-unindent-off"
     ini_env "$offcfg"
-    printf "$noauto" > "$offcfg/notepad-plus-plus/linux-preview.ini"
+    printf "$noauto" > "$offcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     PREVIEW_INDENT_VARIANT=off run_probe "$offcfg" unindent english sample.cpp
     oncfg="$case_dir/indent-unindent-on"
     ini_env "$oncfg"
-    printf "[Indentation]\nbackspaceUnindent=true\n$noauto" > "$oncfg/notepad-plus-plus/linux-preview.ini"
+    printf "[Indentation]\nbackspaceUnindent=true\n$noauto" > "$oncfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     PREVIEW_INDENT_VARIANT=on run_probe "$oncfg" unindent english sample.cpp
     misccfg="$case_dir/indent-misc"
     ini_env "$misccfg"
-    printf "$noauto" > "$misccfg/notepad-plus-plus/linux-preview.ini"
+    printf "$noauto" > "$misccfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$misccfg" misc english sample.cpp
     clonecfg="$case_dir/indent-clone"
     ini_env "$clonecfg"
-    printf "$noauto" > "$clonecfg/notepad-plus-plus/linux-preview.ini"
+    printf "$noauto" > "$clonecfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$clonecfg" clone english sample.cpp
     # The acceptance scenario: two already-open tabs, python active, edits
     # through the real Preferences controls must reach both tabs without a
@@ -1855,7 +1855,7 @@ PYEOF
     for variant in customized inherit; do
         lacfg="$case_dir/indent-live-$variant"
         ini_env "$lacfg"
-        printf "$noauto" > "$lacfg/notepad-plus-plus/linux-preview.ini"
+        printf "$noauto" > "$lacfg/kuspad-plus-plus/kuspad-plus-plus.ini"
         PREVIEW_INDENT_VARIANT="$variant" run_probe "$lacfg" live-apply english sample.cpp sample.py
         PREVIEW_INDENT_VARIANT="$variant" run_probe "$lacfg" live-apply-restart english sample.cpp sample.py
     done
@@ -1902,12 +1902,12 @@ FIXTURE
     mkdir -p custompool
     ini_env() {
         local cfg="$1"
-        mkdir -m 700 -p "$cfg/notepad-plus-plus"
+        mkdir -m 700 -p "$cfg/kuspad-plus-plus"
     }
     run_probe() {
         local cfg="$1" stage="$2" language="$3" file="$4"
         shift 4
-        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_BACKUP_STAGE="$stage" NPP_UI_LANGUAGE="$language"             "$preview/work/npp-linux-preview" -multiInst -nosession "$file"
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_BACKUP_STAGE="$stage" NPP_UI_LANGUAGE="$language"             "$preview/work/kuspad-plus-plus" -multiInst -nosession "$file"
     }
     for language in english russian; do
         uicfg="$case_dir/uicfg-$language"
@@ -1927,28 +1927,28 @@ FIXTURE
     # Simple mode seeded directly: exact previous bytes, permission bits, rotation.
     simcfg="$case_dir/simcfg"
     ini_env "$simcfg"
-    printf '[Backup]\nOnSave=1\n' > "$simcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Backup]\nOnSave=1\n' > "$simcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$simcfg" simple english simple.txt
     # Verbose with two saves inside one timestamp second.
     vercfg="$case_dir/vercfg"
     ini_env "$vercfg"
-    printf '[Backup]\nOnSave=2\n' > "$vercfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Backup]\nOnSave=2\n' > "$vercfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$vercfg" verbose english verbose.txt
     # Custom directory.
     custcfg="$case_dir/custcfg"
     ini_env "$custcfg"
-    printf '[Backup]\nOnSave=1\nUseCustomDir=true\nCustomDir=%s\n' "$case_dir/custompool" > "$custcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Backup]\nOnSave=1\nUseCustomDir=true\nCustomDir=%s\n' "$case_dir/custompool" > "$custcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$custcfg" custom english custom.txt
     # A symlinked backup destination is replaced, never followed into the victim.
     ln -s victim.txt linkdoc.txt.bak
     slcfg="$case_dir/slcfg"
     ini_env "$slcfg"
-    printf '[Backup]\nOnSave=1\n' > "$slcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Backup]\nOnSave=1\n' > "$slcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     PREVIEW_BACKUP_NEEDLE=linkdoc.txt.bak run_probe "$slcfg" symlink english linkdoc.txt
     # Save As of a different path must not back anything up even in simple mode.
     sacfg="$case_dir/sacfg"
     ini_env "$sacfg"
-    printf '[Backup]\nOnSave=1\n' > "$sacfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Backup]\nOnSave=1\n' > "$sacfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$sacfg" saveas english saveas.txt
     # Backup failure: the custom directory path is a regular file. No aborts the
     # save keeping everything; an explicit Yes saves without a copy. One run in
@@ -1956,7 +1956,7 @@ FIXTURE
     printf 'not a directory\n' > broken-target
     failcfg="$case_dir/failcfg"
     ini_env "$failcfg"
-    printf '[Backup]\nOnSave=1\nUseCustomDir=true\nCustomDir=%s\n' "$case_dir/broken-target" > "$failcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Backup]\nOnSave=1\nUseCustomDir=true\nCustomDir=%s\n' "$case_dir/broken-target" > "$failcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     printf 'ПРИВЕТ\r\nСТРОКА\r\n' | iconv -f utf-8 -t cp1251 > fragile.txt
     cp fragile.txt fragile-keep.bin
     run_probe "$failcfg" fail-no russian fragile.txt
@@ -1967,14 +1967,14 @@ FIXTURE
     mkfifo fifodoc.txt.bak
     fifocfg="$case_dir/fifocfg"
     ini_env "$fifocfg"
-    printf '[Backup]\nOnSave=1\n' > "$fifocfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Backup]\nOnSave=1\n' > "$fifocfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     PREVIEW_BACKUP_NEEDLE=fifodoc.txt.bak PREVIEW_BACKUP_ANSWER=yes run_probe "$fifocfg" fifo english fifodoc.txt
     # Symlinked custom backup directory: nothing is written through it.
     mkdir -p elsewhere-pool
     ln -s elsewhere-pool poollink
     dlinkcfg="$case_dir/dlinkcfg"
     ini_env "$dlinkcfg"
-    printf '[Backup]\nOnSave=1\nUseCustomDir=true\nCustomDir=%s\n' "$case_dir/poollink" > "$dlinkcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Backup]\nOnSave=1\nUseCustomDir=true\nCustomDir=%s\n' "$case_dir/poollink" > "$dlinkcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     PREVIEW_BACKUP_NEEDLE=poollink PREVIEW_BACKUP_ANSWER=no run_probe "$dlinkcfg" dirlink english dirlinkdoc.txt
     PREVIEW_BACKUP_NEEDLE=poollink PREVIEW_BACKUP_ANSWER=yes run_probe "$dlinkcfg" dirlink english dirlinkdoc.txt
     # Symlinked nppBackup subfolder in verbose mode: same refusal.
@@ -1982,14 +1982,14 @@ FIXTURE
     ln -s ../elsewhere-vb vblinktest/nppBackup
     vlinkcfg="$case_dir/vlinkcfg"
     ini_env "$vlinkcfg"
-    printf '[Backup]\nOnSave=2\n' > "$vlinkcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Backup]\nOnSave=2\n' > "$vlinkcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     PREVIEW_BACKUP_NEEDLE=nppBackup PREVIEW_BACKUP_DOC=vblinktest/vbdoc.txt PREVIEW_BACKUP_FOREIGN=elsewhere-vb PREVIEW_BACKUP_ANSWER=no run_probe "$vlinkcfg" dirlink english vblinktest/vbdoc.txt
     # Two same-named documents sharing one custom pool across separate
     # processes: each keeps its own slot, stable across restarts.
     mkdir -p custompool2
     dupcfg="$case_dir/dupcfg"
     ini_env "$dupcfg"
-    printf '[Backup]\nOnSave=1\nUseCustomDir=true\nCustomDir=%s\n' "$case_dir/custompool2" > "$dupcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Backup]\nOnSave=1\nUseCustomDir=true\nCustomDir=%s\n' "$case_dir/custompool2" > "$dupcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$dupcfg" customdup english "Папка с пробелами/файл QA.txt"
     run_probe "$dupcfg" customdup english "Папка с пробелами/файл QA.txt"
     run_probe "$dupcfg" customdup english "Другой проект/файл QA.txt"
@@ -2042,11 +2042,11 @@ big += ["alpha filler line\n"] * 20000
 with open("smart-large.txt", "w") as fh:
     fh.write("".join(big))
 PYFIX
-    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    ini_env() { mkdir -m 700 -p "$1/kuspad-plus-plus"; }
     run_probe() {
         local cfg="$1" stage="$2" language="$3"
         shift 3
-        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_SMART_STAGE="$stage" NPP_UI_LANGUAGE="$language"             "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_SMART_STAGE="$stage" NPP_UI_LANGUAGE="$language"             "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
     }
     # Page composition, exact EN/RU labels, factory defaults, dependencies.
     for language in english russian; do
@@ -2067,15 +2067,15 @@ PYFIX
     run_probe "$basecfg" basic english smart-alpha.txt
     casecfg="$case_dir/smart-casecfg"
     ini_env "$casecfg"
-    printf '[SmartHighlight]\nMatchCase=true\n' > "$casecfg/notepad-plus-plus/linux-preview.ini"
+    printf '[SmartHighlight]\nMatchCase=true\n' > "$casecfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$casecfg" case english smart-alpha.txt
     nonwordcfg="$case_dir/smart-nonwordcfg"
     ini_env "$nonwordcfg"
-    printf '[SmartHighlight]\nWholeWordOnly=false\n' > "$nonwordcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[SmartHighlight]\nWholeWordOnly=false\n' > "$nonwordcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$nonwordcfg" nonword english smart-alpha.txt
     findcfg="$case_dir/smart-findcfg"
     ini_env "$findcfg"
-    printf '[SmartHighlight]\nUseFindSettings=true\n[Search]\nMatchCase=true\nMatchWord=false\n' > "$findcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[SmartHighlight]\nUseFindSettings=true\n[Search]\nMatchCase=true\nMatchWord=false\n' > "$findcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$findcfg" findsettings english smart-alpha.txt
     unicfg="$case_dir/smart-unicfg"
     ini_env "$unicfg"
@@ -2091,14 +2091,14 @@ PYFIX
     # Two views: clone with the option on, different documents off and on.
     clonecfg="$case_dir/smart-clonecfg"
     ini_env "$clonecfg"
-    printf '[SmartHighlight]\nAnotherView=true\n' > "$clonecfg/notepad-plus-plus/linux-preview.ini"
+    printf '[SmartHighlight]\nAnotherView=true\n' > "$clonecfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$clonecfg" views-clone english smart-alpha.txt
     offcfg="$case_dir/smart-offcfg"
     ini_env "$offcfg"
     run_probe "$offcfg" views-off english smart-alpha.txt smart-other.txt
     mirrorcfg="$case_dir/smart-mirrorcfg"
     ini_env "$mirrorcfg"
-    printf '[SmartHighlight]\nAnotherView=true\n' > "$mirrorcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[SmartHighlight]\nAnotherView=true\n' > "$mirrorcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$mirrorcfg" views-mirror english smart-alpha.txt smart-other.txt
     # The unfocused view repaints its visible share on its own scroll: deep
     # scroll without a focus change lights up the fresh lines, in a different
@@ -2107,11 +2107,11 @@ PYFIX
     run_probe "$mirrorcfg" views-scroll-clone english smart-tall.txt
     denycfg="$case_dir/smart-denycfg"
     ini_env "$denycfg"
-    printf '[SmartHighlight]\nAnotherView=true\n[Performance]\nFileSizeMB=1\n' > "$denycfg/notepad-plus-plus/linux-preview.ini"
+    printf '[SmartHighlight]\nAnotherView=true\n[Performance]\nFileSizeMB=1\n' > "$denycfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$denycfg" views-large english smart-alpha.txt smart-large.txt
     largecfg="$case_dir/smart-largecfg"
     ini_env "$largecfg"
-    printf '[SmartHighlight]\nAnotherView=true\n[Performance]\nFileSizeMB=1\nAllowSmartHilite=true\n' > "$largecfg/notepad-plus-plus/linux-preview.ini"
+    printf '[SmartHighlight]\nAnotherView=true\n[Performance]\nFileSizeMB=1\nAllowSmartHilite=true\n' > "$largecfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     PREVIEW_SMART_ALLOW=1 run_probe "$largecfg" views-large english smart-alpha.txt smart-large.txt
     # Zooming the visible unfocused view widens its window: the fresh band
     # lines pick up the focused selection's highlight, with sync zoom off
@@ -2119,13 +2119,13 @@ PYFIX
     run_probe "$mirrorcfg" views-zoom english smart-alpha.txt smart-tall.txt
     zsynccfg="$case_dir/smart-zsynccfg"
     ini_env "$zsynccfg"
-    printf '[SmartHighlight]\nAnotherView=true\n[View]\nSyncZoom=true\n' > "$zsynccfg/notepad-plus-plus/linux-preview.ini"
+    printf '[SmartHighlight]\nAnotherView=true\n[View]\nSyncZoom=true\n' > "$zsynccfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$zsynccfg" views-zoom english smart-alpha.txt smart-tall.txt
     # The reverse-direction probe above legitimately persists the synchronised
     # zoom now; the focused cascade starts from factory zoom in its own profile.
     zsyncfocuscfg="$case_dir/smart-zsyncfocuscfg"
     ini_env "$zsyncfocuscfg"
-    printf '[SmartHighlight]\nAnotherView=true\n[View]\nSyncZoom=true\n' > "$zsyncfocuscfg/notepad-plus-plus/linux-preview.ini"
+    printf '[SmartHighlight]\nAnotherView=true\n[View]\nSyncZoom=true\n' > "$zsyncfocuscfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$zsyncfocuscfg" views-zoom-sync english smart-alpha.txt smart-tall.txt
     # Independence of the other indicators and the one-shot jump suppression.
     indcfg="$case_dir/smart-indcfg"
@@ -2137,13 +2137,13 @@ PYFIX
     # Disabled master switch.
     discfg="$case_dir/smart-discfg"
     ini_env "$discfg"
-    printf '[SmartHighlight]\nEnable=false\n' > "$discfg/notepad-plus-plus/linux-preview.ini"
+    printf '[SmartHighlight]\nEnable=false\n' > "$discfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$discfg" disable english smart-alpha.txt
     # Theme colour of the indicator from a seeded user stylers.xml.
     themecfg="$case_dir/smart-themecfg"
     ini_env "$themecfg"
     sed 's/<WidgetStyle name="Smart Highlighting" styleID="29" bgColor="00FF00" \/>/<WidgetStyle name="Smart Highlighting" styleID="29" bgColor="A1B2C3" \/>/' \
-        "$preview/work/stylers.xml" > "$themecfg/notepad-plus-plus/stylers.xml"
+        "$preview/work/stylers.xml" > "$themecfg/kuspad-plus-plus/stylers.xml"
     run_probe "$themecfg" theme english smart-alpha.txt
     # Persistence across a restart: the first run flips match case in the UI,
     # the second verifies behaviour and checkboxes.
@@ -2158,12 +2158,12 @@ if [[ $probe == margins ]]; then
     fixdir="$case_dir/marginsfix"
     mkdir -m 700 -p "$fixdir"
     printf 'alpha beta gamma\nsecond line words here\n' > "$fixdir/plain.txt"
-    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    ini_env() { mkdir -m 700 -p "$1/kuspad-plus-plus"; }
     run_probe() {
         local cfg="$1" stage="$2" language="$3"
         shift 3
         timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_MARGINS_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
     }
     basecfg="$case_dir/margins-basecfg"
     ini_env "$basecfg"
@@ -2205,7 +2205,7 @@ if [[ $probe == margins ]]; then
     # persisted re-enable applies after the restart only.
     choff="$case_dir/margins-choff"
     ini_env "$choff"
-    printf '[Margins]\nchangeHistory=0\n' > "$choff/notepad-plus-plus/linux-preview.ini"
+    printf '[Margins]\nchangeHistory=0\n' > "$choff/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$choff" ch-startdisabled english "$fixdir/plain.txt"
     run_probe "$choff" ch-startdisabled-verify english "$fixdir/plain.txt"
     # Real frame pixels: on/off repaint, blit-scroll smearing, resize, RTL,
@@ -2214,7 +2214,7 @@ if [[ $probe == margins ]]; then
     # Restart persistence: non-default values seeded into the ini.
     rstcfg="$case_dir/margins-rstcfg"
     ini_env "$rstcfg"
-    printf '[Margins]\nfoldStyle=2\nlineNumberMargin=false\nbookmarkMargin=false\nchangeHistory=2\nedgeColumns=72\nborderWidth=4\npaddingLeft=6\npaddingRight=8\n' > "$rstcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Margins]\nfoldStyle=2\nlineNumberMargin=false\nbookmarkMargin=false\nchangeHistory=2\nedgeColumns=72\nborderWidth=4\npaddingLeft=6\npaddingRight=8\n' > "$rstcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$rstcfg" restart english "$fixdir/plain.txt"
     echo "PASS driver: margins scenarios complete"
     exit 0
@@ -2230,12 +2230,12 @@ txt = b"alpha beta gamma\nsecond line words here\n"
 with open(os.path.join(d, "plain.txt"), "wb") as fh:
     fh.write(txt)
 FIXGEN
-    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    ini_env() { mkdir -m 700 -p "$1/kuspad-plus-plus"; }
     run_probe() {
         local cfg="$1" stage="$2" language="$3"
         shift 3
         timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_EDITING2_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
     }
     basecfg="$case_dir/edit2-basecfg"
     ini_env "$basecfg"
@@ -2270,17 +2270,17 @@ FIXGEN
     roclone="$fixdir/roclone.txt"
     printf 'alpha beta gamma\nsecond line words here\n' > "$roclone"
     timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$basecfg" PREVIEW_EDITING2_STAGE=ime-ro-clone NPP_UI_LANGUAGE=english \
-        PREVIEW_ROCLONE_FILE="$roclone" "$preview/work/npp-linux-preview" -multiInst -nosession "$roclone"
+        PREVIEW_ROCLONE_FILE="$roclone" "$preview/work/kuspad-plus-plus" -multiInst -nosession "$roclone"
     run_probe "$basecfg" ime-coalesce english "$fixdir/plain.txt"
     run_probe "$basecfg" ime-multicrlf english "$fixdir/plain.txt"
     imecfg="$case_dir/edit2-imecfg"
     ini_env "$imecfg"
-    printf '[Editing]\nnpcNoInputC0=false\n' > "$imecfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Editing]\nnpcNoInputC0=false\n' > "$imecfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$imecfg" ime-atomic english "$fixdir/plain.txt"
     # Restart persistence: non-default values seeded into the ini.
     rstcfg="$case_dir/edit2-rstcfg"
     ini_env "$rstcfg"
-    printf '[Editing]\neolMode=2\nnpcMode=2\nnpcCustomColor=true\nnpcIncludeCcUniEol=true\nnpcNoInputC0=false\n' > "$rstcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Editing]\neolMode=2\nnpcMode=2\nnpcCustomColor=true\nnpcIncludeCcUniEol=true\nnpcNoInputC0=false\n' > "$rstcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$rstcfg" restart english "$fixdir/plain.txt"
     echo "PASS driver: editing2 scenarios complete"
     exit 0
@@ -2302,12 +2302,12 @@ large = b"large head words\n" + b"fill words here\n" * (1024 * 1024 // 16 + 40)
 with open(os.path.join(d, "large.txt"), "wb") as fh:
     fh.write(large)
 FIXGEN
-    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    ini_env() { mkdir -m 700 -p "$1/kuspad-plus-plus"; }
     run_probe() {
         local cfg="$1" stage="$2" language="$3"
         shift 3
         timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_EDITING1_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
     }
     basecfg="$case_dir/edit1-basecfg"
     ini_env "$basecfg"
@@ -2344,11 +2344,11 @@ FIXGEN
     # the large-file deactivate-wrap restriction still wins.
     wrapcfg="$case_dir/edit1-wrapcfg"
     ini_env "$wrapcfg"
-    printf '[Editing]\nwordWrapByDefault=true\n' > "$wrapcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Editing]\nwordWrapByDefault=true\n' > "$wrapcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$wrapcfg" wrapdefault english "$fixdir/copy.txt"
     wlcfg="$case_dir/edit1-wlcfg"
     ini_env "$wlcfg"
-    printf '[Editing]\nwordWrapByDefault=true\n[Performance]\nFileSizeMB=1\n' > "$wlcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Editing]\nwordWrapByDefault=true\n[Performance]\nFileSizeMB=1\n' > "$wlcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$wlcfg" wrap-large english "$fixdir/large.txt"
     nowrapcfg="$case_dir/edit1-nowrapcfg"
     ini_env "$nowrapcfg"
@@ -2356,7 +2356,7 @@ FIXGEN
     # Restart persistence: non-default values seeded into the ini.
     rstcfg="$case_dir/edit1-rstcfg"
     ini_env "$rstcfg"
-    printf '[Editing]\ncaretWidth=3\ncaretBlinkRate=120\nlineWrapMethod=2\nsmoothFont=true\nvirtualSpace=true\nscrollBeyondLastLine=false\ndisableSelectedTextDragDrop=true\ncurrentLineHiliteMode=2\ncurrentLineFrameWidth=4\n' > "$rstcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Editing]\ncaretWidth=3\ncaretBlinkRate=120\nlineWrapMethod=2\nsmoothFont=true\nvirtualSpace=true\nscrollBeyondLastLine=false\ndisableSelectedTextDragDrop=true\ncurrentLineHiliteMode=2\ncurrentLineFrameWidth=4\n' > "$rstcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$rstcfg" restart english "$fixdir/copy.txt"
     # Clone/language/regression stages of stage 48a: current-line None must
     # survive cloning, language switches and restarts; Ctrl+X/C must not wait
@@ -2364,11 +2364,11 @@ FIXGEN
     run_probe "$basecfg" clone-none english "$fixdir/copy.txt"
     nonecfg="$case_dir/edit1-nonecfg"
     ini_env "$nonecfg"
-    printf '[Editing]\ncurrentLineHiliteMode=0\n' > "$nonecfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Editing]\ncurrentLineHiliteMode=0\n' > "$nonecfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$nonecfg" language-none english "$fixdir/copy.txt"
     framecfg="$case_dir/edit1-framecfg"
     ini_env "$framecfg"
-    printf '[Editing]\ncurrentLineHiliteMode=2\ncurrentLineFrameWidth=5\n' > "$framecfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Editing]\ncurrentLineHiliteMode=2\ncurrentLineFrameWidth=5\n' > "$framecfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$framecfg" language-frame english "$fixdir/copy.txt"
     run_probe "$basecfg" cutrace english "$fixdir/copy.txt"
     echo "PASS driver: editing1 scenarios complete"
@@ -2412,16 +2412,16 @@ with open(os.path.join(d, "snapshot-small.txt"), "wb") as fh:
 with open(os.path.join(d, "huge.bin"), "wb") as fh:
     fh.truncate(3 * 1024 * 1024 * 1024)
 FIXGEN
-    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    ini_env() { mkdir -m 700 -p "$1/kuspad-plus-plus"; }
     perf_ini() {
         ini_env "$1"
-        printf '[Performance]\nFileSizeMB=1\n' > "$1/notepad-plus-plus/linux-preview.ini"
+        printf '[Performance]\nFileSizeMB=1\n' > "$1/kuspad-plus-plus/kuspad-plus-plus.ini"
     }
     run_probe() {
         local cfg="$1" stage="$2" language="$3"
         shift 3
         timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_PERF_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
     }
     # Pure logic: the 2GB boundary predicate and the ini clamping.
     basecfg="$case_dir/perf-basecfg"
@@ -2440,7 +2440,7 @@ FIXGEN
     # Disabled restriction: the same sizes load fully featured.
     discfg="$case_dir/perf-discfg"
     ini_env "$discfg"
-    printf '[Performance]\nEnabled=false\nFileSizeMB=1\n' > "$discfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Performance]\nEnabled=false\nFileSizeMB=1\n' > "$discfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$discfg" disabled english "$fixdir/exact.cpp"
     # Per-feature gates with an unaffected small neighbour, live allowances, clones.
     run_probe "$thrcfg" gates english "$fixdir/large.txt" "$fixdir/small.txt"
@@ -2450,13 +2450,13 @@ FIXGEN
     # Backup-on-save skipped for the large file only.
     bakcfg="$case_dir/perf-bakcfg"
     ini_env "$bakcfg"
-    printf '[Performance]\nFileSizeMB=1\n[Backup]\nOnSave=1\n' > "$bakcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Performance]\nFileSizeMB=1\n[Backup]\nOnSave=1\n' > "$bakcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$bakcfg" backup english "$fixdir/large-backup.txt" "$fixdir/small-backup.txt"
     # Verbose mode with a custom directory: the same skip applies to the large
     # file only, and the small neighbour's timestamped copy lands in the slot.
     vbcfg="$case_dir/perf-vbcfg"
     ini_env "$vbcfg"
-    printf '[Performance]\nFileSizeMB=1\n[Backup]\nOnSave=2\nUseCustomDir=1\nCustomDir=%s\n' "$case_dir/vbslot" > "$vbcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Performance]\nFileSizeMB=1\n[Backup]\nOnSave=2\nUseCustomDir=1\nCustomDir=%s\n' "$case_dir/vbslot" > "$vbcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     mkdir -p "$case_dir/vbslot"
     run_probe "$vbcfg" backup-verbose english "$fixdir/large-backup.txt" "$fixdir/small-backup.txt"
     ls "$case_dir/vbslot" | grep -q '^small-backup.txt\..*\.bak$' || { echo "backup verbose: small copy missing in custom slot"; exit 1; }
@@ -2480,7 +2480,7 @@ FIXGEN
         local cfg="$1" stage="$2"
         shift 2
         timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_PERF_STAGE="$stage" NPP_UI_LANGUAGE=english \
-            "$preview/work/npp-linux-preview" -multiInst "$@"
+            "$preview/work/kuspad-plus-plus" -multiInst "$@"
     }
     # Cancel keeps the editor open and the edits in memory.
     canccfg="$case_dir/perf-canccfg"
@@ -2527,7 +2527,7 @@ FIXGEN
     lowcfg="$case_dir/perf-lowcfg"
     ini_env "$lowcfg"
     run_session_probe "$lowcfg" small-snapshot "$fixdir/snapshot-small.txt"
-    printf '[Performance]\nFileSizeMB=1\n' >> "$lowcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[Performance]\nFileSizeMB=1\n' >> "$lowcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_session_probe "$lowcfg" restore-lowered
     exit 0
 fi
@@ -2544,12 +2544,12 @@ FAKEOPEN
     cat > link-plain.txt <<'LINKTXT'
 Visit http://example.com/ now.
 LINKTXT
-    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    ini_env() { mkdir -m 700 -p "$1/kuspad-plus-plus"; }
     run_probe() {
         local cfg="$1" stage="$2" language="$3"
         shift 3
         timeout 60s "${probe_env[@]}" PATH="$fakebin:$PATH" XDG_CONFIG_HOME="$cfg" PREVIEW_LINK_STAGE="$stage" PREVIEW_LINK_LOG="$case_dir/link-$stage.log" NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
     }
     # Page composition, exact EN/RU labels, factory defaults, gating and the mode matrix.
     for language in english russian; do
@@ -2570,19 +2570,19 @@ LINKTXT
     ini_env "$fgcfg"
     printf '[ClickableLink]
 urlMode=1
-' > "$fgcfg/notepad-plus-plus/linux-preview.ini"
+' > "$fgcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$fgcfg" styles english link-plain.txt
     bgcfg="$case_dir/link-bgcfg"
     ini_env "$bgcfg"
     printf '[ClickableLink]
 urlMode=4
-' > "$bgcfg/notepad-plus-plus/linux-preview.ini"
+' > "$bgcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$bgcfg" styles-bg english link-plain.txt
     discfg="$case_dir/link-discfg"
     ini_env "$discfg"
     printf '[ClickableLink]
 urlMode=0
-' > "$discfg/notepad-plus-plus/linux-preview.ini"
+' > "$discfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$discfg" disable english link-plain.txt
     # Scrolling, megabyte lines, neutrality, live toggling, clone views.
     run_probe "$basecfg" scroll english link-plain.txt
@@ -2606,12 +2606,12 @@ if [[ $probe == tag-match ]]; then
     printf '<div>x</div>\n' > tags.xhtml
     printf '<div><?php echo "x"; ?></div>\n' > tags.php
     printf '<div>x</div>\n' > tags.txt
-    ini_env() { mkdir -m 700 -p "$1/notepad-plus-plus"; }
+    ini_env() { mkdir -m 700 -p "$1/kuspad-plus-plus"; }
     run_probe() {
         local cfg="$1" stage="$2" language="$3"
         shift 3
         timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_TAGMATCH_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
-            "$preview/work/npp-linux-preview" -multiInst -nosession "$@"
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
     }
     # Page composition, exact EN/RU labels, factory defaults, gating.
     for language in english russian; do
@@ -2637,16 +2637,16 @@ if [[ $probe == tag-match ]]; then
     # Options off.
     attrcfg="$case_dir/tag-attrcfg"
     ini_env "$attrcfg"
-    printf '[TagMatch]\nAttributes=false\n' > "$attrcfg/notepad-plus-plus/linux-preview.ini"
+    printf '[TagMatch]\nAttributes=false\n' > "$attrcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$attrcfg" attrs-off english tags.html
     discfg="$case_dir/tag-discfg"
     ini_env "$discfg"
-    printf '[TagMatch]\nEnable=false\n' > "$discfg/notepad-plus-plus/linux-preview.ini"
+    printf '[TagMatch]\nEnable=false\n' > "$discfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$discfg" disable english tags.html
     # Theme colours of both indicators from a seeded user stylers.xml.
     themecfg="$case_dir/tag-themecfg"
     ini_env "$themecfg"
-    python3 - "$preview/work/stylers.xml" "$themecfg/notepad-plus-plus/stylers.xml" <<'PYTHEME'
+    python3 - "$preview/work/stylers.xml" "$themecfg/kuspad-plus-plus/stylers.xml" <<'PYTHEME'
 import re, sys
 data = open(sys.argv[1], encoding='utf-8').read()
 def colour(match):
@@ -2670,12 +2670,12 @@ probe_timeout=30s
 if [[ $probe == macros ]]; then
     probe_timeout=160s
 fi
-timeout "$probe_timeout" "${probe_env[@]}" "$preview/work/npp-linux-preview" -nosession second.txt unicode.txt
+timeout "$probe_timeout" "${probe_env[@]}" "$preview/work/kuspad-plus-plus" -nosession second.txt unicode.txt
 if [[ $probe == file-history || $probe == find-history || $probe == column-editor || $probe == mark-styles || $probe == search-extras || $probe == macros ]]; then
-    timeout "$probe_timeout" "${probe_env[@]}" PREVIEW_TEST_RESTART=1 "$preview/work/npp-linux-preview" -nosession
+    timeout "$probe_timeout" "${probe_env[@]}" PREVIEW_TEST_RESTART=1 "$preview/work/kuspad-plus-plus" -nosession
 fi
 if [[ $probe == find-history ]]; then
     for limit in 0 30; do
-        timeout 30s "${probe_env[@]}" PREVIEW_FIND_HISTORY_LIMIT="$limit" "$preview/work/npp-linux-preview" -nosession
+        timeout 30s "${probe_env[@]}" PREVIEW_FIND_HISTORY_LIMIT="$limit" "$preview/work/kuspad-plus-plus" -nosession
     done
 fi

@@ -266,7 +266,7 @@ struct Store
 		appDir = application;
 		darkDefault = darkPalette;
 		QDir().mkpath(profileDir);
-		const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+		const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 		const QString saved = settings.value(QLatin1String(settingsKey)).toString();
 		if (!saved.isEmpty() && loadFile(saved, active))
 			return;
@@ -469,7 +469,7 @@ struct Store
 
 		active.path = target;
 		active.name = themeName;
-		QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+		QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 		settings.setValue(QLatin1String(settingsKey), target);
 		return true;
 	}
@@ -489,7 +489,7 @@ inline bool selectionTextSingleColor()
 {
 	// Same upstream configuration name. The Qt Preferences editing page is a
 	// separate stage, but a user-provided setting is honoured here already.
-	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 	return settings.value(QStringLiteral("Scintilla/selectedTextForegroundSingleColor"), false).toBool();
 }
 
@@ -499,13 +499,13 @@ inline bool selectionTextSingleColor()
 // the indicator mode instead of applying the theme colour unconditionally.
 inline int currentLineHiliteMode()
 {
-	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 	return qBound(0, settings.value(QStringLiteral("Editing/currentLineHiliteMode"), 1).toInt(), 2);
 }
 
 inline int currentLineFrameWidth()
 {
-	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 	return qBound(1, settings.value(QStringLiteral("Editing/currentLineFrameWidth"), 1).toInt(), 6);
 }
 

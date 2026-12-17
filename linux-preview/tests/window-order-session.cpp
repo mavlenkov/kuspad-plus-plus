@@ -91,7 +91,7 @@ void verify(QMainWindow &window)
 	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
 	require(main && sub, "both tab bars present");
 	const bool restored = qEnvironmentVariableIsSet("PREVIEW_TEST_RESTART");
-	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	const QDir session(QFileInfo(settings.fileName()).dir().filePath("session"));
 	if (!restored)
 	{

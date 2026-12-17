@@ -194,7 +194,7 @@ void returnShared(QMainWindow &window, QTabWidget &main, QTabWidget &sub, bool e
 
 void reloadWithoutFocusChange(QMainWindow &window, QTabWidget &main)
 {
-	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	settings.setValue("File/Auto-detection", "no");
 	auto &editor = activate(main, second);
 	auto &reload = action(window, IDM_FILE_RELOAD);

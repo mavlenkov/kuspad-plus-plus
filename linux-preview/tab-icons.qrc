@@ -1,6 +1,6 @@
 <RCC>
     <qresource prefix="/app">
-        <file alias="npp.ico">branding/kuspad.ico</file>
+        <file alias="kuspad.ico">branding/kuspad.ico</file>
         <file alias="kuspad-logo.png">branding/kuspad-logo.png</file>
     </qresource>
     <qresource prefix="/workspace/light">

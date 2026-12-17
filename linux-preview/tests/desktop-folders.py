@@ -135,7 +135,7 @@ def exercise(root, env):
                     ET.SubElement(group, "File", filename=str(f))
             xml = p.directory / "views.xml"
             ET.ElementTree(doc).write(xml, encoding="utf-8")
-            prefs = Path(p.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus/linux-preview.ini"
+            prefs = Path(p.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus/kuspad-plus-plus.ini"
             prefs.parent.mkdir()
             prefs.write_text("[File]\nAuto-detection=no\n")
             bin_dir = p.directory / "test-bin"

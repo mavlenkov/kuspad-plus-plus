@@ -91,7 +91,7 @@ T &control(QWidget &root, const char *name)
 
 struct Store : QSettings
 {
-	Store() : QSettings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview")) { sync(); }
+	Store() : QSettings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus")) { sync(); }
 };
 
 void preferences(QMainWindow &window, const std::function<void(QWidget &)> &use)

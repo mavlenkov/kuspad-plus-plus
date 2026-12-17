@@ -57,7 +57,7 @@ QString stage() { return qEnvironmentVariable("PREVIEW_SM_STAGE"); }
 
 QString configDir()
 {
-	return qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/notepad-plus-plus");
+	return qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/kuspad-plus-plus");
 }
 
 QString shortcutsPath() { return configDir() + QStringLiteral("/shortcuts.xml"); }

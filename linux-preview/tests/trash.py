@@ -22,7 +22,7 @@ EDIT = "только в памяти\r\n".encode()
 def prepare(directory, env, language):
     profile = Profile(directory, env)
     profile.env["NPP_UI_LANGUAGE"] = language
-    ini = Path(profile.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus/linux-preview.ini"
+    ini = Path(profile.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus/kuspad-plus-plus.ini"
     ini.parent.mkdir()
     ini.write_text("[Backup]\nKeepSessionAbsentFileEntries=true\n[File]\nAuto-detection=no\n")
     for name in (LEFT, RIGHT):

@@ -27,7 +27,7 @@ sys.dont_write_bytecode = True
 from sessions import preview
 
 PUBLISH = preview / "packaging/publish-package.sh"
-NAME = "notepad-plus-plus-linux-x86_64-v0.0.0-0-gtest"
+NAME = "kuspad-plus-plus-linux-x86_64-v0.0.0-0-gtest"
 
 
 def tiny_tarball(payload: bytes) -> bytes:

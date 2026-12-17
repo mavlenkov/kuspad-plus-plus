@@ -1,23 +1,23 @@
 # Установка Кусьпад++ (x86_64)
 
-Кусьпад++ — независимый неофициальный Linux-порт Notepad++. Проект Notepad++ не выпускает, не поддерживает и не одобряет этот порт. Технические имена пакета, каталогов и файлов сохранены для совместимости обновлений.
+Кусьпад++ — независимый неофициальный Linux-порт Notepad++. Проект Notepad++ не выпускает, не поддерживает и не одобряет этот порт. Первые сборки порта выходили под техническим именем notepad-plus-plus; правила оригинального проекта требуют у производных продуктов собственные имя и логотип, поэтому продукт переименован в Кусьпад++ (kuspad-plus-plus). Совместимости с прежним техническим именем нет: пакет, исполняемый файл, интеграция рабочего стола и профиль независимы. Настройки, сеансы и черновики прежней установки в ~/.config/notepad-plus-plus остаются нетронутыми и автоматически не переносятся — новый профиль создаётся в ~/.config/kuspad-plus-plus. При желании файлы сеансов и настройки можно скопировать вручную: форматы данных NotepadPlus прежние.
 
 Локальный, не официальный артефакт для проверки текущей версии. Не публиковать.
 
 ## Состав тарбола
 
 ```
-notepad-plus-plus-linux-x86_64-<версия>/
-  bin/notepad-plus-plus           символическая ссылка запуска
-  lib/notepad-plus-plus/
-    npp-linux-preview             исполняемый редактор
+kuspad-plus-plus-linux-x86_64-<версия>/
+  bin/kuspad-plus-plus           символическая ссылка запуска
+  lib/kuspad-plus-plus/
+    kuspad-plus-plus             исполняемый редактор
     libpreview-window.so          библиотека интерфейса
     ui-languages.rcc              языковые ресурсы интерфейса
     engines/                      Scintilla (libScintillaEditBase) и Lexilla
     plugins/xmltools/xmltools.so  проверенный модуль XML Tools + LICENSE
   share/applications/             .desktop-файл
   share/icons/hicolor/            иконка приложения
-  share/doc/notepad-plus-plus/    документация и лицензии
+  share/doc/kuspad-plus-plus/    документация и лицензии
   install.sh / uninstall.sh
 ```
 
@@ -41,26 +41,26 @@ libgio-devel; без devel-пакетов — документированные
 ## Установка
 
 ```sh
-tar -xJf notepad-plus-plus-linux-x86_64-*.tar.xz
-cd notepad-plus-plus-linux-x86_64-*/
+tar -xJf kuspad-plus-plus-linux-x86_64-*.tar.xz
+cd kuspad-plus-plus-linux-x86_64-*/
 ./install.sh                    # в ~/.local
 # либо: ./install.sh --prefix /opt/npp --destdir /tmp/stage   (для тестов/пакетирования)
 ```
 
 После установки в пользовательский префикс редактор доступен как
-`~/.local/bin/notepad-plus-plus`; аргументы командной строки совпадают со
+`~/.local/bin/kuspad-plus-plus`; аргументы командной строки совпадают со
 штатными (`-nosession`, `-monitor`, файлы и каталоги). Проверка установки:
 
 ```sh
-~/.local/bin/notepad-plus-plus --version   # печатает версию и выходит без GUI
-~/.local/bin/notepad-plus-plus -nosession файл.xml
+~/.local/bin/kuspad-plus-plus --version   # печатает версию и выходит без GUI
+~/.local/bin/kuspad-plus-plus -nosession файл.xml
 ```
 
 Установка в общий префикс безопасна: манифест содержит только файлы самого
 пакета, при столкновении с чужим файлом в точном месте установки скрипт
 отказывает до начала копирования (ничего не изменяется), а удаление убирает
 только файлы манифеста и опустевшие собственные каталоги. Чужие файлы внутри
-`lib/notepad-plus-plus/plugins/` и `share/doc/notepad-plus-plus/`, настройки
+`lib/kuspad-plus-plus/plugins/` и `share/doc/kuspad-plus-plus/`, настройки
 и независимо установленные модули не удаляются и не перезаписываются; общие
 кэши freedesktop регенерируются, а не удаляются.
 
@@ -78,7 +78,7 @@ cd notepad-plus-plus-linux-x86_64-*/
 
 ```sh
 # 0. имя полученного нового пакета (пример)
-pkg=notepad-plus-plus-linux-x86_64-v8.9.9.1-109-g67b9cdd04
+pkg=kuspad-plus-plus-linux-x86_64-v8.9.9.1-109-g67b9cdd04
 
 # 1. проверить целостность по его sidecar-файлу контрольной суммы
 sha256sum -c "$pkg.tar.xz.sha256"
@@ -89,14 +89,14 @@ cd "$pkg"
 ./install.sh                    # тот же ~/.local; для тестов: --prefix DIR --destdir DIR
 
 # 3. убедиться, что версия сменилась
-~/.local/bin/notepad-plus-plus --version
+~/.local/bin/kuspad-plus-plus --version
 ```
 
 Повторная установка поверх собственных файлов пакета — штатный режим
 install.sh: пути прежней версии опознаются по манифесту установки. Чужие
-файлы (независимо установленные плагины в `lib/notepad-plus-plus/plugins/`,
-заметки в `share/doc/notepad-plus-plus/`) не перезаписываются и не удаляются;
-настройки, сессии и черновики в `~/.config/notepad-plus-plus` остаются
+файлы (независимо установленные плагины в `lib/kuspad-plus-plus/plugins/`,
+заметки в `share/doc/kuspad-plus-plus/`) не перезаписываются и не удаляются;
+настройки, сессии и черновики в `~/.config/kuspad-plus-plus` остаются
 доступны новой версии. Если на пути пакета встретится посторонний файл,
 установка откажет до начала копирования, ничего не изменив.
 
@@ -107,7 +107,7 @@ install.sh: пути прежней версии опознаются по ма�
 ```
 
 Удаляются только файлы из манифеста установки. Настройки, сессии и резервные
-копии в `~/.config/notepad-plus-plus` не удаляются.
+копии в `~/.config/kuspad-plus-plus` не удаляются.
 
 ## Воспроизводимая сборка
 

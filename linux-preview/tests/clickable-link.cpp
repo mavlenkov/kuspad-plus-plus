@@ -99,7 +99,7 @@ void clickTwice(ScintillaEditBase &page, qint64 pos, Qt::KeyboardModifiers mods)
 
 struct Store : QSettings
 {
-	Store() : QSettings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview")) { sync(); }
+	Store() : QSettings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus")) { sync(); }
 };
 
 QList<QPair<sptr_t, sptr_t>> ranges(ScintillaEditBase &page, int indicator = URLINDIC)

@@ -145,7 +145,7 @@ void stageUi(QMainWindow &window)
 		parens.click();
 		QApplication::processEvents();
 		check(parens.text() == QStringLiteral(" ("), "unchecked returns to the opener alone");
-		QSettings store(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+		QSettings store(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 		store.sync();
 		check(!store.value(QStringLiteral("AutoInsert/parentheses")).toBool(), "untoggled pair stays off in the ini");
 		// Column headers and the three pair rows with one-char edits.

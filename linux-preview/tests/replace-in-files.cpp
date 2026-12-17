@@ -196,7 +196,7 @@ void ignoreUnsaved(QMainWindow &w, ScintillaEditBase &editor)
 	Replace r(shortcut(w, editor));
 	check(r.with.count() > 0 && r.with.itemText(0) == replacement && r.with.findText(QStringLiteral("НЕ_ЗАПОМНИТЬ")) < 0,
 		"only the confirmed replacement enters the history");
-	QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	prefs.setValue("Search/FiF_ignoreunsavedChangesInOpenedFiles", true);
 	prefs.sync();
 	const auto before = disk(dirtyFile);

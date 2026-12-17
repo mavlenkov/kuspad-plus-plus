@@ -56,8 +56,8 @@ class Profile:
             path.mkdir(mode=0o700, exist_ok=True)
             self.env[var] = str(path)
         # XDG_RUNTIME_DIR stays the harness-private shared one (mode 0700).
-        self.ini = Path(self.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "linux-preview.ini"
-        self.session = Path(self.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "session"
+        self.ini = Path(self.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus" / "kuspad-plus-plus.ini"
+        self.session = Path(self.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus" / "session"
 
     def write_ini(self, text):
         self.ini.parent.mkdir(parents=True, exist_ok=True)
@@ -91,7 +91,7 @@ def wait_for(predicate, timeout, description):
 
 def start(case, profile, *args, cwd=None):
     env = dict(profile.env, NPP_MI_DIR=str(case))
-    proc = subprocess.Popen([work / "npp-linux-preview", *[str(a) for a in args]], env=env,
+    proc = subprocess.Popen([work / "kuspad-plus-plus", *[str(a) for a in args]], env=env,
                             cwd=cwd or profile.directory,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return Instance(case, proc)

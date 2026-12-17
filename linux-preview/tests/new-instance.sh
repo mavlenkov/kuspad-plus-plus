@@ -87,7 +87,7 @@ run_probe() {
     QT_QPA_PLATFORM="${NPP_TEST_QPA:-offscreen}" timeout 90s env \
         LD_LIBRARY_PATH="$case_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD=test.so \
         NPP_TEST_CHILD_REPORT="$case_dir/child-report-$language.txt" \
-        NPP_UI_LANGUAGE="$language" "$preview/work/npp-linux-preview" -nosession "$doc" "$doc2" >"$case_dir/out-$language.log" 2>&1 || rc=$?
+        NPP_UI_LANGUAGE="$language" "$preview/work/kuspad-plus-plus" -nosession "$doc" "$doc2" >"$case_dir/out-$language.log" 2>&1 || rc=$?
     cat "$case_dir/out-$language.log"
     if [ "$rc" -ne 0 ]; then
         echo "FAIL driver: probe $language exited rc=$rc" >&2
@@ -130,7 +130,7 @@ QT_QPA_PLATFORM="${NPP_TEST_QPA:-offscreen}" timeout 30s env \
     LD_LIBRARY_PATH="$case_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD=test.so \
     NPP_TEST_MOVEONLY=1 NPP_TEST_DIR="$case_dir" NPP_TEST_DOC="$doc" NPP_TEST_DOC2="$doc2" \
     NPP_TEST_CHILD_REPORT="$case_dir/child2-report.txt" NPP_TEST_BROWSERLOG="$case_dir/browserlog" \
-    NPP_UI_LANGUAGE=english "$preview/work/npp-linux-preview" -nosession "$doc" >"$case_dir/out-moveonly.log" 2>&1 &
+    NPP_UI_LANGUAGE=english "$preview/work/kuspad-plus-plus" -nosession "$doc" >"$case_dir/out-moveonly.log" 2>&1 &
 moveonly=$!
 wait "$moveonly" 2>/dev/null || rc=$?
 # wait for the receiver's own report — polling the result file, not guessing

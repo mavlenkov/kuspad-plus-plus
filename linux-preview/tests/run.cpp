@@ -175,7 +175,7 @@ QStringList readOutputExact()
 QString shortcutsPath()
 {
 	QString config = qEnvironmentVariable("XDG_CONFIG_HOME");
-	return config + QStringLiteral("/notepad-plus-plus/shortcuts.xml");
+	return config + QStringLiteral("/kuspad-plus-plus/shortcuts.xml");
 }
 
 QString shortcutsText()
@@ -188,7 +188,7 @@ QString shortcutsText()
 
 QString iniPath()
 {
-	return qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/notepad-plus-plus/linux-preview.ini");
+	return qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/kuspad-plus-plus/kuspad-plus-plus.ini");
 }
 
 QByteArray shortcutsBytes()
@@ -1917,7 +1917,7 @@ void verifyRegular(QMainWindow &window)
 // successful command is lost.
 void verifyPairA(QMainWindow &window)
 {
-	const QString marker = qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/notepad-plus-plus/pair-b-done");
+	const QString marker = qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/kuspad-plus-plus/pair-b-done");
 	for (int elapsed = 0; elapsed < 30000 && !QFile::exists(marker); elapsed += 60)
 	{
 		QApplication::processEvents();
@@ -1938,7 +1938,7 @@ void verifyPairB(QMainWindow &window)
 	QThread::msleep(1500);
 	saveThroughDialog(window, QStringLiteral("\"") + receiver() + QStringLiteral("\" beta"), QStringLiteral("Beta Cmd"));
 	check(shortcutsText().contains(QLatin1String("Beta Cmd")), "peer command written");
-	QFile marker(qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/notepad-plus-plus/pair-b-done"));
+	QFile marker(qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/kuspad-plus-plus/pair-b-done"));
 	check(marker.open(QIODevice::WriteOnly), "marker writable");
 	marker.write("done");
 	std::printf("PASS run peer instance save complete\n");

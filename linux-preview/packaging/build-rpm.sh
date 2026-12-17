@@ -38,8 +38,8 @@ mkdir -p -- "$outdir/rpm"
 outdir=$(cd -- "$outdir" && pwd -P)
 
 base=$(basename -- "$tarball" .tar.xz)
-# notepad-plus-plus-linux-x86_64-v8.9.9.1-137-g3799727f2
-if [[ ! $base =~ ^notepad-plus-plus-linux-x86_64-v([0-9.]+)-([0-9]+)-g[0-9a-f]+$ ]]; then
+# kuspad-plus-plus-linux-x86_64-v8.9.9.1-137-g3799727f2
+if [[ ! $base =~ ^kuspad-plus-plus-linux-x86_64-v([0-9.]+)-([0-9]+)-g[0-9a-f]+$ ]]; then
     echo "tarball name does not carry a clean-revision describe: $base" >&2
     exit 1
 fi
@@ -47,7 +47,7 @@ upstream=${BASH_REMATCH[1]}
 count=${BASH_REMATCH[2]}
 githash=${base##*-g}
 revision="v$upstream-$count-g$githash"
-rpmname="notepad-plus-plus-$upstream-alt1.$count.x86_64.rpm"
+rpmname="kuspad-plus-plus-$upstream-alt1.$count.x86_64.rpm"
 final="$outdir/rpm/$rpmname"
 
 # --- stage the private copy first: the public path may be rewritten by a ---
@@ -93,7 +93,7 @@ validate_rpm() {
     rpm -K -- "$f" > /dev/null 2>&1 || return 1
     local nevra
     nevra=$(rpm -qp --qf '%{NAME} %{VERSION} %{RELEASE} %{ARCH}' -- "$f" 2>/dev/null) || return 1
-    [[ $nevra == "notepad-plus-plus $upstream alt1.$count x86_64" ]] || return 1
+    [[ $nevra == "kuspad-plus-plus $upstream alt1.$count x86_64" ]] || return 1
     rpm -qp --changelog -- "$f" 2>/dev/null | grep -qF -- "$revision" || return 1
     return 0
 }
@@ -128,7 +128,7 @@ flock -u 9
 sed -e "s|@UPSTREAM@|$upstream|g" -e "s|@COUNT@|$count|g" \
     -e "s|@REVISION@|$revision|g" \
     -e "s|@TARBALLNAME@|$base.tar.xz|g" \
-    "$here/notepad-plus-plus.spec" > "$scratch/SPECS/notepad-plus-plus.spec"
+    "$here/kuspad-plus-plus.spec" > "$scratch/SPECS/kuspad-plus-plus.spec"
 
 echo "== rpmbuild $upstream-alt1.$count ($revision) inside the private toolchain namespace"
 # The toolchain never installs on the host: its /usr/lib/rpm additions are merged
@@ -152,7 +152,7 @@ bwrap --unshare-user --ro-bind / / --dev /dev --proc /proc \
         export HOME="'"$scratch"'/home" TMPDIR="'"$scratch"'"
         export MAGIC="'"$toolchain"'/root/usr/share/file4/magic.mgc"
         cd "'"$scratch"'"
-        rpmbuild --define "_topdir '"$scratch"'" -bb SPECS/notepad-plus-plus.spec
+        rpmbuild --define "_topdir '"$scratch"'" -bb SPECS/kuspad-plus-plus.spec
     ' > "$scratch/rpmbuild.log" 2>&1 || { tail -30 "$scratch/rpmbuild.log" >&2; echo "rpmbuild failed, log tail above" >&2; exit 1; }
 
 built=$(find "$scratch/RPMS" -name "*.rpm" | head -1)

@@ -169,7 +169,7 @@ QByteArray bytes(ScintillaEditBase &editor)
 
 QString configPath()
 {
-	return qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/notepad-plus-plus/contextMenu.xml");
+	return qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/kuspad-plus-plus/contextMenu.xml");
 }
 
 QByteArray disk(const QString &path)

@@ -88,7 +88,7 @@ def run_menu(probe, directory, language):
     for var in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "SESSION_MANAGER",
                 "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE"):
         env.pop(var, None)
-    result = subprocess.run([str(PREVIEW / "work/npp-linux-preview"), "-nosession"],
+    result = subprocess.run([str(PREVIEW / "work/kuspad-plus-plus"), "-nosession"],
                             env=env, cwd=directory, capture_output=True, timeout=40)
     rows = []
     for line in result.stdout.decode().splitlines():

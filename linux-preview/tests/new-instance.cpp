@@ -245,7 +245,7 @@ void run()
 			check(langArg.size() == 1 && langArg.first() == "-lpython", "LOAD handoff: explicitly chosen language -lpython");
 			check(lineArg.size() == 1 && lineArg.first() == "-n3", "LOAD handoff: 1-based line -n3");
 			check(colArg.size() == 1 && colArg.first() == "-c4", "LOAD handoff: 1-based column -c4");
-			check(childArgs.first().endsWith("npp-linux-preview") || childArgs.first().contains("npp"),
+			check(childArgs.first().endsWith("kuspad-plus-plus") || childArgs.first().contains("npp"),
 				"LOAD handoff: real editor binary is the launcher");
 		}
 		pump(600);

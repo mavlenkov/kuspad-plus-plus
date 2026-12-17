@@ -376,7 +376,7 @@ void stageChangeHistory(QMainWindow &window)
 	check(marginWidth(&page, 2) == 0, "deferred margin never reappears on unrelated applies");
 	check(!actionEnabled(window, IDM_SEARCH_CHANGED_NEXT), "commands stay disabled after the deferral");
 	// The persisted state is margin-only for the next session.
-	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	check(settings.value("Margins/changeHistory").toInt() == 1, "persisted next-session state is margin");
 	std::puts("PASS margins changehistory");
 }
@@ -604,7 +604,7 @@ void stageChangeStartDisabled(QMainWindow &window)
 	// the undo of the typed text is intact through the whole dance.
 	check(page.send(SCI_CANUNDO), "undo intact");
 	// persisted for the next session: marginIndicator — both were checked.
-	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	check(settings.value("Margins/changeHistory").toInt() == 3, "persisted marginIndicator for the restart");
 	std::puts("PASS margins ch-startdisabled");
 }
@@ -849,7 +849,7 @@ void stageRestart(QMainWindow &window)
 	// Seeded ini values restore the whole page state: arrow fold style, hidden
 	// line numbers, hidden bookmarks, indicator-only change history, edge
 	// columns, border and padding composition.
-	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	check(settings.value("Margins/foldStyle").toInt() == 2, "seeded fold style read");
 	auto &page = pageAt(window, 0);
 	check(marginWidth(&page, 0) == 0, "line numbers hidden from the seeded state");

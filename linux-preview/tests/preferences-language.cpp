@@ -200,7 +200,7 @@ void checkDetection(QWidget *page, const Page &reference)
 	const int stage = qEnvironmentVariableIntValue("PREVIEW_FILE_DETECTION_STAGE");
 	if (!stage)
 		return;
-	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 	auto state = [&](int index, bool silent, bool atEnd, const char *token) {
 		const bool enabled = index != 2;
 		if (scope->currentIndex() != index || quiet->isEnabled() != enabled || end->isEnabled() != enabled ||
@@ -376,7 +376,7 @@ void verify(QDialog &dialog)
 			// next to IDC_CARETLINEFRAME_WIDTH_SLIDER. The caret width combo
 			// entries are added programmatically by the original dialog and
 			// are never localized, so they are no XML captions either.
-			QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+			QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 			const int width = settings.value(QLatin1String("Editing/currentLineFrameWidth"), 1).toInt();
 			auto *display = stack->currentWidget()->findChild<QLabel *>("frameWidthDisplay");
 			if (!display || !display->isVisible() || display->text() != QString::number(width))
@@ -406,7 +406,7 @@ void verify(QDialog &dialog)
 			// slider value echoes must match the persisted settings exactly
 			// like the Editing 1 frame width display.
 			captions.append(QStringLiteral("(?)"));
-			QSettings settings(QSettings::IniFormat, QSettings::UserScope, "notepad-plus-plus", "linux-preview");
+			QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
 			const struct { const char *display; const char *key; int fallback; } echoes[] = {
 				{"borderWidthDisplay", "Margins/borderWidth", 2},
 				{"paddingLeftDisplay", "Margins/paddingLeft", 0},

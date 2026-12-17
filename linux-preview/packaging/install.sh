@@ -32,7 +32,7 @@ done
 
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 target="$destdir$prefix"
-manifest_rel="lib/notepad-plus-plus/install-manifest.txt"
+manifest_rel="lib/kuspad-plus-plus/install-manifest.txt"
 old_manifest="$target/$manifest_rel"
 
 # Payload: the package's own files, relative to the prefix.
@@ -108,7 +108,7 @@ while read -r entry; do
 done <<< "$payload"
 
 # The manifest lists exactly the payload of this package - nothing else.
-ensure_dir "$target/lib/notepad-plus-plus"
+ensure_dir "$target/lib/kuspad-plus-plus"
 printf '%s\n%s\n' "$payload" "$manifest_rel" > "$target/$manifest_rel"
 chmod 0644 -- "$target/$manifest_rel"
 
@@ -123,4 +123,4 @@ if command -v gtk-update-icon-cache >/dev/null && [[ -d "$target/share/icons/hic
 fi
 
 echo "Installed to $target"
-echo "Run: $target/bin/notepad-plus-plus  (or add $target/bin to PATH)"
+echo "Run: $target/bin/kuspad-plus-plus  (or add $target/bin to PATH)"

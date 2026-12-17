@@ -42,17 +42,17 @@ def check(label, ok, detail=''):
 def make_portable(base_dir, describe):
     """Tiny tarball with the exact layout the spec repackages."""
     root = base_dir / describe
-    payload = root / f'notepad-plus-plus-linux-x86_64-{describe}'
-    lib = payload / 'lib' / 'notepad-plus-plus'
+    payload = root / f'kuspad-plus-plus-linux-x86_64-{describe}'
+    lib = payload / 'lib' / 'kuspad-plus-plus'
     lib.mkdir(parents=True)
-    exe = lib / 'npp-linux-preview'
+    exe = lib / 'kuspad-plus-plus'
     exe.write_text('#!/bin/sh\necho tiny-preview\n')
     exe.chmod(0o755)
     for rel, content in {
-        'share/applications/notepad-plus-plus.desktop': '[Desktop Entry]\nName=tiny\n',
-        'share/icons/hicolor/256x256/apps/notepad-plus-plus.png': b'\x89PNG\r\n\x1a\n',
-        'share/mime/packages/notepad-plus-plus.xml': '<mime-info/>\n',
-        'share/doc/notepad-plus-plus/README': 'tiny\n',
+        'share/applications/kuspad-plus-plus.desktop': '[Desktop Entry]\nName=tiny\n',
+        'share/icons/hicolor/256x256/apps/kuspad-plus-plus.png': b'\x89PNG\r\n\x1a\n',
+        'share/mime/packages/kuspad-plus-plus.xml': '<mime-info/>\n',
+        'share/doc/kuspad-plus-plus/README': 'tiny\n',
     }.items():
         p = payload / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -60,7 +60,7 @@ def make_portable(base_dir, describe):
             p.write_bytes(content)
         else:
             p.write_text(content)
-    tarpath = root.parent / f'notepad-plus-plus-linux-x86_64-{describe}.tar.xz'
+    tarpath = root.parent / f'kuspad-plus-plus-linux-x86_64-{describe}.tar.xz'
     with tarfile.open(tarpath, 'w:xz') as tar:
         tar.add(payload, arcname=payload.name)
     digest = hashlib.sha256(tarpath.read_bytes()).hexdigest()
@@ -77,7 +77,7 @@ def run_builder(tarball, dest):
 
 def rpmname_of(describe):
     ver, count = describe.lstrip('v').split('-')[:2]
-    return f'notepad-plus-plus-{ver}-alt1.{count}.x86_64.rpm'
+    return f'kuspad-plus-plus-{ver}-alt1.{count}.x86_64.rpm'
 
 
 def rpm_ok(path):
@@ -164,7 +164,7 @@ def main():
     if final6.exists():
         qf = subprocess.run(['rpm', '-qp', '--qf', '%{NAME} %{VERSION} %{RELEASE} %{ARCH}', str(final6)],
                             capture_output=True, text=True)
-        check('expected NEVRA', qf.stdout.strip() == 'notepad-plus-plus 9.9.9 alt1.1 x86_64',
+        check('expected NEVRA', qf.stdout.strip() == 'kuspad-plus-plus 9.9.9 alt1.1 x86_64',
               qf.stdout.strip())
         clog = subprocess.run(['rpm', '-qp', '--changelog', str(final6)], capture_output=True, text=True)
         check('revision embedded in changelog', 'v9.9.9-1-gdeadbeef' in clog.stdout)

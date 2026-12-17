@@ -144,7 +144,7 @@ void stageUi(QMainWindow &window)
 	});
 	// Persisted simple mode (custom unchecked after the collapse dance).
 	QSettings ini(QSettings::IniFormat, QSettings::UserScope,
-		QStringLiteral("notepad-plus-plus"), QStringLiteral("linux-preview"));
+		QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 	ini.sync();
 	const auto mode = ini.value(QStringLiteral("Backup/OnSave"));
 	std::printf("FACT ini-mode=%s\n", qPrintable(mode.toString()));

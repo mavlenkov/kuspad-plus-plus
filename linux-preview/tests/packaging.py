@@ -71,7 +71,7 @@ def build_package():
     # derives from git describe --dirty. Never "the newest by mtime": a concurrent
     # publisher may be delivering another version into the same directory.
     artifact = describe + ("-dirty" if dirty and not describe.endswith("-dirty") else "")
-    expected = packages / f"notepad-plus-plus-linux-x86_64-{artifact}.tar.xz"
+    expected = packages / f"kuspad-plus-plus-linux-x86_64-{artifact}.tar.xz"
     # Reuse is allowed only for a clean tree whose exact-revision artifact is a
     # complete delivered pair; a dirty worktree always rebuilds because uncommitted
     # content is otherwise untested. An archive without its checksum is an
@@ -128,8 +128,8 @@ def install_isolated(tarball, root):
                    check=True, stdout=subprocess.DEVNULL,
                    preexec_fn=lambda: os.umask(0o077))
     target = destdir / prefix.lstrip("/")
-    libdir = target / "lib/notepad-plus-plus"
-    for required in ("npp-linux-preview", "libpreview-window.so", "ui-languages.rcc",
+    libdir = target / "lib/kuspad-plus-plus"
+    for required in ("kuspad-plus-plus", "libpreview-window.so", "ui-languages.rcc",
                      "engines/libScintillaEditBase.so.5", "engines/liblexilla.so",
                      "plugins/xmltools/xmltools.so", "plugins/xmltools/LICENSE",
                      "plugins/mimetools/mimetools.so",
@@ -140,11 +140,11 @@ def install_isolated(tarball, root):
                      "functionList/cpp.xml", "functionList/python.xml", "functionList/overrideMap.xml",
                      "stylers.xml", "themes/Obsidian.xml", "themes/Monokai.xml", "themes/Black board.xml"):
         assert (libdir / required).exists(), f"runtime file installed: {required}"
-    assert (target / "share/applications/notepad-plus-plus.desktop").exists()
+    assert (target / "share/applications/kuspad-plus-plus.desktop").exists()
     # License metadata contract: the RPM/tarball promise GPL-3.0-or-later, so the
     # upstream GPLv3 text MUST ship byte-exact — a silent skip of this install
     # step once shipped a license-less payload behind a true License tag.
-    doc = target / "share/doc/notepad-plus-plus"
+    doc = target / "share/doc/kuspad-plus-plus"
     attributions = {
         "LICENSE": preview.parent / "LICENSE",
         "License-scintilla.txt": preview.parent / "scintilla/License.txt",
@@ -162,32 +162,32 @@ def install_isolated(tarball, root):
     assert b"Boost Software License" in (doc / "License-boostregex.txt").read_bytes(), "boostregex attribution is the Boost license"
     assert b"Neil Hodgson" in (doc / "License-scintilla.txt").read_bytes(), "scintilla attribution carries the copyright"
     for sz in (16, 32, 48, 64, 128, 256):
-        icon = target / f"share/icons/hicolor/{sz}x{sz}/apps/notepad-plus-plus.png"
+        icon = target / f"share/icons/hicolor/{sz}x{sz}/apps/kuspad-plus-plus.png"
         assert icon.exists(), f"missing {sz}x{sz} icon"
         raw = icon.read_bytes()
         assert raw[:8] == b"\x89PNG\r\n\x1a\n" and raw[12:16] == b"IHDR"
         w, h = int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
         assert (w, h) == (sz, sz), f"icon {sz}x{sz} has dimensions {w}x{h}"
         assert (icon.stat().st_mode & 0o777) == 0o644, oct(icon.stat().st_mode & 0o777)
-    assert os.access(libdir / "npp-linux-preview", os.X_OK)
-    for resource in (target / "share/applications/notepad-plus-plus.desktop",
+    assert os.access(libdir / "kuspad-plus-plus", os.X_OK)
+    for resource in (target / "share/applications/kuspad-plus-plus.desktop",
                      libdir / "ui-languages.rcc"):
         content = resource.read_bytes()
         for forbidden in (b"/tmp/", b"linux-preview/work"):
             assert forbidden not in content, f"no build paths in {resource.name}"
-    binary = (target / "bin/notepad-plus-plus").resolve()
-    assert "lib/notepad-plus-plus" in str(binary), "launcher resolves into the libdir"
-    manifest = target / "lib/notepad-plus-plus/install-manifest.txt"
+    binary = (target / "bin/kuspad-plus-plus").resolve()
+    assert "lib/kuspad-plus-plus" in str(binary), "launcher resolves into the libdir"
+    manifest = target / "lib/kuspad-plus-plus/install-manifest.txt"
     assert manifest.exists() and "xmltools.so" in manifest.read_text()
     # Manifest must contain only the package payload, nothing else from the prefix.
     entries = manifest.read_text().splitlines()
-    assert all(e.startswith(("lib/notepad-plus-plus/", "bin/notepad-plus-plus",
-                             "share/applications/notepad-plus-plus.desktop",
-                             "share/icons/hicolor/", "share/mime/packages/notepad-plus-plus.xml",
-                             "share/doc/notepad-plus-plus/")) for e in entries), entries
+    assert all(e.startswith(("lib/kuspad-plus-plus/", "bin/kuspad-plus-plus",
+                             "share/applications/kuspad-plus-plus.desktop",
+                             "share/icons/hicolor/", "share/mime/packages/kuspad-plus-plus.xml",
+                             "share/doc/kuspad-plus-plus/")) for e in entries), entries
     # Installed permissions are umask-independent and world-readable.
-    for f, expect in ((libdir / "npp-linux-preview", 0o755), (libdir / "ui-languages.rcc", 0o644),
-                      (target / "share/icons/hicolor/256x256/apps/notepad-plus-plus.png", 0o644)):
+    for f, expect in ((libdir / "kuspad-plus-plus", 0o755), (libdir / "ui-languages.rcc", 0o644),
+                      (target / "share/icons/hicolor/256x256/apps/kuspad-plus-plus.png", 0o644)):
         assert (f.stat().st_mode & 0o777) == expect, oct(f.stat().st_mode & 0o777)
     assert (libdir.stat().st_mode & 0o777) == 0o755, "created dirs 0755 even under umask 077"
     # --version is real and names the upstream product version.
@@ -197,12 +197,12 @@ def install_isolated(tarball, root):
     # "session"; the .desktop file carries the association.
     globs = target / "share/mime/globs2"
     assert globs.exists(), "update-mime-database ran at install"
-    assert "application/x-notepad-plus-plus-workspace:*.nppwsp" in globs.read_text(), \
+    assert "application/x-kuspad-plus-plus-workspace:*.nppwsp" in globs.read_text(), \
         "nppwsp glob in the generated mime database"
-    mime_xml = target / "share/mime/packages/notepad-plus-plus.xml"
+    mime_xml = target / "share/mime/packages/kuspad-plus-plus.xml"
     assert "workspace" in mime_xml.read_text() and "session" not in mime_xml.read_text()
-    desktop = (target / "share/applications/notepad-plus-plus.desktop").read_text()
-    assert "application/x-notepad-plus-plus-workspace;" in desktop, "desktop association"
+    desktop = (target / "share/applications/kuspad-plus-plus.desktop").read_text()
+    assert "application/x-kuspad-plus-plus-workspace;" in desktop, "desktop association"
     print("PASS install: layout, payload-only manifest, umask-independent permissions, "
           "desktop/icon, real --version, workspace MIME, no source paths", flush=True)
     return target, binary, inner
@@ -217,14 +217,14 @@ def foreign_protection(inner, scratch):
     destdir = scratch / "foreign destdir"
     target = destdir / prefix.lstrip("/")
     foreign = {
-        target / "lib/notepad-plus-plus/plugins/separate-plugin/personal.txt": "мои личные данные\n".encode(),
-        target / "share/doc/notepad-plus-plus/my-operations-notes.txt": "операционные заметки\n".encode(),
+        target / "lib/kuspad-plus-plus/plugins/separate-plugin/personal.txt": "мои личные данные\n".encode(),
+        target / "share/doc/kuspad-plus-plus/my-operations-notes.txt": "операционные заметки\n".encode(),
         target / "bin/unrelated-cli": b"#!/bin/sh\necho unrelated\n",
     }
     for path, data in foreign.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    collision = target / "bin/notepad-plus-plus"
+    collision = target / "bin/kuspad-plus-plus"
     collision.parent.mkdir(parents=True, exist_ok=True)
     collision.write_bytes(b"#!/bin/sh\necho FOREIGN LAUNCHER - not the package\n")
 
@@ -249,41 +249,41 @@ def foreign_protection(inner, scratch):
     external.write_bytes("personal launcher\r\n".encode())
     def setup_link(t):
         (t / "bin").mkdir(parents=True, exist_ok=True)
-        (t / "bin/notepad-plus-plus").symlink_to(external)
+        (t / "bin/kuspad-plus-plus").symlink_to(external)
     def check_link(t):
-        link = t / "bin/notepad-plus-plus"
+        link = t / "bin/kuspad-plus-plus"
         assert link.is_symlink() and link.readlink() == external, "user symlink preserved"
-        assert not (t / "lib/notepad-plus-plus/npp-linux-preview").exists()
+        assert not (t / "lib/kuspad-plus-plus/kuspad-plus-plus").exists()
     refuse_case("symlink-case", setup_link, check_link)
 
     # 0b. Dangling foreign symlink at the launcher path.
     def setup_dangling(t):
         (t / "bin").mkdir(parents=True, exist_ok=True)
-        (t / "bin/notepad-plus-plus").symlink_to(scratch / "несуществующий-файл")
-    refuse_case("dangling-case", setup_dangling, lambda t: (t / "bin/notepad-plus-plus").is_symlink())
+        (t / "bin/kuspad-plus-plus").symlink_to(scratch / "несуществующий-файл")
+    refuse_case("dangling-case", setup_dangling, lambda t: (t / "bin/kuspad-plus-plus").is_symlink())
 
     # 0c. Byte-identical foreign file at a payload path: equality proves nothing.
-    payload_doc = inner / "share/doc/notepad-plus-plus/XMLTOOLS.md"
+    payload_doc = inner / "share/doc/kuspad-plus-plus/XMLTOOLS.md"
     def setup_equal(t):
-        doc = t / "share/doc/notepad-plus-plus/XMLTOOLS.md"
+        doc = t / "share/doc/kuspad-plus-plus/XMLTOOLS.md"
         doc.parent.mkdir(parents=True, exist_ok=True)
         doc.write_bytes(payload_doc.read_bytes())
     def check_equal(t):
-        doc = t / "share/doc/notepad-plus-plus/XMLTOOLS.md"
+        doc = t / "share/doc/kuspad-plus-plus/XMLTOOLS.md"
         assert doc.read_bytes() == payload_doc.read_bytes(), "identical foreign file preserved"
-        assert not (t / "lib/notepad-plus-plus/install-manifest.txt").exists(), "no manifest on refusal"
+        assert not (t / "lib/kuspad-plus-plus/install-manifest.txt").exists(), "no manifest on refusal"
     refuse_case("equal-case", setup_equal, check_equal)
 
     # 0d. Regular file blocking a payload directory: no partial installation.
     def setup_ancestor(t):
-        blocker = t / "lib/notepad-plus-plus/plugins"
+        blocker = t / "lib/kuspad-plus-plus/plugins"
         blocker.parent.mkdir(parents=True, exist_ok=True)
         blocker.write_bytes(b"local index")
     def check_ancestor(t):
         partial = [str(x.relative_to(t)) for x in t.rglob("*")
                    if (x.is_file() or x.is_symlink()) and x.name != "plugins" and x.read_bytes() != b"local index"]
         assert not partial, f"no partial install: {partial}"
-        assert (t / "lib/notepad-plus-plus/plugins").read_bytes() == b"local index"
+        assert (t / "lib/kuspad-plus-plus/plugins").read_bytes() == b"local index"
     refuse_case("ancestor-case", setup_ancestor, check_ancestor)
     print("PASS refusals: foreign symlink, dangling symlink, byte-identical file and "
           "blocked directory all rejected before any modification", flush=True)
@@ -291,13 +291,13 @@ def foreign_protection(inner, scratch):
     # 1. Collision at an exact payload path: abort before touching anything.
     refused = install()
     assert refused.returncode != 0 and "foreign" in refused.stderr.lower(), refused.stderr
-    assert not (target / "lib/notepad-plus-plus/npp-linux-preview").exists(), "nothing copied on refusal"
+    assert not (target / "lib/kuspad-plus-plus/kuspad-plus-plus").exists(), "nothing copied on refusal"
     assert collision.read_bytes().startswith(b"#!/bin/sh\necho FOREIGN"), "foreign bytes untouched"
     # 2. Remove the foreign collision; install must succeed.
     collision.unlink()
     assert install().returncode == 0
     # 3. A second foreign file appears after installation (independent plugin).
-    after = target / "lib/notepad-plus-plus/plugins/other-plugin/independent.so-note.txt"
+    after = target / "lib/kuspad-plus-plus/plugins/other-plugin/independent.so-note.txt"
     after.parent.mkdir(parents=True, exist_ok=True)
     after.write_bytes("появился после установки\n".encode())
     # 4. Reinstall/upgrade over the populated prefix succeeds.
@@ -305,14 +305,14 @@ def foreign_protection(inner, scratch):
     # 5. Uninstall removes the package but never foreign files.
     subprocess.run([inner / "uninstall.sh", "--prefix", prefix, "--destdir", str(destdir)],
                    check=True, stdout=subprocess.DEVNULL)
-    assert not (target / "lib/notepad-plus-plus/npp-linux-preview").exists(), "package binary removed"
-    assert not (target / "lib/notepad-plus-plus/install-manifest.txt").exists(), "manifest removed"
-    assert not (target / "lib/notepad-plus-plus/plugins/xmltools/xmltools.so").exists(), "plugin removed"
-    assert not (target / "share/applications/notepad-plus-plus.desktop").exists()
+    assert not (target / "lib/kuspad-plus-plus/kuspad-plus-plus").exists(), "package binary removed"
+    assert not (target / "lib/kuspad-plus-plus/install-manifest.txt").exists(), "manifest removed"
+    assert not (target / "lib/kuspad-plus-plus/plugins/xmltools/xmltools.so").exists(), "plugin removed"
+    assert not (target / "share/applications/kuspad-plus-plus.desktop").exists()
     for path, data in foreign.items():
         assert path.read_bytes() == data, f"foreign file intact: {path.name}"
     assert after.read_bytes() == "появился после установки\n".encode(), "post-install foreign file intact"
-    assert (target / "lib/notepad-plus-plus/plugins/separate-plugin").is_dir(), "foreign dirs kept"
+    assert (target / "lib/kuspad-plus-plus/plugins/separate-plugin").is_dir(), "foreign dirs kept"
     # Shared caches are regenerated, not deleted.
     assert (target / "share/applications/mimeinfo.cache").exists() or \
            not (target / "share/applications").exists(), "shared desktop cache preserved"
@@ -323,13 +323,13 @@ def foreign_protection(inner, scratch):
 def verify_uninstall(inner, target):
     prefix = "/opt/npp-test"
     destdir = target.parent.parent  # strip /opt/npp-test
-    before = target / "lib/notepad-plus-plus/npp-linux-preview"
+    before = target / "lib/kuspad-plus-plus/kuspad-plus-plus"
     assert before.exists()
     subprocess.run([inner / "uninstall.sh", "--prefix", prefix, "--destdir", str(destdir)],
                    check=True, stdout=subprocess.DEVNULL)
     assert not before.exists(), "uninstall removes the binary"
-    assert not (target / "share/applications/notepad-plus-plus.desktop").exists()
-    assert not (target / "lib/notepad-plus-plus/plugins/xmltools/xmltools.so").exists()
+    assert not (target / "share/applications/kuspad-plus-plus.desktop").exists()
+    assert not (target / "lib/kuspad-plus-plus/plugins/xmltools/xmltools.so").exists()
     # Reinstall for the following phases.
     subprocess.run([inner / "install.sh", "--prefix", prefix, "--destdir", str(destdir)],
                    check=True, stdout=subprocess.DEVNULL)
@@ -599,19 +599,19 @@ def static_metadata():
     """Brand/license coherence of the packaging metadata themselves, verified
     without any build: the spec carries the honest GPLv3 tag of the source
     headers and the repository LICENSE (never the GPL-2.0-or-later once shipped
-    by mistake), the project URL, the unchanged technical package identity and
+    by mistake), the project URL, the machine package identity and
     the .desktop contract the icon naming depends on."""
-    spec = (preview / "packaging/notepad-plus-plus.spec").read_text()
+    spec = (preview / "packaging/kuspad-plus-plus.spec").read_text()
     assert "\nLicense: GPL-3.0-or-later\n" in "\n" + spec, "RPM License tag follows the GPLv3 source headers"
     assert "GPL-2.0" not in spec, "no stale GPL-2.0 license tag in the spec"
     assert "\nURL: https://github.com/mavlenkov/kuspad-plus-plus\n" in "\n" + spec, "spec URL is the port repository"
-    assert "\nName: notepad-plus-plus\n" in "\n" + spec, "technical package name unchanged for upgrade compatibility"
+    assert "\nName: kuspad-plus-plus\n" in "\n" + spec, "spec Name is the machine name of the renamed product"
     license_bytes = (preview.parent / "LICENSE").read_bytes()
     assert b"GNU GENERAL PUBLIC LICENSE" in license_bytes and b"Version 3, 29 June 2007" in license_bytes, \
         "repository LICENSE is the GPLv3 text the License tag promises"
-    desktop = (preview / "packaging/notepad-plus-plus.desktop").read_text()
-    assert "\nIcon=notepad-plus-plus\n" in "\n" + desktop, "technical icon key unchanged (hicolor contract)"
-    assert "\nExec=notepad-plus-plus" in desktop, "technical launcher name unchanged"
+    desktop = (preview / "packaging/kuspad-plus-plus.desktop").read_text()
+    assert "\nIcon=kuspad-plus-plus\n" in "\n" + desktop, "icon key is the machine name (hicolor contract)"
+    assert "\nExec=kuspad-plus-plus" in desktop, "launcher uses the machine name"
     print("PASS metadata: spec License GPL-3.0-or-later matches LICENSE/headers, "
           "URL and technical names coherent with the .desktop contract", flush=True)
 

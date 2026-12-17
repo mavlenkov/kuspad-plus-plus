@@ -65,7 +65,7 @@ inline QByteArray socketName(const QSettings &preferences)
 	hash.addData(QByteArrayView("\0", 1));
 	const auto exe = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
 	hash.addData(QFile::encodeName(exe.isEmpty() ? QCoreApplication::applicationFilePath() : exe));
-	return QByteArray("npp-instance-") + hash.result().toHex().left(48);
+	return QByteArray("kuspad-instance-") + hash.result().toHex().left(48);
 }
 
 namespace detail
