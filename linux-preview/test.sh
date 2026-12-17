@@ -58,6 +58,8 @@ python3 -B "$preview/tests/run-native-lifecycle.py"
 "$preview/tests/documents.sh" column-editor
 "$preview/tests/documents.sh" ui-language
 "$preview/tests/documents.sh" preferences-language
+"$preview/tests/documents.sh" document-switcher
+"$preview/tests/documents.sh" document-switcher
 "$preview/tests/documents.sh" general-preferences
 "$preview/tests/documents.sh" toolbar-preferences
 "$preview/tests/documents.sh" backup-on-save

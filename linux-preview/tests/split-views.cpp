@@ -329,9 +329,14 @@ void pinSelectedClone(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
 			&& view->tabBar()->tabData(0).toInt() == 2, "both clones retain their visible pin and tab colour");
 	}
 	check(stripe(main) == activeColour && stripe(sub) == inactiveColour, "the selected tab colour follows pane focus after the move");
+	// The task list of the original spans both views in one MRU ordering: the
+	// sub-view clone was current just before the pinning activated the main
+	// one, so the first Ctrl+Tab commits it — not a same-pane neighbour.
 	key(window, "ctrl+Tab");
-	check(name(main, main.currentIndex()) == keeper && focused(pageAt(main, 1)) && sub.currentWidget() == &right,
-		"Ctrl+Tab switches only the main pane after pinning");
+	check(focused(right) && sub.currentWidget() == &right && main.currentWidget() == &left,
+		"Ctrl+Tab commits the most recently used clone in the other pane");
+	key(window, "ctrl+Tab");
+	check(focused(left), "a second Ctrl+Tab toggles back to the main pane clone");
 	command(window, IDM_VIEW_TAB1);
 	check(focused(left), "the numbered tab command also targets the main pane");
 	key(window, "F8");

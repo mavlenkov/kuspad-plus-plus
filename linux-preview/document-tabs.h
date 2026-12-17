@@ -20,6 +20,7 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QToolButton>
+#include <QWheelEvent>
 
 #include "../PowerEditor/src/menuCmdID.h"
 #include "ui-language.h"
@@ -38,11 +39,14 @@ public:
 		tabBar()->setMouseTracking(true);
 		connect(this, &QTabWidget::currentChanged, this, [this](int index) {
 			_switcher->hide();
-			repaintButtons(_history.value(0));
+			repaintButtons(_shared->history.value(0));
 			if (auto *page = widget(index))
 			{
-				_history.removeOne(page);
-				_history.prepend(page);
+				// buf->increaseRecentTag() of the original: activation recency
+				// is tracked across BOTH views in one list, because the Ctrl+Tab
+				// task list of the original spans the main and the sub view.
+				_shared->history.removeOne(page);
+				_shared->history.prepend(page);
 				repaintButtons(page);
 			}
 		});
@@ -59,8 +63,18 @@ public:
 	std::function<void()> activated;
 	std::function<bool(QWidget *)> canTransfer;
 	std::function<void(QWidget *, bool)> transferRequested;
+	// Live readers of the MISC Document Switcher pair of the original —
+	// _doTaskList (Enable) and _styleMRU (Enable MRU behaviour). Null means
+	// the factory default of the original: both enabled.
+	std::function<bool()> taskListEnabled;
+	std::function<bool()> mruEnabled;
 
-	void setPeer(DocumentTabs *peer) { _peer = peer; }
+	void setPeer(DocumentTabs *peer)
+	{
+		_peer = peer;
+		if (peer)
+			peer->_shared = _shared;
+	}
 
 	void setCommandsActive(bool active)
 	{
@@ -146,9 +160,16 @@ public:
 		if (!page || indexOf(page) < 0)
 			return;
 		_switcher->hide();
-		_history.removeOne(page);
-		if (page == currentWidget() && !_history.isEmpty())
-			setCurrentWidget(_history.first());
+		_shared->history.removeOne(page);
+		if (page == currentWidget() && !_shared->history.isEmpty())
+			for (auto *candidate : std::as_const(_shared->history))
+				if (indexOf(candidate) >= 0)
+				{
+					// fileClose of the original with _styleMRU: after closing,
+					// the most recently used document of THIS view activates.
+					setCurrentWidget(candidate);
+					break;
+				}
 		removeTab(indexOf(page));
 	}
 
@@ -208,6 +229,25 @@ protected:
 			auto *target = qobject_cast<QWidget *>(receiver);
 			if (target && target != _switcher && !_switcher->isAncestorOf(target))
 				_switcher->hide();
+			else if (target && _switcher->isAncestorOf(target) && static_cast<QMouseEvent *>(event)->button() == Qt::RightButton)
+			{
+				// NM_RCLICK of the original list control picks the row under
+				// the cursor exactly like a left click.
+				const auto *mouse = static_cast<QMouseEvent *>(event);
+				if (auto *item = _switcher->itemAt(_switcher->viewport()->mapFromGlobal(mouse->globalPosition().toPoint())))
+				{
+					_switcher->setCurrentItem(item);
+					acceptSelection();
+				}
+				return true;
+			}
+		}
+		if (type == QEvent::Wheel && _switcher->isVisible())
+		{
+			// WM_MOUSEWHEEL of the original list control moves the selection.
+			const auto *wheel = static_cast<QWheelEvent *>(event);
+			moveSelection(wheel->angleDelta().y() > 0 ? -1 : 1);
+			return true;
 		}
 		if (!_commandsActive || !isVisible() || (type != QEvent::ShortcutOverride && type != QEvent::KeyPress && type != QEvent::KeyRelease))
 			return false;
@@ -231,12 +271,26 @@ protected:
 		{
 			if (type == QEvent::ShortcutOverride)
 				key->accept();
-			if (type == QEvent::KeyPress && count() > 1)
-				cycle(modifiers.testFlag(Qt::ShiftModifier) || key->key() == Qt::Key_Backtab ? -1 : 1);
+			// IDC_NEXT_DOC/IDC_PREV_DOC of the original: the documents of both
+			// visible views count, and the MISC Enable checkbox decides between
+			// the task list popup and the direct cyclic activation.
+			if (type == QEvent::KeyPress && totalDocuments() > 1)
+			{
+				// Held-down repeat steps exactly like pressing again — the
+				// original receives the same repeating accelerators.
+				const int step = modifiers.testFlag(Qt::ShiftModifier) || key->key() == Qt::Key_Backtab ? -1 : 1;
+				if (useTaskList())
+					cycle(step);
+				else
+					cycleDirect(step);
+			}
 			return true;
 		}
 		if (_switcher->isVisible())
 		{
+			// While the list is open it absorbs the keyboard exactly like the
+			// modal task list dialog of the original — no input may reach the
+			// editor underneath.
 			if (type == QEvent::KeyRelease && key->key() == Qt::Key_Control && !key->isAutoRepeat())
 			{
 				acceptSelection();
@@ -244,21 +298,59 @@ protected:
 			}
 			if (key->key() == Qt::Key_Escape)
 			{
+				// IDCANCEL of the original: the pending switch is dropped.
 				key->accept();
 				if (type == QEvent::KeyPress)
 					_switcher->hide();
 				return true;
 			}
-			if (type == QEvent::KeyPress && key->key() != Qt::Key_Shift && key->key() != Qt::Key_Control)
+			if (type == QEvent::KeyPress && key->key() == Qt::Key_F4 && modifiers.testFlag(Qt::ControlModifier))
+			{
+				// Ctrl+F4 dismisses the original switcher without picking.
 				_switcher->hide();
+				return true;
+			}
+			if (type == QEvent::KeyRelease && key->key() == Qt::Key_W && modifiers.testFlag(Qt::ControlModifier) && !key->isAutoRepeat())
+			{
+				// Releasing W of Ctrl+W dismisses the original switcher before
+				// the close can reach the newly focused editor.
+				_switcher->hide();
+				return true;
+			}
+			if (type == QEvent::KeyPress && (key->key() == Qt::Key_Down || key->key() == Qt::Key_Right))
+			{
+				moveSelection(1);
+				return true;
+			}
+			if (type == QEvent::KeyPress && (key->key() == Qt::Key_Up || key->key() == Qt::Key_Left))
+			{
+				moveSelection(-1);
+				return true;
+			}
+			if (type == QEvent::KeyPress || type == QEvent::KeyRelease || type == QEvent::ShortcutOverride)
+			{
+				// Swallowing the override alone is not enough: an unaccepted
+				// ShortcutOverride still reaches the shortcut map and fires
+				// commands like Ctrl+X underneath the open list.
+				key->accept();
+				return true;
+			}
 		}
 		return false;
 	}
 
 private:
 	static constexpr auto pinnedProperty = "nppTabPinned";
-	// The active document stays first until Ctrl is released and the selection is committed.
-	QList<QWidget *> _history;
+	// Cross-view activation recency, most-recent-first — one list per window,
+	// shared between the main and the sub view through setPeer.
+	struct SwitcherShared
+	{
+		QList<QWidget *> history;
+	};
+	std::shared_ptr<SwitcherShared> _shared = std::make_shared<SwitcherShared>();
+	// The displayed ordering of the open Ctrl+Tab list — page pointers into
+	// either view, resolved at commit time.
+	QList<QWidget *> _switchEntries;
 	QListWidget *_switcher;
 	QPointer<DocumentTabs> _peer;
 	QPointer<QWidget> _hovered, _pressed;
@@ -523,39 +615,134 @@ private:
 		return false;
 	}
 
+	bool useTaskList() const { return !taskListEnabled || taskListEnabled(); }
+	bool useMru() const { return !mruEnabled || mruEnabled(); }
+
+	bool peerUsable() const { return _peer && _peer->isVisible() && _peer->count() > 0; }
+
+	int totalDocuments() const { return count() + (peerUsable() ? _peer->count() : 0); }
+
+	// The active document of whichever view a page belongs to gets focus
+	// through the same path as a manual tab click — the window-level focus
+	// tracking selects the view, so no view state is duplicated here.
+	void activateEntry(QWidget *page)
+	{
+		if (!page)
+			return;
+		if (indexOf(page) >= 0)
+			setCurrentWidget(page);
+		else if (_peer && _peer->indexOf(page) >= 0)
+		{
+			_peer->setCurrentWidget(page);
+			page->setFocus();
+		}
+		// increaseRecentTag of the original applies to every activation,
+		// even when the target already is the current tab of its view and
+		// no currentChanged fires — otherwise the next Ctrl+Tab would not
+		// toggle back to the document just left.
+		_shared->history.removeOne(page);
+		_shared->history.prepend(page);
+	}
+
+	// IDC_NEXT_DOC/IDC_PREV_DOC with the task list disabled: activateNextDoc
+	// of the original — cyclic in tab order inside the current view, wrapping
+	// into the other visible view at the boundaries. Every key press applies
+	// immediately, there is nothing to commit.
+	void cycleDirect(int step)
+	{
+		const int nb = count();
+		if (!nb)
+			return;
+		int cur = currentIndex() + step;
+		if (cur >= nb)
+		{
+			if (peerUsable())
+			{
+				activateEntry(_peer->widget(0));
+				return;
+			}
+			cur = 0;
+		}
+		else if (cur < 0)
+		{
+			if (peerUsable())
+			{
+				activateEntry(_peer->widget(_peer->count() - 1));
+				return;
+			}
+			cur = nb - 1;
+		}
+		setCurrentIndex(cur);
+	}
+
+	void moveSelection(int step)
+	{
+		const int size = _switcher->count();
+		if (size)
+			_switcher->setCurrentRow((_switcher->currentRow() + step + size) % size);
+	}
+
 	void cycle(int step)
 	{
 		if (!_switcher->isVisible())
 		{
+			// WM_GETTASKLISTINFO of the original: the documents of the current
+			// view in tab order, then the other visible view in tab order.
+			QList<QWidget *> own, other;
 			for (int index = 0; index < count(); ++index)
+				own.append(widget(index));
+			if (peerUsable())
+				for (int index = 0; index < _peer->count(); ++index)
+					other.append(_peer->widget(index));
+			auto &history = _shared->history;
+			for (auto it = history.begin(); it != history.end();)
+				if (!own.contains(*it) && !other.contains(*it))
+					it = history.erase(it);
+				else
+					++it;
+			if (useMru())
 			{
-				if (!_history.contains(widget(index)))
-					_history.append(widget(index));
+				// _styleMRU of the original: sorted by the activation recency
+				// tag; documents never activated keep their tab order at the
+				// end of the list.
+				_switchEntries.clear();
+				for (const auto *page : std::as_const(history))
+					_switchEntries.append(const_cast<QWidget *>(page));
+				for (const auto *page : std::as_const(own) + std::as_const(other))
+					if (!_switchEntries.contains(const_cast<QWidget *>(page)))
+						_switchEntries.append(const_cast<QWidget *>(page));
 			}
+			else
+				_switchEntries = own + other;
 			_switcher->clear();
-			for (const auto *page : std::as_const(_history))
+			for (const auto *page : std::as_const(_switchEntries))
 			{
-				const int index = indexOf(page);
-				auto *item = new QListWidgetItem(tabIcon(index), tabText(index).replace("&&", "&"), _switcher);
-				item->setToolTip(tabToolTip(index));
+				auto *owner = indexOf(const_cast<QWidget *>(page)) >= 0 ? this : static_cast<QTabWidget *>(_peer);
+				const int index = owner->indexOf(const_cast<QWidget *>(page));
+				auto *item = new QListWidgetItem(owner->tabIcon(index), owner->tabText(index).replace("&&", "&"), _switcher);
+				item->setToolTip(owner->tabToolTip(index));
 			}
 			const int frame = 2 * _switcher->frameWidth();
 			const int w = qMin(width(), qMax(240, _switcher->sizeHintForColumn(0) + frame + 24));
-			const int h = qMin(height(), qMin(count(), 12) * _switcher->sizeHintForRow(0) + frame);
+			const int h = qMin(height(), qMin(_switcher->count(), 12) * _switcher->sizeHintForRow(0) + frame);
 			_switcher->setGeometry((width() - w) / 2, (height() - h) / 2, w, h);
-			_switcher->setCurrentRow(0);
+			// WM_INITDIALOG of the original: the first highlighted row is the
+			// neighbour of the current document in the displayed ordering.
+			const int current = qMax(0, _switchEntries.indexOf(currentWidget()));
+			_switcher->setCurrentRow(current);
 			_switcher->show();
 			_switcher->raise();
 		}
-		const int size = _switcher->count();
-		_switcher->setCurrentRow((_switcher->currentRow() + step + size) % size);
+		moveSelection(step);
 	}
 
 	void acceptSelection()
 	{
 		const int row = _switcher->currentRow();
 		_switcher->hide();
-		if (row >= 0 && row < _history.size())
-			setCurrentWidget(_history.at(row));
+		// ID_PICKEDUP of the original: only now does the chosen document
+		// activate — browsing the list never switches anything by itself.
+		if (row >= 0 && row < _switchEntries.size())
+			activateEntry(_switchEntries.at(row));
 	}
 };

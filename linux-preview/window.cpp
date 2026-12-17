@@ -400,6 +400,10 @@ enum class ReloadMode { KeepPosition, GoToEnd, Monitor };
 constexpr auto saveAllConfirmation = "SaveAllConfirm";
 // GUIConfig "DetectEncoding" of the original, defaulting to yes like NppGUI.
 constexpr auto detectEncodingKey = "DetectEncoding";
+// GUIConfig "TaskList" and "MRU" of the original, both defaulting to yes
+// like NppGUI::_doTaskList and NppGUI::_styleMRU.
+constexpr auto docSwitcherKey = "DocumentSwitcher";
+constexpr auto docSwitcherMRUKey = "DocumentSwitcherMRU";
 constexpr auto multiSelectionKey = "Editing/multiSelection";
 constexpr auto columnToMultiEditKey = "Editing/columnSel2MultiEdit";
 constexpr auto rememberSession = "Backup/RememberSession";
@@ -6558,6 +6562,31 @@ void PreviewWindow::addPreferencesMenu()
 		auto *misc = new QWidget(pages);
 		auto *miscLayout = new QVBoxLayout(misc);
 		miscLayout->addWidget(NppFileDetection::group(misc, _preferences), 0, Qt::AlignLeading);
+		// IDC_DOCUMENTSWITCHER_STATIC group of the original with its exact
+		// dependency: unchecking Enable clears AND disables the MRU box like
+		// IDC_CHECK_ENABLEDOCSWITCHER of preferenceDlg.cpp, re-enabling does
+		// not bring the check back. Both apply live to every Ctrl+Tab.
+		auto *switcherGroup = new QGroupBox(NppUiLanguage::dialog("Preference/MISC", IDC_DOCUMENTSWITCHER_STATIC), misc);
+		auto *switcherColumn = new QVBoxLayout(switcherGroup);
+		auto *enableSwitcher = new QCheckBox(NppUiLanguage::dialog("Preference/MISC", IDC_CHECK_ENABLEDOCSWITCHER), switcherGroup);
+		enableSwitcher->setObjectName(QStringLiteral("docSwitcherEnable"));
+		auto *switcherMRU = new QCheckBox(NppUiLanguage::dialog("Preference/MISC", IDC_CHECK_STYLEMRU), switcherGroup);
+		switcherMRU->setObjectName(QStringLiteral("docSwitcherMRU"));
+		enableSwitcher->setChecked(_preferences.value(docSwitcherKey, true).toBool());
+		switcherMRU->setChecked(_preferences.value(docSwitcherMRUKey, true).toBool());
+		switcherMRU->setEnabled(enableSwitcher->isChecked());
+		connect(enableSwitcher, &QCheckBox::toggled, &dialog, [this, switcherMRU](bool checked) {
+			_preferences.setValue(docSwitcherKey, checked);
+			if (!checked)
+				switcherMRU->setChecked(false);
+			switcherMRU->setEnabled(checked);
+		});
+		connect(switcherMRU, &QCheckBox::toggled, &dialog, [this](bool checked) {
+			_preferences.setValue(docSwitcherMRUKey, checked);
+		});
+		switcherColumn->addWidget(enableSwitcher);
+		switcherColumn->addWidget(switcherMRU);
+		miscLayout->addWidget(switcherGroup, 0, Qt::AlignLeading);
 		// preference.rc order of the original: the encoding autodetection box
 		// sits above Save All confirm. Toggling it only decides FUTURE reads —
 		// exactly like upstream, already open documents are never re-decoded.
@@ -13277,6 +13306,8 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 	connect(&_backupTimer, &QTimer::timeout, this, &PreviewWindow::periodicSnapshot);
 	for (auto *view : _views)
 	{
+		view->taskListEnabled = [this] { return _preferences.value(docSwitcherKey, true).toBool(); };
+		view->mruEnabled = [this] { return _preferences.value(docSwitcherMRUKey, true).toBool(); };
 		connect(view->tabBar(), &QTabBar::tabMoved, this, [this] {
 			queueDocumentListRefresh();
 			queueSnapshot();

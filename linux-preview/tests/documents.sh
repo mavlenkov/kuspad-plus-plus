@@ -592,6 +592,37 @@ INI
     runp "$subcfg" f10-submenu english
     exit 0
 fi
+if [[ $probe == document-switcher ]]; then
+    runp() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        [[ $# -gt 0 ]] || set -- second.txt unicode.txt
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_SWITCHER_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
+    }
+    fresh() { local d; d=$(mktemp -d -p "$case_dir" cfg.XXXXXX); mkdir -m 700 -p "$d/kuspad-plus-plus"; printf '%s' "$d"; }
+    # The factory-default pair: full task list interaction and the unified
+    # cross-view list in both languages, preferences block captions EN/RU.
+    for language in english russian; do
+        runp "$(fresh)" behavior "$language"
+        runp "$(fresh)" prefs "$language"
+    done
+    runp "$(fresh)" crossview english
+    runp "$(fresh)" crossview russian
+    # Enable MRU behaviour cleared — the tab-order listing of the original.
+    for language in english russian; do
+        mruoff=$(fresh)
+        printf 'DocumentSwitcherMRU=false\n' > "$mruoff/kuspad-plus-plus/kuspad-plus-plus.ini"
+        runp "$mruoff" taborder "$language"
+    done
+    # Enable cleared — direct cyclic activation, no popup at all.
+    for language in english russian; do
+        listoff=$(fresh)
+        printf 'DocumentSwitcher=false\n' > "$listoff/kuspad-plus-plus/kuspad-plus-plus.ini"
+        runp "$listoff" direct "$language"
+    done
+    exit 0
+fi
 if [[ $probe == toolbar-preferences ]]; then
     runp() {
         local cfg="$1" stage="$2" language="$3"
