@@ -36,17 +36,4 @@ if [[ -z "$describe" ]]; then
     for shape in "${release_shape[@]}"; do excludes+=(--exclude "$shape"); done
     describe=$(git -C "$repo" describe --tags --always ${dirty_flag:+$dirty_flag} "${excludes[@]}" $commitish 2>/dev/null || echo unknown)
 fi
-# Test-only escape hatch for the upgrade acceptance: with no real earlier
-# new-name revision in history yet, tests/upgrade.py builds the same honest
-# tree once with NPP_TEST_DESCRIBE_OFFSET=-N so the artifact is strictly older
-# by rpmvercmp. Never set in production builds: the offset shifts only the
-# count component of the pinned form, nothing else.
-if [[ -n "${NPP_TEST_DESCRIBE_OFFSET:-}" && "$describe" =~ ^(v[0-9.]+)-([0-9]+)(-g[0-9a-f]+.*)$ ]]; then
-    shifted=$(( ${BASH_REMATCH[2]} + NPP_TEST_DESCRIBE_OFFSET ))
-    if (( shifted < 0 )); then
-        echo "NPP_TEST_DESCRIBE_OFFSET makes the count negative" >&2
-        exit 1
-    fi
-    describe="${BASH_REMATCH[1]}-$shifted${BASH_REMATCH[3]}"
-fi
 printf '%s\n' "$describe"

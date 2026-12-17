@@ -98,32 +98,20 @@ def revision_has_new_name(revision):
 
 
 def build_parent_package():
-    """No second local package of the line yet: prepare the honest previous one.
-    When the parent commit of HEAD already carries the machine rename this is a
-    real build of that real previous revision from a local clone — no network,
-    no version substitution. Right after the rename commit itself no such
-    revision exists, so the supported test scheme builds the SAME honest tree
-    once with NPP_TEST_DESCRIBE_OFFSET=-1 (documented in version-describe.sh):
-    the bytes are a genuine build and only the version label is strictly
-    earlier — exactly the same-prefix reinstall mechanics the upgrade path
-    needs, without counterfeiting any git history."""
+    """No second local package of the line yet: prepare the honest previous one —
+    a real build of the real parent commit of HEAD from a local clone, no
+    network, no version substitution, no number imitation. Since the machine
+    rename commit every revision line carries the new name, so the parent
+    always builds a strictly earlier artifact of the same product line; a
+    pre-rename parent would mean the history itself is broken."""
     parent = git("rev-parse", "HEAD~1")
-    post_rename = revision_has_new_name(parent)
-    env_extra = {}
-    if post_rename:
-        # Same pinned identity as every other consumer — never a release tag.
-        describe = subprocess.run(["bash", str(preview / "version-describe.sh"), str(preview.parent), parent],
-                                  check=True, capture_output=True, text=True).stdout.strip()
-        checkout = parent
-        reason = f"building the parent revision {describe} from the local git history (one-time per version advance)"
-    else:
-        describe = subprocess.run(["bash", str(preview / "version-describe.sh"), str(preview.parent)],
-                                  check=True, capture_output=True, text=True,
-                                  env={**os.environ, "NPP_TEST_DESCRIBE_OFFSET": "-1"}).stdout.strip()
-        checkout = "HEAD"
-        env_extra = {"NPP_TEST_DESCRIBE_OFFSET": "-1"}
-        reason = (f"parent revision is pre-rename: building the same honest HEAD tree once with "
-                  f"NPP_TEST_DESCRIBE_OFFSET=-1 -> {describe} (supported test scheme, no history counterfeited)")
+    assert revision_has_new_name(parent), \
+        "the parent commit of HEAD does not carry the renamed packaging — the upgrade line is broken"
+    # Same pinned identity as every other consumer — never a release tag.
+    describe = subprocess.run(["bash", str(preview / "version-describe.sh"), str(preview.parent), parent],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    checkout = parent
+    reason = f"building the parent revision {describe} from the local git history (one-time per version advance)"
     describe = describe.removesuffix("-dirty")
     expected = work / "packages" / f"kuspad-plus-plus-linux-x86_64-{describe}.tar.xz"
     if expected.exists() and delivered(expected):
@@ -140,15 +128,13 @@ def build_parent_package():
         log = (work / "upgrade-parent-build.log").open("w")
         try:
             subprocess.run([preview / "packaging/build-package.sh", str(clone)],
-                           check=True, stdout=log, stderr=subprocess.STDOUT,
-                           env={**os.environ, **env_extra})
+                           check=True, stdout=log, stderr=subprocess.STDOUT)
         finally:
             log.close()
     assert expected.exists(), \
         f"parent build did not produce {expected.name} — see work/upgrade-parent-build.log"
     verify_pair(expected)
     return expected
-
 
 def prepare_pair():
     """The NEW package is always the current HEAD artifact — never an accidentally
@@ -276,10 +262,20 @@ class Profile:
         return False
 
 
+def artifact_revision(tarball):
+    """The g<hash> revision component of a package artifact name."""
+    name = tarball.name.removesuffix(".tar.xz")
+    marker = name.rsplit("-g", 1)
+    assert len(marker) == 2 and marker[1], f"artifact name carries no git revision: {tarball.name}"
+    return marker[1].removesuffix("-dirty")
+
+
 def exercise(root, env):
     old_tarball, new_tarball = PAIR
     for tarball in (old_tarball, new_tarball):
         verify_pair(tarball)
+    assert artifact_revision(old_tarball) != artifact_revision(new_tarball), \
+        "upgrade pair must be two DISTINCT git revisions — never the same tree twice"
     print(f"upgrade pair: {old_tarball.name} -> {new_tarball.name}", flush=True)
 
     destdir = root / "dest dir"  # spaces in the target path as well

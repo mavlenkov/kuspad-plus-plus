@@ -412,10 +412,22 @@ def resolve_pair():
     return pair
 
 
+def rpm_embedded_revision(rpm):
+    """The full g<hash> revision embedded into the package changelog by
+    build-rpm.sh — the commit count alone never identifies a commit."""
+    out = subprocess.run(["rpm", "-qp", "--changelog", str(rpm)],
+                         capture_output=True, text=True).stdout
+    found = re.findall(r"-g([0-9a-f]{7,})\b", out)
+    assert found, f"no embedded git revision in the changelog of {rpm.name}"
+    return found[0]
+
+
 def main():
     subprocess.run([preview / "run.sh", "--build-only"], check=True,
                    stdout=subprocess.DEVNULL)
     old_rpm, new_rpm = resolve_pair()
+    assert rpm_embedded_revision(old_rpm) != rpm_embedded_revision(new_rpm), \
+        "rpm pair must be built from two DISTINCT git revisions — never the same tree twice"
     print(f"rpm pair: {old_rpm.name} -> {new_rpm.name}", flush=True)
     scratch_root = work / "rpm-check"
     scratch_root.mkdir(parents=True, exist_ok=True)

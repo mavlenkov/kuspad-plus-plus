@@ -38,8 +38,13 @@ def rename_commit():
 
 def build_prerename_package():
     """The honest pre-rename package: the real parent revision of the rename
-    commit, built once from a local clone by the same packaging script and
-    cached in work/packages. No network, no version substitution."""
+    commit, built once from a local clone BY THAT REVISION'S OWN packaging
+    script — the current build-package.sh assembles the kuspad-plus-plus
+    layout and would either fail or counterfeit the old product. The clone's
+    script writes into the clone's own work/packages; the verified pair
+    (archive + sha256, complete by the publication protocol) is copied into
+    this tree's cache BEFORE the clone is removed. No network, no version
+    substitution."""
     parent = git("rev-parse", rename_commit() + "^")
     describe = subprocess.run(["bash", str(preview / "version-describe.sh"), str(preview.parent), parent],
                               check=True, capture_output=True, text=True).stdout.strip()
@@ -47,22 +52,41 @@ def build_prerename_package():
     if artifact.exists() and upgrade.delivered(artifact):
         print(f"reusing pre-rename package {artifact.name}", flush=True)
         return artifact
-    print(f"building the pre-rename revision {describe} from the local git history "
-          f"(one-time, cached afterwards)", flush=True)
+    print(f"building the pre-rename revision {describe} with its OWN packaging script "
+          f"from a local clone (one-time, cached afterwards)", flush=True)
+    work.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="independence-parent-", dir=str(work)) as temp:
         clone = Path(temp) / "clone"
         subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(preview.parent), str(clone)],
                        check=True)
         subprocess.run(["git", "-C", str(clone), "checkout", "-q", parent], check=True)
-        work.mkdir(parents=True, exist_ok=True)
+        builder = clone / "linux-preview/packaging/build-package.sh"
+        assert builder.exists(), f"pre-rename clone lacks its own build-package.sh: {builder}"
         log = (work / "independence-parent-build.log").open("w")
         try:
-            subprocess.run([preview / "packaging/build-package.sh", str(clone)],
-                           check=True, stdout=log, stderr=subprocess.STDOUT)
+            subprocess.run(["bash", str(builder)], check=True, stdout=log, stderr=subprocess.STDOUT,
+                           env=os.environ.copy())
         finally:
             log.close()
+        built = clone / "linux-preview/work/packages" / artifact.name
+        checksum = clone / "linux-preview/work/packages" / (artifact.name + ".sha256")
+        assert built.exists() and checksum.exists(), \
+            f"pre-rename own-builder did not produce {artifact.name} — see work/independence-parent-build.log"
+        # Verify before adopting: full decompress test of the archive and the
+        # checksum agreement, the same contract the publish protocol promises.
+        verify = subprocess.run(["tar", "-tJf", str(built)], stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE)
+        assert verify.returncode == 0, "pre-rename artifact fails the full decompress test"
+        import hashlib as _hashlib
+        digest = _hashlib.sha256(built.read_bytes()).hexdigest()
+        recorded = checksum.read_text().split()[0]
+        assert digest == recorded, f"pre-rename artifact digest {digest} != recorded {recorded}"
+        (work / "packages").mkdir(parents=True, exist_ok=True)
+        artifact.write_bytes(built.read_bytes())
+        Path(str(artifact) + ".sha256").write_bytes(checksum.read_bytes())
     assert artifact.exists(), \
         f"pre-rename build did not produce {artifact.name} — see work/independence-parent-build.log"
+    upgrade.verify_pair(artifact)
     return artifact
 
 
@@ -95,6 +119,12 @@ def exercise(root, env):
     # 1. Both packages install into the SAME shared prefix; file sets disjoint.
     install_root_old = upgrade.unpack(old_tarball, root / "unpack-old")
     install_root_new = upgrade.unpack(new_tarball, root / "unpack-new")
+    assert install_root_old.name.startswith(f"{OLD_NAME}-linux-x86_64-"), \
+        f"old unpack root keeps the pre-rename machine name: {install_root_old.name}"
+    assert install_root_new.name.startswith(f"{NEW_NAME}-linux-x86_64-"), \
+        f"new unpack root carries the renamed machine name: {install_root_new.name}"
+    assert (install_root_old / f"bin/{OLD_NAME}").exists(), "old launcher name inside the old tarball"
+    assert (install_root_new / f"bin/{NEW_NAME}").exists(), "new launcher name inside the new tarball"
     install(install_root_old, destdir)
     install(install_root_new, destdir)
     manifest_old = (target / f"lib/{OLD_NAME}/install-manifest.txt").read_text().splitlines()
