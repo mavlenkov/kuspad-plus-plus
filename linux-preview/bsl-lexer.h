@@ -33,13 +33,18 @@ inline constexpr int SCE_BSL_OPERATOR = 11;
 // Russian and English operators simultaneously — the 1C compiler accepts
 // both spellings in one module, so the highlighter must too. All lowercase
 // UTF-8; the match is a short linear scan, exact for byte comparison.
+// The complete operator set of the platform in BOTH spellings — every
+// standard pair, one spelling never without the other: условные If/Если,
+// циклы For/Для и While/Пока, объявления Procedure/Процедура, обработка
+// Try/Попытка с Except/Исключение, асинхронность Async/Асинх и Await/Ждать,
+// переход Goto/Перейти, логические And/И, Or/Или, Not/Не.
 inline constexpr const char *keywords[] = {
-	"and", "break", "continue", "do", "each", "else", "elsif", "enddo", "endfunction",
-	"endif", "endprocedure", "endtry", "except", "export", "for", "function", "if", "in",
+	"and", "async", "await", "break", "continue", "do", "each", "else", "elsif", "enddo", "endfunction",
+	"endif", "endprocedure", "endtry", "except", "export", "for", "function", "goto", "if", "in",
 	"new", "not", "or", "procedure", "raise", "return", "then", "to", "try", "val", "var", "while",
-	"вызватьисключение", "возврат", "для", "если", "знач", "и", "из", "или", "иначе",
-	"иначеесли", "каждого", "конецесли", "конецпопытки", "конецпроцедуры", "конеццикла",
-	"конецфункции", "не", "новый", "перем", "по", "пока", "попытка", "прервать", "продолжить",
+	"асинх", "вызватьисключение", "возврат", "для", "если", "ждать", "знач", "и", "из", "или", "иначе",
+	"иначеесли", "исключение", "каждого", "конецесли", "конецпопытки", "конецпроцедуры", "конеццикла",
+	"конецфункции", "не", "новый", "перем", "перейти", "по", "пока", "попытка", "прервать", "продолжить",
 	"процедура", "тогда", "функция", "цикл", "экспорт",
 };
 
@@ -95,13 +100,32 @@ inline bool identifierPart(unsigned char ch)
 
 inline size_t widthOf(unsigned char ch)
 {
+	// Only well-formed LEAD bytes earn a multi-byte width. A stray
+	// continuation byte (0x80..0xBF) or an impossible lead (0xF8+) is a
+	// single invalid byte: widening it could skip a newline or run past the
+	// document, and scanning must always make byte-wise progress.
 	if (ch < 0x80)
+		return 1;
+	if (ch < 0xC0)
 		return 1;
 	if (ch < 0xE0)
 		return 2;
 	if (ch < 0xF0)
 		return 3;
-	return 4;
+	if (ch < 0xF8)
+		return 4;
+	return 1;
+}
+
+// The width a scan may actually advance at pos: a multi-byte sequence that
+// does not fit whole before the line/document boundary is truncated and
+// therefore invalid — advance a single byte instead, so the scan never
+// skips the newline, never reads a token past the real line end and always
+// makes progress even on corrupt input.
+inline Sci_PositionU boundedWidth(unsigned char lead, Sci_PositionU pos, Sci_PositionU limit)
+{
+	const Sci_PositionU width = widthOf(lead);
+	return (width > 1 && pos + width > limit) ? 1 : width;
 }
 
 // Case folding for the keyword match: ASCII plus the basic Cyrillic block of
@@ -302,7 +326,7 @@ public:
 					switchState(SCE_BSL_DEFAULT, pos);
 					continue;
 				}
-				pos += widthOf(ch);
+				pos += boundedWidth(ch, pos, lineEnd);
 				continue;
 			}
 
@@ -337,7 +361,7 @@ public:
 				switchState(SCE_BSL_PREPROCESSOR, pos);
 				++pos;
 				while (pos < lineEnd && identifierPart(static_cast<unsigned char>(styler[pos])))
-					pos += widthOf(static_cast<unsigned char>(styler[pos]));
+					pos += boundedWidth(static_cast<unsigned char>(styler[pos]), pos, lineEnd);
 				switchState(SCE_BSL_DEFAULT, pos);
 				continue;
 			}
@@ -346,7 +370,7 @@ public:
 				switchState(SCE_BSL_ANNOTATION, pos);
 				++pos;
 				while (pos < lineEnd && identifierPart(static_cast<unsigned char>(styler[pos])))
-					pos += widthOf(static_cast<unsigned char>(styler[pos]));
+					pos += boundedWidth(static_cast<unsigned char>(styler[pos]), pos, lineEnd);
 				switchState(SCE_BSL_DEFAULT, pos);
 				continue;
 			}
@@ -370,7 +394,7 @@ public:
 			{
 				const Sci_PositionU wordStart = pos;
 				while (pos < lineEnd && identifierPart(static_cast<unsigned char>(styler[pos])))
-					pos += widthOf(static_cast<unsigned char>(styler[pos]));
+					pos += boundedWidth(static_cast<unsigned char>(styler[pos]), pos, lineEnd);
 				const size_t length = static_cast<size_t>(pos - wordStart);
 				char folded[192];
 				const size_t foldedLength = foldLowercase(styler, wordStart, length, folded, sizeof(folded));
@@ -397,7 +421,7 @@ public:
 				switchState(SCE_BSL_DEFAULT, pos);
 				continue;
 			}
-			pos += widthOf(ch);
+			pos += boundedWidth(ch, pos, lineEnd);
 		}
 
 		// Tail: commit whatever the range ended with. The line state is written

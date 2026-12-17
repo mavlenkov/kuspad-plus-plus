@@ -166,6 +166,34 @@ void testBsl(ScintillaEditBase &editor)
 	applyBsl(src);
 	for (const auto *word : {"Если", "ЕсЛи", "IF", "endIF", "КонецЕсли", "Тогда", "ИЛИ", "not", "Then", "AND"})
 		require(styleAt(src, word) == SCE_BSL_KEYWORD, QStringLiteral("keyword style for %1").arg(word));
+	// Stage 74 acceptance follow-up: EVERY standard operator pair, one
+	// spelling never without the other — Исключение next to Except,
+	// Асинх/Ждать next to Async/Await, Перейти next to Goto, and the rest of
+	// the operator vocabulary of the platform.
+	static const char *pairs[][2] = {
+		{"if", "если"}, {"then", "тогда"}, {"elsif", "иначеесли"}, {"else", "иначе"}, {"endif", "конецесли"},
+		{"for", "для"}, {"each", "каждого"}, {"in", "из"}, {"to", "по"}, {"while", "пока"}, {"do", "цикл"}, {"enddo", "конеццикла"},
+		{"procedure", "процедура"}, {"endprocedure", "конецпроцедуры"}, {"function", "функция"}, {"endfunction", "конецфункции"},
+		{"var", "перем"}, {"val", "знач"}, {"export", "экспорт"},
+		{"return", "возврат"}, {"continue", "продолжить"}, {"break", "прервать"},
+		{"try", "попытка"}, {"except", "исключение"}, {"endtry", "конецпопытки"}, {"raise", "вызватьисключение"},
+		{"new", "новый"}, {"and", "и"}, {"or", "или"}, {"not", "не"},
+		{"goto", "перейти"}, {"async", "асинх"}, {"await", "ждать"},
+	};
+	for (const auto &pair : pairs)
+		for (const char *spelling : pair)
+		{
+			const QByteArray line = QByteArray(spelling) + " ";
+			applyBsl(line);
+			require(int(editor.send(SCI_GETSTYLEINDEXAT, 0)) == SCE_BSL_KEYWORD,
+				QStringLiteral("operator spelling %1 of the standard pair %2/%3 not a keyword")
+					.arg(QString::fromUtf8(spelling), QString::fromUtf8(pair[0]), QString::fromUtf8(pair[1])));
+		}
+	// Mixed letter case of the newly completed pairs, in both spellings at once.
+	src = "Попытка\nИскЛючение\nВызватьИсключение();\nКонецПопытки;\nАсИнх\nждАть\nПерейти ~Метка\nEXCEPT\nAsync\nAWAIT\nGoto";
+	applyBsl(src);
+	for (const auto *word : {"ИскЛючение", "ждАть", "АсИнх", "Перейти", "EXCEPT", "Async", "AWAIT", "Goto"})
+		require(styleAt(src, word) == SCE_BSL_KEYWORD, QStringLiteral("mixed-case operator %1 missed").arg(word));
 	// Literals and builtins of both spellings, keyword/identifier boundary:
 	// "ЕслиБы" is one Cyrillic identifier, NOT the keyword "Если".
 	src = "ЕслиБы = 1;\nИстина ложь TRUE undefined Неопределено Null\nСообщить(СтрДлина(Format))";
@@ -366,6 +394,43 @@ void testBslHang(ScintillaEditBase &editor)
 	lex(QByteArray("s = \"\xd0", 6));
 	lex(QByteArray("s = \"abc\n|\xd0", 11));
 	lex(QByteArray("\xd0", 1));
+	// Incomplete sequences of EVERY length at real line/document boundaries,
+	// short and long documents: the scan must neither skip the newline nor
+	// read the token past the line end, and the FOLLOWING line must still be
+	// styled from its own content. Bytes: d0 opens a 2-byte sequence, e1 a
+	// 3-byte one, f0 a 4-byte one.
+	for (const QByteArray trunc : {QByteArray("\xd0", 1), QByteArray("\xe1\x80", 2), QByteArray("\xf0\x90\x80", 3)})
+	{
+		// Mid-document line end: the truncated bytes end line 0, line 1 is
+		// ordinary code that must survive with exact styles.
+		QByteArray doc = "Перем а" + trunc + "\nЕсли Истина Тогда\nx = 1";
+		lex(doc);
+		require(int(editor.send(SCI_GETSTYLEINDEXAT, doc.indexOf("Если"))) == SCE_BSL_KEYWORD,
+			"keyword after a truncated character at the line end mis-styled");
+		require(int(editor.send(SCI_GETSTYLEINDEXAT, doc.indexOf("x ="))) == SCE_BSL_IDENTIFIER,
+			"line after truncated character lost");
+		require(int(editor.send(SCI_GETLINESTATE, 0)) == 0 && int(editor.send(SCI_GETLINESTATE, 1)) == 0,
+			"truncated character corrupted the line states");
+		// The newline itself must not be swallowed: line count and line
+		// starts stay the document truth.
+		require(int(editor.send(SCI_GETLINECOUNT)) == 3, "newline skipped by the scan");
+		// Inside a string, inside a comment, as the very end of the document.
+		lex(QByteArray("s = \"текст " + trunc + "\nком = 1"));
+		lex(QByteArray("// комментарий " + trunc + "\nком2 = 2"));
+		lex(QByteArray("z = " + trunc));
+	}
+	// Long document: the truncated byte deep inside must not disturb the
+	// lines around it nor the tail.
+	QByteArray longDoc;
+	for (int i = 0; i < 2000; ++i)
+		longDoc += "Перем п" + QByteArray::number(i) + ";\n";
+	longDoc += QByteArray("\xe1\x80", 2);
+	longDoc += "\nЕсли Истина Тогда\nКонецЕсли;";
+	lex(longDoc);
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, longDoc.indexOf("Если"))) == SCE_BSL_KEYWORD,
+		"keyword after truncated byte in a long document");
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, longDoc.indexOf("КонецЕсли"))) == SCE_BSL_KEYWORD,
+		"tail keyword of a long document after truncation");
 	// Partial colourise ranges ending mid-line must terminate and must not
 	// publish the carry state of a line they never scanned whole.
 	if (!Languages::apply(editor, IDM_LANG_BSL))
