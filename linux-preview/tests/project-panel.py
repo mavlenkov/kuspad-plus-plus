@@ -20,10 +20,10 @@ def workspace(path, project, entries):
     path.write_text(f'<NotepadPlus>\n    <Project name="{project}">\n{body}    </Project>\n</NotepadPlus>\n', encoding="utf-8")
 
 
-def use_workspace_extension(profile):
+def use_workspace_extension(profile, value="nppwsp"):
     ini = Path(profile.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "linux-preview.ini"
     ini.parent.mkdir(exist_ok=True)
-    ini.write_text("[GUI]\nworkspaceExt=nppwsp\n", encoding="utf-8")
+    ini.write_text(f"[GUI]\nworkspaceExt={value}\n", encoding="utf-8")
 
 
 def exercise(root, env):
@@ -57,6 +57,44 @@ def exercise(root, env):
         assert MARKER not in (folder / "один.rs").read_text(encoding="utf-8")
         assert REPLACEMENT in (profile.directory / "два.rs").read_text(encoding="utf-8")
         print(f"PASS {language}: XML project trees, editing commands, selected-panel search/replace and restart", flush=True)
+
+    # The workspace extension follows the one shared safety rule: a value with
+    # a path separator or wildcard is no extension at all and disables the
+    # feature in the ini read, the filter, the suffix and the matching alike —
+    # the KFileWidget acceptance wrote "wrong" through x/../wrong before this.
+    save = Profile(root / "wsave-invalid", env)
+    use_workspace_extension(save, "x/../wrong")
+    workspace(save.directory / "панель-1.xml", "Проект сохранения", ["файл.rs"])
+    (save.directory / "existing.x").mkdir()
+    save.run("wsave-invalid", "-nosession")
+    assert b"<Project" in (save.directory / "existing").read_bytes(), "invalid extension: saved under the typed name"
+    assert not (save.directory / "wrong").exists(), "invalid extension: nothing redirected"
+    # A valid extension: bare name under the All-files filter writes the
+    # suffixed final path, exactly one overwrite confirmation, cancel keeps
+    # the bytes, accept updates, copy-as never switches the workspace.
+    valid = Profile(root / "wsave-valid", env)
+    use_workspace_extension(valid)
+    workspace(valid.directory / "панель-1.xml", "Проект сохранения", ["файл.rs"])
+    valid.run("wsave-overwrite", "-nosession")
+    assert b"<Project" in (valid.directory / "existing.nppwsp").read_bytes()
+    # A lone dot must never capture extensionless names; correct hidden and
+    # Unicode values keep working for recognition and saving.
+    dot = Profile(root / "wsdot", env)
+    use_workspace_extension(dot, ".")
+    workspace(dot.directory / "README", "Проект без расширения", ["файл.rs"])
+    dot.run("wsdot-open", "-nosession", "README")
+    hidden = Profile(root / "wshidden", env)
+    use_workspace_extension(hidden)
+    workspace(hidden.directory / ".nppwsp", "Скрытый проект", ["файл.rs"])
+    hidden.run("wshidden-open", "-nosession", ".nppwsp")
+    uni = Profile(root / "wsunicode", env)
+    use_workspace_extension(uni, "область")
+    workspace(uni.directory / "запуск.область", "Юникодный проект", ["файл.rs"])
+    workspace(uni.directory / "панель-1.xml", "Проект сохранения", ["файл.rs"])
+    uni.run("wsunicode-open", "-nosession", "запуск.область")
+    uni.run("wsave-unicode", "-nosession")
+    assert "<Project" in (uni.directory / "копия.область").read_text(encoding="utf-8")
+    print("PASS workspace extension: invalid values disabled (no path redirection or mask), lone dot safe, hidden/unicode correct, one overwrite confirm, copy-as never switches", flush=True)
 
 
 if __name__ == "__main__":

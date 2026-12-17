@@ -1,4 +1,5 @@
 #include "ScintillaEditBase.h"
+#include "dialog-drive.h"
 #include "menuCmdID.h"
 #include "../project-panel.h"
 #include "../../PowerEditor/src/WinControls/ProjectPanel/ProjectPanel_rc.h"
@@ -13,6 +14,8 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileDialog>
+#include <QDir>
 #include <QFocusEvent>
 #include <QKeyEvent>
 #include <QLabel>
@@ -373,6 +376,187 @@ void verifyNoSession(QMainWindow &window)
 	closeWindow(window);
 }
 
+// The overwrite rounds interleave the file chooser with the overwrite
+// confirmation modal. This driver types the bare name through the proven
+// stable-tick sequence of dialog-drive.h (the asynchronous prefill of a save
+// dialog clobbers anything typed too early), answers the single confirmation
+// as requested and — after a decline — rejects the returning chooser so the
+// save ends without writing.
+struct OverwriteDriver
+{
+	int ticks = 0, stable = 0, phase = 0, confirms = 0;
+	bool acceptOverwrite;
+	bool done = false;
+};
+
+void driveOverwriteRound(ProjectPanel &first, bool acceptOverwrite, int &confirms)
+{
+	auto state = std::make_shared<OverwriteDriver>();
+	state->acceptOverwrite = acceptOverwrite;
+	auto *timer = new QTimer(qApp);
+	std::function<void()> tick;
+	QObject::connect(timer, &QTimer::timeout, qApp, [state, timer] {
+		++state->ticks;
+		check(state->ticks < 500, "overwrite round resolves in bounded time");
+		if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+		{
+			if (dialog->objectName() != QStringLiteral("workspaceOverwriteConfirm") || state->phase != 1)
+				return;
+			++state->confirms;
+			const auto wanted = state->acceptOverwrite ? QMessageBox::AcceptRole : QMessageBox::RejectRole;
+			for (auto *button : dialog->buttons())
+				if (dialog->buttonRole(button) == wanted)
+				{
+					state->phase = 2;
+					button->click();
+					return;
+				}
+			qFatal("workspace overwrite confirm misses the requested button");
+		}
+		auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+		if (!chooser || !chooser->isVisible())
+			return;
+		if (state->phase == 2)
+		{
+			// The declined confirmation returned to the same chooser: reject it
+			// to end the save exactly like a user dismissing the picker.
+			state->phase = 3;
+			state->done = true;
+			QMetaObject::invokeMethod(chooser, "reject", Qt::DirectConnection);
+			return;
+		}
+		if (state->phase != 0)
+			return;
+		auto *edit = chooser->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+		if (!edit || edit->text().isEmpty())
+			return;
+		if (++state->stable < 3)
+			return;
+		state->phase = 1;
+		chooser->selectNameFilter(NppUiLanguage::port("project.all-files-filter"));
+		typeFileNameKeys(edit, QStringLiteral("existing"));
+		QMetaObject::invokeMethod(chooser, "accept", Qt::DirectConnection);
+	});
+	timer->start(25);
+	const bool result = first.saveWorkspaceAs(true);
+	timer->stop();
+	timer->deleteLater();
+	confirms = state->confirms;
+	check(result == acceptOverwrite, acceptOverwrite ? "accepted overwrite saves the copy" : "cancelled overwrite ends the copy-as without saving");
+	check(state->done || acceptOverwrite, "cancelled overwrite returned to the chooser exactly once");
+}
+
+void exerciseWorkspaceSaveInvalid(QMainWindow &window)
+{
+	auto &first = panel(window, 1);
+	command(window, IDM_VIEW_PROJECT_PANEL_1).trigger();
+	QApplication::processEvents();
+	check(first.openWorkspace(absolute("панель-1.xml"), true), "fixture workspace loaded");
+	const auto kept = first.workspaceFilePath();
+	check(first.workspaceFileExtension().isEmpty(), "x/../wrong is not one extension: the feature disables entirely");
+	check(!first.workspaceFileFilter().contains("wrong"), "invalid value never becomes a filter mask");
+	bool probed = false;
+	driveFileDialog({}, true, "workspace copy picker", [&probed](QFileDialog &dialog, QLineEdit &edit) {
+		check(dialog.defaultSuffix().isEmpty(), "invalid extension: no default suffix redirection");
+		typeFileNameKeys(&edit, QStringLiteral("existing"));
+		QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+		probed = true;
+		return true;
+	});
+	check(first.saveWorkspaceAs(true), "copy-as with an invalid extension still saves under the typed name");
+	check(probed, "save dialog driven");
+	check(bytes(QStringLiteral("existing")).contains("<Project"), "invalid extension: saved under the bare typed name");
+	check(!QFileInfo::exists(QStringLiteral("wrong")), "invalid extension: no traversal-resolved file is created");
+	check(QDir(QStringLiteral("existing.x")).entryList(QDir::NoDotAndDotDot | QDir::AllEntries).isEmpty(),
+		"invalid extension: the look-alike directory stays untouched");
+	check(first.workspaceFilePath() == kept, "Save a Copy As never switches the workspace");
+	closeWindow(window);
+}
+
+void exerciseWorkspaceSaveOverwrite(QMainWindow &window)
+{
+	auto &first = panel(window, 1);
+	command(window, IDM_VIEW_PROJECT_PANEL_1).trigger();
+	QApplication::processEvents();
+	check(first.openWorkspace(absolute("панель-1.xml"), true), "fixture workspace loaded");
+	const auto kept = first.workspaceFilePath();
+	check(first.workspaceFileExtension() == QStringLiteral(".nppwsp"), "valid extension normalized");
+	// Round one: a bare typed name under the All-files filter still gets the
+	// suffix — and writes exactly that final path.
+	bool probed = false;
+	driveFileDialog({}, true, "workspace copy picker round one", [&probed](QFileDialog &dialog, QLineEdit &edit) {
+		dialog.selectNameFilter(NppUiLanguage::port("project.all-files-filter"));
+		typeFileNameKeys(&edit, QStringLiteral("existing"));
+		QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+		probed = true;
+		return true;
+	});
+	check(first.saveWorkspaceAs(true), "copy-as round one saves");
+	check(probed, "round one dialog driven");
+	check(bytes(QStringLiteral("existing.nppwsp")).contains("<Project"), "bare name under All-files filter writes the suffixed final path");
+	check(!QFileInfo::exists(QStringLiteral("existing")), "no extensionless file is written");
+	check(first.workspaceFilePath() == kept, "Save a Copy As never switches the workspace");
+	// Round two: exactly one overwrite confirmation on the final path —
+	// cancelling preserves the bytes.
+	const QByteArray before = bytes(QStringLiteral("existing.nppwsp"));
+	int confirms = 0;
+	driveOverwriteRound(first, false, confirms);
+	check(confirms == 1, "exactly one overwrite confirmation on the final path");
+	check(bytes(QStringLiteral("existing.nppwsp")) == before, "cancelled overwrite preserves the file byte for byte");
+	// Round three: accepting the single confirmation rewrites the target.
+	QFile(QStringLiteral("existing.nppwsp")).remove();
+	QFile sentinel(QStringLiteral("existing.nppwsp"));
+	check(sentinel.open(QIODevice::WriteOnly) && sentinel.write("sentinel") == 8, "sentinel target planted");
+	sentinel.close();
+	confirms = 0;
+	driveOverwriteRound(first, true, confirms);
+	check(confirms == 1, "exactly one overwrite confirmation before the accepted write");
+	const auto rewritten = bytes(QStringLiteral("existing.nppwsp"));
+	check(rewritten.contains("<Project") && !rewritten.contains("sentinel"), "accepted overwrite updates the chosen file");
+	check(first.workspaceFilePath() == kept, "Save a Copy As never switches the workspace across all rounds");
+	closeWindow(window);
+}
+
+void exerciseWorkspaceSaveUnicode(QMainWindow &window)
+{
+	auto &first = panel(window, 1);
+	command(window, IDM_VIEW_PROJECT_PANEL_1).trigger();
+	QApplication::processEvents();
+	check(first.openWorkspace(absolute("панель-1.xml"), true), "fixture workspace loaded");
+	check(first.workspaceFileExtension() == QString::fromUtf8(u8".область"), "correct Unicode extension normalized");
+	bool probed = false;
+	driveFileDialog({}, true, "workspace copy picker unicode", [&probed](QFileDialog &dialog, QLineEdit &edit) {
+		typeFileNameKeys(&edit, QStringLiteral("копия"));
+		QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+		probed = true;
+		return true;
+	});
+	check(first.saveWorkspaceAs(true), "unicode copy-as saves");
+	check(probed, "unicode save dialog driven");
+	check(bytes(QString::fromUtf8(u8"копия.область")).contains("<Project"), "correct Unicode extension appended to the bare name");
+	closeWindow(window);
+}
+
+void verifyExtensionlessOpen(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->count() == 1 && tabs->tabText(0) == QStringLiteral("README"),
+		"workspaceExt of one dot never captures extensionless names: README opens as a document");
+	check(panel(window, 1).workspaceFilePath().isEmpty() && panel(window, 1).isHidden(), "no workspace is loaded");
+	closeWindow(window);
+}
+
+void verifyRecognizedWorkspace(QMainWindow &window, const QString &file)
+{
+	auto &first = panel(window, 1);
+	check(first.isVisible() && command(window, IDM_VIEW_PROJECT_PANEL_1).isChecked(), "recognized workspace file opens the first panel");
+	check(first.workspaceFilePath() == absolute(file) && first.tree()->root() && first.tree()->root()->text(0) == file,
+		"recognized workspace loads into the panel");
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->count() == 1 && window.windowFilePath().isEmpty(), "workspace file does not open as a document");
+	closeWindow(window);
+}
+
 void verify()
 {
 	QMainWindow *window = nullptr;
@@ -391,6 +575,18 @@ void verify()
 		verifyRestart(*window);
 	else if (stage == "project-nosession")
 		verifyNoSession(*window);
+	else if (stage == "wsave-invalid")
+		exerciseWorkspaceSaveInvalid(*window);
+	else if (stage == "wsave-overwrite")
+		exerciseWorkspaceSaveOverwrite(*window);
+	else if (stage == "wsave-unicode")
+		exerciseWorkspaceSaveUnicode(*window);
+	else if (stage == "wsdot-open")
+		verifyExtensionlessOpen(*window);
+	else if (stage == "wshidden-open")
+		verifyRecognizedWorkspace(*window, QStringLiteral(".nppwsp"));
+	else if (stage == "wsunicode-open")
+		verifyRecognizedWorkspace(*window, QString::fromUtf8(u8"запуск.область"));
 	else
 		qFatal("unknown project panel stage %s", stage.constData());
 }

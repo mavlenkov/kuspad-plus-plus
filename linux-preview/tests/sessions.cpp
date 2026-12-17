@@ -231,11 +231,10 @@ void monitoringSession(QMainWindow &window, QTabWidget &main, const QByteArray &
 	main.setCurrentIndex(1);
 	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
 	require(sub->count() == 1 && pageAt(*sub, 0).send(SCI_GETREADONLY), "the cloned log is also protected");
-	QTimer::singleShot(0, [] {
-		auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-		require(dialog, "Save Session opens the file chooser");
-		dialog->selectFile(QDir::current().absoluteFilePath("logs.xml"));
-		QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+	driveFileDialog({}, false, "save session picker", [](QFileDialog &dialog, QLineEdit &edit) {
+		typeFileNameKeys(&edit, QStringLiteral("logs.xml"));
+		QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+		return true;
 	});
 	command(window, IDM_FILE_SAVESESSION);
 }
@@ -261,11 +260,10 @@ void encodingSession(QMainWindow &window, QTabWidget &tabs, const QByteArray &st
 		"explicit Windows code page overrides valid UTF-8 in both session formats");
 	if (stage == "encoding-import")
 	{
-		QTimer::singleShot(0, [] {
-			auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-			require(chooser, "Save Session As file chooser");
-			chooser->selectFile(QDir::current().absoluteFilePath("exported.xml"));
-			QMetaObject::invokeMethod(chooser, "accept", Qt::DirectConnection);
+		driveFileDialog({}, false, "save session as picker", [](QFileDialog &dialog, QLineEdit &edit) {
+			typeFileNameKeys(&edit, QStringLiteral("exported.xml"));
+			QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+			return true;
 		});
 		command(window, IDM_FILE_SAVESESSION);
 		return;
@@ -542,8 +540,11 @@ void sessionExtStage(QMainWindow &window, QTabWidget &tabs, const QByteArray &st
 				return;
 			if (phase == 0)
 			{
+				auto *edit = chooser->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+				if (!edit)
+					return;
 				phase = 1;
-				chooser->selectFile(QDir::current().absoluteFilePath("keep"));
+				typeFileNameKeys(edit, QStringLiteral("keep"));
 				QMetaObject::invokeMethod(chooser, "accept", Qt::DirectConnection);
 			}
 			else if (phase == 2)
@@ -588,8 +589,11 @@ void sessionExtStage(QMainWindow &window, QTabWidget &tabs, const QByteArray &st
 			auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
 			if (chooser && phase == 0)
 			{
+				auto *edit = chooser->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+				if (!edit)
+					return;
 				phase = 1;
-				chooser->selectFile(QDir::current().absoluteFilePath("keep"));
+				typeFileNameKeys(edit, QStringLiteral("keep"));
 				QMetaObject::invokeMethod(chooser, "accept", Qt::DirectConnection);
 			}
 		});
@@ -696,15 +700,14 @@ void sessionExtStage(QMainWindow &window, QTabWidget &tabs, const QByteArray &st
 		require(tabs.count() == 1, "one document for the validation save");
 		const bool unicode = stage == "sext-save-unicode";
 		const QString wanted = unicode ? QString::fromUtf8(u8"keepu.сеанс") : QStringLiteral("existing");
-		QTimer::singleShot(0, [unicode] {
-			auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-			require(dialog, "Save Session opens the file chooser");
-			// The invalid value must not even become a filter or a default
-			// suffix: no redirection, no arbitrary mask — exactly like absent.
+		// The invalid value must not even become a filter or a default
+		// suffix: no redirection, no arbitrary mask — exactly like absent.
+		driveFileDialog({}, false, "validation save picker", [unicode](QFileDialog &dialog, QLineEdit &edit) {
 			if (!unicode)
-				require(dialog->defaultSuffix().isEmpty(), "path separators in the value disable the default suffix");
-			dialog->selectFile(QDir::current().absoluteFilePath(unicode ? QStringLiteral("keepu") : QStringLiteral("existing")));
-			QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+				require(dialog.defaultSuffix().isEmpty(), "path separators in the value disable the default suffix");
+			typeFileNameKeys(&edit, unicode ? QStringLiteral("keepu") : QStringLiteral("existing"));
+			QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+			return true;
 		});
 		command(window, IDM_FILE_SAVESESSION);
 		QByteArray written;

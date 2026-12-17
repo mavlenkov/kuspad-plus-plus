@@ -27,13 +27,15 @@
 
 #include "../PowerEditor/src/WinControls/ProjectPanel/ProjectPanel_rc.h"
 #include "find-file-paths.h"
+#include "user-extension.h"
 #include "ui-language.h"
 
+// The workspace extension follows the exact same safety rule as the session
+// one: the KFileWidget acceptance proved the same x/../wrong redirection and
+// the lone-dot capture of extensionless names here.
 inline QString normalizedWorkspaceExtension(const QString &configured)
 {
-	if (configured.isEmpty())
-		return {};
-	return configured.startsWith(u'.') ? configured : u'.' + configured;
+	return NppUserExtension::normalized(configured);
 }
 
 class ProjectTree final : public QTreeWidget
