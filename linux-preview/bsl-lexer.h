@@ -256,11 +256,14 @@ public:
 					// Without the mark the literal ended unterminated at the
 					// previous line end; this line scans as ordinary code.
 				}
-				if (!inString && state == SCE_BSL_STRING)
-					// The scan of the previous line ended inside the literal, so the
-					// machine is still in the string state; the continuation was not
-					// confirmed by THIS line's own text, hence the state resets. The
-					// switch at the exact segment start paints nothing.
+				if (!inString && state != SCE_BSL_DEFAULT)
+					// Only a string literal ever carries across a line in BSL, so any
+					// non-default machine state at a line start is a leftover of the
+					// previous line — an open literal whose continuation this line
+					// did not confirm, or a line comment that ran into the newline.
+					// Without the reset the leading whitespace of this very line
+					// would inherit that foreign style. The switch at the exact
+					// segment start paints nothing.
 					switchState(SCE_BSL_DEFAULT, pos);
 				if (pos >= endPos)
 					break;

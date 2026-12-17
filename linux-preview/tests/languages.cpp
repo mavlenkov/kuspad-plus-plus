@@ -204,6 +204,26 @@ void testBsl(ScintillaEditBase &editor)
 	require(styleAt(src, "вторая") == SCE_BSL_IDENTIFIER, "unterminated string leaked past EOL");
 	require(styleAt(src, "2") == SCE_BSL_NUMBER, "line after unterminated string");
 
+	// Leading whitespace of the line after a // comment is NOT comment: only a
+	// string literal ever carries across a line in BSL, the machine state must
+	// reset at every line start. Checked with an empty line in between and
+	// against the legitimate string-continuation whitespace alike.
+	src = "// комментарий\n\n\t  x = 1\n  y = 2";
+	applyBsl(src);
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, src.indexOf("x"))) == SCE_BSL_IDENTIFIER, "code after blank line");
+	const int indent = src.indexOf("\t  x");
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, indent)) != SCE_BSL_COMMENT, "leading whitespace inherited the comment style");
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, src.indexOf("  y"))) != SCE_BSL_COMMENT, "indented second line still comment-styled");
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, 2)) == SCE_BSL_COMMENT, "comment itself lost");
+	// Multiline strings keep their continuation whitespace — it is part of the
+	// literal — while the whitespace after the CLOSING line resets to default.
+	src = "s = \"первая\n   |продолжение\";\n   z = 1";
+	applyBsl(src);
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, src.indexOf("   |"))) == SCE_BSL_STRING, "continuation leading whitespace is part of the literal");
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, src.indexOf("продолжение"))) == SCE_BSL_STRING, "continuation content");
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, src.indexOf("   z"))) == SCE_BSL_DEFAULT, "whitespace after the closing line mis-styled");
+	require(styleAt(src, "z") == SCE_BSL_IDENTIFIER, "code after the closing line");
+
 	// Edits and undo restyle correctly: opening a quote restrings exactly the
 	// continued lines, undo restores, no full-document stale state remains.
 	src = "a = \"x\";\nb = 2;\nc = 3";
@@ -272,11 +292,38 @@ void testBsl(ScintillaEditBase &editor)
 	for (int i = 0; i < 4000; ++i)
 		big += "Процедура П" + QByteArray::number(i) + "()\nЕсли Истина Тогда\nСообщить(\"стр\" + '20200101');\nКонецЕсли;\nКонецПроцедуры\n";
 	applyBsl(big);
-	require(int(editor.send(SCI_GETSTYLEINDEXAT, big.size() - 20)) != 0 || true, "");
 	const int tail = big.indexOf("КонецПроцедуры", big.size() / 2);
 	require(int(editor.send(SCI_GETSTYLEINDEXAT, tail)) == SCE_BSL_KEYWORD, "large file tail keyword");
 	require(int(editor.send(SCI_GETSTYLEINDEXAT, big.indexOf("Сообщить", big.size() - 500))) == SCE_BSL_FUNCTION, "large file builtin");
-	std::puts("PASS BSL styling: bilingual keywords, boundaries, strings, continuations, edits, undo, large file");
+
+	// The incrementality proof of the per-edit restyle — the sentinel line
+	// state planted far ABOVE the edit must survive it, exactly the check of
+	// the external acceptance: a foreign state written into line 3, an edit
+	// deep in the tail restyled by the bounded forward pass painting performs
+	// (never from the document head), then undo — and only the explicit full
+	// pass may overwrite the sentinel.
+	const int sentinelLine = 3;
+	editor.send(SCI_SETLINESTATE, sentinelLine, 77);
+	const int tailKw = big.lastIndexOf("КонецПроцедуры");
+	require(tailKw > 0, "tail keyword present");
+	const int editLine = int(editor.send(SCI_LINEFROMPOSITION, tailKw));
+	const int editLineStart = int(editor.send(SCI_POSITIONFROMLINE, editLine));
+	editor.send(SCI_INSERTTEXT, tailKw, reinterpret_cast<intptr_t>("// "));
+	editor.send(SCI_COLOURISE, editLineStart, -1);  // forward from the edit, head untouched
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, tailKw + 3)) == SCE_BSL_COMMENT,
+		"tail edit did not restyle the keyword into the comment");
+	require(int(editor.send(SCI_GETLINESTATE, sentinelLine)) == 77,
+		"sentinel line state overwritten — the per-edit restyle reached the document head");
+	editor.send(SCI_UNDO);
+	editor.send(SCI_COLOURISE, editLineStart, -1);
+	require(int(editor.send(SCI_GETSTYLEINDEXAT, tailKw)) == SCE_BSL_KEYWORD,
+		"undo did not restore the tail keyword styling");
+	require(int(editor.send(SCI_GETLINESTATE, sentinelLine)) == 77,
+		"sentinel line state overwritten by the undo restyle");
+	editor.send(SCI_COLOURISE, 0, -1);
+	require(int(editor.send(SCI_GETLINESTATE, sentinelLine)) != 77,
+		"sentinel survived even the explicit whole-document colourise");
+	std::puts("PASS BSL styling: bilingual keywords, boundaries, strings, continuations, edits, undo, large file incrementality");
 }
 
 // Stage 74 rework (acceptance defect 3): termination proofs for the inputs

@@ -10,6 +10,10 @@
 
 #include "../PowerEditor/src/menuCmdID.h"
 #include "ui-language.h"
+// The generated menu-data.inc below names the port-only language command
+// IDM_LANG_BSL among the upstream ids — the header must stay self-sufficient
+// for every compilation unit that only ever wanted the upstream menu model.
+#include "port-languages.h"
 
 class UpstreamMenu : public QObject
 {
