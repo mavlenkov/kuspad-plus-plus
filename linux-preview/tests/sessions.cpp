@@ -416,6 +416,48 @@ void legacySingleByteSession(QMainWindow &window, QTabWidget &tabs, bool restart
 		"a recovered single-byte legacy document saves — single-byte encodings are bijective, never ambiguous");
 }
 
+
+void spellingSnapshotSession(QMainWindow &window, QTabWidget &tabs, bool restart)
+{
+	require(tabs.count() == 1, "one mixed-spelling CP932 file");
+	auto &page = pageAt(tabs, 0);
+	const QByteArray original = QByteArray::fromHex("eeeffa40eeef");
+	if (!restart)
+	{
+		command(window, IDM_FORMAT_SHIFT_JIS);
+		require(text(page) == u8"ⅰⅰⅰ" && !window.isWindowModified(), "three mixed-spelling characters display");
+		append(page, "!");
+		require(window.isWindowModified(), "the ASCII edit is dirty");
+		// Mirror the acceptance repro exactly: IntervalSeconds=1 in the profile,
+		// then keep the editor alive until the PERIODIC snapshot captures the
+		// edit. The close afterwards reuses that backup instead of re-capturing.
+		const QString sessionDir = QString::fromLocal8Bit(qgetenv("XDG_CONFIG_HOME")) + "/notepad-plus-plus/session";
+		const QByteArray wanted = u8"ⅰⅰⅰ!";
+		bool captured = false;
+		QElapsedTimer deadline;
+		deadline.start();
+		while (!captured && deadline.elapsed() < 8000)
+		{
+			QCoreApplication::processEvents();
+			for (const auto &name : QDir(sessionDir).entryList({"buffer-*"}, QDir::Files))
+			{
+				QFile candidate(sessionDir + '/' + name);
+				if (candidate.open(QIODevice::ReadOnly) && candidate.readAll() == wanted)
+					captured = true;
+			}
+			if (!captured)
+				QThread::msleep(40);
+		}
+		require(captured, "periodic snapshot captured the exact edit bytes before the close");
+		return;
+	}
+	require(text(page) == u8"ⅰⅰⅰ!" && window.isWindowModified(),
+		"recovery after a periodic snapshot restores the exact dirty text");
+	command(window, IDM_FILE_SAVE);
+	require(!window.isWindowModified() && bytes("snap.txt") == original + "!",
+		"restored document saves the exact original spellings plus the edit");
+}
+
 void spellingSession(QMainWindow &window, QTabWidget &tabs)
 {
 	require(tabs.count() == 1, "one mixed-spelling CP932 file");
@@ -897,6 +939,8 @@ void verify()
 		spellingLifecycle(*window, *tabs);
 	else if (stage == "spell-edit")
 		spellingSession(*window, *tabs);
+	else if (stage.startsWith("spellsnap-"))
+		spellingSnapshotSession(*window, *tabs, stage == "spellsnap-recovered");
 	else if (stage.startsWith("encoding-"))
 		encodingSession(*window, *tabs, stage);
 	else if (stage.startsWith("monitor-"))

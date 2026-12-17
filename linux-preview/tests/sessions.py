@@ -193,6 +193,30 @@ def exercise(root, env):
     assert mixed.directory.joinpath("mixed.txt").read_bytes() == bytes.fromhex("eeeffa4061") + b"z"
     print("PASS mixed CP932 spellings: adjacent deletions differ, Undo exact, rejection and shared-view edits")
 
+    # Regression of the periodic-snapshot spelling loss: with IntervalSeconds=1
+    # the timer captures the edit before the close, so the close-time snapshot
+    # reuses the backup bytes — and must still export the spelling tags bound
+    # to that exact text generation. Before the fix linuxSpellings silently
+    # disappeared and the restored document refused Ctrl+S.
+    snap = Profile(root / "spellsnap", env)
+    snap_ini = Path(snap.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "linux-preview.ini"
+    snap_ini.parent.mkdir(exist_ok=True)
+    snap_ini.write_text("[Backup]\nIntervalSeconds=1\n", encoding="utf-8")
+    snap_bytes = bytes.fromhex("eeeffa40eeef")
+    snap_file = snap.directory / "snap.txt"
+    snap_file.write_bytes(snap_bytes)
+    snap.run("spellsnap-edit", "snap.txt")
+    entries = ElementTree.parse(snap.session / "session.xml").findall("./Session/mainView/File")
+    entry = next(e for e in entries if e.get("filename", "").endswith("snap.txt"))
+    backup = entry.get("backupFilePath")
+    assert backup and (snap.session / Path(backup).name).read_bytes() == "ⅰⅰⅰ!".encode(), \
+        "close-time snapshot still references the periodic backup generation"
+    assert entry.get("linuxSpellings"), "spellings stay bound to the reused backup generation"
+    assert snap_file.read_bytes() == snap_bytes  # source untouched while editing
+    snap.run("spellsnap-recovered")
+    assert snap_file.read_bytes() == snap_bytes + b"!"
+    print("PASS periodic snapshot keeps spellings bound to the backup generation: recovery byte-exact")
+
     life = Profile(root / "spell-life", env)
     (life.directory / "life.txt").write_bytes(bytes.fromhex("eeeffa4061"))
     (life.directory / "other.txt").write_bytes(b"ordinary text\n")

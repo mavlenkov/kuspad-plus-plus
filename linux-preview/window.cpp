@@ -2705,6 +2705,15 @@ bool PreviewWindow::snapshot(bool includeChanges, QString &error, const QSet<Doc
 					return false;
 				}
 				item.contents = QByteArray(bytes, length);
+			}
+			// The spelling tags belong to the text generation, not to the capture
+			// that wrote it: needsBackup=false means no insertion or deletion since
+			// the capture, and tags only ever change on exactly those events, so the
+			// current export describes the reused backup bytes exactly. Re-exporting
+			// on every snapshot keeps the correct tags bound to their generation even
+			// when a periodic snapshot already captured the text before the close.
+			if (item.dirty && !page->doc->largeFile)
+			{
 				size_t spelled = 0;
 				if (const auto *blob = _exportSpellings(page->send(SCI_GETDOCPOINTER, 0, 0), &spelled))
 					item.spellings = QByteArray(reinterpret_cast<const char *>(blob), spelled);
