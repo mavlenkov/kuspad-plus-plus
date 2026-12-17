@@ -796,6 +796,69 @@ def exercise(root, env):
     finally:
         cleanup(case, instances)
 
+    # ---- scenario writeback-selfref: Mode=SessionInInstance, a session dropping its own
+    # nested reference is an incomplete read — the exit must never rewrite it losing the link;
+    # a fully read control session is written back ----
+    case = root / "writebackselfref"
+    case.mkdir()
+    profile = Profile(case / "profileWS", env)
+    profile.write_ini("[MultiInstance]\nMode=1\n\n[GUI]\nsessionExt=mysession\n")
+    present = profile.directory / "present.txt"
+    present.write_bytes(b"here\n")
+
+    def write_bundle(path, names):
+        import xml.etree.ElementTree as ET
+        root_el = ET.Element("NotepadPlus")
+        views = ET.SubElement(root_el, "Session", activeView="0")
+        main = ET.SubElement(views, "mainView", activeIndex="0")
+        ET.SubElement(views, "subView", activeIndex="0")
+        for name in names:
+            ET.SubElement(main, "File", filename=str(profile.directory / name))
+        ET.ElementTree(root_el).write(path, encoding="utf-8")
+
+    instances = []
+    try:
+        # control: a fully read session IS written back on exit
+        complete = profile.directory / "complete.mysession"
+        write_bundle(complete, ["present.txt"])
+        loader = start(case, profile, "-nosession", "-openSession", complete)
+        instances.append(loader)
+        wait_report(loader)
+        wait_for(lambda: loader.report() is not None and str(present) in loader.report().paths(),
+                 15, "selfref-control: complete session loaded")
+        time.sleep(1.0)
+        before = (complete.stat().st_mtime_ns, complete.read_bytes())
+        (case / f"quit-{loader.pid}").write_text("q")
+        loader.proc.wait(timeout=25)
+        instances.remove(loader)
+        check(complete.stat().st_mtime_ns != before[0] or complete.read_bytes() != before[1],
+              "writeback control: a fully read session is rewritten on exit")
+
+        # protection: the self-referencing entry is dropped, the read is incomplete
+        selfref = profile.directory / "selfref.mysession"
+        write_bundle(selfref, ["present.txt", "selfref.mysession"])
+        original_bytes = selfref.read_bytes()
+        for stale in case.glob("*.report"):
+            stale.unlink()
+        loader2 = start(case, profile, "-nosession", "-openSession", selfref)
+        instances.append(loader2)
+        wait_report(loader2)
+        wait_for(lambda: loader2.report() is not None and str(present) in loader2.report().paths(),
+                 15, "selfref: ordinary member loaded, the nested reference skipped")
+        rep = loader2.report()
+        check(rep is not None and str(selfref) not in rep.paths(),
+              "selfref: the session never opens itself as a document")
+        time.sleep(1.0)
+        (case / f"quit-{loader2.pid}").write_text("q")
+        loader2.proc.wait(timeout=25)
+        instances.remove(loader2)
+        check(selfref.read_bytes() == original_bytes,
+              "writeback: a session with a dropped self-reference keeps its original bytes byte-exact")
+        check(str(selfref).encode() in selfref.read_bytes(),
+              "writeback: the nested reference survives the close")
+    finally:
+        cleanup(case, instances)
+
     # ---- scenario modal-bounded: a handoff during a modal dialog is fast and exactly-once ----
     case = root / "modalbounded"
     case.mkdir()

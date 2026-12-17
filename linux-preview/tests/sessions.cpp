@@ -691,6 +691,52 @@ void sessionExtStage(QMainWindow &window, QTabWidget &tabs, const QByteArray &st
 		require(text(pageAt(tabs, 0)).contains("<NotepadPlus>"), "the xml bytes are plain document content");
 		return;
 	}
+	if (stage == "sext-save-invalid" || stage == "sext-save-unicode")
+	{
+		require(tabs.count() == 1, "one document for the validation save");
+		const bool unicode = stage == "sext-save-unicode";
+		const QString wanted = unicode ? QString::fromUtf8(u8"keepu.сеанс") : QStringLiteral("existing");
+		QTimer::singleShot(0, [unicode] {
+			auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+			require(dialog, "Save Session opens the file chooser");
+			// The invalid value must not even become a filter or a default
+			// suffix: no redirection, no arbitrary mask — exactly like absent.
+			if (!unicode)
+				require(dialog->defaultSuffix().isEmpty(), "path separators in the value disable the default suffix");
+			dialog->selectFile(QDir::current().absoluteFilePath(unicode ? QStringLiteral("keepu") : QStringLiteral("existing")));
+			QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+		});
+		command(window, IDM_FILE_SAVESESSION);
+		QByteArray written;
+		for (int i = 0; i < 100 && written.isEmpty(); ++i)
+		{
+			QCoreApplication::processEvents();
+			QFile candidate(wanted);
+			if (candidate.open(QIODevice::ReadOnly))
+				written = candidate.readAll();
+			if (written.isEmpty())
+				QThread::msleep(20);
+		}
+		if (unicode)
+		{
+			require(!written.isEmpty() && written.contains("Session"), "a correct Unicode extension is appended to the bare name");
+			return;
+		}
+		require(!written.isEmpty() && written.contains("Session"), "invalid extension: the session is saved under the typed name");
+		require(!QFileInfo::exists(QStringLiteral("wrong")), "invalid extension: no traversal-resolved file is created");
+		require(QFileInfo(QStringLiteral("existing.x")).isDir()
+			&& QDir(QStringLiteral("existing.x")).entryList(QDir::NoDotAndDotDot | QDir::AllEntries).isEmpty(),
+			"invalid extension: the look-alike directory stays untouched");
+		return;
+	}
+	if (stage == "sext-dot")
+	{
+		// GUI/sessionExt="." must never capture extensionless names: the file
+		// LICENSE with valid session content is an ordinary document here.
+		require(tabs.count() == 1 && tabs.tabText(0) == QStringLiteral("LICENSE"), "extensionless file opens as a document");
+		require(text(pageAt(tabs, 0)).contains("<NotepadPlus>"), "the session-looking bytes stay plain content");
+		return;
+	}
 	require(false, "unknown sext stage");
 }
 

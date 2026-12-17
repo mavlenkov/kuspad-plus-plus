@@ -259,7 +259,31 @@ def exercise(root, env):
     sext.run("sext-plain", "-nosession", "x.mysession")
     ini.write_text("[GUI]\nsessionExt=***\n", encoding="utf-8")
     sext.run("sext-garbage", "-nosession", "x.mysession")
-    print("PASS custom session extension: UI, save suffix and single overwrite confirm, recognition everywhere, anti-recursion, reset")
+    # Values with a path separator are no extension at all: neither a save
+    # redirection through the appended suffix nor an arbitrary filter mask —
+    # treated exactly like absent. existing.x/../wrong is the acceptance case.
+    ini.write_text("[GUI]\nsessionExt=x/../wrong\n", encoding="utf-8")
+    (sext.directory / "existing.x").mkdir(exist_ok=True)
+    sext.run("sext-save-invalid", "-nosession", "документ.txt")
+    assert b"Session" in (sext.directory / "existing").read_bytes(), "invalid extension: saved under the typed name"
+    assert not (sext.directory / "wrong").exists() and not (sext.directory / "keep.mysession").parent.joinpath("wrong").exists()
+    sext.run("sext-plain", "-nosession", "x.mysession")
+    # A lone dot must never capture extensionless names: LICENSE with valid
+    # session content inside is an ordinary document.
+    ini.write_text("[GUI]\nsessionExt=.\n", encoding="utf-8")
+    write_session(sext.directory / "LICENSE", ["файл.txt"])
+    sext.run("sext-dot", "-nosession", "LICENSE")
+    # Correct values keep working: a leading-dot hidden file as the bundle
+    # name, and a correct Unicode extension for both recognition and saving.
+    ini.write_text("[GUI]\nsessionExt=kss\n", encoding="utf-8")
+    write_session(sext.directory / ".kss", ["файл.txt"])
+    sext.run("sext-open", "-nosession", ".kss")
+    ini.write_text("[GUI]\nsessionExt=сеанс\n", encoding="utf-8")
+    write_session(sext.directory / "x.сеанс", ["файл.txt"])
+    sext.run("sext-open", "-nosession", "x.сеанс")
+    sext.run("sext-save-unicode", "-nosession", "документ.txt")
+    assert b"Session" in (sext.directory / "keepu.сеанс").read_bytes(), "unicode extension appended on save"
+    print("PASS custom session extension: UI, save suffix and single overwrite confirm, recognition everywhere, anti-recursion, reset, invalid values disabled")
 
     life = Profile(root / "spell-life", env)
     (life.directory / "life.txt").write_bytes(bytes.fromhex("eeeffa4061"))
