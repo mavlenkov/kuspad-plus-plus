@@ -234,6 +234,52 @@ protected:
 	bool eventFilter(QObject *receiver, QEvent *event) override
 	{
 		const auto type = event->type();
+		// The modal barrier of the original task list comes BEFORE anything
+		// else — before the view activation, the tab bar, the close buttons
+		// and the editors of BOTH views. Either view may own the open list;
+		// both filters of the window enforce the barrier for it.
+		auto *visible = _switcher->isVisible() ? _switcher
+			: (_peer && _peer->_switcher->isVisible() ? _peer->_switcher : nullptr);
+		if ((visible || _shared->eatingClick) && (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease))
+		{
+			auto *target = qobject_cast<QWidget *>(receiver);
+			if (target && target->window() == window())
+			{
+				if (visible && (target == visible || visible->isAncestorOf(target)))
+				{
+					// Inside the list itself the clicks still work: the right
+					// button picks the row, the left one reaches itemClicked.
+					if (type == QEvent::MouseButtonPress && static_cast<QMouseEvent *>(event)->button() == Qt::RightButton)
+					{
+						const auto *mouse = static_cast<QMouseEvent *>(event);
+						if (auto *item = visible->itemAt(visible->viewport()->mapFromGlobal(mouse->globalPosition().toPoint())))
+						{
+							visible->setCurrentItem(item);
+							// The list is always the direct child of its view.
+							if (auto *owner = static_cast<DocumentTabs *>(visible->parentWidget()))
+								owner->acceptSelection();
+						}
+						return true;
+					}
+				}
+				else if (type == QEvent::MouseButtonPress && visible)
+				{
+					// The dismissing click never reaches the widgets underneath.
+					visible->hide();
+					_shared->eatingClick = true;
+					return true;
+				}
+				else if (_shared->eatingClick)
+				{
+					_shared->eatingClick = false;
+					return true;
+				}
+			}
+			else if (target && type == QEvent::MouseButtonPress && visible)
+				visible->hide();
+			else if (type == QEvent::MouseButtonRelease)
+				_shared->eatingClick = false;
+		}
 		const bool focusChanged = type == QEvent::FocusIn && !_reordering && (!_peer || !_peer->_reordering);
 		if (!_commandsActive && activated && (focusChanged || type == QEvent::MouseButtonPress || type == QEvent::ContextMenu))
 		{
@@ -241,6 +287,21 @@ protected:
 			if (target && target->window() == window() && (target == this || isAncestorOf(target)))
 			{
 				activated();
+				// switchEditViewTo → notifyBufferActivated → increaseRecentTag
+				// of the original (Notepad_plus.cpp:5069,7023): activating a
+				// view reactivates its current buffer even when the tab itself
+				// does not change — a pure focus move is a recency event.
+				// A press landing on a DIFFERENT tab skips this: that tab is
+				// about to become the current one and bumps itself, while the
+				// previous tab was never really reactivated.
+				bool switchingTab = false;
+				if (type == QEvent::MouseButtonPress && target == tabBar())
+				{
+					const int pressed = visibleTabAt(static_cast<QMouseEvent *>(event)->pos());
+					switchingTab = pressed >= 0 && pressed != currentIndex();
+				}
+				if (!switchingTab && currentWidget())
+					noteRecency(currentWidget());
 				// A right click on the already selected tab does not change the
 				// index. Give this view focus before its context menu saves it.
 				if (type != QEvent::FocusIn && currentWidget() && (target == tabBar() || tabBar()->isAncestorOf(target)))
@@ -267,31 +328,6 @@ protected:
 		}
 		if (type == QEvent::WindowDeactivate && receiver == window())
 			_switcher->hide();
-		if (type == QEvent::MouseButtonPress && _switcher->isVisible())
-		{
-			auto *target = qobject_cast<QWidget *>(receiver);
-			if (target && target != _switcher && !_switcher->isAncestorOf(target))
-			{
-				_switcher->hide();
-				// The task list of the original is modal: the click that
-				// dismisses it never reaches the tab bar or the editor
-				// underneath — it must not close or activate anything.
-				if (target->window() == window())
-					return true;
-			}
-			else if (target && _switcher->isAncestorOf(target) && static_cast<QMouseEvent *>(event)->button() == Qt::RightButton)
-			{
-				// NM_RCLICK of the original list control picks the row under
-				// the cursor exactly like a left click.
-				const auto *mouse = static_cast<QMouseEvent *>(event);
-				if (auto *item = _switcher->itemAt(_switcher->viewport()->mapFromGlobal(mouse->globalPosition().toPoint())))
-				{
-					_switcher->setCurrentItem(item);
-					acceptSelection();
-				}
-				return true;
-			}
-		}
 		if (type == QEvent::Wheel && _switcher->isVisible())
 		{
 			// WM_MOUSEWHEEL of the original moves the selection only inside
@@ -403,6 +439,9 @@ private:
 	struct SwitcherShared
 	{
 		QList<quintptr> history;
+		// The press that dismisses the modal task list is eaten together with
+		// its release — one flag per window, whichever view saw the press.
+		bool eatingClick = false;
 	};
 	// The document identity of a page: clonePage of the window shares one
 	// DocumentState between the representations, published as a property.

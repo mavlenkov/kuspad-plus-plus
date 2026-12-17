@@ -646,6 +646,15 @@ if [[ $probe == document-switcher ]]; then
     # moves the selection only inside the owner window.
     runp "$(fresh)" inputmodal english
     runp "$(fresh)" inputmodal russian
+    # Focus-only view activation feeds the recency of the original; a direct
+    # click on another tab of the inactive view skips the false intermediate
+    # bump; the modal barrier covers both views and the close buttons.
+    runp "$(fresh)" focusrecency english
+    runp "$(fresh)" focusrecency russian
+    runp "$(fresh)" clicktabrecency english
+    runp "$(fresh)" clicktabrecency russian
+    runp "$(fresh)" barrier english
+    runp "$(fresh)" barrier russian
     exit 0
 fi
 if [[ $probe == toolbar-preferences ]]; then

@@ -658,6 +658,182 @@ void stageInputModal(QMainWindow &window)
 	std::exit(0);
 }
 
+
+// Shared fixture of the two-view stages: main [A, B, C] and an independent
+// untitled D alone in the sub view. The clone of A ferries the activation
+// into the sub view so that IDM_FILE_NEW creates D there; the clone then
+// closes through its tab button without moving anything.
+void buildTwoViews(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
+{
+	check(main.count() == 2, "two startup documents in the main view");
+	command(window, IDM_FILE_NEW);
+	check(main.count() == 3, "main A B C");
+	main.setCurrentIndex(0);
+	qApp->processEvents();
+	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	qApp->processEvents();
+	check(sub.isVisible() && sub.count() == 1, "clone ferried into the sub view");
+	command(window, IDM_FILE_NEW);
+	check(sub.count() == 2, "independent D created in the active sub view");
+	auto *group = sub.tabBar()->tabButton(0, QTabBar::RightSide);
+	auto *close = group ? group->findChild<QAbstractButton *>("tabCloseButton") : nullptr;
+	check(close, "close button of the ferry clone");
+	close->click();
+	qApp->processEvents();
+	check(sub.count() == 1, "only the independent D remains in the sub view");
+	// Return the activation to the main view and establish a known recency:
+	// B most recent, then C, then A — and D of the sub view at the very
+	// bottom, so that every later recency assertion discriminates.
+	pageAt(main, 1)->setFocus(Qt::MouseFocusReason);
+	qApp->processEvents();
+	main.setCurrentIndex(0);
+	qApp->processEvents();
+	main.setCurrentIndex(2);
+	qApp->processEvents();
+	main.setCurrentIndex(1);
+	qApp->processEvents();
+	check(main.currentIndex() == 1, "B is the current tab of the main view");
+}
+
+void mouseClick(QWidget *target, const QPoint &pos, Qt::KeyboardModifiers modifiers = Qt::NoModifier)
+{
+	const auto global = target->mapToGlobal(pos);
+	QMouseEvent pressEvent(QEvent::MouseButtonPress, pos, global, Qt::LeftButton, Qt::LeftButton, modifiers);
+	QApplication::sendEvent(target, &pressEvent);
+	qApp->processEvents();
+	QMouseEvent releaseEvent(QEvent::MouseButtonRelease, pos, global, Qt::LeftButton, Qt::NoButton, modifiers);
+	QApplication::sendEvent(target, &releaseEvent);
+	qApp->processEvents();
+}
+
+// switchEditViewTo → notifyBufferActivated → increaseRecentTag of the
+// original: moving the focus between the views reactivates the current
+// buffer of the target view even when its tab never changes.
+void stageFocusRecency(QMainWindow &window)
+{
+	auto *main = window.findChild<QTabWidget *>("mainDocumentTabs");
+	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
+	buildTwoViews(window, *main, *sub);
+	auto *b = pageAt(*main, 1);
+	auto *d = pageAt(*sub, 0);
+	// Focus D first, then back to B — pure focus moves without tab changes.
+	d->setFocus(Qt::MouseFocusReason);
+	qApp->processEvents();
+	check(d->isAncestorOf(QApplication::focusWidget()) || QApplication::focusWidget() == d, "focus moved into D");
+	b->setFocus(Qt::MouseFocusReason);
+	qApp->processEvents();
+	// The recency now is B, then D — the first Ctrl+Tab must pick D.
+	auto *target = focused(b);
+	press(target, Qt::Key_Control, Qt::ControlModifier);
+	ctrlTab(target);
+	auto *popup = switcherPopup(*main);
+	check(popup && popup->isVisible(), "popup opens in the main view");
+	ctrlRelease(target);
+	check(sub->currentWidget() == d && QApplication::focusWidget() && (QApplication::focusWidget() == d || d->isAncestorOf(QApplication::focusWidget())),
+		"focus-only activation fed the recency: Ctrl+Tab commits D of the other view");
+	std::printf("PASS %s focus-only view activation bumps the recency\n", qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// The reverse hazard of the same fix: a click landing directly on ANOTHER
+// tab of the inactive view must not bump the previously current tab of that
+// view — it was never really reactivated.
+void stageClickTabRecency(QMainWindow &window)
+{
+	auto *main = window.findChild<QTabWidget *>("mainDocumentTabs");
+	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
+	buildTwoViews(window, *main, *sub);
+	auto *d = pageAt(*sub, 0);
+	auto *c = pageAt(*main, 2);
+	// Establish D as the most recent document, then click directly on tab C
+	// of the inactive main view (its current tab is B).
+	d->setFocus(Qt::MouseFocusReason);
+	qApp->processEvents();
+	mouseClick(main->tabBar(), main->tabBar()->tabRect(2).center());
+	qApp->processEvents();
+	check(main->currentWidget() == c, "the click activated tab C");
+	auto *target = focused(c);
+	press(target, Qt::Key_Control, Qt::ControlModifier);
+	ctrlTab(target);
+	auto *popup = switcherPopup(*main);
+	check(popup && popup->isVisible(), "popup opens");
+	ctrlRelease(target);
+	// If the intermediate activation had bumped B, the first row would be B.
+	check(sub->currentWidget() == d && QApplication::focusWidget() && (QApplication::focusWidget() == d || d->isAncestorOf(QApplication::focusWidget())),
+		"no false intermediate activation of B: Ctrl+Tab commits D");
+	std::printf("PASS %s direct click on another tab skips the false bump\n", qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
+	std::fflush(stdout);
+	std::exit(0);
+}
+
+// The modal barrier of the original: while the task list is open, a click
+// anywhere in the window — including the OTHER view's tab bar and close
+// buttons — only dismisses the list. Neither the press nor the release
+// reaches anything; afterwards clicks work normally again.
+void stageBarrier(QMainWindow &window)
+{
+	auto *main = window.findChild<QTabWidget *>("mainDocumentTabs");
+	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
+	buildTwoViews(window, *main, *sub);
+	auto *b = pageAt(*main, 1);
+	auto *d = pageAt(*sub, 0);
+	const auto inside = [](QWidget *page) {
+		auto *focus = QApplication::focusWidget();
+		return focus && (focus == page || page->isAncestorOf(focus));
+	};
+
+	// Direction one: the main view owns the open list, the click lands on
+	// the tab bar of the SUB view.
+	b->setFocus(Qt::MouseFocusReason);
+	qApp->processEvents();
+	auto *target = focused(b);
+	press(target, Qt::Key_Control, Qt::ControlModifier);
+	ctrlTab(target);
+	auto *popup = switcherPopup(*main);
+	check(popup && popup->isVisible(), "list open in the main view");
+	mouseClick(sub->tabBar(), sub->tabBar()->tabRect(0).center(), Qt::ControlModifier);
+	check(!popup->isVisible(), "the click dismisses the list");
+	check(inside(b), "focus never left the main view");
+	check(main->currentWidget() == b && sub->currentWidget() == d, "no tab activation changed anywhere");
+	ctrlRelease(target);
+	check(main->currentWidget() == b, "no commit happened after the dismissal");
+
+	// The same barrier covers the close buttons: nothing may close.
+	press(target, Qt::Key_Control, Qt::ControlModifier);
+	ctrlTab(target);
+	popup = switcherPopup(*main);
+	check(popup && popup->isVisible(), "list open again");
+	auto *group = sub->tabBar()->tabButton(0, QTabBar::RightSide);
+	auto *close = group ? group->findChild<QAbstractButton *>("tabCloseButton") : nullptr;
+	check(close, "close button of D");
+	mouseClick(close, close->rect().center(), Qt::ControlModifier);
+	check(sub->count() == 1 && main->count() == 3, "the eaten click never reached the close button");
+	ctrlRelease(target);
+
+	// Direction two: the sub view owns the list, the click lands in main.
+	d->setFocus(Qt::MouseFocusReason);
+	qApp->processEvents();
+	target = focused(d);
+	press(target, Qt::Key_Control, Qt::ControlModifier);
+	ctrlTab(target);
+	auto *subPopup = switcherPopup(*sub);
+	check(subPopup && subPopup->isVisible(), "list open in the sub view");
+	mouseClick(main->tabBar(), main->tabBar()->tabRect(2).center(), Qt::ControlModifier);
+	check(!subPopup->isVisible(), "the click dismisses the sub list");
+	check(inside(d), "focus never left the sub view");
+	check(main->currentIndex() == 1, "the clicked tab C did not activate");
+	ctrlRelease(target);
+
+	// After the dismissal the clicks work normally again.
+	mouseClick(main->tabBar(), main->tabBar()->tabRect(2).center());
+	qApp->processEvents();
+	check(main->currentIndex() == 2, "a normal click after the dismissal activates the tab");
+	std::printf("PASS %s modal click barrier in both directions\n", qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
+	std::fflush(stdout);
+	std::exit(0);
+}
+
 void verify(QMainWindow &window)
 {
 	const auto stage = qEnvironmentVariable("PREVIEW_SWITCHER_STAGE");
@@ -671,6 +847,9 @@ void verify(QMainWindow &window)
 	else if (stage == "clonerecency") stageCloneRecency(window);
 	else if (stage == "rows") stageRows(window);
 	else if (stage == "inputmodal") stageInputModal(window);
+	else if (stage == "focusrecency") stageFocusRecency(window);
+	else if (stage == "clicktabrecency") stageClickTabRecency(window);
+	else if (stage == "barrier") stageBarrier(window);
 	else qFatal("Document switcher: unknown stage %s", stage.toUtf8().constData());
 }
 
