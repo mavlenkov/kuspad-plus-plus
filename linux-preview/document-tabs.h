@@ -271,13 +271,36 @@ protected:
 				}
 				else if (_shared->eatingClick)
 				{
-					_shared->eatingClick = false;
-					return true;
+					const auto *mouse = static_cast<QMouseEvent *>(event);
+					if (type == QEvent::MouseButtonPress)
+					{
+						// The rest of the gesture is eaten too: extra buttons
+						// pressed while the first ones are still held arrive
+						// with the held buttons set in the event state. A press
+						// carrying nothing but its own button means the final
+						// release was lost somewhere — the gesture is over and
+						// this is a new independent click, never swallowed.
+						if (int(mouse->buttons()) & ~int(mouse->button()))
+							return true;
+						_shared->eatingClick = false;
+					}
+					else
+					{
+						// Eat every release of the gesture in either order of
+						// the buttons; the gesture ends only when nothing is
+						// held any more.
+						if (mouse->buttons() != Qt::NoButton)
+							return true;
+						_shared->eatingClick = false;
+						return true;
+					}
 				}
 			}
 			else if (target && type == QEvent::MouseButtonPress && visible)
 				visible->hide();
-			else if (type == QEvent::MouseButtonRelease)
+			else if (type == QEvent::MouseButtonRelease && static_cast<QMouseEvent *>(event)->buttons() == Qt::NoButton)
+				// A release in a foreign window is never eaten, but it still
+				// ends the gesture — nothing is held any longer.
 				_shared->eatingClick = false;
 		}
 		const bool focusChanged = type == QEvent::FocusIn && !_reordering && (!_peer || !_peer->_reordering);
@@ -327,7 +350,12 @@ protected:
 			}
 		}
 		if (type == QEvent::WindowDeactivate && receiver == window())
+		{
 			_switcher->hide();
+			// A release escaping while the window is inactive must not stick
+			// the gesture: the next click is independent again.
+			_shared->eatingClick = false;
+		}
 		if (type == QEvent::Wheel && _switcher->isVisible())
 		{
 			// WM_MOUSEWHEEL of the original moves the selection only inside

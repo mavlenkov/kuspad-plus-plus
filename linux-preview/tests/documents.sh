@@ -655,6 +655,10 @@ if [[ $probe == document-switcher ]]; then
     runp "$(fresh)" clicktabrecency russian
     runp "$(fresh)" barrier english
     runp "$(fresh)" barrier russian
+    # The Left+Middle chord on the tab bar is eaten to the end of the
+    # gesture in both release orders; a lost release never sticks.
+    runp "$(fresh)" gesture english
+    runp "$(fresh)" gesture russian
     exit 0
 fi
 if [[ $probe == toolbar-preferences ]]; then

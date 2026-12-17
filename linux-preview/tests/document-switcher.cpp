@@ -834,6 +834,74 @@ void stageBarrier(QMainWindow &window)
 	std::exit(0);
 }
 
+
+// The exact acceptance gesture: with the list open, a Left+Middle chord on
+// the tab bar in either release order is eaten to the very end — the middle
+// release must not close the neighbour tab — a lost release must not stick
+// the eating state, and an ordinary middle click still closes the tab.
+void stageGesture(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->count() == 2, "two startup documents");
+	command(window, IDM_FILE_NEW);
+	check(tabs->count() == 3, "three documents");
+	tabs->setCurrentIndex(2);
+	qApp->processEvents();
+	auto *bar = tabs->tabBar();
+	const QPoint onTab = bar->tabRect(1).center();
+	auto mouse = [&](QEvent::Type type, Qt::MouseButton button, Qt::MouseButtons buttons) {
+		QMouseEvent event(type, QPointF(onTab), bar->mapToGlobal(onTab), button, buttons, Qt::ControlModifier);
+		QApplication::sendEvent(bar, &event);
+		qApp->processEvents();
+	};
+	auto *target = focused(tabs->currentWidget());
+
+	// Forward release order: Left press, Middle press, Middle release, Left
+	// release — every piece of the gesture is eaten.
+	press(target, Qt::Key_Control, Qt::ControlModifier);
+	ctrlTab(target);
+	auto *popup = switcherPopup(*tabs);
+	check(popup && popup->isVisible(), "list open");
+	mouse(QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton);
+	check(!popup->isVisible(), "the first press dismisses the list");
+	mouse(QEvent::MouseButtonPress, Qt::MiddleButton, Qt::LeftButton | Qt::MiddleButton);
+	mouse(QEvent::MouseButtonRelease, Qt::MiddleButton, Qt::LeftButton);
+	mouse(QEvent::MouseButtonRelease, Qt::LeftButton, Qt::NoButton);
+	check(tabs->count() == 3 && tabs->currentIndex() == 2,
+		"the middle release of the chord never closed the neighbour tab");
+
+	// Reverse release order: Left release first, then Middle release.
+	ctrlTab(target);
+	popup = switcherPopup(*tabs);
+	check(popup && popup->isVisible(), "list open for the reverse order");
+	mouse(QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton);
+	mouse(QEvent::MouseButtonPress, Qt::MiddleButton, Qt::LeftButton | Qt::MiddleButton);
+	mouse(QEvent::MouseButtonRelease, Qt::LeftButton, Qt::MiddleButton);
+	mouse(QEvent::MouseButtonRelease, Qt::MiddleButton, Qt::NoButton);
+	check(tabs->count() == 3 && tabs->currentIndex() == 2,
+		"the reverse release order is eaten to the end too");
+	ctrlRelease(target);
+
+	// Lost release: the dismissal press is eaten, its release never arrives —
+	// the next independent click must not be swallowed, and an ordinary
+	// middle click on the tab still closes it.
+	ctrlTab(target);
+	popup = switcherPopup(*tabs);
+	check(popup && popup->isVisible(), "list open for the lost release");
+	mouse(QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton);
+	check(!popup->isVisible(), "the press dismisses the list");
+	// No release at all: the gesture state desynchronizes.
+	mouse(QEvent::MouseButtonPress, Qt::MiddleButton, Qt::MiddleButton);
+	mouse(QEvent::MouseButtonRelease, Qt::MiddleButton, Qt::NoButton);
+	check(tabs->count() == 2, "the independent middle click after the lost release closes the tab normally");
+	ctrlRelease(target);
+
+	std::printf("PASS %s chord gesture eaten, lost release unstuck, normal middle close\n",
+		qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
+	std::fflush(stdout);
+	std::exit(0);
+}
+
 void verify(QMainWindow &window)
 {
 	const auto stage = qEnvironmentVariable("PREVIEW_SWITCHER_STAGE");
@@ -850,6 +918,7 @@ void verify(QMainWindow &window)
 	else if (stage == "focusrecency") stageFocusRecency(window);
 	else if (stage == "clicktabrecency") stageClickTabRecency(window);
 	else if (stage == "barrier") stageBarrier(window);
+	else if (stage == "gesture") stageGesture(window);
 	else qFatal("Document switcher: unknown stage %s", stage.toUtf8().constData());
 }
 
