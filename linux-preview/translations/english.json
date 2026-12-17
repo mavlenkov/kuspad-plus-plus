@@ -95,6 +95,7 @@
   "session.directory-open": "Could not open the private automatic session directory",
   "session.expected-private-file": "expected a private regular file",
   "session.file-changed-during-copy": "the file changed while it was being copied",
+  "session.file-filter": "Session file",
   "session.files-changed-during-copy": "the set of files changed during copying",
   "session.files-missing": "Some files listed in the session could not be opened.",
   "session.spawn-failed": "The session file could not be passed to a new instance. The file itself is unchanged; please try again.",

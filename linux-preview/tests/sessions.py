@@ -217,6 +217,50 @@ def exercise(root, env):
     assert snap_file.read_bytes() == snap_bytes + b"!"
     print("PASS periodic snapshot keeps spellings bound to the backup generation: recovery byte-exact")
 
+    # User-defined session file extension (MISC IDC_EDIT_SESSIONFILEEXT,
+    # GUIConfig sessionExt of the original): configured through the real
+    # preferences field, then verified across save dialogs, recognition on the
+    # command line and interactive open, anti-recursion, errors and reset.
+    sext = Profile(root / "sext", env)
+    (sext.directory / "файл.txt").write_bytes("строка данных\n".encode())
+    (sext.directory / "другой.txt").write_bytes("привет\n".encode())
+    (sext.directory / "документ.txt").write_bytes("тело\n".encode())
+
+    def write_session(path, names):
+        root_el = ElementTree.Element("NotepadPlus")
+        views = ElementTree.SubElement(root_el, "Session", activeView="0")
+        main = ElementTree.SubElement(views, "mainView", activeIndex="0")
+        ElementTree.SubElement(views, "subView", activeIndex="0")
+        for name in names:
+            ElementTree.SubElement(main, "File", filename=str(sext.directory / name))
+        ElementTree.ElementTree(root_el).write(path, encoding="utf-8")
+
+    write_session(sext.directory / "x.mysession", ["файл.txt"])
+    sext.run("sext-ui", "-nosession")
+    ini = Path(sext.env["XDG_CONFIG_HOME"]) / "notepad-plus-plus" / "linux-preview.ini"
+    assert "sessionExt=mysession" in ini.read_text(encoding="utf-8"), "preferences field persists the extension at once"
+    sext.run("sext-save", "-nosession", "документ.txt")
+    saved = (sext.directory / "keep.mysession").read_bytes()
+    assert b"Session" in saved and not (sext.directory / "keep").exists()
+    sext.run("sext-open", "-nosession", "x.mysession")
+    sext.run("sext-interactive", "-nosession", "другой.txt")
+    write_session(sext.directory / "nested.mysession", [])
+    write_session(sext.directory / "loop.mysession", ["файл.txt", "nested.mysession", "loop.mysession"])
+    sext.run("sext-recursion", "-nosession", "loop.mysession")
+    (sext.directory / "broken.mysession").write_bytes(b"<NotepadPlus><Session><mainView><File")
+    sext.run("sext-invalid", "-nosession")
+    # The workspace tie: the session check of the original comes first.
+    ini.write_text("[GUI]\nsessionExt=mysession\nworkspaceExt=mysession\n", encoding="utf-8")
+    sext.run("sext-tie", "-nosession", "x.mysession")
+    # Reset through the real field: the file is an ordinary document again.
+    ini.write_text("[GUI]\nsessionExt=mysession\n", encoding="utf-8")
+    sext.run("sext-reset", "-nosession")
+    assert "mysession" not in ini.read_text(encoding="utf-8"), "cleared field persists empty"
+    sext.run("sext-plain", "-nosession", "x.mysession")
+    ini.write_text("[GUI]\nsessionExt=***\n", encoding="utf-8")
+    sext.run("sext-garbage", "-nosession", "x.mysession")
+    print("PASS custom session extension: UI, save suffix and single overwrite confirm, recognition everywhere, anti-recursion, reset")
+
     life = Profile(root / "spell-life", env)
     (life.directory / "life.txt").write_bytes(bytes.fromhex("eeeffa4061"))
     (life.directory / "other.txt").write_bytes(b"ordinary text\n")

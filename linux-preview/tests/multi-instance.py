@@ -214,6 +214,34 @@ def exercise(root, env):
     finally:
         cleanup(case, instances)
 
+    # ---- scenario sext-handoff: a custom-extension session file handed to the
+    # running window is recognized there exactly like a local open ----
+    case = root / "sext-handoff"
+    case.mkdir()
+    profile = Profile(case / "profileS", env)
+    profile.write_ini("[GUI]\nsessionExt=mysession\n")
+    doc = profile.directory / "документ.txt"
+    doc.write_bytes("тело документа\n".encode())
+    session_file = profile.directory / "x.mysession"
+    session_file.write_text(
+        '<?xml version="1.0"?>\n<NotepadPlus><Session activeView="0">'
+        f'<mainView activeIndex="0"><File filename="{doc}"/></mainView>'
+        '<subView activeIndex="0"/></Session></NotepadPlus>\n', encoding="utf-8")
+    instances = []
+    try:
+        primary = start(case, profile)
+        instances.append(primary)
+        wait_report(primary)
+        forwarder = start(case, profile, session_file)
+        rc = forwarder.proc.wait(timeout=25)
+        check(rc == 0, "sext-handoff: second launch exits after the handoff")
+        wait_for(lambda: primary.report() is not None and str(doc) in primary.report().paths(),
+                 15, "session document visible in the running window")
+        check(str(session_file) not in primary.report().paths(),
+              "sext-handoff: the session xml itself never opens as a document")
+    finally:
+        cleanup(case, instances)
+
     # ---- scenario explicit: -multiInst stays independent, -nosession forwards ----
     case = root / "explicit"
     case.mkdir()

@@ -416,6 +416,7 @@ constexpr auto keepFindDialog = "Search/findDlgAlwaysVisible";
 constexpr auto preferSearchDisk = "Search/FiF_ignoreunsavedChangesInOpenedFiles";
 constexpr auto workspaceSymlinks = "File/isFawSymlinkAllowed";
 constexpr auto workspaceFileExtension = "GUI/workspaceExt";
+constexpr auto sessionFileExtension = "GUI/sessionExt";
 constexpr auto dropOpenFiles = NppDefaultDir::dropFolderKey;
 // IDD_PREFERENCE_SUB_GENERAL of the original: menu bar, its right quick
 // commands, the status bar and the restart-applied dialog font.
@@ -1655,6 +1656,7 @@ private:
 	QString replaceAllInOpenedDocs(const QByteArray &needle, const QByteArray &insert, unsigned mode, unsigned flags, intptr_t *countOut);
 	QList<ProjectPanel::FileEntry> projectFiles(unsigned panels) const;
 	bool isWorkspaceFile(const QString &path) const;
+	bool isSessionFile(const QString &path) const;
 	bool saveReplacedFile(ScintillaEditBase &editor, const QString &path, DocumentInfo &info,
 		const QString &approved, QString *failureReason, NppFileStatus::Observation *written = nullptr);
 	QString finishFindAll(qsizetype filesSearched);
@@ -1880,6 +1882,7 @@ private:
 	bool snapshot(bool includeChanges, QString &error, const QSet<DocumentState *> *discarded = nullptr);
 	void periodicSnapshot();
 	void saveSessionFile();
+	bool confirmOverwrite(const QString &path);
 	void collectSessionFile(NppSession::Document &session, bool forWriteback = false) const;
 	NppSession::File sessionFileInfo(DocumentPage *page) const;
 	void applySessionFile(DocumentPage *page, const NppSession::File &entry);
@@ -2877,6 +2880,27 @@ bool PreviewWindow::startSession(bool bypass, bool demo, bool monitorOnOpen)
 	return _tabs->count() || addDocument(demo ? Source::Example : Source::Untitled);
 }
 
+// The single overwrite confirmation of the workspace save, shared verbatim:
+// native dialogs validate only the typed name, so the extension-appended
+// final path is confirmed here exactly once and cancelling writes nothing.
+bool PreviewWindow::confirmOverwrite(const QString &path)
+{
+	QMessageBox box(QMessageBox::Warning, NppUiLanguage::port("project.confirm-overwrite-title"),
+		NppUiLanguage::port("project.confirm-overwrite-message").replace("%1", QFileInfo(path).fileName()),
+		QMessageBox::NoButton, this);
+	box.setObjectName(QStringLiteral("sessionOverwriteConfirm"));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+	box.setOption(QMessageBox::Option::DontUseNativeDialog);
+#endif
+	box.setTextFormat(Qt::PlainText);
+	auto *overwrite = box.addButton(NppUiLanguage::port("project.confirm-overwrite-overwrite"), QMessageBox::AcceptRole);
+	auto *cancel = box.addButton(NppUiLanguage::port("project.confirm-overwrite-cancel"), QMessageBox::RejectRole);
+	box.setDefaultButton(cancel);
+	box.setEscapeButton(cancel);
+	box.exec();
+	return box.clickedButton() == overwrite;
+}
+
 void PreviewWindow::saveSessionFile()
 {
 	QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_SAVESESSION));
@@ -2888,14 +2912,35 @@ void PreviewWindow::saveSessionFile()
 	includeWorkspace->setEnabled(!_workspace->isHidden());
 	auto *grid = qobject_cast<QGridLayout *>(dialog.layout());
 	grid->addWidget(includeWorkspace, grid->rowCount(), 0, 1, grid->columnCount());
-	dialog.setDirectory(initialDir());
-	if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty())
+	// fileSaveSession of the original NppIO.cpp: with a user-defined extension
+	// the dialog offers the session filter first and appends the extension to
+	// a bare typed name. Native dialogs validate only the typed name while the
+	// default extension is appended afterwards — exactly like the workspace
+	// save — so the dialog confirmation is suppressed and the final path is
+	// confirmed ourselves exactly once; cancelling writes nothing.
+	const auto extension = NppSession::normalizedExtension(_preferences.value(sessionFileExtension).toString());
+	if (!extension.isEmpty())
 	{
-		rememberUsedDir(dialog.directory().absolutePath());
-		return;
+		dialog.setNameFilters({NppUiLanguage::port("session.file-filter") + u" (*" + extension + u')',
+			NppUiLanguage::port("project.all-files-filter")});
+		dialog.setDefaultSuffix(extension.mid(1));
 	}
-	rememberUsedDir(QFileInfo(dialog.selectedFiles().first()).absolutePath());
-	const auto path = dialog.selectedFiles().first();
+	dialog.setOption(QFileDialog::DontConfirmOverwrite, true);
+	dialog.setDirectory(initialDir());
+	QString path;
+	for (;;)
+	{
+		if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty())
+		{
+			rememberUsedDir(dialog.directory().absolutePath());
+			return;
+		}
+		path = dialog.selectedFiles().constFirst();
+		if (!QFileInfo::exists(path) || confirmOverwrite(path))
+			break;
+		dialog.selectFile(path);
+	}
+	rememberUsedDir(QFileInfo(path).absolutePath());
 	NppSession::Document session;
 	if (includeWorkspace->isChecked())
 	{
@@ -3073,6 +3118,16 @@ bool PreviewWindow::loadSessionFile(const QString &path, bool *complete, QByteAr
 		{
 			const auto &item = view.files.at(i);
 			const auto filename = NppSession::localPath(item.filename, path);
+			// loadSession of the original erases entries matching the session
+			// or workspace extensions — no recursive sessions, no embedded
+			// workspace files. The port never opens them as documents either,
+			// but unlike the original counts the drop as an incomplete read:
+			// the automatic write-back must not silently destroy the reference.
+			if (!filename.isEmpty() && (isSessionFile(filename) || isWorkspaceFile(filename)))
+			{
+				anySkipped = true;
+				continue;
+			}
 			if (!filename.startsWith('/'))
 			{
 				if (!rememberAbsent)
@@ -4396,6 +4451,15 @@ void PreviewWindow::dropPaths(const QStringList &paths)
 	}
 }
 
+bool PreviewWindow::isSessionFile(const QString &path) const
+{
+	// isFileSession of the original NppIO.cpp: the configured extension is
+	// matched case-insensitively against the file extension, with or without
+	// the leading dot; an empty value disables the recognition entirely.
+	const auto extension = NppSession::normalizedExtension(_preferences.value(sessionFileExtension).toString());
+	return !extension.isEmpty() && QFileInfo(path).suffix().compare(extension.mid(1), Qt::CaseInsensitive) == 0;
+}
+
 bool PreviewWindow::isWorkspaceFile(const QString &path) const
 {
 	const auto extension = normalizedWorkspaceExtension(_preferences.value(workspaceFileExtension).toString());
@@ -4407,6 +4471,15 @@ void PreviewWindow::openPaths(const QStringList &paths, bool monitorExisting)
 	for (const auto &argument : paths)
 	{
 		const auto path = QFileInfo(argument).absoluteFilePath();
+		// doOpen of the original checks the session extension before the
+		// workspace one: when both match, the file loads as a session. The
+		// recognition is central here, so interactive opens, the command line
+		// and the mono-instance handoff all share it exactly like upstream.
+		if (QFileInfo(path).isFile() && isSessionFile(path))
+		{
+			openSessionInteractively(path);
+			continue;
+		}
 		if (QFileInfo(path).isFile() && isWorkspaceFile(path) && _projects[0])
 		{
 			_projects[0]->openWorkspace(path);
@@ -6435,6 +6508,18 @@ void PreviewWindow::addPreferencesMenu()
 			_workspace->tree()->setAllowSymlinks(checked);
 		});
 		miscLayout->addWidget(symlinks);
+		auto *sessionRow = new QHBoxLayout;
+		auto *sessionLabel = new QLabel(NppUiLanguage::dialog("Preference/MISC", IDC_SESSIONFILEEXT_STATIC), misc);
+		auto *sessionEdit = new QLineEdit(_preferences.value(sessionFileExtension).toString(), misc);
+		sessionEdit->setObjectName("sessionFileExt");
+		sessionLabel->setBuddy(sessionEdit);
+		sessionRow->addWidget(sessionLabel);
+		sessionRow->addWidget(sessionEdit);
+		sessionRow->addStretch();
+		miscLayout->addLayout(sessionRow);
+		connect(sessionEdit, &QLineEdit::textChanged, &dialog, [this](const QString &text) {
+			_preferences.setValue(sessionFileExtension, text);
+		});
 		auto *workspaceRow = new QHBoxLayout;
 		auto *workspaceLabel = new QLabel(NppUiLanguage::dialog("Preference/MISC", IDC_WORKSPACEFILEEXT_STATIC), misc);
 		auto *workspaceEdit = new QLineEdit(_preferences.value(workspaceFileExtension).toString(), misc);
@@ -12914,6 +12999,12 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 		QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_LOADSESSION), initialDir());
 		dialog.setAcceptMode(QFileDialog::AcceptOpen);
 		dialog.setFileMode(QFileDialog::ExistingFile);
+		// fileLoadSession of the original: the session filter comes first when
+		// a user extension is configured, all types stay available after it.
+		const auto extension = NppSession::normalizedExtension(_preferences.value(sessionFileExtension).toString());
+		if (!extension.isEmpty())
+			dialog.setNameFilters({NppUiLanguage::port("session.file-filter") + u" (*" + extension + u')',
+				NppUiLanguage::port("project.all-files-filter")});
 		QString path;
 		if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
 			path = dialog.selectedFiles().constFirst();

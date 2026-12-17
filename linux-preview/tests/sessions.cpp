@@ -16,6 +16,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QKeyEvent>
 #include <QMainWindow>
 #include <QMessageBox>
@@ -456,6 +457,241 @@ void spellingSnapshotSession(QMainWindow &window, QTabWidget &tabs, bool restart
 	command(window, IDM_FILE_SAVE);
 	require(!window.isWindowModified() && bytes("snap.txt") == original + "!",
 		"restored document saves the exact original spellings plus the edit");
+}
+
+
+// The user-defined session file extension of the original (MISC IDC_EDIT_SESSIONFILEEXT,
+// GUIConfig sessionExt): recognition in every open path, save dialog suffix and
+// filters, anti-recursion on load. Sessions use the "mysession" extension.
+void sessionExtStage(QMainWindow &window, QTabWidget &tabs, const QByteArray &stage)
+{
+	if (stage == "sext-ui" || stage == "sext-reset")
+	{
+		const bool clearing = stage == "sext-reset";
+		QTimer::singleShot(0, [&window, clearing] {
+			auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			require(dlg, "Preferences is visible");
+			auto *categories = dlg->findChild<QListWidget *>();
+			const auto misc = categories->findItems(QString::fromUtf8(u8"Разное"), Qt::MatchExactly);
+			require(misc.size() == 1, "MISC preferences category");
+			categories->setCurrentItem(misc.first());
+			auto *edit = dlg->findChild<QLineEdit *>("sessionFileExt");
+			require(edit && edit->isVisible(), "session extension field on the MISC page");
+			if (!clearing)
+			{
+				require(edit->text().isEmpty(), "factory default has no custom session extension");
+				edit->setText(QStringLiteral("mysession"));
+			}
+			else
+			{
+				require(edit->text() == "mysession", "the stored value survives the restart");
+				edit->clear();
+			}
+			QMetaObject::invokeMethod(dlg, "accept", Qt::DirectConnection);
+		});
+		command(window, IDM_SETTING_PREFERENCE);
+		return;
+	}
+	if (stage == "sext-save")
+	{
+		require(tabs.count() == 1, "one document for the session save");
+		// Round one: a bare chosen name gets the configured extension appended.
+		driveFileDialog({}, false, "save session picker", [](QFileDialog &dialog, QLineEdit &edit) {
+			typeFileNameKeys(&edit, QStringLiteral("keep"));
+			QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+			return true;
+		});
+		command(window, IDM_FILE_SAVESESSION);
+		QByteArray written;
+		for (int i = 0; i < 100 && written.isEmpty(); ++i)
+		{
+			QCoreApplication::processEvents();
+			QFile candidate(QStringLiteral("keep.mysession"));
+			if (candidate.open(QIODevice::ReadOnly))
+				written = candidate.readAll();
+			if (written.isEmpty())
+				QThread::msleep(20);
+		}
+		require(!written.isEmpty(), "bare save-session name is stored with the custom extension appended");
+		require(!QFileInfo::exists(QStringLiteral("keep")), "no extensionless file is written");
+		require(written.contains("<NotepadPlus>") || written.contains("Session"), "written session is xml");
+		// Round two: the same target exists now — exactly one overwrite
+		// confirmation on the final path, and cancelling writes nothing. The
+		// save then returns to the file chooser, exactly like a user who picks
+		// another name; the test rejects it to end the save without writing.
+		const QByteArray before = bytes("keep.mysession");
+		int confirms = 0, phase = 0;
+		auto *driver = new QTimer(&window);
+		QObject::connect(driver, &QTimer::timeout, &window, [&confirms, &phase] {
+			if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+			{
+				if (dialog->objectName() != "sessionOverwriteConfirm" || phase != 1)
+					return;
+				++confirms;
+				for (auto *button : dialog->buttons())
+					if (dialog->buttonRole(button) == QMessageBox::RejectRole)
+					{
+						phase = 2;
+						button->click();
+						return;
+					}
+				return;
+			}
+			auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+			if (!chooser)
+				return;
+			if (phase == 0)
+			{
+				phase = 1;
+				chooser->selectFile(QDir::current().absoluteFilePath("keep"));
+				QMetaObject::invokeMethod(chooser, "accept", Qt::DirectConnection);
+			}
+			else if (phase == 2)
+			{
+				phase = 3;
+				QMetaObject::invokeMethod(chooser, "reject", Qt::DirectConnection);
+			}
+		});
+		driver->start(30);
+		command(window, IDM_FILE_SAVESESSION);
+		QElapsedTimer settle;
+		settle.start();
+		while (phase != 3 && settle.elapsed() < 6000)
+		{
+			QCoreApplication::processEvents();
+			QThread::msleep(20);
+		}
+		driver->stop();
+		driver->deleteLater();
+		require(phase == 3, "cancelled overwrite returned to the chooser and the save ended");
+		require(confirms == 1, "exactly one overwrite confirmation for the existing final path");
+		require(bytes("keep.mysession") == before, "cancelled overwrite preserves the file byte for byte");
+		// Round three: accepting the single confirmation writes the session.
+		confirms = 0;
+		phase = 0;
+		auto *acceptDriver = new QTimer(&window);
+		QObject::connect(acceptDriver, &QTimer::timeout, &window, [&confirms, &phase] {
+			if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+			{
+				if (dialog->objectName() != "sessionOverwriteConfirm" || phase != 1)
+					return;
+				++confirms;
+				for (auto *button : dialog->buttons())
+					if (dialog->buttonRole(button) == QMessageBox::AcceptRole)
+					{
+						phase = 2;
+						button->click();
+						return;
+					}
+				return;
+			}
+			auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+			if (chooser && phase == 0)
+			{
+				phase = 1;
+				chooser->selectFile(QDir::current().absoluteFilePath("keep"));
+				QMetaObject::invokeMethod(chooser, "accept", Qt::DirectConnection);
+			}
+		});
+		acceptDriver->start(30);
+		command(window, IDM_FILE_SAVESESSION);
+		settle.restart();
+		while (phase != 2 && settle.elapsed() < 6000)
+		{
+			QCoreApplication::processEvents();
+			QThread::msleep(20);
+		}
+		acceptDriver->stop();
+		acceptDriver->deleteLater();
+		require(phase == 2, "accepted overwrite completed the save");
+		require(confirms == 1, "overwrite is confirmed once again");
+		require(bytes("keep.mysession").contains("Session"), "accepted overwrite writes the session file");
+		return;
+	}
+	if (stage == "sext-open" || stage == "sext-recursion" || stage == "sext-tie")
+	{
+		// The session file named on the command line loaded as a session: the
+		// real document is open and no tab shows the session xml itself.
+		require(tabs.count() == 1 && tabs.tabText(0) == QString::fromUtf8(u8"файл.txt"),
+			"session file argument loads the referenced document, not itself");
+		require(text(pageAt(tabs, 0)) == QByteArray(u8"строка данных\n"), "referenced document bytes exact");
+		return;
+	}
+	if (stage == "sext-interactive")
+	{
+		require(tabs.count() == 1 && tabs.tabText(0) == QString::fromUtf8(u8"другой.txt"), "one dirty starter document");
+		auto &dirty = pageAt(tabs, 0);
+		append(dirty, "!");
+		require(window.isWindowModified(), "starter document is dirty before the interactive open");
+		// File > Open fed the .mysession file: the recognition of the original
+		// is central, so the interactive dialog loads it as a session too.
+		driveFileDialog(QStringLiteral("x.mysession"), false, "interactive open picker");
+		command(window, IDM_FILE_OPEN);
+		bool merged = false;
+		QElapsedTimer clock;
+		clock.start();
+		while (!merged && clock.elapsed() < 6000)
+		{
+			QCoreApplication::processEvents();
+			for (int i = 0; i < tabs.count(); ++i)
+				if (tabs.tabText(i) == QString::fromUtf8(u8"файл.txt"))
+					merged = true;
+			if (!merged)
+				QThread::msleep(30);
+		}
+		require(merged, "interactively opened session file merges its documents");
+		for (int i = 0; i < tabs.count(); ++i)
+			require(!tabs.tabText(i).endsWith(".mysession"), "the session xml never opens as a document");
+		require(text(dirty).endsWith("!") && tabs.tabText(0).contains(u'*'), "the dirty tab survives the merge with its edit");
+		dirty.send(SCI_UNDO);
+		require(!window.isWindowModified(), "undoing the probe edit leaves a clean close");
+		return;
+	}
+	if (stage == "sext-invalid")
+	{
+		// A damaged session file reports the parse error instead of opening as
+		// a document; the recognition happens before any content decision.
+		require(tabs.count() == 1, "only the implicit draft at startup");
+		bool answered = false;
+		auto *answerer = new QTimer(&window);
+		QObject::connect(answerer, &QTimer::timeout, &window, [&answered] {
+			auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			if (!dialog)
+				return;
+			for (auto *button : dialog->buttons())
+				if (dialog->buttonRole(button) == QMessageBox::AcceptRole)
+				{
+					answered = true;
+					button->click();
+					return;
+				}
+		});
+		answerer->start(40);
+		driveFileDialog(QStringLiteral("broken.mysession"), false, "invalid session open picker");
+		command(window, IDM_FILE_OPEN);
+		QElapsedTimer clock;
+		clock.start();
+		while (!answered && clock.elapsed() < 6000)
+		{
+			QCoreApplication::processEvents();
+			QThread::msleep(30);
+		}
+		answerer->stop();
+		require(answered, "invalid session file shows the localized error dialog");
+		for (int i = 0; i < tabs.count(); ++i)
+			require(!tabs.tabText(i).endsWith(".mysession"), "the broken session never opens as a document");
+		require(tabs.count() == 1, "only the implicit draft remains");
+		return;
+	}
+	if (stage == "sext-plain" || stage == "sext-garbage")
+	{
+		// Without a configured extension (or with a garbage one) the same file
+		// is an ordinary document again.
+		require(tabs.count() == 1 && tabs.tabText(0) == QStringLiteral("x.mysession"), "unrecognized file opens as a document");
+		require(text(pageAt(tabs, 0)).contains("<NotepadPlus>"), "the xml bytes are plain document content");
+		return;
+	}
+	require(false, "unknown sext stage");
 }
 
 void spellingSession(QMainWindow &window, QTabWidget &tabs)
@@ -935,6 +1171,8 @@ void verify()
 		ambiguousBytesSession(*window, *tabs, stage == "alias-recovered");
 	else if (stage.startsWith("legacy1251-"))
 		legacySingleByteSession(*window, *tabs, stage == "legacy1251-recovered");
+	else if (stage.startsWith("sext-"))
+		sessionExtStage(*window, *tabs, stage);
 	else if (stage == "spell-life")
 		spellingLifecycle(*window, *tabs);
 	else if (stage == "spell-edit")

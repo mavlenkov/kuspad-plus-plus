@@ -19,6 +19,15 @@
 
 namespace NppSession
 {
+// The user-defined session file extension of the original NppGUI: compared
+// with or without a leading dot, an empty configuration disables the feature.
+inline QString normalizedExtension(const QString &configured)
+{
+	if (configured.isEmpty())
+		return {};
+	return configured.startsWith(u'.') ? configured : u'.' + configured;
+}
+
 // The parser's public API reserves an empty string for success, even when
 // standalone callers have not loaded the interface catalog.
 inline QString diagnostic(const char *key)

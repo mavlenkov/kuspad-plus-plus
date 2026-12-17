@@ -97,6 +97,7 @@
   "session.directory-open": "Не удалось открыть приватный каталог автосессии",
   "session.expected-private-file": "ожидался обычный приватный файл",
   "session.file-changed-during-copy": "файл изменился во время копирования",
+  "session.file-filter": "Файл сессии",
   "session.files-changed-during-copy": "изменился состав файлов во время копирования",
   "session.files-missing": "Не удалось открыть файлы из сессии.",
   "session.spawn-failed": "Не удалось передать файл сеанса в новый экземпляр. Сам файл не изменён; повторите попытку.",
