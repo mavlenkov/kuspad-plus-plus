@@ -46,12 +46,12 @@ trap 'npp_isolate_end; stop_scheduler || true; rm -rf -- "$case_dir"' EXIT
 # the supervisor then owns. editor-context can opt into the same desktop for
 # real XTest right-button input; every other probe is offscreen.
 isolation_mode=offscreen
-if [[ ($probe == binary-clipboard || ($probe == editor-context && "${NPP_CONTEXT_DESKTOP:-}" == x11) || ($probe == searching && "${NPP_SEARCHING_DESKTOP:-}" == x11)) ]] && command -v Xvfb >/dev/null; then
+if [[ ($probe == binary-clipboard || ($probe == editor-context && "${NPP_CONTEXT_DESKTOP:-}" == x11) || ($probe == searching && "${NPP_SEARCHING_DESKTOP:-}" == x11) || ($probe == document-peeker && "${NPP_PEEKER_DESKTOP:-}" == x11)) ]] && command -v Xvfb >/dev/null; then
     isolation_mode=x11
 fi
 npp_isolate_begin "$case_dir" "$isolation_mode"
 export TMPDIR="$case_dir"
-if [[ ($probe == editor-context || $probe == searching) && $isolation_mode == x11 ]]; then
+if [[ ($probe == editor-context || $probe == searching || $probe == document-peeker) && $isolation_mode == x11 ]]; then
     export QT_QPA_PLATFORM=xcb
     [[ $probe == editor-context ]] && export NPP_CONTEXT_XDOTOOL=1
 else
@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 || $probe == margins ]]; then
+if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 || $probe == margins || $probe == document-peeker ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -590,6 +590,41 @@ shortcutsTrustedHash=%s
 HideMenuBar=true
 INI
     runp "$subcfg" f10-submenu english
+    exit 0
+fi
+if [[ $probe == document-peeker ]]; then
+    runp() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        [[ $# -gt 0 ]] || set -- second.txt unicode.txt
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_PEEKER_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
+    }
+    fresh() { local d; d=$(mktemp -d -p "$case_dir" cfg.XXXXXX); mkdir -m 700 -p "$d/kuspad-plus-plus"; printf '%s' "$d"; }
+    # The preference block of the original in both languages: captions of the
+    # catalog ids 6344-6346, factory-off defaults, independence, live writes.
+    for language in english russian; do
+        runp "$(fresh)" prefs "$language"
+    done
+    # Restart persistence: one profile, two runs of the binary.
+    for language in english russian; do
+        keep=$(fresh)
+        runp "$keep" persistwrite "$language"
+        runp "$keep" persistcheck "$language"
+    done
+    # The core tab peek: shared unsaved content, no side effects, hide paths;
+    # live toggling; the temporary document map with its input protection;
+    # both modes together; both views and clones; the lifecycle cleanup;
+    # the screen-bounded geometry.
+    for language in english russian; do
+        runp "$(fresh)" behavior "$language"
+        runp "$(fresh)" live "$language"
+        runp "$(fresh)" map "$language"
+        runp "$(fresh)" both "$language"
+        runp "$(fresh)" views "$language"
+        runp "$(fresh)" lifecycle "$language"
+        runp "$(fresh)" geometry "$language"
+    done
     exit 0
 fi
 if [[ $probe == document-switcher ]]; then

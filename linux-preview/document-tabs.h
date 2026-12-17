@@ -56,6 +56,21 @@ public:
 			}
 		});
 		connect(_switcher, &QListWidget::itemClicked, this, [this] { acceptSelection(); });
+		// TrackMouseEvent of the original TabBar.cpp: the hover notification
+		// fires once the pointer has rested on one tab for the hover delay,
+		// re-fires when it slides onto another, and ends when the pointer
+		// leaves the strip. 400 ms is the system default the original inherits.
+		_peekTimer.setSingleShot(true);
+		_peekTimer.setInterval(400);
+		connect(&_peekTimer, &QTimer::timeout, this, [this] {
+			if (!_peekPending || indexOf(_peekPending) < 0 || !tabPeekHovered)
+				return;
+			// The modal Ctrl+Tab list of either view owns the mouse gesture:
+			// no peeking while it is up, same as the original barrier.
+			if (_switcher->isVisible() || (_peer && _peer->_switcher->isVisible()))
+				return;
+			tabPeekHovered(_peekPending);
+		});
 		qApp->installEventFilter(this);
 	}
 
@@ -76,6 +91,13 @@ public:
 	// Buffer::getFullPathName of the original: the task list rows show the
 	// real file path, the untitled name otherwise — never the bare tab label.
 	std::function<QString(QWidget *)> switcherPath;
+	// TCN_MOUSEHOVERING / TCN_MOUSEHOVERSWITCHING / TCN_MOUSELEAVING of the
+	// original tab bar: the first fires with the rested tab after the hover
+	// delay (and again when the pointer slides onto another tab), the second
+	// when the gesture ends — pointer leaving the strip, any press on it or
+	// the window losing activation. Null callbacks mean no Document Peeker.
+	std::function<void(QWidget *)> tabPeekHovered;
+	std::function<void()> tabPeekEnded;
 
 	void setPeer(DocumentTabs *peer)
 	{
@@ -342,9 +364,17 @@ protected:
 			else if (type == QEvent::HoverMove || type == QEvent::HoverEnter)
 				updateHover(visibleTabAt(static_cast<QHoverEvent *>(event)->position().toPoint()));
 			else if (type == QEvent::Leave)
+			{
 				updateHover(-1);
+				endPeekHover();
+			}
 			else if (type == QEvent::MouseButtonPress || type == QEvent::MouseMove || type == QEvent::MouseButtonRelease)
 			{
+				// A press activates, closes or starts dragging a tab — the hover
+				// gesture behind any of those is over, the rest of the cleanup
+				// follows through currentChanged and the close hooks.
+				if (type == QEvent::MouseButtonPress)
+					endPeekHover();
 				if (handleTabMouse(static_cast<QMouseEvent *>(event)))
 					return true;
 			}
@@ -352,6 +382,7 @@ protected:
 		if (type == QEvent::WindowDeactivate && receiver == window())
 		{
 			_switcher->hide();
+			endPeekHover();
 			// A release escaping while the window is inactive must not stick
 			// the gesture: the next click is independent again.
 			_shared->eatingClick = false;
@@ -494,6 +525,8 @@ private:
 	QListWidget *_switcher;
 	QPointer<DocumentTabs> _peer;
 	QPointer<QWidget> _hovered, _pressed;
+	QTimer _peekTimer;
+	QPointer<QWidget> _peekPending;
 	QPoint _pressPoint;
 	int _previousSwap = -1;
 	bool _dragging = false;
@@ -626,10 +659,38 @@ private:
 	{
 		auto *page = widget(index);
 		if (_hovered == page)
+		{
+			// The original hover clock resets on every mouse MOVE, not only on
+			// a tab change: a pointer still wiggling inside one tab rect is not
+			// resting, so the delay re-arms instead of firing mid-motion.
+			if (page)
+				_peekTimer.start();
 			return;
+		}
 		repaintButtons(_hovered);
 		_hovered = page;
 		repaintButtons(page);
+		// Sliding onto another tab restarts the hover delay — exactly like the
+		// original re-arming TrackMouseEvent on every tab change. Sliding past
+		// the last tab into empty strip space only disarms the timer: the
+		// original keeps the preview until the pointer leaves the strip, and
+		// so does the port.
+		_peekPending = page;
+		if (page)
+			_peekTimer.start();
+		else
+			_peekTimer.stop();
+	}
+
+	// TCN_MOUSELEAVING of the original: the hover gesture is over, whether or
+	// not the delay ever elapsed. Firing unconditionally keeps the window side
+	// trivial — hiding an invisible preview is a no-op there.
+	void endPeekHover()
+	{
+		_peekPending = nullptr;
+		_peekTimer.stop();
+		if (tabPeekEnded)
+			tabPeekEnded();
 	}
 
 	void moveTab(int from, int to)

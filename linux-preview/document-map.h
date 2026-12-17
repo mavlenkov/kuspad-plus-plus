@@ -189,6 +189,17 @@ public:
 		auto *editor = currentEditor();
 		if (!editor)
 			return;
+		attach(editor, _languageOf ? _languageOf() : -1);
+	}
+
+	// The shared reattach of reloadMap and showInMapTemporarily: the same
+	// pointer swap, wrap mirror, style reapply and fold replay for either the
+	// active editor or a hovered background one. One pointer swap per call —
+	// the document bytes are never copied, no matter the file size.
+	void attach(ScintillaEditBase *editor, int language)
+	{
+		if (!editor)
+			return;
 		const auto document = editor->send(SCI_GETDOCPOINTER);
 		if (_map->send(SCI_GETDOCPOINTER) != document)
 		{
@@ -198,13 +209,38 @@ public:
 		const auto wrap = editor->send(SCI_GETWRAPMODE);
 		if (_map->send(SCI_GETWRAPMODE) != wrap)
 			_map->send(SCI_SETWRAPMODE, wrap);
-		const int language = _languageOf ? _languageOf() : -1;
 		if (language >= 0 && language != _language && Languages::apply(*_map, language, true))
 			_language = language;
 		applyThemeColours();
 		syncFolds(editor);
 		syncZone();
 	}
+
+	// showInMapTemporarily + setTemporarilyShowing of the original: while the
+	// tab hover preview lasts the miniature mirrors the HOVERED document —
+	// scroll zone included — and the periodic synchronisation reads the same
+	// source editor, so the active document is never scrolled, refolded or
+	// otherwise touched. The source is a QPointer: closing the peeked tab in
+	// between cannot dangle, the next sync simply falls back to the active
+	// document through endTemporary().
+	void showTemporarily(ScintillaEditBase *source, int language)
+	{
+		if (!source)
+			return;
+		_temporary = source;
+		attach(source, language);
+	}
+
+	void endTemporary()
+	{
+		if (!_temporary)
+			return;
+		_temporary = nullptr;
+		reload();
+	}
+
+	bool temporarilyShowing() const { return _temporary != nullptr; }
+	ScintillaEditBase *temporarySource() const { return _temporary; }
 
 	// Reapply the current XML theme to the already shared miniature lexer and
 	// mirror the WidgetStyle named Document map into the overlay. The upstream
@@ -267,12 +303,19 @@ public:
 	// coordinates and redraw the zone. Nothing here touches the document.
 	void syncZone()
 	{
-		auto *editor = currentEditor();
+		auto *editor = zoneEditor();
 		if (!editor || isHidden())
 			return;
 		const auto document = editor->send(SCI_GETDOCPOINTER);
 		if (_map->send(SCI_GETDOCPOINTER) != document)
+		{
+			// The active editor drifting away from the map attachment outside
+			// a temporary preview is the ordinary reattach of reloadMap; during
+			// one it simply means the hover restore is still pending.
+			if (_temporary)
+				return;
 			return reload();
+		}
 		const sptr_t higherPos = editor->send(SCI_POSITIONFROMPOINT, 0, 0);
 		const sptr_t lowerPos = editor->send(SCI_POSITIONFROMPOINT, editor->width(), editor->height());
 		_map->send(SCI_GOTOPOS, higherPos);
@@ -294,7 +337,7 @@ public:
 	// views diverged (automatic folding on edits does not raise any event).
 	bool contractionDiffers()
 	{
-		auto *editor = currentEditor();
+		auto *editor = zoneEditor();
 		return editor && !isHidden()
 			&& editor->send(SCI_GETALLLINESVISIBLE) != _map->send(SCI_GETALLLINESVISIBLE);
 	}
@@ -318,7 +361,7 @@ public:
 	// savepoint are untouched.
 	void navigateTo(QPoint at)
 	{
-		auto *editor = currentEditor();
+		auto *editor = zoneEditor();
 		if (!editor)
 			return;
 		const sptr_t pos = _map->send(SCI_POSITIONFROMPOINT, at.x(), at.y());
@@ -527,6 +570,12 @@ protected:
 private:
 	ScintillaEditBase *currentEditor() const { return _active ? _active() : nullptr; }
 
+	// The editor the miniature currently speaks for: the hovered background
+	// one during a temporary preview, the active one otherwise. A null
+	// temporary (its tab was closed mid-hover) falls back to the active
+	// editor, matching the reload of the original mouse-leave branch.
+	ScintillaEditBase *zoneEditor() const { return _temporary ? _temporary.data() : currentEditor(); }
+
 	void snapshotIntent()
 	{
 		if (!_intentEditor)
@@ -703,6 +752,7 @@ private:
 	ActiveEditor _active;
 	ActiveLanguage _languageOf;
 	int _language = -1;
+	QPointer<ScintillaEditBase> _temporary;
 	QWidget *_body = nullptr;
 	ScintillaEditBase *_map = nullptr;
 	Overlay *_overlay = nullptr;

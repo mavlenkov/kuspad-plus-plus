@@ -123,6 +123,7 @@
 #include "document-tabs.h"
 #include "document-list.h"
 #include "document-map.h"
+#include "document-peeker.h"
 #include "function-list.h"
 #include "editor-splitter.h"
 #include "edit-commands.h"
@@ -404,6 +405,10 @@ constexpr auto detectEncodingKey = "DetectEncoding";
 // like NppGUI::_doTaskList and NppGUI::_styleMRU.
 constexpr auto docSwitcherKey = "DocumentSwitcher";
 constexpr auto docSwitcherMRUKey = "DocumentSwitcherMRU";
+// GUIConfig "docPeekOnTab" and "docPeekOnMap" of the original, both
+// defaulting to no like NppGUI::_isDocPeekOnTab and NppGUI::_isDocPeekOnMap.
+constexpr auto docPeekOnTabKey = "DocumentPeekOnTab";
+constexpr auto docPeekOnMapKey = "DocumentPeekOnMap";
 constexpr auto multiSelectionKey = "Editing/multiSelection";
 constexpr auto columnToMultiEditKey = "Editing/columnSel2MultiEdit";
 constexpr auto rememberSession = "Backup/RememberSession";
@@ -1489,6 +1494,7 @@ private:
 	FindDialog *_findDialog = nullptr;
 	DocumentList *_documentList = nullptr;
 	DocumentMapPanel *_documentMap = nullptr;
+	DocumentPeeker *_peeker = nullptr;
 	NppFunctionList::FunctionListPanel *_functionList = nullptr;
 	std::unique_ptr<NppFunctionList::ParsersManager> _functionParsers;
 	QTimer _mapSync;
@@ -1667,6 +1673,8 @@ private:
 	QList<DocumentPage *> allPages(DocumentTabs *first = nullptr) const;
 	QList<DocumentPage *> uniqueDocuments(DocumentTabs *first = nullptr) const;
 	void selectView(DocumentTabs *view);
+	void peekHoveredTab(DocumentPage *page);
+	void endDocumentPeek();
 	void activatePage(DocumentPage *page);
 	void normalizeViews();
 	void transferPage(DocumentPage *page, bool clone);
@@ -2146,8 +2154,60 @@ void PreviewWindow::normalizeViews()
 	}
 }
 
+// NppNotification.cpp TCN_MOUSEHOVERING/MOUSEHOVERSWITCHING of the original:
+// the hovered tab resolves to a buffer of either view, a buffer already
+// current in one of the two views only hides the preview, otherwise the tab
+// peeker pops under the strip and the open document map mirrors the buffer
+// temporarily. Clones compare equal here exactly like upstream — they share
+// the Buffer — because the comparison is by document state, not by widget.
+void PreviewWindow::peekHoveredTab(DocumentPage *page)
+{
+	if (!page)
+		return endDocumentPeek();
+	bool active = false;
+	for (auto *view : _views)
+		if (auto *current = static_cast<DocumentPage *>(view->currentWidget()))
+			active = active || current->doc == page->doc;
+	if (active)
+		return endDocumentPeek();
+	if (_preferences.value(docPeekOnTabKey, false).toBool() && _peeker)
+	{
+		if (auto *view = tabsFor(page))
+		{
+			const int index = view->indexOf(page);
+			if (index >= 0)
+			{
+				const QRect local = view->tabBar()->tabRect(index);
+				const QRect global(view->tabBar()->mapToGlobal(local.topLeft()), local.size());
+				_peeker->peek(page, page->doc->language, global);
+			}
+		}
+	}
+	else if (_peeker)
+		_peeker->endPeek();
+	if (_documentMap && !_documentMap->isHidden())
+	{
+		if (_preferences.value(docPeekOnMapKey, false).toBool())
+			_documentMap->showTemporarily(page, page->doc->language);
+		else
+			_documentMap->endTemporary();
+	}
+}
+
+// TCN_MOUSELEAVING of the original: hide the snapshot and restore the map.
+// Also the single cleanup point for every interruption the port can observe —
+// activation change, close, drag, transfer — so no preview can ever stick.
+void PreviewWindow::endDocumentPeek()
+{
+	if (_peeker)
+		_peeker->endPeek();
+	if (_documentMap)
+		_documentMap->endTemporary();
+}
+
 void PreviewWindow::transferPage(DocumentPage *page, bool clone)
 {
+	endDocumentPeek();
 	auto *source = tabsFor(page);
 	if (!source || page->doc->unavailable)
 		return;
@@ -6590,6 +6650,28 @@ void PreviewWindow::addPreferencesMenu()
 		switcherColumn->addWidget(enableSwitcher);
 		switcherColumn->addWidget(switcherMRU);
 		miscLayout->addWidget(switcherGroup, 0, Qt::AlignLeading);
+		// IDC_DOCUMENTPEEK_STATIC group of the original, sitting right under
+		// Document Switcher in preference.rc. The two boxes are independent —
+		// preferenceDlg.cpp toggles them without any dependency — both default
+		// off like NppGUI, both apply live to every hover and persist through
+		// the same QSettings layer as the switcher pair.
+		auto *peekerGroup = new QGroupBox(NppUiLanguage::dialog("Preference/MISC", IDC_DOCUMENTPEEK_STATIC), misc);
+		auto *peekerColumn = new QVBoxLayout(peekerGroup);
+		auto *peekOnTab = new QCheckBox(NppUiLanguage::dialog("Preference/MISC", IDC_CHECK_ENABLEDOCPEEKER), peekerGroup);
+		peekOnTab->setObjectName(QStringLiteral("docPeekOnTab"));
+		auto *peekOnMap = new QCheckBox(NppUiLanguage::dialog("Preference/MISC", IDC_CHECK_ENABLEDOCPEEKONMAP), peekerGroup);
+		peekOnMap->setObjectName(QStringLiteral("docPeekOnMap"));
+		peekOnTab->setChecked(_preferences.value(docPeekOnTabKey, false).toBool());
+		peekOnMap->setChecked(_preferences.value(docPeekOnMapKey, false).toBool());
+		connect(peekOnTab, &QCheckBox::toggled, &dialog, [this](bool checked) {
+			_preferences.setValue(docPeekOnTabKey, checked);
+		});
+		connect(peekOnMap, &QCheckBox::toggled, &dialog, [this](bool checked) {
+			_preferences.setValue(docPeekOnMapKey, checked);
+		});
+		peekerColumn->addWidget(peekOnTab);
+		peekerColumn->addWidget(peekOnMap);
+		miscLayout->addWidget(peekerGroup, 0, Qt::AlignLeading);
 		// preference.rc order of the original: the encoding autodetection box
 		// sits above Save All confirm. Toggling it only decides FUTURE reads —
 		// exactly like upstream, already open documents are never re-decoded.
@@ -9699,6 +9781,7 @@ void PreviewWindow::removePage(DocumentPage *page, bool rememberFile)
 		if (rememberFile)
 			_recentFiles->closed(page->doc->path);
 	}
+	endDocumentPeek();
 	view->removeDocument(page);
 	queueDocumentListRefresh();
 	updateSaveActions();
@@ -13243,10 +13326,18 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 	_largeFileNotice->hide();
 	centralLayout->insertWidget(centralLayout->indexOf(_splitter), _largeFileNotice);
 	setCentralWidget(central);
+	// DocumentPeeker of the original: one reusable non-activating snapshot
+	// popup per window. Both tab strips report their hover into the same
+	// pair of handlers — the original resolves the view from the notification
+	// inside one handler exactly the same way.
+	_peeker = new DocumentPeeker(this);
 	for (auto *view : _views)
 	{
 		view->setDocumentMode(true);
 		view->setCommandsActive(view == _tabs);
+		view->tabPeekHovered = [this](QWidget *widget) { peekHoveredTab(static_cast<DocumentPage *>(widget)); };
+		view->tabPeekEnded = [this] { endDocumentPeek(); };
+		connect(view, &QTabWidget::currentChanged, this, [this] { endDocumentPeek(); });
 		view->activated = [this, view] { selectView(view); };
 		view->canTransfer = [](QWidget *page) { return !static_cast<DocumentPage *>(page)->doc->unavailable; };
 		// TaskListDlg rows of the original show Buffer::getFullPathName.
