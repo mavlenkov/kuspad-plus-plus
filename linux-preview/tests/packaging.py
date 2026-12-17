@@ -363,16 +363,30 @@ def uninstall_guard(inner, scratch):
         "share/other/file",                          # outside the package footprint
         "",                                          # empty entry (blank line)
     ]
+    trailer = b"lib/kuspad-plus-plus/install-manifest.txt\n"
     for poison in poisons:
         listpath.write_bytes(b"bin/kuspad-plus-plus\nlib/kuspad-plus-plus/kuspad-plus-plus\n" +
-                             (poison + "\n").encode())
+                             (poison + "\n").encode() + trailer)
         result = uninstall()
         assert result.returncode != 0, f"poisoned manifest must refuse nonzero: {poison!r}"
         intact()
+    # 1d. Structural integrity: empty manifest, NUL bytes anywhere, a tear at a
+    # line boundary (final mandatory self-entry missing), final byte not LF —
+    # all refuse before any mutation even though read would iterate valid text.
+    listpath.write_bytes(b"")
+    assert uninstall().returncode != 0, "empty manifest must refuse"
+    intact()
+    listpath.write_bytes(b"bin/kuspad-plus-plus\nlib/kuspad-plus-plus/kuspad-plus-plus\x00\n" + trailer)
+    assert uninstall().returncode != 0, "NUL byte in the manifest must refuse"
+    intact()
+    listpath.write_bytes(b"bin/kuspad-plus-plus\nlib/kuspad-plus-plus/kuspad-plus-plus\n")  # torn at a line boundary: no self-entry
+    assert uninstall().returncode != 0, "manifest torn at a line boundary must refuse"
+    intact()
     # 1b. A real directory as an entry passes every textual check but rm -f on
     # it would error mid-loop — refused up front, again with valid entries first.
     listpath.write_bytes(b"bin/kuspad-plus-plus\nlib/kuspad-plus-plus/kuspad-plus-plus\n"
-                         b"lib/kuspad-plus-plus/engines\n")
+                         b"lib/kuspad-plus-plus/engines\n"
+                         b"lib/kuspad-plus-plus/install-manifest.txt\n")
     result = uninstall()
     assert result.returncode != 0, "directory entry must refuse before any mutation"
     intact()

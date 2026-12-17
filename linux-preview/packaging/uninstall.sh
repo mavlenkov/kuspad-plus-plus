@@ -78,9 +78,20 @@ components_clean "lib/kuspad-plus-plus/install-manifest.txt" || refuse "internal
 no_intermediate_symlink "lib/kuspad-plus-plus/install-manifest.txt" || \
 	refuse "an intermediate component of the manifest path inside the prefix is a symlink"
 
-# A truncated final line without its LF is never iterated by read at all — a
-# torn write would silently skip entries and leave a half-install behind.
-[[ -s $list && -n $(tail -c 1 -- "$list") ]] && refuse "manifest truncated: final line has no LF"
+# Structural integrity of the deletion authority itself, byte-exact — bash
+# command substitution silently DROPS NUL bytes, so none of this may use $():
+#   * non-empty — an empty manifest would "succeed" having removed nothing;
+#   * no NUL bytes anywhere — they smuggle textual differences past read;
+#   * the final byte is exactly 0a — a truncated final line is never iterated
+#     by read at all and would leave a half-install behind;
+#   * the final line is the mandatory self-entry exactly as install.sh writes
+#     it (printf '%s\n%s\n' "$payload" "$manifest_rel") — a tear at a line
+#     boundary cannot masquerade as a complete manifest.
+[[ -s $list ]] || refuse "manifest is empty"
+cmp -s -- "$list" <(LC_ALL=C tr -d '\000' < "$list") || refuse "manifest contains NUL bytes"
+[[ $(tail -c 1 -- "$list" | od -An -tx1 | tr -d ' \n') == "0a" ]] || refuse "manifest truncated: final byte is not LF"
+[[ $(tail -n 1 -- "$list") == "lib/kuspad-plus-plus/install-manifest.txt" ]] || \
+	refuse "manifest truncated or foreign: final entry is not the manifest itself"
 
 while read -r entry; do
 	[[ -z $entry ]] && refuse "empty entry in the manifest"
