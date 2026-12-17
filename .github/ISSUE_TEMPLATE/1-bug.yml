@@ -19,7 +19,7 @@ body:
     id: build
     attributes:
       label: "Кусьпад++ Linux build"
-      description: "Use `notepad-plus-plus --version`, or provide the RPM version or release tag if the editor will not start."
+      description: "Use `kuspad-plus-plus --version`, or provide the RPM version or release tag if the editor will not start."
       placeholder: "Paste the version or release tag"
     validations:
       required: true

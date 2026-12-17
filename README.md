@@ -17,7 +17,7 @@
 
 **Кусьпад++** — независимый неофициальный Linux-порт [Notepad++](https://notepad-plus-plus.org/), редактора, созданного Доном Хо (Don Ho) и развиваемого сообществом. Мы стараемся сохранить знакомые меню, горячие клавиши и поведение редактора. За Linux-порт, его сборки и поддержку отвечают разработчики Кусьпада++. Проект Notepad++ не выпускает, не поддерживает и не одобряет этот порт.
 
-Сохраняем лицензию GPL-3.0, уведомления об авторских правах и указание на [исходный проект](https://github.com/notepad-plus-plus/notepad-plus-plus). Имя Notepad++ упоминается для указания происхождения кода, а не как название порта или знак поддержки. Сборки, документация и сообщения об ошибках Кусьпада++ находятся в этом репозитории. См. [FAQ Notepad++ о брендинге портов](https://github.com/notepad-plus-plus/notepad-plus-plus/wiki/FAQ#can-i-use-the-notepad-name-or-logo-for-my-fork-or-port).
+Изначально проект назывался «Notepad++ для Linux». Мы переименовали его в **Кусьпад++** и создали собственный логотип, чтобы соблюдать [правила оригинального проекта](https://github.com/notepad-plus-plus/notepad-plus-plus/wiki/FAQ#can-i-use-the-notepad-name-or-logo-for-my-fork-or-port). Имя и логотип Notepad++ зарезервированы за официальным редактором. Мы сохраняем лицензию GPL-3.0, уведомления об авторских правах и [ссылку на исходный проект](https://github.com/notepad-plus-plus/notepad-plus-plus).
 
 ### Команда и вклад
 
@@ -45,7 +45,7 @@
 
 **Кусьпад++** is an independent, unofficial Linux port of [Notepad++](https://notepad-plus-plus.org/), the editor created by Don Ho and developed with its community. The goal is to preserve the familiar menus, shortcuts, and behavior. Releases and support are handled through this repository. The Notepad++ project does not publish, support, or endorse this port.
 
-The port retains the GPL-3.0 license, copyright notices, and credit to the [upstream project](https://github.com/notepad-plus-plus/notepad-plus-plus). The Notepad++ name is used to identify the original project, not as this port’s branding or as a sign of endorsement. See the [Notepad++ branding FAQ](https://github.com/notepad-plus-plus/notepad-plus-plus/wiki/FAQ#can-i-use-the-notepad-name-or-logo-for-my-fork-or-port).
+The project started as “Notepad++ for Linux”. We renamed it **Кусьпад++** and created our own logo to follow the [upstream branding rules](https://github.com/notepad-plus-plus/notepad-plus-plus/wiki/FAQ#can-i-use-the-notepad-name-or-logo-for-my-fork-or-port). The Notepad++ name and logo are reserved for the official editor. We retain the GPL-3.0 license, copyright notices and [credit to the original project](https://github.com/notepad-plus-plus/notepad-plus-plus).
 
 ### Team and contributions
 
@@ -93,38 +93,40 @@ The software is provided “as is,” without warranty. To the extent permitted 
 
 Готовые сборки публикуются на странице [GitHub Releases](https://github.com/mavlenkov/kuspad-plus-plus/releases).
 
-Перед обновлением закройте все окна редактора и сделайте копию профиля. Имя пакета, команда запуска `notepad-plus-plus` и каталог настроек сохранены для совместимости. В меню приложений ищите **Кусьпад++**.
+Пакет и команда запуска называются `kuspad-plus-plus`. В меню приложений ищите **Кусьпад++**.
+
+**Если вы пользовались прежней сборкой**, сохраните открытые документы и черновики в файлы перед переходом. Кусьпад++ устанавливается отдельно и использует собственный профиль `~/.config/kuspad-plus-plus`. Настройки, сеансы и черновики из прежнего профиля автоматически не переносятся. Старые файлы остаются на месте.
 
 ### ALT Linux p11 (x86_64) — RPM
 
 ```bash
-sha256sum -c notepad-plus-plus-*.rpm.sha256
-sudo rpm -Uvh notepad-plus-plus-*.x86_64.rpm
-notepad-plus-plus
+sha256sum -c kuspad-plus-plus-*.rpm.sha256
+sudo rpm -Uvh kuspad-plus-plus-*.x86_64.rpm
+kuspad-plus-plus
 ```
 
-Для удаления (настройки в `~/.config/notepad-plus-plus` сохраняются):
+Для удаления (настройки в `~/.config/kuspad-plus-plus` сохраняются):
 
 ```bash
-sudo rpm -e notepad-plus-plus
+sudo rpm -e kuspad-plus-plus
 ```
 
 ### Portable-архив (Linux x86_64)
 
 ```bash
 # Проверка контрольной суммы
-sha256sum -c notepad-plus-plus-linux-x86_64-*.tar.xz.sha256
+sha256sum -c kuspad-plus-plus-linux-x86_64-*.tar.xz.sha256
 
 # Распаковка и установка в ~/.local
-tar -xJf notepad-plus-plus-linux-x86_64-*.tar.xz
-cd notepad-plus-plus-linux-x86_64-*/
+tar -xJf kuspad-plus-plus-linux-x86_64-*.tar.xz
+cd kuspad-plus-plus-linux-x86_64-*/
 ./install.sh
 
 # Проверка
-~/.local/bin/notepad-plus-plus --version
+~/.local/bin/kuspad-plus-plus --version
 ```
 
-Повторный запуск `./install.sh` новой версии поверх прежней обновляет файлы с сохранением настроек, сессий и черновиков. Для удаления используется `./uninstall.sh`.
+Для обновления Кусьпада++ запустите `./install.sh` из нового архива. Для удаления используйте `./uninstall.sh`.
 
 ### Системные зависимости (runtime)
 
@@ -138,10 +140,12 @@ cd notepad-plus-plus-linux-x86_64-*/
 
 Download the [RPM for ALT Linux p11 or the portable archive](https://github.com/mavlenkov/kuspad-plus-plus/releases) for x86_64 and its matching `.sha256` file. Use a directory containing just the files for this build. Run `sha256sum -c *.sha256` before installing.
 
-- **ALT Linux p11** — run `sudo rpm -Uvh notepad-plus-plus-*.x86_64.rpm`.
-- **Portable archive** — extract the `.tar.xz` archive, enter the extracted directory and run `./install.sh`. The default launcher is `~/.local/bin/notepad-plus-plus`.
+- **ALT Linux p11** — run `sudo rpm -Uvh kuspad-plus-plus-*.x86_64.rpm`.
+- **Portable archive** — extract the `.tar.xz` archive, enter the extracted directory and run `./install.sh`. The default launcher is `~/.local/bin/kuspad-plus-plus`.
 
-Start **Кусьпад++** from the application menu or run `notepad-plus-plus`. The package name, command and profile directory stay the same for upgrades. Close all editor windows and back up your profile before updating. Report Linux port issues [here](https://github.com/mavlenkov/kuspad-plus-plus/issues).
+Start **Кусьпад++** from the application menu or run `kuspad-plus-plus`. [Report an issue](https://github.com/mavlenkov/kuspad-plus-plus/issues).
+
+**Switching from an earlier build?** Save all open documents and drafts to files first. Кусьпад++ installs separately and uses its own profile at `~/.config/kuspad-plus-plus`. It leaves the previous profile intact. Settings, sessions and drafts do not transfer automatically.
 
 ## Сборка и запуск из исходников
 
@@ -167,7 +171,7 @@ Start **Кусьпад++** from the application menu or run `notepad-plus-plus`.
 # RPM для ALT p11 из собранного тарбола
 ./linux-preview/packaging/fetch-rpmbuild.sh /tmp/rpmbuild-toolchain
 ./linux-preview/packaging/build-rpm.sh \
-  linux-preview/work/packages/notepad-plus-plus-linux-x86_64-*.tar.xz \
+  linux-preview/work/packages/kuspad-plus-plus-linux-x86_64-*.tar.xz \
   /tmp/rpmbuild-toolchain
 ```
 
