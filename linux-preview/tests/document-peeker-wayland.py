@@ -28,7 +28,7 @@ import private_desktop
 preview = Path(__file__).resolve().parents[1]
 work = preview / "work"
 
-STAGES = ["behavior", "map", "both", "views", "lifecycle", "geometry", "immediate", "drag", "ctrltab"]
+STAGES = ["behavior", "map", "both", "views", "lifecycle", "geometry", "immediate", "drag", "ctrltab", "mapreload", "writeprotect"]
 
 
 def main():
@@ -106,6 +106,13 @@ def main():
         fixture.mkdir()
         (fixture / "unicode.txt").write_bytes(b"\xff\xfe/\x04<\xd8\x0d\xdf\x0d\x00\x0a\x00")
         (fixture / "second.txt").write_bytes(b"second\n")
+        (fixture / "wordtest.cpp").write_bytes(b"int alpha_beta(int x) { return x + 1; }\n")
+        # The char-classes regression stages need a lexed C++ document among
+        # the tabs — mirroring the shell driver fixture exactly.
+        stage_files = {
+            "mapreload": ["second.txt", "unicode.txt", "wordtest.cpp"],
+            "writeprotect": ["second.txt", "wordtest.cpp"],
+        }
 
         for language in ("english", "russian"):
             for stage in STAGES:
@@ -126,9 +133,10 @@ def main():
                     HOME=str(profile),
                 )
                 with (root / ("client-%s-%s.log" % (language, stage))).open("w+b") as clientlog:
+                    files = stage_files.get(stage, ["second.txt", "unicode.txt"])
                     client = private_desktop.spawn(
                         [str(work / "kuspad-plus-plus"), "-multiInst", "-nosession",
-                         str(fixture / "second.txt"), str(fixture / "unicode.txt")],
+                         *[str(fixture / name) for name in files]],
                         env=client_env, cwd=fixture, stdout=clientlog, stderr=subprocess.STDOUT)
                     procs.append(client)
                     try:

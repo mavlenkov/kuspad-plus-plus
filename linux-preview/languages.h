@@ -304,9 +304,18 @@ inline bool apply(ScintillaEditBase &editor, int command, bool sharedLexer = fal
 			editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>(item.name), item.value);
 	}
 
-	editor.send(SCI_SETCHARSDEFAULT);
-	if (*lang->wordChars)
-		editor.sends(SCI_SETWORDCHARS, 0, lang->wordChars);
+	if (!sharedLexer)
+	{
+		// SCI_SETCHARSDEFAULT/SCI_SETWORDCHARS are per-DOCUMENT operations of
+		// this Scintilla: a shared-lexer consumer — the document map, the peek
+		// snapshot, a clone — must never rewrite the char classes of the user's
+		// document, custom word characters included. The non-shared owner of
+		// the document is the only writer, exactly like the original where only
+		// the working view ever applies its language.
+		editor.send(SCI_SETCHARSDEFAULT);
+		if (*lang->wordChars)
+			editor.sends(SCI_SETWORDCHARS, 0, lang->wordChars);
+	}
 
 	std::array<int, STYLE_MAX + 1> styleIds;
 	std::iota(styleIds.begin(), styleIds.end(), 0);

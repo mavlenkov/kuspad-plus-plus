@@ -628,13 +628,16 @@ if [[ $probe == document-peeker ]]; then
     # The regression block of the defect-fix pass: synchronous notifications
     # without any hover delay, empty-strip leave, drag and Ctrl+Tab
     # suppression, the consistent temporary map under real reload pressure
-    # with the close mid-preview, and the write protection of the popup.
+    # with the close mid-preview, and the write protection of the popup. The
+    # last two stages open a real C++ document — the char-classes regression
+    # of the shared-lexer attach needs a lexed language.
+    printf 'int alpha_beta(int x) { return x + 1; }\n' > wordtest.cpp
     for language in english russian; do
         runp "$(fresh)" immediate "$language"
         runp "$(fresh)" drag "$language"
         runp "$(fresh)" ctrltab "$language"
-        runp "$(fresh)" mapreload "$language"
-        runp "$(fresh)" writeprotect "$language"
+        runp "$(fresh)" mapreload "$language" second.txt unicode.txt wordtest.cpp
+        runp "$(fresh)" writeprotect "$language" second.txt wordtest.cpp
     done
     exit 0
 fi

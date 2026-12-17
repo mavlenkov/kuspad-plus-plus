@@ -75,6 +75,15 @@ QByteArray bytesOf(ScintillaEditBase *view)
 	return QByteArray(reinterpret_cast<const char *>(view->send(SCI_GETCHARACTERPOINTER)), view->send(SCI_GETLENGTH));
 }
 
+QByteArray wordCharsOf(ScintillaEditBase *view)
+{
+	const auto length = view->send(SCI_GETWORDCHARS, 0, 0);
+	QByteArray bytes(int(length) + 1, '\0');
+	view->send(SCI_GETWORDCHARS, 0, reinterpret_cast<sptr_t>(bytes.data()));
+	bytes.resize(int(length));
+	return bytes;
+}
+
 void typeText(ScintillaEditBase *page, const QByteArray &bytes)
 {
 	page->send(SCI_ADDTEXT, bytes.size(), reinterpret_cast<sptr_t>(bytes.constData()));
@@ -921,15 +930,28 @@ void stageCtrlTab(QMainWindow &window)
 void stageMapReload(QMainWindow &window)
 {
 	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
-	check(tabs && tabs->count() == 2, "two startup documents");
-	command(window, IDM_FILE_NEW);
-	check(tabs->count() == 3, "three documents");
+	check(tabs && tabs->count() == 3, "three startup documents, the last one C++");
 	tabs->setCurrentIndex(0);
 	settle();
 	auto *first = pageAt(*tabs, 0);
 	auto *second = pageAt(*tabs, 1);
 	auto *third = pageAt(*tabs, 2);
 	typeText(third, "MAP-RELOAD-MARKER ");
+	// The user reproduction of the char-classes defect: a customised word
+	// character set on the background C++ document — the temporary map
+	// attachment must never reset it through the shared document.
+	third->send(SCI_SETCHARSDEFAULT);
+	const QByteArray factoryChars = wordCharsOf(third);
+	check(!factoryChars.isEmpty(), "the C++ document has its word characters");
+	QByteArray customChars = factoryChars;
+	if (!customChars.contains('-'))
+		customChars += '-';
+	third->sends(SCI_SETWORDCHARS, 0, customChars.constData());
+	check(wordCharsOf(third) == customChars, "customised word characters in place");
+	// A selection of the background document joins the preservation set.
+	third->send(SCI_SETSEL, 2, 8);
+	const sptr_t selAnchor = third->send(SCI_GETANCHOR);
+	const sptr_t selCaret = third->send(SCI_GETCURRENTPOS);
 	const bool russian = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian";
 	openPreferencesPage(window, russian ? QStringLiteral("Разное") : QStringLiteral("MISC"), [](QDialog *dialog) {
 		dialog->findChild<QCheckBox *>("docPeekOnMap")->click();
@@ -944,6 +966,10 @@ void stageMapReload(QMainWindow &window)
 
 	hoverTab(*tabs, 2);
 	check(map->send(SCI_GETDOCPOINTER) == third->send(SCI_GETDOCPOINTER), "temporary mirror attached");
+	check(wordCharsOf(third) == customChars,
+		"the temporary attach does not rewrite the document char classes");
+	check(third->send(SCI_GETANCHOR) == selAnchor && third->send(SCI_GETCURRENTPOS) == selCaret,
+		"the selection of the peeked document survives the temporary attach");
 	// Real reload pressure on the ACTIVE document while the hover lasts:
 	// zooming fires the original SCN_ZOOM reload path, edits fire the sync —
 	// across several 30 ms timer cycles the miniature must keep mirroring
@@ -957,6 +983,7 @@ void stageMapReload(QMainWindow &window)
 		check(map->send(SCI_GETDOCPOINTER) == third->send(SCI_GETDOCPOINTER),
 			"reload pressure keeps the consistent temporary attachment");
 	}
+	check(wordCharsOf(third) == customChars, "reload pressure never touches the char classes either");
 	first->send(SCI_SETZOOM, 0);
 	qApp->processEvents();
 	// The miniature content really is the temporary document.
@@ -999,7 +1026,7 @@ void stageMapReload(QMainWindow &window)
 	leaveStrip(*tabs);
 	check(map->send(SCI_GETDOCPOINTER) == first->send(SCI_GETDOCPOINTER), "final restore");
 
-	std::printf("PASS %s map consistency: reload pressure, close mid-preview, restore paths\n",
+	std::printf("PASS %s map consistency: reload pressure, close mid-preview, char classes and selection preserved, restore paths\n",
 		qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
 	std::fflush(stdout);
 	std::exit(0);
@@ -1018,6 +1045,22 @@ void stageWriteProtect(QMainWindow &window)
 	settle();
 	auto *active = pageAt(*tabs, 0);
 	auto *background = pageAt(*tabs, 1);
+	// The user reproduction of the char-classes defect: the background tab is
+	// a C++ document whose word characters were customised — the '-' addition
+	// of the WordChars/useDefault=false + charsAdded=- preference path — and
+	// the peek must never reset them through the shared document.
+	background->send(SCI_SETCHARSDEFAULT);
+	const QByteArray factoryChars = wordCharsOf(background);
+	check(!factoryChars.isEmpty(), "the C++ document has its word characters");
+	QByteArray customChars = factoryChars;
+	if (!customChars.contains('-'))
+		customChars += '-';
+	background->sends(SCI_SETWORDCHARS, 0, customChars.constData());
+	check(wordCharsOf(background) == customChars, "customised word characters in place");
+	// A selection of the background document joins the preservation set.
+	background->send(SCI_SETSEL, 2, 8);
+	const sptr_t selAnchor = background->send(SCI_GETANCHOR);
+	const sptr_t selCaret = background->send(SCI_GETCURRENTPOS);
 	const bool russian = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian";
 	openPreferencesPage(window, russian ? QStringLiteral("Разное") : QStringLiteral("MISC"), [](QDialog *dialog) {
 		dialog->findChild<QCheckBox *>("docPeekOnTab")->click();
@@ -1030,6 +1073,10 @@ void stageWriteProtect(QMainWindow &window)
 	hoverTab(*tabs, 1);
 	check(peek->isVisible(), "preview up");
 	check(view->send(SCI_GETDOCPOINTER) == background->send(SCI_GETDOCPOINTER), "shared attachment");
+	check(wordCharsOf(background) == customChars,
+		"the peek attach does not rewrite the document char classes");
+	check(background->send(SCI_GETANCHOR) == selAnchor && background->send(SCI_GETCURRENTPOS) == selCaret,
+		"the selection of the peeked document survives the peek attach");
 
 	// The shared document must NOT be read-only anywhere: neither the working
 	// editor of the peeked document nor the active one is marked.
@@ -1061,10 +1108,34 @@ void stageWriteProtect(QMainWindow &window)
 	check(bytesOf(background) == before, "no input path through the peeker can write the shared document");
 	check((background->send(SCI_GETMODIFY) != 0) == modifiedBefore, "the modify flag is untouched");
 	check(bytesOf(active) == activeBefore, "active document intact");
+	check(wordCharsOf(background) == customChars, "the char classes survive the whole input battery");
 
 	leaveStrip(*tabs);
 	check(!peek->isVisible(), "final leave clean");
-	std::printf("PASS %s write protection: shared document never read-only, synthesised input inert\n",
+
+	// The customised char classes stay FUNCTIONAL in the ordinary editor:
+	// with '-' a word character, Ctrl+Right from the start of «alpha-beta
+	// gamma» treats the whole hyphenated run as one word. Typing into the
+	// working document itself — now the current tab — is the ordinary
+	// non-shared editing path, which must stay exactly as before.
+	tabs->setCurrentIndex(1);
+	settle();
+	background->send(SCI_SETSEL, background->send(SCI_GETLENGTH), background->send(SCI_GETLENGTH));
+	const QByteArray sentence = "alpha-beta gamma";
+	typeText(background, sentence);
+	const sptr_t tail = background->send(SCI_GETLENGTH);
+	background->send(SCI_SETSEL, tail - sentence.size(), tail - sentence.size());
+	background->setFocus();
+	qApp->processEvents();
+	QKeyEvent wordRight(QEvent::KeyPress, Qt::Key_Right, Qt::ControlModifier);
+	QApplication::sendEvent(background, &wordRight);
+	qApp->processEvents();
+	const sptr_t landed = background->send(SCI_GETCURRENTPOS);
+	check(landed == tail - sentence.size() + 11,
+		"ctrl+right skips the hyphenated run as ONE word — the custom classes are functional");
+	check(wordCharsOf(background) == customChars, "ordinary editing keeps the customised classes");
+
+	std::printf("PASS %s write protection: never read-only, input inert, char classes and selection preserved, ctrl+word functional\n",
 		qPrintable(qEnvironmentVariable("NPP_UI_LANGUAGE", "english")));
 	std::fflush(stdout);
 	std::exit(0);
