@@ -530,6 +530,30 @@ void stageScrollNoBeyond(QMainWindow &window)
 	const auto wLate = wrapped.size();
 	wrapped += "marker end\n";
 	resetEditor(page, wrapped);
+	// Wrapping is lazy: the position cache grows line heights in idle pieces
+	// long after the document replacement returns. SCI_SETSEL scrolls the
+	// caret into view against the heights current at that instant, so a
+	// selection made before the wrap settles lands at a scroll position of
+	// the half-grown geometry — in the final layout the marker line ends up
+	// below the window and the scan correctly finds nothing to highlight.
+	// Wait until the wrapped geometry stops moving — verified by the display
+	// row of the last document line going stable across two event pumps —
+	// so the selection scroll below happens against the final layout. This
+	// mirrors what real interaction gets for free: caret moves by keys or
+	// mouse force synchronous wrapping inside Scintilla before scrolling.
+	const sptr_t lastRowProbe = page.send(SCI_GETLINECOUNT) - 1;
+	sptr_t rowBefore = -1;
+	bool wrapSettled = false;
+	for (int pump = 0; pump < 500 && !wrapSettled; ++pump)
+	{
+		settle(2);
+		const sptr_t rowNow = page.send(SCI_VISIBLEFROMDOCLINE, lastRowProbe);
+		// Stable only once the filler rows have actually expanded: before
+		// wrapping starts the display row equals the document line index.
+		wrapSettled = rowNow == rowBefore && rowNow > lastRowProbe;
+		rowBefore = rowNow;
+	}
+	check(wrapSettled, "wrapped geometry settles");
 	const auto firstW = find(page, wrapped, "marker");
 	selectIn(page, firstW, firstW + 6);
 	settle(400);
