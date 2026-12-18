@@ -179,20 +179,44 @@ void testBsl(ScintillaEditBase &editor)
 		{"try", "попытка"}, {"except", "исключение"}, {"endtry", "конецпопытки"}, {"raise", "вызватьисключение"},
 		{"new", "новый"}, {"and", "и"}, {"or", "или"}, {"not", "не"},
 		{"goto", "перейти"}, {"async", "асинх"}, {"await", "ждать"},
+		{"addhandler", "добавитьобработчик"}, {"removehandler", "удалитьобработчик"}, {"execute", "выполнить"},
 	};
+	require(std::size(pairs) == 36, "the standard operator vocabulary of the platform is 36 pairs");
 	for (const auto &pair : pairs)
 		for (const char *spelling : pair)
 		{
-			const QByteArray line = QByteArray(spelling) + " ";
-			applyBsl(line);
-			require(int(editor.send(SCI_GETSTYLEINDEXAT, 0)) == SCE_BSL_KEYWORD,
-				QStringLiteral("operator spelling %1 of the standard pair %2/%3 not a keyword")
-					.arg(QString::fromUtf8(spelling), QString::fromUtf8(pair[0]), QString::fromUtf8(pair[1])));
+			const QString form = QString::fromUtf8(spelling);
+			// Lowercase as written in the table, then a mixed-case variant —
+			// a single-character spelling instead goes fully uppercase.
+			const QString mixed = form.size() == 1 ? form.toUpper() : form.at(0).toUpper() + form.mid(1);
+			for (const QString &variant : {form, mixed})
+			{
+				const QByteArray line = variant.toUtf8() + " ";
+				applyBsl(line);
+				require(int(editor.send(SCI_GETSTYLEINDEXAT, 0)) == SCE_BSL_KEYWORD,
+					QStringLiteral("operator spelling %1 (%2/%3) not a keyword")
+						.arg(variant, QString::fromUtf8(pair[0]), QString::fromUtf8(pair[1])));
+			}
+			// Identifier boundary: the same spelling with a trailing letter of
+			// the same script is ONE identifier, never the keyword plus a tail.
+			const bool latin = static_cast<unsigned char>(spelling[0]) < 0x80;
+			const QByteArray glued = QByteArray(spelling) + (latin ? "x" : "й");
+			applyBsl(glued);
+			require(int(editor.send(SCI_GETSTYLEINDEXAT, 0)) == SCE_BSL_IDENTIFIER,
+				QStringLiteral("identifier boundary broken after %1").arg(QString::fromUtf8(spelling)));
 		}
-	// Mixed letter case of the newly completed pairs, in both spellings at once.
-	src = "Попытка\nИскЛючение\nВызватьИсключение();\nКонецПопытки;\nАсИнх\nждАть\nПерейти ~Метка\nEXCEPT\nAsync\nAWAIT\nGoto";
+	// Выполнить/Execute are operators of the grammar — never the builtin
+	// function style — while Вычислить/Eval stay functions per the syntax helper.
+	src = "Выполнить(\"код\");\nExecute(\"code\");\nВычислить(\"1\");\nEval(\"1\")";
 	applyBsl(src);
-	for (const auto *word : {"ИскЛючение", "ждАть", "АсИнх", "Перейти", "EXCEPT", "Async", "AWAIT", "Goto"})
+	require(styleAt(src, "Выполнить") == SCE_BSL_KEYWORD, "Выполнить must be the operator");
+	require(styleAt(src, "Execute") == SCE_BSL_KEYWORD, "Execute must be the operator");
+	require(styleAt(src, "Вычислить") == SCE_BSL_FUNCTION, "Вычислить must stay a function");
+	require(styleAt(src, "Eval") == SCE_BSL_FUNCTION, "Eval must stay a function");
+	// Mixed letter case of the newly completed pairs, in both spellings at once.
+	src = "Попытка\nИскЛючение\nВызватьИсключение();\nКонецПопытки;\nАсИнх\nждАть\nПерейти ~Метка\nEXCEPT\nAsync\nAWAIT\nGoto\nДобавитьОбработчик\nRemoveHandler";
+	applyBsl(src);
+	for (const auto *word : {"ИскЛючение", "ждАть", "АсИнх", "Перейти", "EXCEPT", "Async", "AWAIT", "Goto", "ДобавитьОбработчик", "RemoveHandler"})
 		require(styleAt(src, word) == SCE_BSL_KEYWORD, QStringLiteral("mixed-case operator %1 missed").arg(word));
 	// Literals and builtins of both spellings, keyword/identifier boundary:
 	// "ЕслиБы" is one Cyrillic identifier, NOT the keyword "Если".
@@ -411,9 +435,40 @@ void testBslHang(ScintillaEditBase &editor)
 			"line after truncated character lost");
 		require(int(editor.send(SCI_GETLINESTATE, 0)) == 0 && int(editor.send(SCI_GETLINESTATE, 1)) == 0,
 			"truncated character corrupted the line states");
-		// The newline itself must not be swallowed: line count and line
-		// starts stay the document truth.
-		require(int(editor.send(SCI_GETLINECOUNT)) == 3, "newline skipped by the scan");
+		// Style AT the real boundary: the truncated bytes continue the
+		// identifier of line 0 — the scan stopped at the true line end —
+		// instead of skipping the newline into the next line's content.
+		const int truncPos = doc.indexOf("Перем а") + QByteArray("Перем а").size();
+		require(int(editor.send(SCI_GETSTYLEINDEXAT, truncPos)) == SCE_BSL_IDENTIFIER,
+			"truncated bytes at the line end not styled as the line's own token");
+		// Truncation INSIDE a name: a long identifier cut by the broken
+		// sequence at the line end keeps its style up to the boundary.
+		QByteArray inName = "Результат = ДлинноеИмяПеременной" + trunc + "\nВозврат;";
+		lex(inName);
+		const int nameTail = inName.indexOf("ДлинноеИмяПеременной") + QByteArray("ДлинноеИмяПеременной").size();
+		require(int(editor.send(SCI_GETSTYLEINDEXAT, nameTail)) == SCE_BSL_IDENTIFIER,
+			"truncation inside a name broke the identifier at the boundary");
+		require(int(editor.send(SCI_GETSTYLEINDEXAT, inName.indexOf("Возврат"))) == SCE_BSL_KEYWORD,
+			"line after in-name truncation mis-styled");
+		// Truncation opening the NEXT line: the broken bytes lead line 1 and
+		// ordinary code resumes right after them on the same line.
+		QByteArray nextLine = "x = 1\n" + trunc + QByteArray("х = 2\nу = 3");
+		lex(nextLine);
+		require(int(editor.send(SCI_GETSTYLEINDEXAT, nextLine.indexOf("х ="))) == SCE_BSL_IDENTIFIER,
+			"code after truncated bytes at the next line start lost");
+		require(int(editor.send(SCI_GETSTYLEINDEXAT, nextLine.indexOf("у ="))) == SCE_BSL_IDENTIFIER,
+			"third line after truncated bytes lost");
+		// CR-only line endings: the same boundary discipline with \r lines.
+		const int eolMode = int(editor.send(SCI_GETEOLMODE));
+		editor.send(SCI_SETEOLMODE, SC_EOL_CR);
+		QByteArray crOnly = "Перем а" + trunc + "\rЕсли Истина\rx = 1";
+		lex(crOnly);
+		require(int(editor.send(SCI_GETSTYLEINDEXAT, crOnly.indexOf("Если"))) == SCE_BSL_KEYWORD,
+			"keyword after truncated character at a CR-only line end mis-styled");
+		const int crTrunc = crOnly.indexOf("Перем а") + QByteArray("Перем а").size();
+		require(int(editor.send(SCI_GETSTYLEINDEXAT, crTrunc)) == SCE_BSL_IDENTIFIER,
+			"CR-only: truncated bytes not the line's own token");
+		editor.send(SCI_SETEOLMODE, eolMode);
 		// Inside a string, inside a comment, as the very end of the document.
 		lex(QByteArray("s = \"текст " + trunc + "\nком = 1"));
 		lex(QByteArray("// комментарий " + trunc + "\nком2 = 2"));

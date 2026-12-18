@@ -39,13 +39,14 @@ inline constexpr int SCE_BSL_OPERATOR = 11;
 // Try/Попытка с Except/Исключение, асинхронность Async/Асинх и Await/Ждать,
 // переход Goto/Перейти, логические And/И, Or/Или, Not/Не.
 inline constexpr const char *keywords[] = {
-	"and", "async", "await", "break", "continue", "do", "each", "else", "elsif", "enddo", "endfunction",
-	"endif", "endprocedure", "endtry", "except", "export", "for", "function", "goto", "if", "in",
-	"new", "not", "or", "procedure", "raise", "return", "then", "to", "try", "val", "var", "while",
-	"асинх", "вызватьисключение", "возврат", "для", "если", "ждать", "знач", "и", "из", "или", "иначе",
+	"addhandler", "and", "async", "await", "break", "continue", "do", "each", "else", "elsif", "enddo",
+	"endfunction", "endif", "endprocedure", "endtry", "except", "execute", "export", "for", "function",
+	"goto", "if", "in", "new", "not", "or", "procedure", "raise", "removehandler", "return", "then",
+	"to", "try", "val", "var", "while",
+	"асинх", "вызватьисключение", "возврат", "выполнить", "для", "если", "ждать", "знач", "и", "из", "или", "иначе",
 	"иначеесли", "исключение", "каждого", "конецесли", "конецпопытки", "конецпроцедуры", "конеццикла",
 	"конецфункции", "не", "новый", "перем", "перейти", "по", "пока", "попытка", "прервать", "продолжить",
-	"процедура", "тогда", "функция", "цикл", "экспорт",
+	"добавитьобработчик", "процедура", "тогда", "удалитьобработчик", "функция", "цикл", "экспорт",
 };
 
 inline constexpr const char *literals[] = {
@@ -60,9 +61,9 @@ inline constexpr const char *functions[] = {
 	"strcount", "strfind", "string", "strlen", "strreplace", "structure", "tan", "title",
 	"trimall", "triml", "trimr", "type", "upper", "valueisfilled", "valuelist",
 	"valuetable", "valuetree", "xmlstring",
-	"execute", "eval", "isblankstring", "nstr", "strtemplate",
+	"eval", "isblankstring", "nstr", "strtemplate",
 	"year", "month", "day", "hour", "minute", "second",
-	"xmlстрока", "врег", "вычислить", "выполнить", "год", "день", "дата", "значениезаполнено", "конецмесяца", "лев",
+	"xmlстрока", "врег", "вычислить", "год", "день", "дата", "значениезаполнено", "конецмесяца", "лев",
 	"лог", "лог10", "макс", "массив", "мин", "началомесяца", "найти", "нрег", "окр",
 	"прав", "соответствие", "сообщить", "списокзначений", "строка", "стрдлина",
 	"месяц", "минута", "нстр", "пустаястрока", "секунда", "стрзаменить", "стрнайти",
