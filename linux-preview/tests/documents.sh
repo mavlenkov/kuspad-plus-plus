@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 || $probe == margins || $probe == document-peeker ]]; then
+if [[ $probe == mute-sounds || $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 || $probe == margins || $probe == document-peeker ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -2205,6 +2205,32 @@ if bodies[other] != beta:
     sys.exit("FAIL: the second document must keep its own slot with its own previous bytes")
 print("PASS custom pool: two same-named sources keep separate slots across processes and restarts")
 DUPCHECK
+    exit 0
+fi
+if [[ $probe == mute-sounds ]]; then
+    runm() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        [[ $# -gt 0 ]] || set -- second.txt unicode.txt
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_MUTE_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
+    }
+    freshm() { local d; d=$(mktemp -d -p "$case_dir" cfgm.XXXXXX); mkdir -m 700 -p "$d/kuspad-plus-plus"; printf '%s' "$d"; }
+    # Exact captions of the MISC checkbox in both localizations.
+    for language in english russian; do
+        runm "$(freshm)" ui "$language"
+    done
+    # The interposed sound counter: factory default rings on every original
+    # path, the live checkbox silences and returns them, operations intact.
+    runm "$(freshm)" behave english
+    # Restart persistence straight from the seeded profile.
+    restartsync=$(freshm)
+    printf 'MuteSounds=true\n' > "$restartsync/kuspad-plus-plus/kuspad-plus-plus.ini"
+    runm "$restartsync" restart english
+    # Corrupted content falls back to the unmuted default, no crash.
+    corruptcfg=$(freshm)
+    printf 'MuteSounds=garbage\n' > "$corruptcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+    runm "$corruptcfg" corrupt english
     exit 0
 fi
 if [[ $probe == smart-highlight ]]; then

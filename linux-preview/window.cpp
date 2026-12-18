@@ -168,6 +168,7 @@
 #include "locale-sort.h"
 #include "log-monitor.h"
 #include "mark-styles.h"
+#include "mute-sounds.h"
 #include "clickable-link.h"
 #include "smart-highlight.h"
 #include "tag-match.h"
@@ -6672,6 +6673,17 @@ void PreviewWindow::addPreferencesMenu()
 		peekerColumn->addWidget(peekOnTab);
 		peekerColumn->addWidget(peekOnMap);
 		miscLayout->addWidget(peekerGroup, 0, Qt::AlignLeading);
+		// preference.rc order of the original: "Mute all sounds" sits between
+		// the auto-updater row and the encoding autodetection box. The flag is
+		// a plain toggle like IDC_CHECK_MUTE_SOUNDS of preferenceDlg.cpp — no
+		// dependencies, live for every later audible hint, persisted at once.
+		auto *mute = new QCheckBox(NppUiLanguage::dialog("Preference/MISC", IDC_CHECK_MUTE_SOUNDS), misc);
+		mute->setObjectName(QStringLiteral("muteSounds"));
+		mute->setChecked(NppMuteSounds::muted(_preferences));
+		connect(mute, &QCheckBox::toggled, &dialog, [this](bool checked) {
+			_preferences.setValue(NppMuteSounds::key, checked);
+		});
+		miscLayout->addWidget(mute);
 		// preference.rc order of the original: the encoding autodetection box
 		// sits above Save All confirm. Toggling it only decides FUTURE reads —
 		// exactly like upstream, already open documents are never re-decoded.
@@ -12097,7 +12109,7 @@ void PreviewWindow::setTextDirection(bool rtl)
 	// a no-op with an audible hint.
 	if (NppTextDirection::isRTL(*page) == rtl)
 	{
-		QApplication::beep();
+		NppMuteSounds::beep(_preferences);
 		return;
 	}
 	const auto shared = page->send(SCI_GETDOCPOINTER);
@@ -12881,11 +12893,13 @@ void PreviewWindow::addSearchMenu()
 	});
 	onCommand(IDM_SEARCH_CHANGED_NEXT, [this] {
 		if (auto *editor = currentDocument())
-			NppChangeHistory::goTo(*editor, true);
+			if (!NppChangeHistory::goTo(*editor, true))
+				NppMuteSounds::beep(_preferences);
 	});
 	onCommand(IDM_SEARCH_CHANGED_PREV, [this] {
 		if (auto *editor = currentDocument())
-			NppChangeHistory::goTo(*editor, false);
+			if (!NppChangeHistory::goTo(*editor, false))
+				NppMuteSounds::beep(_preferences);
 	});
 	onCommand(IDM_SEARCH_CLEAR_CHANGE_HISTORY, [this] { clearChangesHistory(); });
 	onCommand(IDM_MACRO_STARTRECORDINGMACRO, [this] { if (!_recordingMacro) toggleMacroRecording(); });
@@ -12992,7 +13006,8 @@ void PreviewWindow::showWindowsDialog()
 				return false;
 			view->setCurrentIndex(index);
 			return true;
-		});
+		},
+		[this] { return NppMuteSounds::muted(_preferences); });
 	dialog.exec();
 }
 

@@ -36,10 +36,11 @@ public:
 	using PageAction = std::function<void(QWidget *)>;
 	using Close = std::function<bool(QWidget *)>;
 	using ApplyOrder = std::function<bool(const QList<QWidget *> &)>;
+	using Muted = std::function<bool()>;
 
-	WindowsDialog(QWidget *parent, Entries entries, QWidget *active, PageAction activate, PageAction save, Close closePage, ApplyOrder applyOrder) :
+	WindowsDialog(QWidget *parent, Entries entries, QWidget *active, PageAction activate, PageAction save, Close closePage, ApplyOrder applyOrder, Muted muted = {}) :
 		QDialog(parent), _entries(std::move(entries)), _activate(std::move(activate)), _save(std::move(save)),
-		_closePage(std::move(closePage)), _applyOrder(std::move(applyOrder))
+		_closePage(std::move(closePage)), _applyOrder(std::move(applyOrder)), _muted(std::move(muted))
 	{
 		setObjectName("windowsDialog");
 		setWindowFlag(Qt::WindowContextHelpButtonHint, false);
@@ -187,6 +188,7 @@ private:
 	PageAction _activate, _save;
 	Close _closePage;
 	ApplyOrder _applyOrder;
+	Muted _muted;
 	QList<Entry> _rows;
 	QTreeWidget *_list;
 	QPushButton *_open, *_saveButton, *_closeButton;
@@ -434,8 +436,13 @@ private:
 				break;
 			}
 		}
+		// WindowsDlg.cpp of the original: typeahead missing every row restores
+		// the selection and beeps — through the "Mute all sounds" gate.
 		if (first < 0)
-			QApplication::beep();
+		{
+			if (!_muted || !_muted())
+				QApplication::beep();
+		}
 		else
 		{
 			auto *row = rowAt(next < 0 ? first : next);
