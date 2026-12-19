@@ -12245,10 +12245,12 @@ QString PreviewWindow::findAll(const QByteArray &needle, unsigned mode, unsigned
 		_results->beginFile(page, page->doc->path.isEmpty() ? page->name() : page->doc->path, page->doc->path);
 		if (auto *error = _matches(page, mode, flags, needle.constData(), MatchDetails::LineExcerpt, _results, &SearchResults::receive))
 		{
-			// findAllIn of the original never checks FIND_INVALID_REGULAR_EXPRESSION
-			// — a Find All regex error surfaces in the finder only, without the
-			// FSNotFound status, so there is no sound and no flash here.
 			_results->discardSearch();
+			// Notepad_plus.cpp:2480-2483/2536-2556 of the original: the caller of
+			// both Find All commands checks FIND_INVALID_REGULAR_EXPRESSION and
+			// sets the FSNotFound regex status — one sound and one flash per
+			// operation, never per document, since the scan stops at the error.
+			findStatusFeedback(error);
 			return NppSearchMessages::text(error);
 		}
 	}
@@ -12725,12 +12727,13 @@ void PreviewWindow::addSearchMenu()
 		// their parameters as a type-3 sequence — init, search text, mode,
 		// replacement, booleans, exec — in the exact IDC/IDF numbering of
 		// FindReplaceDlg_rc.h, so the macro is interchangeable with the
-		// original. File/project scans and count are not macro-recorded there.
+		// original. File/project scans are not macro-recorded there; count is
+		// (FindReplaceDlg.cpp:2704 saves it like the other dialog actions).
 		// Only the dialog controls themselves write the sequence: the menu
 		// commands (F3 repeats, select-and-find) are already captured as
 		// type-2 menu steps — recording both would execute the search twice
 		// per playback step.
-		if (_recordingMacro && dialogInitiated && !pattern.isEmpty())
+		if (_recordingMacro && dialogInitiated)
 		{
 			int execCmd = 0;
 			unsigned opFlags = 0;
@@ -12801,7 +12804,10 @@ void PreviewWindow::addSearchMenu()
 					_macro.append(step);
 				};
 				pushInt(1700, 0); // IDC_FRCOMMAND_INIT
-				pushStr(1601, needle); // IDFINDWHAT
+				// saveInMacro of the original writes an empty IDFINDWHAT for
+				// IDC_CLEAR_ALL even when the field holds text (FindReplaceDlg.cpp:4471)
+				// — and records the clearing with an empty field as well.
+				pushStr(1601, execCmd == 1633 ? QByteArray() : needle); // IDFINDWHAT
 				pushInt(1625, mode == FindDialog::Mode::Extended ? 1 : mode == FindDialog::Mode::Regex ? 2 : 0); // IDNORMAL
 				if (action == FindDialog::Action::Replace || action == FindDialog::Action::ReplaceAll)
 					pushStr(1602, insert); // IDREPLACEWITH

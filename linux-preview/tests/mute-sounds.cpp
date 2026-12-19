@@ -320,6 +320,11 @@ void stageFind(QMainWindow &window)
 	findControl<QRadioButton>(*dialog, "searchModeRegex").setChecked(true);
 	check(clickSearch(*dialog, QStringLiteral("["), "findNext") == 1, "unmuted: an invalid regex rings once on Find Next");
 	check(clickSearch(*dialog, QStringLiteral("["), "countAll") == 1, "unmuted: an invalid regex rings once on Count too");
+	// Notepad_plus.cpp:2480/2554 of the original: both Find All commands check
+	// the invalid expression after the scan — exactly one ring per operation.
+	check(clickSearch(*dialog, QStringLiteral("["), "findAllCurrent") == 1, "unmuted: an invalid regex rings once on Find All in the current document");
+	check(clickSearch(*dialog, QStringLiteral("["), "findAllOpened") == 1, "unmuted: an invalid regex rings once on Find All in the opened documents");
+	check(!findStatusText(*dialog).isEmpty(), "the invalid-regex status of Find All is visible");
 	findControl<QRadioButton>(*dialog, "searchModeNormal").setChecked(true);
 
 	// A replace missing its text rings once; a replace that did replace but
@@ -421,6 +426,8 @@ void stageFind(QMainWindow &window)
 	check(!findStatusText(*dialog).isEmpty(), "muted: the visible status is NOT suppressed with the sound");
 	findControl<QRadioButton>(*dialog, "searchModeRegex").setChecked(true);
 	check(clickSearch(*dialog, QStringLiteral("["), "findNext") == 0, "muted: the invalid regex is silent");
+	check(clickSearch(*dialog, QStringLiteral("["), "findAllCurrent") == 0, "muted: the Find All invalid regex is silent");
+	check(!findStatusText(*dialog).isEmpty(), "muted: the Find All invalid-regex status is still visible");
 	findControl<QRadioButton>(*dialog, "searchModeNormal").setChecked(true);
 	clickSearch(*dialog, QStringLiteral("zzabsent"), "findNext");
 	closeFind(window);

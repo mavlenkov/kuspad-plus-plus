@@ -51,9 +51,9 @@ inline void beep(const QSettings &preferences)
 // single-target operation — rings once (when not muted) and flashes the
 // window even while muted: find/replace missing the text, an invalid regular
 // expression in the operations checking it interactively (find next, replace,
-// replace-all, count, mark-all — Find All of the original never checks it)
-// or replacing into a read-only
-// document. The status ids are the semantic keys of the original
+// replace-all, count, mark-all — and both Find All commands, whose callers
+// Notepad_plus.cpp:2480/2554 check it after the scan) or replacing into a
+// read-only document. The status ids are the semantic keys of the original
 // nativeLang strings, not translations.
 inline bool findNotFound(const char *statusId)
 {

@@ -47,6 +47,7 @@ static void installCrashTrace()
 #include <QTest>
 #include <QTimer>
 #include <QCheckBox>
+#include <QLabel>
 #include <QComboBox>
 #include <QDir>
 #include <QTreeView>
@@ -1437,6 +1438,249 @@ void fileOperations(Editor &e)
 // profile: a Macro with Ctrl+Shift+F9 whose actions prepend UTF-8 text with an
 // XML-escaped ampersand, move the caret left and insert more text; foreign
 // sections travel along to prove they survive.
+
+// Regression of the macro recording review: IDC_CLEAR_ALL is recorded even
+// with an empty find field — and always with an empty IDFINDWHAT step — while
+// menu-command finds (F3/Shift+F3) are captured as type-2 steps only, never
+// duplicated by the type-3 parameter sequence, so a playback executes every
+// recorded find exactly once.
+void clearMarksAndMenuFindRecording(Editor &e)
+{
+	// The modeless dialog and the earlier stages may have switched the active
+	// tab: every document operation here targets the genuinely current page.
+	auto *current = qobject_cast<ScintillaEditBase *>(e.tabs.currentWidget());
+	check(current, "a current document page exists");
+	Editor ed{e.window, e.tabs, *current};
+	Editor &active = ed;
+	const auto findDlg = [&e]() -> QDialog * {
+		auto *dialog = e.window.findChild<QDialog *>(QStringLiteral("findDialog"));
+		check(dialog, "find dialog exists");
+		return dialog;
+	};
+	const auto pump = [] {
+		for (int i = 0; i < 30; ++i)
+			QCoreApplication::processEvents();
+	};
+	const auto indicated = [&](sptr_t pos) {
+		return active.page.send(SCI_INDICATORVALUEAT, 31, pos) != 0;
+	};
+	const auto booked = [&](sptr_t line) {
+		return (active.page.send(SCI_MARKERGET, line) & (1 << 20)) != 0;
+	};
+	const auto closeFind = [&] {
+		if (auto *dialog = findDlg(); dialog->isVisible())
+			dialog->close();
+		pump();
+	};
+	// QDom does not serialize attributes in insertion order, so locate the
+	// macro by its quoted name attribute value rather than a fixed prefix.
+	const auto macroBlock = [](const QByteArray &xml, const char *name) {
+		const int at = xml.indexOf(QByteArray("name=\"") + name + '\"');
+		check(at >= 0, "saved macro present in shortcuts.xml");
+		return xml.mid(at, 1600);
+	};
+	auto menuMacro = [&e](const char *name) -> QAction * {
+		for (auto *menu : e.window.findChildren<QMenu *>())
+			for (auto *item : menu->actions())
+				if (item->text() == QString::fromUtf8(name))
+					return item;
+		return nullptr;
+	};
+	auto markControls = [&]() {
+		auto *dialog = findDlg();
+		auto *what = dialog->findChild<QComboBox *>(QStringLiteral("findWhat"));
+		auto *mark = dialog->findChild<QPushButton *>(QStringLiteral("markAll"));
+		auto *clear = dialog->findChild<QPushButton *>(QStringLiteral("clearMarks"));
+		auto *lines = dialog->findChild<QCheckBox *>(QStringLiteral("bookmarkLine"));
+		check(what && mark && clear && lines, "mark tab controls present");
+		// The modeless dialog outlives the earlier probe stages: a leftover
+		// in-selection scope would divert the first bulk click into the scope
+		// warning instead of marking — normalize it like a fresh dialog.
+		if (auto *inSel = dialog->findChild<QCheckBox *>(QStringLiteral("inSelection")))
+		{
+			inSel->setEnabled(true);
+			inSel->setChecked(false);
+		}
+		struct Controls { QComboBox *what; QPushButton *mark; QPushButton *clear; QCheckBox *lines; };
+		return Controls{what, mark, clear, lines};
+	};
+
+	active.reset("alpha one\nalpha two\n");
+	// Create the marks and the bookmarks outside the recording first.
+	e.run(IDM_SEARCH_MARK);
+	pump();
+	auto ui = markControls();
+	ui.lines->setChecked(true);
+	ui.what->setEditText(QStringLiteral("alpha"));
+	QCoreApplication::processEvents();
+	ui.mark->click();
+	pump();
+	check(indicated(0) && indicated(10), "both words marked before the clearing tests");
+	check(booked(0) || booked(1), "bookmark lines set before the clearing tests");
+
+	// Empty find field: the clearing must be recorded anyway.
+	ui.what->setEditText(QString());
+	QCoreApplication::processEvents();
+	e.run(IDM_MACRO_STARTRECORDINGMACRO);
+	ui.clear->click();
+	pump();
+	e.run(IDM_MACRO_STOPRECORDINGMACRO);
+	check(!indicated(0) && !indicated(10), "the recorded clear executes live");
+	check(!(booked(0) || booked(1)), "the recorded clear removes the bookmark lines");
+	saveMacroWithName(e, QStringLiteral("clr-empty"));
+	const QByteArray blockEmpty = macroBlock(readShortcuts(), "clr-empty");
+	// IDC_FRCOMMAND_EXEC carries the command in its numeric payload — the
+	// serialization of the original is message 1701 with lParam IDC_CLEAR_ALL.
+	check(blockEmpty.contains("message=\"1701\"") && blockEmpty.contains("lParam=\"1633\""),
+		"empty-field clearing is recorded as IDC_CLEAR_ALL");
+
+	// Non-empty field: IDFINDWHAT of the recording is empty regardless.
+	ui.what->setEditText(QStringLiteral("alpha"));
+	QCoreApplication::processEvents();
+	ui.mark->click();
+	pump();
+	check(indicated(0), "marks restored for the non-empty-field recording");
+	e.run(IDM_MACRO_STARTRECORDINGMACRO);
+	ui.clear->click();
+	pump();
+	e.run(IDM_MACRO_STOPRECORDINGMACRO);
+	closeFind();
+	saveMacroWithName(e, QStringLiteral("clr-full"));
+	const QByteArray blockFull = macroBlock(readShortcuts(), "clr-full");
+	check(blockFull.contains("message=\"1701\"") && blockFull.contains("lParam=\"1633\""),
+		"non-empty-field clearing recorded");
+	{
+		// Attribute order inside one Action element is not fixed either —
+		// isolate the 1601 element text and inspect its own attributes.
+		const int at1601 = blockFull.indexOf("message=\"1601\"");
+		check(at1601 >= 0, "IDFINDWHAT step present in the clearing record");
+		const QByteArray el = blockFull.mid(at1601, 220);
+		const int end = el.indexOf("sParam=");
+		check(end >= 0 && el.mid(end, 9) == "sParam=\"\"",
+			"IDFINDWHAT of the clearing is recorded empty even with text in the field");
+	}
+	check(!blockFull.contains("alpha"), "the real field text never leaks into the clearing record");
+
+	// Replaying the saved clearing: marks and bookmarks gone, no undo step.
+	active.reset("alpha one\nalpha two\n");
+	e.run(IDM_SEARCH_MARK);
+	pump();
+	auto ui2 = markControls();
+	ui2.lines->setChecked(true);
+	ui2.what->setEditText(QStringLiteral("alpha"));
+	QCoreApplication::processEvents();
+	ui2.mark->click();
+	pump();
+	closeFind();
+	check(!active.page.send(SCI_CANUNDO), "marking adds no undo step");
+	QAction *replay = menuMacro("clr-full");
+	check(replay, "the freshly saved clearing is in the macro menu");
+	replay->trigger();
+	pump();
+	check(!indicated(0) && !indicated(10), "the replayed clearing removes the highlights");
+	check(!(booked(0) || booked(1)), "the replayed clearing removes the bookmarks");
+	check(!active.page.send(SCI_CANUNDO), "clearing adds no undo step");
+	check(!active.page.send(SCI_GETMODIFY), "clearing never modifies the document");
+
+	// Menu-command finds: a single recorded F3 must replay exactly once.
+	// With several matches ahead, a double execution would land one match
+	// further — the selection position discriminates the counts exactly.
+	active.reset("abXabXab");
+	e.run(IDM_SEARCH_FIND);
+	pump();
+	if (auto *what3 = findDlg()->findChild<QComboBox *>(QStringLiteral("findWhat")))
+	{
+		what3->setEditText(QStringLiteral("ab"));
+		QCoreApplication::processEvents();
+		if (auto *next = findDlg()->findChild<QPushButton *>(QStringLiteral("findNext")))
+			next->click();
+		pump();
+	}
+	closeFind();
+	active.page.send(SCI_SETSEL, 0, 0);
+	QCoreApplication::processEvents();
+	e.run(IDM_MACRO_STARTRECORDINGMACRO);
+	e.run(IDM_SEARCH_FINDNEXT);
+	e.run(IDM_MACRO_STOPRECORDINGMACRO);
+	active.page.send(SCI_SETSEL, 0, 0);
+	QCoreApplication::processEvents();
+	e.run(IDM_MACRO_PLAYBACKRECORDEDMACRO);
+	pump();
+	check(active.page.send(SCI_GETSELECTIONSTART) == 0, "one recorded F3 replays exactly once — the first match, not the second");
+	saveMacroWithName(e, QStringLiteral("menuf3"));
+	const QByteArray blockF3 = macroBlock(readShortcuts(), "menuf3");
+	check(blockF3.contains("type=\"2\""), "the menu F3 is recorded as a menu command step");
+	check(!blockF3.contains("type=\"3\""), "no type-3 duplication of the menu-recorded find");
+
+	// Shift+F3 backward through the menu: same single-execution guarantee.
+	active.page.send(SCI_SETSEL, 8, 8);
+	QCoreApplication::processEvents();
+	e.run(IDM_MACRO_STARTRECORDINGMACRO);
+	e.run(IDM_SEARCH_FINDPREV);
+	// The discrimination is execution-count, not position: a single backward
+	// find from the caret lands wherever one step lands (the adjacent match
+	// ending exactly at the caret is skipped — the same semantics the live
+	// search uses), while a doubled playback would travel one match further.
+	const sptr_t livePrev = active.page.send(SCI_GETSELECTIONSTART);
+	e.run(IDM_MACRO_STOPRECORDINGMACRO);
+	active.page.send(SCI_SETSEL, 8, 8);
+	QCoreApplication::processEvents();
+	e.run(IDM_MACRO_PLAYBACKRECORDEDMACRO);
+	pump();
+	check(active.page.send(SCI_GETSELECTIONSTART) == livePrev,
+		"one recorded Shift+F3 replays exactly once backward — same landing as the live step");
+	saveMacroWithName(e, QStringLiteral("menuprev"));
+	const QByteArray blockPrev = macroBlock(readShortcuts(), "menuprev");
+	check(!blockPrev.contains("type=\"3\""), "no type-3 duplication of the menu-recorded backward find");
+	std::puts("PASS clear-marks recording semantics and single-execution menu-find playback");
+	fflush(stdout);
+}
+
+// After the restart the saved clr-full macro is a menu item of the loaded
+// shortcuts.xml: it still clears marks and bookmarks in one replay.
+void restartClearMarksChecks(Editor &e)
+{
+	auto *current = qobject_cast<ScintillaEditBase *>(e.tabs.currentWidget());
+	check(current, "a current document page exists at restart");
+	Editor ed{e.window, e.tabs, *current};
+	Editor &active = ed;
+	QAction *replay = nullptr;
+	for (auto *menu : e.window.findChildren<QMenu *>())
+		for (auto *item : menu->actions())
+			if (item->text() == QStringLiteral("clr-full"))
+				replay = item;
+	check(replay, "clr-full survived the restart in the macro menu");
+	active.reset("alpha one\nalpha two\n");
+	e.run(IDM_SEARCH_MARK);
+	for (int i = 0; i < 30; ++i)
+		QCoreApplication::processEvents();
+	if (auto *dialog = e.window.findChild<QDialog *>(QStringLiteral("findDialog")))
+	{
+		if (auto *lines = dialog->findChild<QCheckBox *>(QStringLiteral("bookmarkLine")))
+			lines->setChecked(true);
+		if (auto *what = dialog->findChild<QComboBox *>(QStringLiteral("findWhat")))
+		{
+			what->setEditText(QStringLiteral("alpha"));
+			QCoreApplication::processEvents();
+		}
+		if (auto *mark = dialog->findChild<QPushButton *>(QStringLiteral("markAll")))
+			mark->click();
+		for (int i = 0; i < 30; ++i)
+			QCoreApplication::processEvents();
+		dialog->close();
+	}
+	check(active.page.send(SCI_INDICATORVALUEAT, 31, 0), "marks created after the restart");
+	replay->trigger();
+	for (int i = 0; i < 30; ++i)
+		QCoreApplication::processEvents();
+	check(!active.page.send(SCI_INDICATORVALUEAT, 31, 0) && !active.page.send(SCI_INDICATORVALUEAT, 31, 10),
+		"the restarted clr-full replay clears the highlights");
+	check((active.page.send(SCI_MARKERGET, 0) & (1 << 20)) == 0 && (active.page.send(SCI_MARKERGET, 1) & (1 << 20)) == 0,
+		"the restarted clr-full replay clears the bookmarks");
+	std::puts("PASS restart replay of the recorded clear-marks macro");
+	fflush(stdout);
+}
+
 void writeLegacyFixture()
 {
 	const QByteArray xml = QByteArray("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
@@ -1724,14 +1968,14 @@ void legacyChecks(Editor &e)
 	check(!e.page.send(SCI_GETMODIFY), "marking leaves the document unmodified");
 	check(!e.page.send(SCI_CANUNDO), "marking adds no undo step");
 	// Both words carry the indicator, including the one behind the NUL pair.
-	const auto indicated = [&e](sptr_t pos) {
+	const auto indicated = [&](sptr_t pos) {
 		return e.page.send(SCI_INDICATORVALUEAT, 31, pos); // SCE_UNIVERSAL_FOUND_STYLE = 31
 	};
 	check(indicated(firstHit) && indicated(secondHit), "both matches are highlighted, including after NUL");
 	// Bookmarked lines: the mark fixture sets IDF_MARKLINE_CHECK.
 	const int markLine1 = e.page.send(SCI_LINEFROMPOSITION, firstHit);
 	const int markLine2 = e.page.send(SCI_LINEFROMPOSITION, secondHit);
-	const auto booked = [&e](sptr_t line) {
+	const auto booked = [&](sptr_t line) {
 		return (e.page.send(SCI_MARKERGET, line) & (1 << 20)) != 0; // NppBookmarks::marker of the port
 	};
 	check(booked(markLine1) || booked(markLine2), "bookmark lines set by the mark macro");
@@ -2002,6 +2246,7 @@ void verify()
 			{
 				legacyChecks(editor);
 				restartFileMacroChecks(editor);
+				restartClearMarksChecks(editor);
 				shortwriteChecks(editor);
 				::_exit(0);
 			}
@@ -2020,6 +2265,7 @@ void verify()
 			backToBackNames(editor);
 			writeLegacyFixture();
 			fileOperations(editor);
+			clearMarksAndMenuFindRecording(editor);
 			// Marker for the harness: the first stage completed and the restart
 			// stage may now verify the freshly written fixture.
 			std::puts("PASS macro first stage, fixture written");
