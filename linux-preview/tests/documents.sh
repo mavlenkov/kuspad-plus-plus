@@ -1097,6 +1097,14 @@ if [[ $probe == searching ]]; then
     regexerrcfg="$case_dir/search-regexerrcfg"
     ini_env "$regexerrcfg"
     run_probe "$regexerrcfg" results-regex-error english sample.txt
+    # Two views with independent files: the error header counts the main view.
+    twoviewcfg="$case_dir/search-twoviewcfg"
+    ini_env "$twoviewcfg"
+    run_probe "$twoviewcfg" results-regex-twoview english sample.txt
+    # Injected engine failure: the partial group rolls back without a header.
+    injectcfg="$case_dir/search-injectcfg"
+    ini_env "$injectcfg"
+    NPP_PREVIEW_FINDALL_ERROR=search-failed run_probe "$injectcfg" results-error-inject english sample.txt
     exit 0
 fi
 export NPP_UI_LANGUAGE=${NPP_UI_LANGUAGE:-russian}

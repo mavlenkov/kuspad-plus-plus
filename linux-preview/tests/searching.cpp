@@ -853,6 +853,140 @@ void stageResultsRegexError(QMainWindow &window)
 	std::puts("PASS invalid-regex Find All keeps the group, the previous results and the error status");
 }
 
+
+// Activates the main view document and clones it into the other view, leaving
+// the dialog interaction to the caller.
+inline void activateMainAndClone(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
+{
+	auto *page = main.currentWidget();
+	window.activateWindow();
+	QApplication::processEvents();
+	main.setCurrentWidget(page);
+	page->setFocus();
+	QApplication::processEvents();
+	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	for (int i = 0; i < 30; ++i)
+		QCoreApplication::processEvents();
+}
+
+// nbUniqueBuffers of the original (Notepad_plus.cpp:2441): the error header of
+// Find All in opened documents counts every tab of the MAIN view upfront plus
+// only the successfully scanned unique documents of the other view. With the
+// second view active and the scan breaking on the first document, the header
+// is "of 1" — the one tab of the main view — never the total document count.
+void stageResultsRegexTwoView(QMainWindow &window)
+{
+	auto &page = editor(window);
+	resetEditor(page, "alpha one\nalpha two\n");
+	// An independent second document moved into the other view.
+	command(window, IDM_FILE_NEW);
+	settle();
+	auto &beta = editor(window);
+	resetEditor(beta, "beta three\nbeta four\n");
+	command(window, IDM_VIEW_GOTO_ANOTHER_VIEW);
+	settle(200);
+	auto *main = window.findChild<QTabWidget *>("mainDocumentTabs");
+	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
+	check(main && sub, "both document views exist");
+	check(sub->count() == 1, "the second document moved into the other view");
+	check(main->count() >= 1, "the first document stays in the main view");
+	// Activate the second view: the scan order of the port starts there, yet
+	// the error counter must follow the original main-first arithmetic.
+	auto *betaPage = sub->currentWidget();
+	window.activateWindow();
+	QApplication::processEvents();
+	sub->setCurrentWidget(betaPage);
+	betaPage->setFocus();
+	QApplication::processEvents();
+
+	openFind(window);
+	auto &dialog = findDialog(window);
+	auto *find = dialog.findChild<QComboBox *>("findWhat");
+	auto *regex = dialog.findChild<QRadioButton *>("searchModeRegex");
+	regex->setChecked(true);
+	QApplication::processEvents();
+	find->setEditText(QStringLiteral("["));
+	QApplication::processEvents();
+	auto *allOpen = dialog.findChild<QPushButton *>("findAllOpened");
+	check(allOpen && allOpen->isEnabled(), "find all in opened documents enabled");
+	allOpen->click();
+	settle(400);
+
+	auto *dock = window.findChild<QWidget *>("searchResults");
+	check(dock && dock->isVisible(), "results dock visible after the error scan");
+	auto *tree = dock->findChild<QTreeView *>();
+	const auto model = tree->model();
+	check(model && model->rowCount() == 1, "the error group landed");
+	const QString title = model->data(model->index(0, 0)).toString();
+	std::printf("FACT twoview-title=[%s]\n", title.toUtf8().constData());
+	check(title.contains(QStringLiteral("of 1 searched")), "the error header counts the main view only — not both files");
+	check(!title.contains(QStringLiteral("of 2 searched")), "the total document count never leaks into the error header");
+
+	// A valid regex over the same two documents: both scanned, header of 2.
+	find->setEditText(QStringLiteral("a"));
+	QApplication::processEvents();
+	auto *normal = dialog.findChild<QRadioButton *>("searchModeNormal");
+	normal->setChecked(true);
+	QApplication::processEvents();
+	allOpen->click();
+	settle(400);
+	const QString okTitle = model->data(model->index(0, 0)).toString();
+	std::printf("FACT twoview-oktitle=[%s]\n", okTitle.toUtf8().constData());
+	check(okTitle.contains(QStringLiteral("of 2 searched")), "the successful scan counts every unique document");
+
+	// A clone in the other view must not double the count: clone the alpha
+	// document, scan again — still two unique documents in the header.
+	activateMainAndClone(window, *main, *sub);
+	find->setEditText(QStringLiteral("a"));
+	QApplication::processEvents();
+	allOpen->click();
+	settle(400);
+	const QString cloneTitle = model->data(model->index(0, 0)).toString();
+	std::printf("FACT twoview-clonetitle=[%s]\n", cloneTitle.toUtf8().constData());
+	check(cloneTitle.contains(QStringLiteral("of 2 searched")), "a clone never doubles the unique document count");
+	closeFind(window);
+	std::puts("PASS two-view error header, successful count and clone deduplication");
+}
+
+// The other-error branch: an engine failure (injected through the environment
+// for the regression) rolls the partial group back — no false header lands in
+// the panel and the previous results stay exactly as they were.
+void stageResultsErrorInject(QMainWindow &window)
+{
+	// The injection env is process-wide; disarm it for the reference scan and
+	// arm it again for the failing one — qgetenv is read on every scan.
+	qunsetenv("NPP_PREVIEW_FINDALL_ERROR");
+	auto &page = editor(window);
+	resetEditor(page, "alpha one\nalpha two\n");
+	openFind(window);
+	auto &dialog = findDialog(window);
+	auto *find = dialog.findChild<QComboBox *>("findWhat");
+	find->setEditText(QStringLiteral("alpha"));
+	QApplication::processEvents();
+	auto *all = dialog.findChild<QPushButton *>("findAllCurrent");
+	all->click();
+	settle(400);
+	auto *dock = window.findChild<QWidget *>("searchResults");
+	auto *tree = dock->findChild<QTreeView *>();
+	const auto model = tree->model();
+	check(model && model->rowCount() == 1, "the good group exists before the failure");
+	const QString goodTitle = model->data(model->index(0, 0)).toString();
+
+	// Arm the injection: the next scan fails as an engine error.
+	qputenv("NPP_PREVIEW_FINDALL_ERROR", "search-failed");
+	find->setEditText(QStringLiteral("alpha"));
+	QApplication::processEvents();
+	all->click();
+	settle(400);
+	check(model->rowCount() == 1, "an engine failure never lands a false group header");
+	check(model->data(model->index(0, 0)).toString() == goodTitle, "the previous group survives the rollback untouched");
+	auto *status = dialog.findChild<QLabel *>("findStatus");
+	check(status && !status->text().isEmpty(), "the failure status is still visible");
+	std::printf("FACT inject-status=[%s]\n", status->text().toUtf8().constData());
+	closeFind(window);
+	std::puts("PASS engine-failure rollback keeps the panel free of false groups");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -872,6 +1006,8 @@ void verify(QMainWindow &window)
 	else if (stage == "results-click-split") stageResultsClick(window, false);
 	else if (stage == "results-scroll") stageResultsScroll(window);
 	else if (stage == "results-regex-error") stageResultsRegexError(window);
+	else if (stage == "results-regex-twoview") stageResultsRegexTwoView(window);
+	else if (stage == "results-error-inject") stageResultsErrorInject(window);
 	else qFatal("Searching: unknown stage");
 	std::fflush(stdout);
 	std::exit(0);
