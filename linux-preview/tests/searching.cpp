@@ -3,6 +3,7 @@
 // monospaced find field and the one-entry-per-found-line result merging.
 #include "ScintillaEditBase.h"
 #include "menuCmdID.h"
+#include "findall-error.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -864,6 +865,9 @@ inline void activateMainAndClone(QMainWindow &window, QTabWidget &main, QTabWidg
 	main.setCurrentWidget(page);
 	page->setFocus();
 	QApplication::processEvents();
+	// Without the focus the activation is not real and the clone would follow
+	// the wrong view — the regression must fail then, never pass coincidentally.
+	check(page->hasFocus(), "the main view is really active for the clone");
 	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
 	for (int i = 0; i < 30; ++i)
 		QCoreApplication::processEvents();
@@ -948,43 +952,130 @@ void stageResultsRegexTwoView(QMainWindow &window)
 	std::puts("PASS two-view error header, successful count and clone deduplication");
 }
 
-// The other-error branch: an engine failure (injected through the environment
-// for the regression) rolls the partial group back — no false header lands in
-// the panel and the previous results stay exactly as they were.
-void stageResultsErrorInject(QMainWindow &window)
+// The error-side decision logic of the production findAll, exercised through
+// the exact shipped functions of findall-error.h — no fault injection exists
+// inside the program itself.
+void stageErrorDecisions(QMainWindow &)
 {
-	// The injection env is process-wide; disarm it for the reference scan and
-	// arm it again for the failing one — qgetenv is read on every scan.
-	qunsetenv("NPP_PREVIEW_FINDALL_ERROR");
+	using NppFindAllError::keepsGroup;
+	using NppFindAllError::ScanEntry;
+	using NppFindAllError::openedFilesErrorCount;
+	check(keepsGroup("find-status-invalid-re"), "the invalid regex keeps its results group");
+	check(!keepsGroup("find-status-search-failed"), "an engine failure rolls the group back");
+	check(!keepsGroup("search.result-read-failed"), "a read failure rolls the group back");
+	check(!keepsGroup("find-status-cannot-find"), "a plain miss never lands in this branch");
+	check(!keepsGroup(nullptr), "a null status is safe");
+
+	// The reported asymmetric branch: one non-empty main document, one empty
+	// document in the active second view — the original errors inside the main
+	// scan before reaching anything else: of 1.
+	check(openedFilesErrorCount(1, {{true, false}, {false, true}}) == 1,
+		"non-empty main plus empty active other counts the main view only");
+	// Asymmetric geometry: two main tabs, one empty document in the active
+	// second view — still the main total, never plus the unreached empty one.
+	check(openedFilesErrorCount(2, {{true, false}, {true, false}, {false, true}}) == 2,
+		"two main tabs plus empty active other counts exactly the main tabs");
+	// Every main document empty: the scan reaches the other view — empty
+	// documents there count until the first non-empty one.
+	check(openedFilesErrorCount(1, {{true, true}, {false, true}, {false, false}}) == 2,
+		"empty main scans through, empty others count up to the erroring one");
+	check(openedFilesErrorCount(1, {{true, true}, {false, false}, {false, true}}) == 1,
+		"the first non-empty other document is never counted");
+	// All-empty geometry never produces the error branch in practice, but the
+	// arithmetic stays total for completeness.
+	check(openedFilesErrorCount(2, {{true, true}, {false, true}}) == 3,
+		"all-empty scans count every unique document");
+	std::puts("PASS error-decision logic: group discrimination and the main-first error counter");
+}
+
+
+// Integration of the reported asymmetric geometry through the real dialog:
+// two non-empty tabs in the main view, one empty document alone in the active
+// second view — the invalid-regex scan errors inside the main scan of the
+// original order, so the header counts exactly the two main tabs.
+void stageResultsRegexAsym(QMainWindow &window)
+{
 	auto &page = editor(window);
 	resetEditor(page, "alpha one\nalpha two\n");
+	command(window, IDM_FILE_NEW);
+	settle();
+	resetEditor(editor(window), "gamma five\ngamma six\n");
+	// The second main tab stays in the main view; the empty new document moves.
+	command(window, IDM_FILE_NEW);
+	settle();
+	command(window, IDM_VIEW_GOTO_ANOTHER_VIEW);
+	settle(200);
+	auto *main = window.findChild<QTabWidget *>("mainDocumentTabs");
+	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
+	check(main && sub, "both document views exist");
+	check(main->count() == 2, "two tabs in the main view");
+	check(sub->count() == 1, "the empty document alone in the second view");
+	auto *emptyPage = sub->currentWidget();
+	check(emptyPage, "the empty page is current in the second view");
+	window.activateWindow();
+	QApplication::processEvents();
+	sub->setCurrentWidget(emptyPage);
+	emptyPage->setFocus();
+	QApplication::processEvents();
+	// The whole point of the reported geometry is the ACTIVE second view —
+	// without the focus the scan order starts in the main view and the
+	// regression would pass without exercising the asymmetric branch at all.
+	check(emptyPage->hasFocus(), "the second view is really the active one");
+
 	openFind(window);
 	auto &dialog = findDialog(window);
 	auto *find = dialog.findChild<QComboBox *>("findWhat");
-	find->setEditText(QStringLiteral("alpha"));
+	dialog.findChild<QRadioButton *>("searchModeRegex")->setChecked(true);
 	QApplication::processEvents();
-	auto *all = dialog.findChild<QPushButton *>("findAllCurrent");
-	all->click();
+	find->setEditText(QStringLiteral("["));
+	QApplication::processEvents();
+	auto *allOpen = dialog.findChild<QPushButton *>("findAllOpened");
+	allOpen->click();
 	settle(400);
 	auto *dock = window.findChild<QWidget *>("searchResults");
-	auto *tree = dock->findChild<QTreeView *>();
-	const auto model = tree->model();
-	check(model && model->rowCount() == 1, "the good group exists before the failure");
-	const QString goodTitle = model->data(model->index(0, 0)).toString();
+	const auto model = dock->findChild<QTreeView *>()->model();
+	const QString title = model->data(model->index(0, 0)).toString();
+	std::printf("FACT asym-title=[%s]\n", title.toUtf8().constData());
+	check(title.contains(QStringLiteral("of 2 searched")), "asymmetric geometry: the error header counts exactly the main tabs");
+	check(!title.contains(QStringLiteral("of 3 searched")), "the unreached empty document never enters the error count");
 
-	// Arm the injection: the next scan fails as an engine error.
-	qputenv("NPP_PREVIEW_FINDALL_ERROR", "search-failed");
+	// The clone regression on the same geometry: clone a main document into
+	// the second view — the count still follows the main view alone. The
+	// modeless dialog competes for the focus the view activation needs, so it
+	// is closed for the rearrangement and reopened afterwards. loadBufferIntoView
+	// of the original (Notepad_plus.cpp:4930-4946) replaces the single clean
+	// untitled document of the target view, so the empty draft is consumed by
+	// the incoming clone and the second view keeps one tab.
+	closeFind(window);
+	const auto clonedPointer = static_cast<ScintillaEditBase *>(main->currentWidget())->send(SCI_GETDOCPOINTER);
+	activateMainAndClone(window, *main, *sub);
+	std::printf("FACT asym-afterclone main=%d sub=%d\n", main->count(), sub->count());
+	check(sub->count() == 1, "the clone replaces the empty draft of the second view");
+	const auto peerPointer = static_cast<ScintillaEditBase *>(sub->currentWidget())->send(SCI_GETDOCPOINTER);
+	check(peerPointer == clonedPointer && peerPointer != 0, "the second view holds the clone of the main document");
+	openFind(window);
+	settle();
+	dialog.findChild<QRadioButton *>("searchModeRegex")->setChecked(true);
+	QApplication::processEvents();
+	find->setEditText(QStringLiteral("["));
+	QApplication::processEvents();
+	allOpen->click();
+	settle(400);
+	const QString cloneTitle = model->data(model->index(0, 0)).toString();
+	std::printf("FACT asym-clonetitle=[%s]\n", cloneTitle.toUtf8().constData());
+	check(cloneTitle.contains(QStringLiteral("of 2 searched")), "a clone never inflates the error count either");
+	// The successful scan over the same geometry: the clone is deduplicated, so
+	// the searched count is the two unique documents — never three.
 	find->setEditText(QStringLiteral("alpha"));
 	QApplication::processEvents();
-	all->click();
+	allOpen->click();
 	settle(400);
-	check(model->rowCount() == 1, "an engine failure never lands a false group header");
-	check(model->data(model->index(0, 0)).toString() == goodTitle, "the previous group survives the rollback untouched");
-	auto *status = dialog.findChild<QLabel *>("findStatus");
-	check(status && !status->text().isEmpty(), "the failure status is still visible");
-	std::printf("FACT inject-status=[%s]\n", status->text().toUtf8().constData());
+	const QString okTitle = model->data(model->index(0, 0)).toString();
+	std::printf("FACT asym-oktitle=[%s]\n", okTitle.toUtf8().constData());
+	check(okTitle.contains(QStringLiteral("of 2 searched")) && !okTitle.contains(QStringLiteral("of 3 searched")),
+		"the successful scan deduplicates the clone in the second view");
 	closeFind(window);
-	std::puts("PASS engine-failure rollback keeps the panel free of false groups");
+	std::puts("PASS asymmetric two-view error header and clone regression");
 }
 
 void verify(QMainWindow &window)
@@ -1007,7 +1098,8 @@ void verify(QMainWindow &window)
 	else if (stage == "results-scroll") stageResultsScroll(window);
 	else if (stage == "results-regex-error") stageResultsRegexError(window);
 	else if (stage == "results-regex-twoview") stageResultsRegexTwoView(window);
-	else if (stage == "results-error-inject") stageResultsErrorInject(window);
+	else if (stage == "results-error-decisions") stageErrorDecisions(window);
+	else if (stage == "results-regex-asym") stageResultsRegexAsym(window);
 	else qFatal("Searching: unknown stage");
 	std::fflush(stdout);
 	std::exit(0);

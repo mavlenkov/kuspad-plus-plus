@@ -134,6 +134,7 @@
 #include "project-panel.h"
 #include "editor-toolbar.h"
 #include "find-dialog.h"
+#include "findall-error.h"
 #include "find-chars-in-range.h"
 #include "incremental-find.h"
 #include "change-history.h"
@@ -12240,29 +12241,28 @@ QString PreviewWindow::findAll(const QByteArray &needle, unsigned mode, unsigned
 	if (allDocuments)
 		flags &= ~FindDialog::InSelection;
 	const auto files = allDocuments ? uniqueDocuments() : QList<DocumentPage *>{currentDocument()};
-	// nbUniqueBuffers of the original (Notepad_plus.cpp:2441): every tab of the
-	// main view is counted upfront — even ones never reached before an error —
-	// while a document of the other view joins the count only after its scan
-	// completed successfully, clones deduplicated. The scan order itself is
-	// unchanged; the counter matters only for the error header.
+	// nbUniqueBuffers of the original (Notepad_plus.cpp:2441): the original
+	// always scans the main view first, so the error header is computed
+	// logically in that order — the result order of the successful scans is
+	// untouched and nothing is scanned twice. The entries mirror the unique
+	// documents: main membership decides the upfront counting, emptiness
+	// decides whether the scan would even compile the regex.
 	QSet<DocumentState *> mainDocs;
+	QVector<NppFindAllError::ScanEntry> entries;
 	if (allDocuments)
+	{
 		for (int i = 0; i < _views[0]->count(); ++i)
 			if (auto *page = static_cast<DocumentPage *>(_views[0]->widget(i)))
 				mainDocs.insert(page->doc.get());
-	int otherScanned = 0;
+		for (auto *page : files)
+			entries.append({mainDocs.contains(page->doc.get()), page->send(SCI_GETLENGTH) == 0});
+	}
 	for (auto *page : files)
 	{
 		_results->beginFile(page, page->doc->path.isEmpty() ? page->name() : page->doc->path, page->doc->path);
-		auto *error = _matches(page, mode, flags, needle.constData(), MatchDetails::LineExcerpt, _results, &SearchResults::receive);
-		// Regression-test fault injection: the in-memory scan never yields the
-		// read/engine failures of the file scans in practice, so a probe can
-		// force the other-error branch through the environment.
-		if (!error && qgetenv("NPP_PREVIEW_FINDALL_ERROR") == "search-failed")
-			error = "find-status-search-failed";
-		if (error)
+		if (auto *error = _matches(page, mode, flags, needle.constData(), MatchDetails::LineExcerpt, _results, &SearchResults::receive))
 		{
-			if (QByteArrayView(error) == "find-status-invalid-re")
+			if (NppFindAllError::keepsGroup(error))
 			{
 				// Notepad_plus.cpp:2473-2484/2546-2557 of the original:
 				// finishFilesSearch and putFindResult run even when the scan
@@ -12272,7 +12272,7 @@ QString PreviewWindow::findAll(const QByteArray &needle, unsigned mode, unsigned
 				// search. Only then does the caller report the FSNotFound regex
 				// error — one sound and one flash per operation, never per
 				// document, since the scan stops at the error.
-				finishFindAll(allDocuments ? _views[0]->count() + otherScanned : 1);
+				finishFindAll(allDocuments ? NppFindAllError::openedFilesErrorCount(_views[0]->count(), entries) : 1);
 			}
 			else
 				// Every other failure — engine errors, the read failures of the
@@ -12282,8 +12282,6 @@ QString PreviewWindow::findAll(const QByteArray &needle, unsigned mode, unsigned
 			findStatusFeedback(error);
 			return NppSearchMessages::text(error);
 		}
-		if (!mainDocs.contains(page->doc.get()))
-			++otherScanned;
 	}
 	return finishFindAll(files.size());
 }

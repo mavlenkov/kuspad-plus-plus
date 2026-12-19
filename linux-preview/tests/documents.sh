@@ -1101,10 +1101,14 @@ if [[ $probe == searching ]]; then
     twoviewcfg="$case_dir/search-twoviewcfg"
     ini_env "$twoviewcfg"
     run_probe "$twoviewcfg" results-regex-twoview english sample.txt
-    # Injected engine failure: the partial group rolls back without a header.
-    injectcfg="$case_dir/search-injectcfg"
-    ini_env "$injectcfg"
-    NPP_PREVIEW_FINDALL_ERROR=search-failed run_probe "$injectcfg" results-error-inject english sample.txt
+    # The error-decision logic unit-tested through the shipped functions.
+    decisioncfg="$case_dir/search-decisioncfg"
+    ini_env "$decisioncfg"
+    run_probe "$decisioncfg" results-error-decisions english sample.txt
+    # Asymmetric geometry: two main tabs, one empty document in active other.
+    asymcfg="$case_dir/search-asymcfg"
+    ini_env "$asymcfg"
+    run_probe "$asymcfg" results-regex-asym english sample.txt
     exit 0
 fi
 export NPP_UI_LANGUAGE=${NPP_UI_LANGUAGE:-russian}
