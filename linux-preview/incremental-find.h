@@ -230,6 +230,9 @@ public:
 			run(false, true);
 		});
 		connect(_close, &QToolButton::clicked, this, [this] { dismiss(); });
+		// The very first show already carries the state of the mode: a dark
+		// desktop paints the control colors before any query was ever typed.
+		applyErrorTint();
 		hide();
 	}
 
@@ -350,25 +353,32 @@ private:
 	// setting being a dead write.
 	void applyErrorTint()
 	{
-		if (!_notFound)
-		{
-			_field->setStyleSheet(QString());
-			return;
-		}
-		// The two faces of the original's not-found feedback, WM_CTLCOLOREDIT
-		// of FindReplaceDlg.cpp: LIGHT mode is the fixed BCKGRD_COLOR/TXT_COLOR
-		// pair of NppConstants.h — background #ff6666, text white — while an
-		// effective dark mode answers onCtlColorError: the tone's error
-		// background with the tone's own text color.
+		// WM_CTLCOLOREDIT of the original FindIncrementDlg, in full:
+		// an effective dark mode paints the field through the dark machinery
+		// in EVERY state — the softer control background with the tone text of
+		// onCtlColorCtrl for the normal (empty or found) query, the tone error
+		// pair of onCtlColorError for the failure — while light mode keeps the
+		// system look for the normal state and the fixed #ff6666/white pair of
+		// NppConstants.h for the failure.
 		const QByteArray darkKey = qApp ? qApp->property("nppDarkErrorBackground").toByteArray() : QByteArray();
 		if (!darkKey.isEmpty())
 		{
 			const QByteArray darkText = qApp->property("nppDarkErrorText").toByteArray();
-			_field->setStyleSheet(QStringLiteral("background-color: %1; color: %2")
-				.arg(QString::fromLatin1(darkKey), QString::fromLatin1(darkText.isEmpty() ? QByteArray("#e0e0e0") : darkText)));
+			const QString text = QString::fromLatin1(darkText.isEmpty() ? QByteArray("#e0e0e0") : darkText);
+			if (_notFound)
+				_field->setStyleSheet(QStringLiteral("background-color: %1; color: %2").arg(QString::fromLatin1(darkKey), text));
+			else
+			{
+				const QByteArray control = qApp->property("nppDarkControlBackground").toByteArray();
+				_field->setStyleSheet(QStringLiteral("background-color: %1; color: %2")
+					.arg(QString::fromLatin1(control.isEmpty() ? QByteArray("#383838") : control), text));
+			}
+			return;
 		}
-		else
+		if (_notFound)
 			_field->setStyleSheet(QStringLiteral("background-color: #ff6666; color: #ffffff"));
+		else
+			_field->setStyleSheet(QString());
 	}
 
 	void run(bool advance, bool forwardDirection, bool caseChanged = false)

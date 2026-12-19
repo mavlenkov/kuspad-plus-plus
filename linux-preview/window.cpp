@@ -5456,6 +5456,11 @@ void PreviewWindow::applyDarkMode()
 			.arg(colors.errorBackground & 0xFFFFFF, 6, 16, QLatin1Char('0')).toLatin1()));
 		qApp->setProperty("nppDarkErrorText", QByteArray(QStringLiteral("#%1")
 			.arg(colors.text & 0xFFFFFF, 6, 16, QLatin1Char('0')).toLatin1()));
+		// The normal state of the same field is onCtlColorCtrl of the original:
+		// the softer control background with the same tone text — published
+		// for the very first show before any search has ever run.
+		qApp->setProperty("nppDarkControlBackground", QByteArray(QStringLiteral("#%1")
+			.arg(colors.softerBackground & 0xFFFFFF, 6, 16, QLatin1Char('0')).toLatin1()));
 	}
 	else
 	{
@@ -5475,6 +5480,7 @@ void PreviewWindow::applyDarkMode()
 		}
 		qApp->setProperty("nppDarkErrorBackground", QByteArray());
 		qApp->setProperty("nppDarkErrorText", QByteArray());
+		qApp->setProperty("nppDarkControlBackground", QByteArray());
 	}
 	if (target != qApp->palette())
 	{

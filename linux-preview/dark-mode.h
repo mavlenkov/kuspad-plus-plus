@@ -102,7 +102,10 @@ inline constexpr auto toneKey = "DarkMode/ColorTone";
 inline constexpr auto darkThemeKey = "DarkMode/DarkThemeName";
 inline constexpr auto lightThemeKey = "DarkMode/LightThemeName";
 // The twelve customized colors carry the attribute names of the original
-// GUIConfig DarkMode element, so the mapping never needs a legend.
+// GUIConfig DarkMode element in the original's own camelCase spelling, so
+// the mapping never needs a legend. The VALUES are plain RGB integers
+// (0xRRGGBB, the Qt convention) — not the byte-reversed COLORREF the Windows
+// original persists — because nothing outside this feature reads them.
 inline constexpr auto customKeys = {
 	"DarkMode/CustomColorMain",         // background — content background
 	"DarkMode/CustomColorActive",       // softerBackground — control background

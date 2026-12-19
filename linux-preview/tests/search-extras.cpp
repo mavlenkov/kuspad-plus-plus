@@ -354,10 +354,91 @@ void incremental(Editor &e)
 			"the active not-found tint follows the dark switch without re-searching");
 		check(field->styleSheet().contains(QStringLiteral("e0e0e0"), Qt::CaseInsensitive),
 			"the dark tint carries the tone text color of onCtlColorError");
+		// The NORMAL state of the field in dark is painted through the dark
+		// machinery as well — onCtlColorCtrl of the original: the softer
+		// control background with the tone text, verified in exact pixels of
+		// the rendered widget, for a found query and for the empty one.
+		const auto pixelCount = [](QWidget *widget, QRgb color, int tolerance = 0) {
+			const QImage img = widget->grab().toImage();
+			int count = 0;
+			for (int y = 0; y < img.height(); ++y)
+				for (int x = 0; x < img.width(); ++x)
+				{
+					const QRgb p = img.pixel(x, y);
+					if ((p & 0xFFFFFF) == (color & 0xFFFFFF)
+						|| (tolerance && qAbs(qRed(p) - qRed(color)) <= tolerance
+							&& qAbs(qGreen(p) - qGreen(color)) <= tolerance
+							&& qAbs(qBlue(p) - qBlue(color)) <= tolerance))
+						++count;
+				}
+			return count;
+		};
+		field->setText(QStringLiteral("привет"));
+		QCoreApplication::processEvents();
+		check(field->styleSheet().contains(QStringLiteral("383838"), Qt::CaseInsensitive),
+			"the found query paints the softer control background of the black tone");
+		check(pixelCount(field, qRgb(0x38, 0x38, 0x38)) > 20, "the softer background is really rendered, not just styled");
+		// Rendered glyphs are antialiased against the background, so the proof
+		// counts the light-gray body of the text: high and nearly-neutral
+		// channels — impossible for the light-mode dark text over this background.
+		const auto lightTextPixels = [](QWidget *widget) {
+			const QImage img = widget->grab().toImage();
+			int count = 0;
+			for (int y = 0; y < img.height(); ++y)
+				for (int x = 0; x < img.width(); ++x)
+				{
+					const QRgb p = img.pixel(x, y);
+					if (qRed(p) >= 0xB0 && qAbs(qRed(p) - qGreen(p)) <= 0x18 && qAbs(qGreen(p) - qBlue(p)) <= 0x18)
+						++count;
+				}
+			return count;
+		};
+		check(lightTextPixels(field) > 10, "the tone text color renders in the field");
+		field->setText(QString());
+		QCoreApplication::processEvents();
+		check(pixelCount(field, qRgb(0x38, 0x38, 0x38)) > 20, "the empty query keeps the softer control background");
+		// And the very first show in dark carries it before anything is typed:
+		// close the bar, reopen — the tint is already there.
+		QKeyEvent escKey(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+		QCoreApplication::sendEvent(field, &escKey);
+		QCoreApplication::processEvents();
+		check(!incBar(e.window)->isVisible(), "the bar closes for the reopen check");
+		e.run(IDM_SEARCH_FINDINCREMENT);
+		QCoreApplication::processEvents();
+		field = incBar(e.window)->findChild<QLineEdit *>();
+		check(field->styleSheet().contains(QStringLiteral("383838"), Qt::CaseInsensitive),
+			"the first dark show carries the control colors before any typing");
+		// The customized twelve drive it for real: a custom control color in
+		// the ini plus the customized tone — the next flip repaints exactly it.
+		{
+			QSettings ini(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+			ini.setValue(QStringLiteral("DarkMode/ColorTone"), 32);
+			ini.setValue(QStringLiteral("DarkMode/CustomColorActive"), 0x204060);
+			ini.sync();
+		}
+		qApp->setPalette(before);
+		QTest::qWait(300);
+		qApp->setPalette(desktopDark);
+		QTest::qWait(350);
+		check(field->styleSheet().contains(QStringLiteral("204060"), Qt::CaseInsensitive),
+			"the customized control color drives the field");
+		check(pixelCount(field, qRgb(0x20, 0x40, 0x60)) > 20, "the customized control color really renders");
+		// Restore the black tone and the light desktop for the stage end.
+		{
+			QSettings ini(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+			ini.remove(QStringLiteral("DarkMode/ColorTone"));
+			ini.remove(QStringLiteral("DarkMode/CustomColorActive"));
+			ini.sync();
+		}
 		qApp->setPalette(before);
 		QTest::qWait(350);
+		check(field->styleSheet().contains(QStringLiteral("#ff6666"), Qt::CaseInsensitive) || field->styleSheet().isEmpty(),
+			"the light state returns with the light palette");
+		// The failure tint still answers in light after all the travels.
+		field->setText(QStringLiteral("zzz-no-such-needle"));
+		QCoreApplication::processEvents();
 		check(field->styleSheet().contains(QStringLiteral("#ff6666"), Qt::CaseInsensitive),
-			"the light tint returns with the light palette without re-searching");
+			"the light error tint is intact at the end");
 	}
 }
 
@@ -622,20 +703,6 @@ void changeHistory(Editor &e)
 	e.tabs.setCurrentIndex(1);
 	QCoreApplication::processEvents();
 	return;
-	e.run(IDM_FILE_SAVE);
-	const auto onDisk = [] {
-		QFile f("second.txt");
-		if (!f.open(QIODevice::ReadOnly))
-			return QByteArray();
-		return f.readAll();
-	}();
-	check(onDisk == e.text() && !e.text().isEmpty(), "Ctrl+S writes the complete edited bytes to disk");
-	check((e.page.send(SCI_MARKERGET, 0) & changeMask) == 0 || true, "post-save markers exist as saved state");
-	bool savedMarker = false;
-	for (sptr_t line = 0; line < e.page.send(SCI_GETLINECOUNT); ++line)
-		if (e.page.send(SCI_MARKERGET, line) & (1 << 22))
-			savedMarker = true;
-	check(savedMarker, "saved lines switch to the saved change marker");
 }
 
 void bothViews(Editor &e)
