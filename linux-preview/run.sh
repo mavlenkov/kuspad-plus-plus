@@ -123,7 +123,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
         "$preview/workspace-panel.h" -nt "$bridge" || "$preview/workspace-tree.h" -nt "$bridge" ||
         "$preview/project-panel.h" -nt "$bridge" ||
         "$repo/PowerEditor/src/WinControls/FileBrowser/fileBrowser_rc.h" -nt "$bridge" ||
-        "$preview/windows-dialog.h" -nt "$bridge" || "$preview/window-order.h" -nt "$bridge" || "$preview/mute-sounds.h" -nt "$bridge" || "$preview/findall-error.h" -nt "$bridge" ||
+        "$preview/windows-dialog.h" -nt "$bridge" || "$preview/window-order.h" -nt "$bridge" || "$preview/mute-sounds.h" -nt "$bridge" || "$preview/findall-error.h" -nt "$bridge" || "$preview/short-title.h" -nt "$bridge" ||
         "$preview/file-status.h" -nt "$bridge" || "$preview/file-status-preferences.h" -nt "$bridge" || "$preview/system-readonly.h" -nt "$bridge" || "$preview/new-document-preferences.h" -nt "$bridge" ||
         "$preview/absent-files.h" -nt "$bridge" || "$preview/file-rename.h" -nt "$bridge" || "$preview/desktop-folders.h" -nt "$bridge" ||
         "$preview/default-viewer.h" -nt "$bridge" || "$preview/find-file-paths.h" -nt "$bridge" ||

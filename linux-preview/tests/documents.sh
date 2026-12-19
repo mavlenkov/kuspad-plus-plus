@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == mute-sounds || $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 || $probe == margins || $probe == document-peeker ]]; then
+if [[ $probe == mute-sounds || $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 || $probe == margins || $probe == document-peeker || $probe == short-title ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -2250,6 +2250,42 @@ if [[ $probe == mute-sounds ]]; then
     corruptcfg=$(freshm)
     printf 'MuteSounds=garbage\n' > "$corruptcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     runm "$corruptcfg" corrupt english
+    exit 0
+fi
+if [[ $probe == short-title ]]; then
+    # The same-name pair of the reported scenario: one file name living in
+    # two directories, plus a Unicode name and a literal modification marker.
+    mkdir -p a b
+    printf 'alpha shared\n' > a/shared.txt
+    printf 'beta shared\n' > b/shared.txt
+    printf 'unicode content\n' > "uni-имя-файла.txt"
+    printf 'bracket content\n' > 'bracket[*]name.txt'
+    runs() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_SHORTTITLE_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
+    }
+    freshs() { local d; d=$(mktemp -d -p "$case_dir" cfgs.XXXXXX); mkdir -m 700 -p "$d/kuspad-plus-plus"; printf '%s' "$d"; }
+    # Exact captions of the MISC checkbox in both localizations.
+    for language in english russian; do
+        runs "$(freshs)" ui "$language" second.txt
+    done
+    # The shipped decision logic: corruption fallback, file-name extraction.
+    runs "$(freshs)" unit english second.txt
+    # The integration pass: full/short captions of every document kind.
+    runs "$(freshs)" behave english a/shared.txt b/shared.txt "uni-имя-файла.txt" 'bracket[*]name.txt'
+    # The behave pass renamed the first fixture away — restore it for the
+    # startup-caption checks.
+    printf 'alpha shared\n' > a/shared.txt
+    # Restart persistence straight from the seeded profile.
+    restartcfg=$(freshs)
+    printf 'ShortTitleBar=true\n' > "$restartcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+    runs "$restartcfg" restart english a/shared.txt
+    # Corrupted content falls back to the full path, no crash.
+    corruptcfg=$(freshs)
+    printf 'ShortTitleBar=garbage\n' > "$corruptcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+    runs "$corruptcfg" corrupt english a/shared.txt
     exit 0
 fi
 if [[ $probe == smart-highlight ]]; then

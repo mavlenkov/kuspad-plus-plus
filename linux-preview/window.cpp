@@ -170,6 +170,7 @@
 #include "log-monitor.h"
 #include "mark-styles.h"
 #include "mute-sounds.h"
+#include "short-title.h"
 #include "clickable-link.h"
 #include "smart-highlight.h"
 #include "tag-match.h"
@@ -2637,7 +2638,14 @@ void PreviewWindow::renameTab(DocumentPage *page)
 void PreviewWindow::updateWindowTitle(DocumentPage *page)
 {
 	setWindowFilePath(page->doc->path);
-	auto title = page->doc->source == Source::File ? QDir::toNativeSeparators(page->doc->path) : page->name();
+	// Notepad_plus.cpp:4371-4379 of the original through the port's own
+	// caption format: the flag picks the bare file name of a file document,
+	// the full native path otherwise — untitled names have no directory part
+	// in either mode. Only the visible caption is affected: the file path
+	// above, the tab tooltips, the session and the history keep the full path.
+	auto title = page->doc->source == Source::File
+		? NppShortTitle::captionPath(QDir::toNativeSeparators(page->doc->path), NppShortTitle::enabled(_preferences))
+		: page->name();
 	title.replace("[*]", "[*][*]"); // Escape literal Qt modification markers in file names.
 	setWindowTitle("[*]" + title + " — " + NppUiLanguage::port("app.title"));
 	setWindowModified(page->isDirty());
@@ -6696,6 +6704,21 @@ void PreviewWindow::addPreferencesMenu()
 			_preferences.setValue(detectEncodingKey, checked);
 		});
 		miscLayout->addWidget(detect);
+		// preference.rc order of the original: "Show only filename in title
+		// bar" sits between the encoding autodetection and the Save All
+		// confirm. The toggle is live like NPPM_INTERNAL_UPDATETITLEBAR of
+		// preferenceDlg.cpp — the caption of the current document follows at
+		// once — and persists through the same flat ini layer as the other
+		// MISC flags.
+		auto *shortTitle = new QCheckBox(NppUiLanguage::dialog("Preference/MISC", IDC_CHECK_SHORTTITLE), misc);
+		shortTitle->setObjectName(QStringLiteral("shortTitleBar"));
+		shortTitle->setChecked(NppShortTitle::enabled(_preferences));
+		connect(shortTitle, &QCheckBox::toggled, &dialog, [this](bool checked) {
+			_preferences.setValue(NppShortTitle::key, checked);
+			if (auto *page = currentDocument())
+				updateWindowTitle(page);
+		});
+		miscLayout->addWidget(shortTitle);
 		auto *confirm = new QCheckBox(NppUiLanguage::dialog("Preference/MISC", IDC_CHECK_SAVEALLCONFIRM), misc);
 		confirm->setChecked(_preferences.value(saveAllConfirmation, true).toBool());
 		connect(confirm, &QCheckBox::toggled, &dialog, [this](bool checked) {
