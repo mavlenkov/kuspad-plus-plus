@@ -502,11 +502,19 @@ def exercise(root, env):
         instances.append(primary)
         wait_report(primary)
         (case / f"prefs-{primary.pid}").write_text("p")
+        # The ini file itself is NOT the signal: startup writes (the dark-mode
+        # slot seed) create it long before the trigger is even processed.
+        # The persisted value is — poll for it through the atomic rewrites.
+        def mode_written():
+            try:
+                text = profile.ini.read_text(encoding="utf-8")
+            except OSError:
+                return False
+            return "Mode=2" in text or "Mode = 2" in text.replace("  ", " ")
         deadline = time.monotonic() + 15
-        while time.monotonic() < deadline and not profile.ini.exists():
+        while time.monotonic() < deadline and not mode_written():
             time.sleep(0.3)
-        text = profile.ini.read_text(encoding="utf-8") if profile.ini.exists() else ""
-        check("Mode=2" in text or "Mode = 2" in text.replace("  ", " "),
+        check(mode_written(),
               "radio: Always-multi toggle in the real preferences dialog persists Mode=2")
     finally:
         cleanup(case, instances)

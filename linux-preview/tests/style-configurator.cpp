@@ -29,6 +29,14 @@ void schedule()
 					StyleProbe::overrideConflictResolve(*window);
 				else if (stage == "override-conflict3")
 					StyleProbe::overrideConflictSaved(*window);
+				else if (stage == "slot-light")
+					StyleProbe::slotStartupLight(*window);
+				else if (stage == "slot-dark")
+					StyleProbe::slotStartupDark(*window);
+				else if (stage == "theme-slots")
+					StyleProbe::themeSlotsStage(*window);
+				else if (stage == "theme-slots2")
+					StyleProbe::themeSlotsRestart(*window);
 				else
 					StyleProbe::setup(*window);
 				QApplication::processEvents();

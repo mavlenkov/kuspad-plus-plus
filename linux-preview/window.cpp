@@ -1525,7 +1525,7 @@ private:
 	void addEncodingMenu();
 	void changeEncoding(Encoding target, bool convert, bool ansi);
 	RecentFiles *_recentFiles;
-	DocumentTabs *_tabs;
+	DocumentTabs *_tabs = nullptr;
 	std::array<DocumentTabs *, 2> _views{};
 	std::array<NppEdit::BeginEndSelection, 2> _beginEnd;
 	EditorSplitter *_splitter;
@@ -2139,9 +2139,16 @@ QList<DocumentPage *> PreviewWindow::allPages(DocumentTabs *first) const
 	if (!first)
 		first = _tabs;
 	for (auto *view : {first, otherView(first)})
+	{
+		// The constructor applies the mode theme before the views are born:
+		// an empty answer is the correct restyle there, a null dereference
+		// is the reported startup crash.
+		if (!view)
+			continue;
 		for (int i = 0; i < view->count(); ++i)
 			if (auto *page = static_cast<DocumentPage *>(view->widget(i)))
 				pages.append(page);
+	}
 	return pages;
 }
 
@@ -5726,8 +5733,14 @@ void PreviewWindow::fillEditorContextMenu(DocumentPage *editor, QMenu *menu)
 
 void PreviewWindow::showStyleConfigurator(const QString &preselectGlobalStyle)
 {
-	NppStyleConfigurator::Dialog dialog(this, [this] { applyStyleTheme(); recordActiveThemeForMode(); }, preselectGlobalStyle);
-	dialog.exec();
+	// The preview is memory-only end to end: neither the override flags nor
+	// the mode theme slot reach the profile before a successful Save & Close,
+	// so a parallel instance never adopts a theme the user merely looked at.
+	// The slot binding is written exactly once — when the dialog accepted a
+	// real save; cancel and every refused save leave the profile untouched.
+	NppStyleConfigurator::Dialog dialog(this, [this] { applyStyleTheme(); }, preselectGlobalStyle);
+	if (dialog.exec() == QDialog::Accepted)
+		recordActiveThemeForMode();
 }
 
 // menuShouldBeHidden of the port: the bar is user-hidden by the preference

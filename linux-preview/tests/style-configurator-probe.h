@@ -858,6 +858,101 @@ inline void overrideConflictSaved(QMainWindow &window)
 	std::fprintf(stderr, "PASS override conflict saved restart\n");
 }
 
+// --- 79c: startup with a mode slot that disagrees with Style/ThemeFile ---
+// The reported crash: applyDarkModeTheme inside the constructor re-themed
+// through views that are not born yet. Both directions, and the applied
+// theme must still reach the documents that open afterwards.
+
+inline void flushSettings()
+{
+	QSettings flush(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+	flush.sync();
+	check(flush.status() == QSettings::NoError, "the forced ini flush succeeds");
+}
+
+inline void slotStartupLight(QMainWindow &window)
+{
+	// The exact acceptance profile: [DarkMode] LightThemeName=Obsidian.xml
+	// without any Style/ThemeFile. Surviving the startup is half the proof —
+	// the other half is the theme actually reaching the document.
+	auto &page = editor(window);
+	check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("FFCD22"),
+		QStringLiteral("the light-slot Obsidian theme reaches the startup document, got %1").arg(page.send(SCI_STYLEGETFORE, 4), 0, 16));
+	check(page.send(SCI_STYLEGETBACK, 4) == xmlColour("293134"), "the light-slot Obsidian background reaches the startup document");
+	// The startup itself heals the inconsistency it was handed: the mode
+	// application writes the selection key, so the next launch is consistent.
+	flushSettings();
+	const QByteArray ini = fileBytes(styleIniPath());
+	check(ini.contains("ThemeFile"), "the startup wrote the effective theme selection, healing the slot disagreement");
+	check(ini.contains("LightThemeName=Obsidian.xml"), "the user light slot itself is untouched by the heal");
+	std::fprintf(stderr, "PASS startup light slot mismatch\n");
+}
+
+inline void slotStartupDark(QMainWindow &window)
+{
+	// The other direction: dark mode with a user dark slot and no selection
+	// key at all — the same constructor path, the same empty-restyle answer.
+	auto &page = editor(window);
+	check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("FFCD22"),
+		QStringLiteral("the dark-slot Obsidian theme reaches the startup document, got %1").arg(page.send(SCI_STYLEGETFORE, 4), 0, 16));
+	check(qApp->palette().color(QPalette::Window).lightness() < 128, "the dark mode palette is in effect at startup");
+	flushSettings();
+	check(fileBytes(styleIniPath()).contains("DarkThemeName=Obsidian.xml"), "the user dark slot survives the startup heal");
+	std::fprintf(stderr, "PASS startup dark slot mismatch\n");
+}
+
+// --- 79c: the mode slot is not the preview's business ---
+// Choosing a theme in the combo is a live preview of the FIRST instance, but
+// a parallel process must not see it: neither the slot keys nor the
+// selection key may reach the disk before a real Save & Close.
+
+inline void themeSlotsStage(QMainWindow &window)
+{
+	auto &page = editor(window);
+	const int defaultFore = int(page.send(SCI_STYLEGETFORE, 4));
+	check(defaultFore != xmlColour("FFCD22"), "the fixture starts on the default theme");
+	// A parallel instance reads the file — so the proof reads the bytes.
+	const auto diskHas = [](const char *needle) {
+		flushSettings();
+		return fileBytes(styleIniPath()).contains(needle);
+	};
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		QApplication::processEvents();
+		check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("FFCD22"), "the theme preview is live in the first instance");
+		check(!diskHas("LightThemeName=Obsidian") && !diskHas("DarkThemeName=Obsidian"),
+			"the preview never writes either mode slot — a parallel instance sees nothing");
+		check(!diskHas("Obsidian.xml"), "the preview never writes the theme selection key either");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	QApplication::processEvents();
+	check(int(page.send(SCI_STYLEGETFORE, 4)) == defaultFore, "cancel reverts the previewed theme in memory");
+	check(!diskHas("LightThemeName=Obsidian") && !diskHas("Obsidian.xml"),
+		"cancel leaves the profile exactly as it was — nothing previewed reaches the disk");
+
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		QApplication::processEvents();
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(!dialog.isVisible(), "the clean theme save succeeds and closes the dialog");
+	});
+	QApplication::processEvents();
+	check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("FFCD22"), "the saved theme stays live after Save & Close");
+	check(diskHas("LightThemeName=Obsidian.xml"), "a real Save & Close binds the light mode slot exactly once");
+	check(diskHas("Obsidian.xml"), "a real Save & Close persists the theme selection key");
+	std::fprintf(stderr, "PASS theme slot preview discipline\n");
+}
+
+inline void themeSlotsRestart(QMainWindow &window)
+{
+	// Restart of the saved profile: the consistent pair of keys restores
+	// Obsidian — the binding written at Save & Close, not the preview.
+	auto &page = editor(window);
+	check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("FFCD22"), "the saved binding restores Obsidian at the restart");
+	std::fprintf(stderr, "PASS theme slot restart\n");
+}
+
 inline void setup(QMainWindow &window)
 {
 	const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";

@@ -1554,6 +1554,29 @@ MINIUDL
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$ovccfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=override-conflict3 \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 79c startup crash: a mode slot disagreeing with the selection key,
+        # both directions, exact acceptance profile — survival plus the theme
+        # actually reaching the document is the regression proof.
+        slcfg="$case_dir/stylecfg-slotlight-$language"
+        mkdir -p "$slcfg/kuspad-plus-plus"
+        printf '[DarkMode]\nLightThemeName=Obsidian.xml\n' > "$slcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$slcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=slot-light \
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession sample.cpp
+        sdcfg="$case_dir/stylecfg-slotdark-$language"
+        mkdir -p "$sdcfg/kuspad-plus-plus"
+        printf '[DarkMode]\nMode=1\nDarkThemeName=Obsidian.xml\n' > "$sdcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$sdcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=slot-dark \
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession sample.cpp
+
+        # 79c slot discipline: preview writes neither slots nor selection,
+        # cancel keeps the profile byte-clean, a real Save binds exactly once.
+        tscfg="$case_dir/stylecfg-themeslots-$language"
+        mkdir -p "$tscfg"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$tscfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=theme-slots \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$tscfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=theme-slots2 \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
     done
     exit 0
 fi
