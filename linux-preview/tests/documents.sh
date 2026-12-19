@@ -2304,6 +2304,11 @@ if [[ $probe == system-tray ]]; then
     runs "$(seededi 1)" hostunreg english tray-fixture.txt
     # Bare unique-name entries without the service/path normalization.
     PREVIEW_TRAYWATCHER_MODE=forms-bare runs "$(seededi 1)" forms english tray-fixture.txt
+    # The nonconformant watcher of the release blocker: accepts registrations,
+    # answers ServiceUnknown to its own properties — the window must come back.
+    PREVIEW_TRAYWATCHER_MODE=brokenprops runs "$(seededi 1)" brokenprops english tray-fixture.txt
+    # Service loss in the race window before the first verification.
+    runs "$(seededi 1)" vanish english tray-fixture.txt
     # Repeated cycles keep exactly one menu object with a stable action set.
     runs "$(seededi 1)" menuleak english tray-fixture.txt
     exit 0

@@ -10254,10 +10254,11 @@ void PreviewWindow::ensureTrayIcon()
 		// the plain restoration, the middle button New and Paste. The
 		// context menu is delivered by Qt itself.
 		// The signal is emitted from inside the D-Bus dispatch of the
-		// StatusNotifierItem backend, and the restoration destroys that very
-		// backend synchronously — running it on the delivery stack is a
-		// use-after-free. Both reactions are deferred out of the emission,
-		// the original's posted message does exactly the same.
+		// StatusNotifierItem backend. The restoration itself may therefore
+		// run right here: its icon teardown is posted out of the emission
+		// rather than executed synchronously, so the backend never dies
+		// underneath its own delivery — the deferred doTrayIcon(REMOVE)
+		// arrangement is what makes the direct reactions below safe.
 		if (reason == QSystemTrayIcon::Trigger)
 		{
 			restoreFromTray();
@@ -10414,7 +10415,7 @@ void PreviewWindow::pollTrayRegistration(int generation, int misses)
 		QStringLiteral("GetAll"));
 	message << QStringLiteral("org.kde.StatusNotifierWatcher");
 	auto *pending = new QDBusPendingCallWatcher(bus.asyncCall(message, 1200), this);
-	connect(pending, &QDBusPendingCallWatcher::finished, this, [this, generation, misses](QDBusPendingCallWatcher *call) {
+	connect(pending, &QDBusPendingCallWatcher::finished, this, [this, generation, misses, bus](QDBusPendingCallWatcher *call) {
 		call->deleteLater();
 		if (!_hiddenToTray || generation != _trayGeneration)
 			return;
@@ -10424,7 +10425,57 @@ void PreviewWindow::pollTrayRegistration(int generation, int misses)
 		{
 			const QString error = reply.errorName();
 			if (error.contains(QLatin1String("ServiceUnknown")) || error.contains(QLatin1String("UnknownService")))
-				return; // no SNI watcher at all: the XEmbed/legacy display path, nothing to verify
+			{
+				// ServiceUnknown alone proves nothing about the display path:
+				// the daemon raises it when no watcher service exists at all,
+				// but a nonconformant watcher answers its own properties with
+				// the very same error while holding the name — and its items
+				// then mean nothing. The legacy XEmbed path is trusted only
+				// when positively confirmed; every doubt returns the editor.
+				auto ownerCall = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.DBus"),
+					QStringLiteral("/org/freedesktop/DBus"), QStringLiteral("org.freedesktop.DBus"),
+					QStringLiteral("NameHasOwner"));
+				ownerCall << QStringLiteral("org.kde.StatusNotifierWatcher");
+				auto *ownerPending = new QDBusPendingCallWatcher(bus.asyncCall(ownerCall, 1200), this);
+				connect(ownerPending, &QDBusPendingCallWatcher::finished, this, [this, generation, restore](QDBusPendingCallWatcher *ownerReply) {
+					ownerReply->deleteLater();
+					if (!_hiddenToTray || generation != _trayGeneration)
+						return;
+					const QDBusMessage answer = ownerReply->reply();
+					bool watcherPresent = true; // doubts never strand the window
+					if (answer.type() == QDBusMessage::ReplyMessage && !answer.arguments().isEmpty())
+						watcherPresent = answer.arguments().first().toBool();
+					if (watcherPresent)
+					{
+						// A present watcher that answers ServiceUnknown to the
+						// properties of its own interface is broken — nothing
+						// about the registration can be trusted.
+						restore();
+						return;
+					}
+					// No watcher service anywhere: the only display path left
+					// is the legacy XEmbed tray, and it is trusted solely on
+					// positive evidence — the selection owner of the X11
+					// session really exists. Every other outcome restores.
+					bool legacyConfirmed = false;
+					if (auto *x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>())
+						if (auto *connection = static_cast<xcb_connection_t *>(x11->connection()))
+						{
+							const xcb_atom_t selection = NppKwinAbove::X11::atom(connection, "_NET_SYSTEM_TRAY_S0");
+							if (selection != XCB_ATOM_NONE)
+								if (auto *owner = xcb_get_selection_owner_reply(connection, xcb_get_selection_owner(connection, selection), nullptr))
+								{
+									legacyConfirmed = owner->owner != XCB_WINDOW_NONE;
+									free(owner);
+								}
+						}
+					if (!legacyConfirmed)
+						restore();
+					// A confirmed legacy host displays the icon without any
+					// registry: nothing left to poll, the verification ends.
+				});
+				return;
+			}
 			// A watcher that exists but refuses or never answers the
 			// properties of its own interface is broken — the registration
 			// cannot be trusted to mean a visible icon.
@@ -10521,7 +10572,6 @@ void PreviewWindow::confirmTrayTokens(int generation, int misses, QStringList to
 	// the confirmation, and a full round of negatives is one miss.
 	auto bus = QDBusConnection::sessionBus();
 	auto pending = std::make_shared<int>(static_cast<int>(tokens.size()));
-	auto failed = std::make_shared<int>(0);
 	for (const auto &service : tokens)
 	{
 		auto message = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.DBus"),
@@ -10530,7 +10580,7 @@ void PreviewWindow::confirmTrayTokens(int generation, int misses, QStringList to
 		message << service;
 		auto *call = new QDBusPendingCallWatcher(bus.asyncCall(message, 1200), this);
 		connect(call, &QDBusPendingCallWatcher::finished, this,
-			[this, generation, misses, service, pending, failed](QDBusPendingCallWatcher *reply) {
+			[this, generation, misses, service, pending](QDBusPendingCallWatcher *reply) {
 				reply->deleteLater();
 				if (!_hiddenToTray || generation != _trayGeneration || _traySniConfirmed)
 					return;
@@ -10540,8 +10590,6 @@ void PreviewWindow::confirmTrayTokens(int generation, int misses, QStringList to
 					ours = answer.arguments().first().toLongLong() == static_cast<qlonglong>(::getpid());
 				if (ours)
 					_trayOurServices.append(service);
-				else
-					++*failed;
 				if (ours || --*pending == 0)
 				{
 					if (!_trayOurServices.isEmpty())

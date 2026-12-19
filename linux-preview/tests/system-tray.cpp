@@ -106,6 +106,15 @@ public:
 			{
 				if (watcherMode() == QLatin1String("hung"))
 					return true; // accepted and never answered — the hung watcher shape
+				if (watcherMode() == QLatin1String("brokenprops"))
+				{
+					// The real-world nonconformant implementation: registrations
+					// are accepted and items accumulate, yet the properties of
+					// the interface itself are answered with ServiceUnknown.
+					connection.send(message.createErrorReply(QStringLiteral("org.freedesktop.DBus.Error.ServiceUnknown"),
+						QStringLiteral("no such service in this broken watcher")));
+					return true;
+				}
 				QVariantMap values;
 				values.insert(QStringLiteral("IsStatusNotifierHostRegistered"),
 					hostAlive && watcherMode() != QLatin1String("hostless"));
@@ -120,6 +129,12 @@ public:
 			}
 			if (member == QLatin1String("Get"))
 			{
+				if (watcherMode() == QLatin1String("brokenprops"))
+				{
+					connection.send(message.createErrorReply(QStringLiteral("org.freedesktop.DBus.Error.ServiceUnknown"),
+						QStringLiteral("no such service in this broken watcher")));
+					return true;
+				}
 				const auto args = message.arguments();
 				if (args.size() == 2)
 				{
@@ -195,7 +210,7 @@ public:
 			"<property name=\"RegisteredStatusNotifierItems\" type=\"as\" access=\"read\"/>"
 			"<signal name=\"StatusNotifierItemRegistered\"><arg type=\"s\"/></signal>"
 			"<signal name=\"StatusNotifierItemUnregistered\"><arg type=\"s\"/></signal>"
-			"<signal name=\"StatusNotifierHostUnregistered\"/></signal>"
+			"<signal name=\"StatusNotifierHostUnregistered\"/>"
 			"</interface>");
 	}
 };
@@ -966,10 +981,52 @@ void stageForms()
 	// Bare-service entries: the verification cannot use the service/path
 	// shape and must still recognize its own icon through the pid resolution.
 	minimizeToTrayAndVerify(win);
+	// The positive branch proof: the client's registration is a bare unique
+	// bus name, so neither the well-known fast path nor any literal match
+	// could confirm it — only GetConnectionUnixProcessID of the real daemon.
+	check(!watcher().items.isEmpty() && watcher().items.last().startsWith(QLatin1Char(':')),
+		"the registration under test is a unique-name entry");
 	pump(2600);
 	check(!win.isVisible(), "bare-service form: healthy registration restored falsely");
 	activateAndVerify(win);
-	pass("forms: bare unique-name entries verify correctly, activate round trip intact");
+	// A quick re-hiding right after the restoration: the verification of the
+	// new generation must confirm the fresh registration exactly the same
+	// way, undisturbed by the answers and the teardown of the previous one.
+	pump(600);
+	minimizeToTrayAndVerify(win);
+	pump(2400);
+	check(!win.isVisible(), "quick re-hide: fresh generation restored falsely");
+	activateAndVerify(win);
+	pass("forms: bare unique-name entries verify through the daemon pid lookup, activate and quick re-hide intact");
+}
+
+void stageBrokenProps()
+{
+	watcherUp();
+	auto &win = window();
+	hideAndExpectSelfRestore(win, "watcher answering ServiceUnknown to its own properties: window stayed hidden forever");
+	pass("brokenprops: a present-but-nonconformant watcher restores the window from the first polls");
+}
+
+void stageVanish()
+{
+	watcherUp();
+	auto &win = window();
+	appendText(win, "vanish-probe");
+	pump(80);
+	win.showMinimized();
+	waitFor([&win] { return !win.isVisible(); }, "window did not hide into the tray");
+	// The service dies in the race window between the show and the first
+	// verification — and there is no XEmbed host on this display to fall
+	// back to, so nothing displays the icon anymore.
+	watcherDown();
+	waitFor([&win] { return win.isVisible() && !win.isMinimized(); }, "watcher lost before the first verification: window stayed hidden");
+	auto &editor = editorOf(win);
+	const auto length = editor.send(SCI_GETLENGTH);
+	QByteArray content(length + 1, 0);
+	editor.send(SCI_GETTEXT, length + 1, reinterpret_cast<sptr_t>(content.data()));
+	check(content.contains("vanish-probe"), "unsaved text survives the early service loss");
+	pass("vanish: service loss between the show and the first verification restores the window");
 }
 
 void stageMenuLeak()
@@ -1035,6 +1092,10 @@ void schedule()
 			stageHostUnreg();
 		else if (stage == "forms")
 			stageForms();
+		else if (stage == "brokenprops")
+			stageBrokenProps();
+		else if (stage == "vanish")
+			stageVanish();
 		else if (stage == "menuleak")
 			stageMenuLeak();
 		else
