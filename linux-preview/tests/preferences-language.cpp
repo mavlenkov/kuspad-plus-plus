@@ -280,7 +280,7 @@ void verify(QDialog &dialog)
 		{"Delimiter", {6251, 6252, 6255, 6256, 6161, 6162, 6163}},
 		{"Performance", {7141, 7143, 7144, 7146, 7147, 7148, 7149, 7150, 7151, 7152}},
 		{"Cloud", {6318, 6319, 6320, 6350, 6264}},
-		{"MISC", {6312, 6313, 6325, 6324, 6114, 6117, 6344, 6345, 6346, 6360, 6334, 6331, 6322, 6337, 6361, 6366}},
+		{"MISC", {6312, 6313, 6325, 6324, 6114, 6117, 6344, 6345, 6346, 6308, 6360, 6334, 6331, 6322, 6337, 6361, 6366}},
 	};
 	auto *list = dialog.findChild<QListWidget *>();
 	auto *stack = dialog.findChild<QStackedWidget *>();
@@ -368,7 +368,19 @@ void verify(QDialog &dialog)
 			captions.append(QStringLiteral("(?)"));
 		}
 		if (QLatin1String(section) == QLatin1String("MISC"))
+		{
 			checkDetection(stack->currentWidget(), expected);
+			// IDC_COMBO_SYSTRAY_ACTION_CHOICE: the four sta_* positions of
+			// the original in their exact order, localized by the ComboBox
+			// 6307 elements of the catalog — the combo itself carries no
+			// caption for visibleCaptions, so it is proven item by item here.
+			auto *trayChoice = stack->currentWidget()->findChild<QComboBox *>("trayMode");
+			if (!trayChoice || !trayChoice->isVisible() || trayChoice->count() != 4)
+				qFatal("Missing visible tray mode choice in %s", qPrintable(language));
+			for (int i = 0; i < 4; ++i)
+				if (trayChoice->itemText(i).isEmpty() || trayChoice->itemText(i) != expected.combos.value(6307).value(i))
+					qFatal("Wrong caption for tray mode choice %d in %s", i, qPrintable(language));
+		}
 		if (QLatin1String(section) == QLatin1String("Scintillas"))
 		{
 			// The frame width echo is a live value, not a caption: it must

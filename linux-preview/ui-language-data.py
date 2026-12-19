@@ -42,6 +42,13 @@ def catalog(root):
         if value:
             data[key] = value
 
+    # IDR_SYSTRAYPOPUP_MENU of Notepad_plus.rc: the tray popup items live in
+    # Menu/TrayIcon of nativeLang — changeLangTrayIconContexMenu of the
+    # original localizes them by the same command ids as the main menu.
+    for item in root.findall("Menu/TrayIcon/Item"):
+        if item.get("id"):
+            put(f"menu/TrayIcon/{item.get('id')}", item.get("name"))
+
     for section, attr in (("Entries", "menuId"), ("SubEntries", "subMenuId"), ("Commands", "id"), ("TabBar", "CMDID")):
         path = "Menu/TabBar" if section == "TabBar" else "Menu/Main/" + section
         for item in root.findall(path + "/Item"):

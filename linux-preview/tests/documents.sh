@@ -46,12 +46,12 @@ trap 'npp_isolate_end; stop_scheduler || true; rm -rf -- "$case_dir"' EXIT
 # the supervisor then owns. editor-context can opt into the same desktop for
 # real XTest right-button input; every other probe is offscreen.
 isolation_mode=offscreen
-if [[ ($probe == binary-clipboard || $probe == bsl-language || ($probe == editor-context && "${NPP_CONTEXT_DESKTOP:-}" == x11) || ($probe == searching && "${NPP_SEARCHING_DESKTOP:-}" == x11) || ($probe == document-peeker && "${NPP_PEEKER_DESKTOP:-}" == x11)) ]] && command -v Xvfb >/dev/null; then
+if [[ ($probe == system-tray || $probe == binary-clipboard || $probe == bsl-language || ($probe == editor-context && "${NPP_CONTEXT_DESKTOP:-}" == x11) || ($probe == searching && "${NPP_SEARCHING_DESKTOP:-}" == x11) || ($probe == document-peeker && "${NPP_PEEKER_DESKTOP:-}" == x11)) ]] && command -v Xvfb >/dev/null; then
     isolation_mode=x11
 fi
 npp_isolate_begin "$case_dir" "$isolation_mode"
 export TMPDIR="$case_dir"
-if [[ ($probe == editor-context || $probe == searching || $probe == document-peeker || $probe == bsl-language) && $isolation_mode == x11 ]]; then
+if [[ ($probe == system-tray || $probe == editor-context || $probe == searching || $probe == document-peeker || $probe == bsl-language) && $isolation_mode == x11 ]]; then
     export QT_QPA_PLATFORM=xcb
     [[ $probe == editor-context ]] && export NPP_CONTEXT_XDOTOOL=1
 else
@@ -63,6 +63,10 @@ probe_flags=()
 if [[ $probe == mute-sounds || $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 || $probe == margins || $probe == document-peeker || $probe == short-title ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
+fi
+if [[ $probe == system-tray ]]; then
+    pkg-config --cflags --libs Qt6Test Qt6DBus > "$case_dir/qt-test.flags"
+    probe_flags=("@$case_dir/qt-test.flags")
 fi
 if [[ $probe == print ]]; then
     pkg-config --cflags --libs Qt6PrintSupport > "$case_dir/qt-print.flags"
@@ -2250,6 +2254,45 @@ if [[ $probe == mute-sounds ]]; then
     corruptcfg=$(freshm)
     printf 'MuteSounds=garbage\n' > "$corruptcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     runm "$corruptcfg" corrupt english
+    exit 0
+fi
+if [[ $probe == system-tray ]]; then
+    # The tray regression shapes of the stage: watcher-driven hide/restore,
+    # spontaneous close interception, service loss and fallbacks.
+    printf 'fixture content\n' > tray-fixture.txt
+    printf 'forwarded content\n' > forwarded-document.txt
+    runs() {
+        local cfg="$1" stage="$2" language="$3"
+        shift 3
+        timeout 70s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_SYSTEMTRAY_STAGE="$stage" NPP_UI_LANGUAGE="$language"             "$preview/work/kuspad-plus-plus" -multiInst -nosession "$@"
+    }
+    freshs() { local d; d=$(mktemp -d -p "$case_dir" cfgt.XXXXXX); mkdir -m 700 -p "$d/kuspad-plus-plus"; printf '%s' "$d"; }
+    seededi() { local d; d=$(freshs); printf 'TrayMode=%s\n' "$1" > "$d/kuspad-plus-plus/kuspad-plus-plus.ini"; printf '%s' "$d"; }
+    # Shipped decision logic: numeric round-trip, corruption fallback, bits.
+    runs "$(freshs)" unit english tray-fixture.txt
+    # Preference controls: exact order and localization of the four positions.
+    for language in english russian; do
+        runs "$(freshs)" ui "$language" tray-fixture.txt
+    done
+    # Seeded and corrupted selections on the combo.
+    PREVIEW_TRAY_SEEDED=3 runs "$(seededi 3)" ui english tray-fixture.txt
+    garbagecfg=$(freshs)
+    printf 'TrayMode=garbage\n' > "$garbagecfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+    PREVIEW_TRAY_SEEDED=garbage runs "$garbagecfg" ui english tray-fixture.txt
+    # sta_none default: plain minimize, plain close, no tray object.
+    runs "$(freshs)" none english tray-fixture.txt
+    # The full minimize round trip: activation, maximized, middle click,
+    # undo, modeless dialogs — tray menu checked against the original XML.
+    runs "$(seededi 1)" minimize english tray-fixture.txt
+    runs "$(seededi 1)" minimize russian tray-fixture.txt
+    # sta_close: spontaneous close hides, explicit Exit stays real.
+    runs "$(seededi 2)" close english tray-fixture.txt
+    # Service loss under a hidden window restores it immediately.
+    runs "$(seededi 1)" serviceloss english tray-fixture.txt
+    # No watcher anywhere: nothing ever hides, close is the real close.
+    runs "$(seededi 3)" unavailable english tray-fixture.txt
+    # Mono-instance file handoff reactivates the hidden window.
+    timeout 70s "${probe_env[@]}" XDG_CONFIG_HOME="$(seededi 1)" PREVIEW_SYSTEMTRAY_STAGE=forward NPP_UI_LANGUAGE=english         "$preview/work/kuspad-plus-plus" -nosession tray-fixture.txt
     exit 0
 fi
 if [[ $probe == short-title ]]; then

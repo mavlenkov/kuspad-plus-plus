@@ -25,6 +25,8 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QCloseEvent>
+#include <QDBusServiceWatcher>
+#include <QSystemTrayIcon>
 #include <QComboBox>
 #include <QCompleter>
 #include <QContextMenuEvent>
@@ -171,6 +173,7 @@
 #include "mark-styles.h"
 #include "mute-sounds.h"
 #include "short-title.h"
+#include "system-tray.h"
 #include "clickable-link.h"
 #include "smart-highlight.h"
 #include "tag-match.h"
@@ -1653,6 +1656,21 @@ private:
 	bool _sessionChanged = true;
 	bool _retirePrevious = false;
 	QString _lastSessionError;
+	// trayIconControler of the original: the icon exists exactly while the
+	// window hides in the tray — minimization or system close in the chosen
+	// modes — and is removed by the restoration or the real exit. The icon
+	// object itself is lazy and persistent; its visibility is the state.
+	QSystemTrayIcon *_trayIcon = nullptr;
+	QMenu *_trayMenu = nullptr;
+	bool _hiddenToTray = false;
+	bool _trayRestoreMaximized = false;
+	QList<QPointer<QWidget>> _trayHiddenWidgets;
+	QDBusServiceWatcher *_trayWatcher = nullptr;
+	void ensureTrayIcon();
+	void populateTrayMenu();
+	bool hideToTray();
+	void restoreFromTray();
+	void trayNewAndPaste();
 
 	DocumentPage *documentAt(int index) const { return static_cast<DocumentPage *>(_tabs->widget(index)); }
 	DocumentPage *currentDocument() const { return documentAt(_tabs->currentIndex()); }
@@ -2462,6 +2480,8 @@ void PreviewWindow::retranslateUi()
 			_projects[i]->setWindowTitle(NppUiLanguage::panel("ProjectManager", "PanelTitle") + u' ' + QString::number(i + 1));
 	const auto &language = NppUiLanguage::catalog().languages.value(NppUiLanguage::catalog().id).toObject();
 	qApp->setLayoutDirection(language.value("rtl").toBool() ? Qt::RightToLeft : Qt::LeftToRight);
+	if (_trayMenu)
+		populateTrayMenu();
 	for (auto *page : uniqueDocuments())
 		updateCaption(page, page->isDirty());
 	if (auto *page = currentDocument())
@@ -3223,8 +3243,12 @@ void PreviewWindow::receiveHandoff(const QByteArray &cwd, const QList<QByteArray
 	// restores the session-owning exit behaviour of this instance.
 	_forwardedNoSession = input.noSession;
 	// NPPM_INTERNAL_RESTOREFROMMINIMIZED + SetForegroundWindow of the
-	// original: even a file-less launch reactivates the running window.
-	if (isMinimized())
+	// original: even a file-less launch reactivates the running window. A
+	// window hiding in the tray is the same reactivation — the original's
+	// tray restoration path — not a bare show.
+	if (_hiddenToTray)
+		restoreFromTray();
+	else if (isMinimized())
 		showNormal();
 	else if (!isVisible())
 		show();
@@ -6719,6 +6743,29 @@ void PreviewWindow::addPreferencesMenu()
 		peekerColumn->addWidget(peekOnTab);
 		peekerColumn->addWidget(peekOnMap);
 		miscLayout->addWidget(peekerGroup, 0, Qt::AlignLeading);
+		// preference.rc order of the original: the system tray choice row —
+		// IDC_COMBO_SYSTRAY_ACTION_CHOICE with the IDC_SYSTRAY_STATIC caption —
+		// sits under the Document Peeker group, above the rendering mode row
+		// and Mute all sounds. The four positions are the exact
+		// sta_none/sta_minimize/sta_close/sta_minimize_close indices of
+		// NppGUI::_isMinimizedToTray in their original order, the selection
+		// persists at once like the CBN_SELCHANGE write of preferenceDlg.cpp
+		// and applies live to every later minimize or system close.
+		auto *trayRow = new QHBoxLayout;
+		auto *trayChoice = new QComboBox(misc);
+		trayChoice->setObjectName(QStringLiteral("trayMode"));
+		for (int position = 0; position < 4; ++position)
+			trayChoice->addItem(NppUiLanguage::combo("Preference/MISC", IDC_COMBO_SYSTRAY_ACTION_CHOICE, position), position);
+		trayChoice->setCurrentIndex(NppSystemTray::mode(_preferences));
+		auto *trayLabel = new QLabel(NppUiLanguage::dialog("Preference/MISC", IDC_SYSTRAY_STATIC), misc);
+		trayLabel->setBuddy(trayChoice);
+		trayRow->addWidget(trayChoice);
+		trayRow->addWidget(trayLabel);
+		trayRow->addStretch();
+		miscLayout->addLayout(trayRow);
+		connect(trayChoice, &QComboBox::currentIndexChanged, &dialog, [this, trayChoice](int index) {
+			_preferences.setValue(NppSystemTray::key, trayChoice->itemData(index).toInt());
+		});
 		// preference.rc order of the original: "Mute all sounds" sits between
 		// the auto-updater row and the encoding autodetection box. The flag is
 		// a plain toggle like IDC_CHECK_MUTE_SOUNDS of preferenceDlg.cpp — no
@@ -9942,6 +9989,16 @@ void PreviewWindow::closePages(const QList<DocumentPage *> &targets, bool allOrC
 void PreviewWindow::changeEvent(QEvent *event)
 {
 	QMainWindow::changeEvent(event);
+	// WM_SYSCOMMAND/SC_MINIMIZE of the original, one event later: the state
+	// transition must settle before hiding, so the interception re-checks
+	// the minimized state inside the deferred call. A tray that cannot take
+	// the window leaves it plainly minimized — never invisible.
+	if (event->type() == QEvent::WindowStateChange && isMinimized() && !_hiddenToTray
+		&& NppSystemTray::minimizeToTray(NppSystemTray::mode(_preferences)))
+		QTimer::singleShot(0, this, [this] {
+			if (isMinimized() && !_hiddenToTray && NppSystemTray::minimizeToTray(NppSystemTray::mode(_preferences)))
+				hideToTray();
+		});
 	if (event->type() == QEvent::PaletteChange)
 		QTimer::singleShot(0, this, [this] {
 			for (auto *editor : allPages())
@@ -10008,6 +10065,20 @@ bool PreviewWindow::writeLoadedSessionBack()
 
 void PreviewWindow::closeEvent(QCloseEvent *event)
 {
+	// WM_SYSCOMMAND/SC_CLOSE of NppBigSwitch.cpp:3167: only the windowing
+	// system's own close request — the title bar button, Alt+F4 — is
+	// intercepted in the close modes, exactly like the original. The File >
+	// Exit command reaches this handler through a programmatic close() and
+	// keeps meaning a real exit. When the tray cannot take the window the
+	// close falls through to the ordinary path below instead of abandoning
+	// the editor stateless: a system close then really closes, guarded by
+	// the same dirty-document prompts as an explicit exit.
+	if (event->spontaneous() && !_hiddenToTray
+		&& NppSystemTray::closeToTray(NppSystemTray::mode(_preferences)) && hideToTray())
+	{
+		event->ignore();
+		return;
+	}
 	// UDL controls edit a modeless scratch copy only until its upstream-style
 	// commit points. Closing the whole editor is such a point too: a successful
 	// atomic write persists before exit, while choosing Keep editing after a
@@ -10137,6 +10208,213 @@ void PreviewWindow::closeEvent(QCloseEvent *event)
 	saveDockLayout();
 	saveProjectPanelSettings();
 	event->accept();
+}
+
+
+// trayIconControler of the original: the icon carries the embedded approved
+// application artwork exactly like the taskbar does, the tooltip is the
+// window caption, and the popup is IDR_SYSTRAYPOPUP_MENU of Notepad_plus.rc
+// — Activate / New / New and Paste / Open... / Find in Files... / Close Tray
+// Icon, localized by the Menu/TrayIcon items of nativeLang exactly like
+// changeLangTrayIconContexMenu. The object is lazy and persistent; only its
+// visibility is the state, matching doTrayIcon(ADD/REMOVE) of the original.
+void PreviewWindow::ensureTrayIcon()
+{
+	if (_trayIcon)
+		return;
+	_trayIcon = new QSystemTrayIcon(windowIcon(), this);
+	_trayIcon->setObjectName(QStringLiteral("systemTrayIcon"));
+	_trayMenu = new QMenu(this);
+	_trayMenu->setObjectName(QStringLiteral("systemTrayMenu"));
+	populateTrayMenu();
+	_trayIcon->setContextMenu(_trayMenu);
+	connect(_trayIcon, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+		// NPPM_INTERNAL_MINIMIZED_TRAY of the original: the left button is
+		// the plain restoration, the middle button New and Paste. The
+		// context menu is delivered by Qt itself.
+		// The signal is emitted from inside the D-Bus dispatch of the
+		// StatusNotifierItem backend, and the restoration destroys that very
+		// backend synchronously — running it on the delivery stack is a
+		// use-after-free. Both reactions are deferred out of the emission,
+		// the original's posted message does exactly the same.
+		if (reason == QSystemTrayIcon::Trigger)
+		{
+			restoreFromTray();
+		}
+		else if (reason == QSystemTrayIcon::MiddleClick)
+		{
+			restoreFromTray();
+			trayNewAndPaste();
+		}
+	});
+}
+
+void PreviewWindow::populateTrayMenu()
+{
+	if (!_trayMenu)
+		return;
+	_trayMenu->clear();
+	// The rc literals are the permanent fallback, exactly like the untranslated
+	// menu template of the original before changeLangTrayIconContexMenu.
+	const auto caption = [](int id, const char *fallback) {
+		return NppUiLanguage::catalog().lookup(QStringLiteral("menu/TrayIcon/") + QString::number(id), QString::fromLatin1(fallback));
+	};
+	auto *activate = _trayMenu->addAction(caption(43101, "Activate"), this, [this] { restoreFromTray(); });
+	activate->setObjectName(QStringLiteral("trayActivate"));
+	_trayMenu->addSeparator();
+	auto *newDoc = _trayMenu->addAction(caption(43102, "New"), this, [this] {
+		restoreFromTray();
+		addDocument(Source::Untitled);
+	});
+	newDoc->setObjectName(QStringLiteral("trayNew"));
+	auto *newPaste = _trayMenu->addAction(caption(43103, "New and Paste"), this, [this] {
+		restoreFromTray();
+		trayNewAndPaste();
+	});
+	newPaste->setObjectName(QStringLiteral("trayNewPaste"));
+	auto *open = _trayMenu->addAction(caption(43104, "Open..."), this, [this] {
+		restoreFromTray();
+		openFiles();
+	});
+	open->setObjectName(QStringLiteral("trayOpen"));
+	auto *findFiles = _trayMenu->addAction(caption(43013, "Find in Files..."), this, [this] {
+		restoreFromTray();
+		showFindFiles();
+	});
+	findFiles->setObjectName(QStringLiteral("trayFindFiles"));
+	_trayMenu->addSeparator();
+	// IDM_SYSTRAYPOPUP_CLOSE of the original: the icon is removed and the
+	// still hidden window receives the real close — the one path where Exit
+	// and the system close mean the same thing. The port restores first, so
+	// every dirty-document prompt of the close has its proper parent and a
+	// cancel leaves the editor visible rather than hidden; the close itself
+	// is programmatic here exactly like the menu route of the original, so
+	// it can never re-enter the tray.
+	auto *closeTray = _trayMenu->addAction(caption(43105, "Close Tray Icon"), this, [this] {
+		restoreFromTray();
+		close();
+	});
+	closeTray->setObjectName(QStringLiteral("trayClose"));
+}
+
+bool PreviewWindow::hideToTray()
+{
+	if (_hiddenToTray)
+		return true;
+	if (!QSystemTrayIcon::isSystemTrayAvailable())
+		return false;
+	ensureTrayIcon();
+	// ShowWindow(SW_HIDE) of the original with its exact companions: the
+	// floating containers hide, the modeless dialogs minimize with the window
+	// and the window itself vanishes. Modal dialogs — warnings and prompts —
+	// are never touched: they keep demanding their answer on screen, and
+	// their window modality keeps the hidden parent unusable regardless.
+	_trayRestoreMaximized = (windowState() & Qt::WindowMaximized) != 0;
+	_trayHiddenWidgets.clear();
+	for (auto *widget : QApplication::topLevelWidgets())
+	{
+		if (widget == this || !widget->isVisible() || widget->isModal())
+			continue;
+		bool owned = false;
+		for (auto *walker = widget; walker; walker = walker->parentWidget())
+			if (walker == this)
+			{
+				owned = true;
+				break;
+			}
+		if (!owned)
+			continue;
+		_trayHiddenWidgets.append(widget);
+		widget->hide();
+	}
+	_trayIcon->setToolTip(NppUiLanguage::port("app.title"));
+	_trayIcon->show();
+	// The watcher service vanishing underneath a hidden window is the one
+	// way an editor could become unreachable — no taskbar entry, no icon.
+	// Registration and loss are both detected: a service disappearance
+	// restores the window immediately, and a bounded verification after the
+	// asynchronous D-Bus registration restores it when the icon never became
+	// visible, so the invisible-window state cannot outlive its own cause.
+	if (!_trayWatcher)
+	{
+		_trayWatcher = new QDBusServiceWatcher(QStringLiteral("org.kde.StatusNotifierWatcher"),
+			QDBusConnection::sessionBus(), QDBusServiceWatcher::WatchForUnregistration, this);
+		connect(_trayWatcher, &QDBusServiceWatcher::serviceUnregistered, this, [this] {
+			if (_hiddenToTray)
+				restoreFromTray();
+		});
+	}
+	hide();
+	_hiddenToTray = true;
+	QTimer::singleShot(2000, this, [this] {
+		if (_hiddenToTray && _trayIcon && !_trayIcon->isVisible())
+			restoreFromTray();
+	});
+	return true;
+}
+
+void PreviewWindow::restoreFromTray()
+{
+	if (!_hiddenToTray)
+		return;
+	_hiddenToTray = false;
+	// WM_LBUTTONUP of NPPM_INTERNAL_MINIMIZED_TRAY: the edit view grabs the
+	// focus, the window shows — maximized when it was maximized, like the
+	// _isMaximized branch of the popup commands — the floating containers
+	// and the modeless dialogs come back and the icon is removed.
+	// Qt's window-state algebra cannot jump a hidden minimized window into
+	// the maximized state in one step: the minimized bit survives the
+	// transition and the window simply never maps. The restoration shows the
+	// normal window first — visible and unminimized — and only then
+	// re-applies the maximized state the hiding captured, exactly the
+	// SW_MAXIMIZE outcome of the original's popup commands.
+	showNormal();
+	show();
+	if (_trayRestoreMaximized)
+		QTimer::singleShot(0, this, [this] {
+			if (!_hiddenToTray)
+				showMaximized();
+		});
+	raise();
+	activateWindow();
+	for (const auto &widget : std::as_const(_trayHiddenWidgets))
+		if (widget)
+			widget->show();
+	_trayHiddenWidgets.clear();
+	// doTrayIcon(REMOVE) of the original destroys the notification area icon
+	// rather than parking it: the Qt object is destroyed with it, so the next
+	// hiding registers exactly one fresh StatusNotifierItem — re-showing a
+	// hidden QSystemTrayIcon would briefly overlap the dying backend item of
+	// the previous registration with its replacement.
+	if (_trayIcon)
+	{
+		// The restoration routinely runs on the D-Bus delivery stack of the
+		// StatusNotifierItem backend itself (the Activate method, the platform
+		// menu), and destroying that backend synchronously underneath its own
+		// dispatch is a use-after-free — the teardown is deferred out of the
+		// emission exactly like the posted restoration of the original.
+		QSystemTrayIcon *icon = std::exchange(_trayIcon, nullptr);
+		QTimer::singleShot(0, icon, [icon] {
+			icon->hide();
+			icon->deleteLater();
+		});
+	}
+	if (auto *page = currentDocument())
+		page->setFocus(Qt::OtherFocusReason);
+}
+
+// IDM_SYSTRAYPOPUP_NEW_AND_PASTE of NppCommands.cpp: a NEW untitled document
+// is created only when the current one is already a file or carries text —
+// an empty untouched draft receives the clipboard directly.
+void PreviewWindow::trayNewAndPaste()
+{
+	if (auto *page = currentDocument())
+	{
+		const bool untouched = page->doc->source == Source::Untitled && page->send(SCI_GETLENGTH) == 0;
+		if (!untouched)
+			addDocument(Source::Untitled);
+		performEditCommand(SCI_PASTE);
+	}
 }
 
 void PreviewWindow::performEditCommand(unsigned command)
