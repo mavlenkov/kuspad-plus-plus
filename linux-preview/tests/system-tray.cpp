@@ -1029,6 +1029,111 @@ void stageVanish()
 	pass("vanish: service loss between the show and the first verification restores the window");
 }
 
+// The legacy XEmbed regression of the release blocker: a REAL xcb selection
+// owner on the test display — no SNI watcher anywhere. Qt sees the owner and
+// hides through the XEmbed path, which leaves no registry footprint at all.
+// While the owner lives the window must stay hidden; the death of the owner
+// window or its replacement by another one must bring the editor back.
+void stageLegacy()
+{
+	auto *x11app = qApp->nativeInterface<QNativeInterface::QX11Application>();
+	if (!x11app)
+		qFatal("System tray: the legacy stage needs the xcb platform");
+	auto *connection = static_cast<xcb_connection_t *>(x11app->connection());
+	const auto intern = [connection](const char *name) {
+		const auto cookie = xcb_intern_atom(connection, 0, static_cast<uint16_t>(strlen(name)), name);
+		auto *reply = xcb_intern_atom_reply(connection, cookie, nullptr);
+		const xcb_atom_t atom = reply ? reply->atom : XCB_ATOM_NONE;
+		free(reply);
+		return atom;
+	};
+	auto &win = window();
+	// The selection name follows the screen of the window itself — exactly
+	// like the shipped implementation, never a hardcoded S0.
+	xcb_window_t root = XCB_WINDOW_NONE;
+	if (auto *tree = xcb_query_tree_reply(connection, xcb_query_tree(connection, static_cast<xcb_window_t>(win.winId())), nullptr))
+	{
+		root = tree->root;
+		free(tree);
+	}
+	check(root != XCB_WINDOW_NONE, "the root of the probe window is readable");
+	int screen = -1, index = 0;
+	xcb_screen_t *screenData = nullptr;
+	for (auto it = xcb_setup_roots_iterator(xcb_get_setup(connection)); it.rem; xcb_screen_next(&it), ++index)
+		if (it.data->root == root)
+		{
+			screen = index;
+			screenData = it.data;
+			break;
+		}
+	check(screen >= 0 && screenData, "the screen of the probe window resolved");
+	const xcb_atom_t selection = intern(qPrintable(QStringLiteral("_NET_SYSTEM_TRAY_S%1").arg(screen)));
+	check(selection != XCB_ATOM_NONE, "tray selection atom interned");
+	std::fprintf(stderr, "probe: legacy screen=%d\n", screen);
+
+	const auto makeOwner = [connection, screenData]() {
+		const xcb_window_t owner = xcb_generate_id(connection);
+		xcb_create_window(connection, XCB_COPY_FROM_PARENT, owner, screenData->root,
+			0, 0, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, screenData->root_visual, 0, nullptr);
+		return owner;
+	};
+	const auto ownerOf = [connection, selection]() {
+		xcb_window_t owner = XCB_WINDOW_NONE;
+		if (auto *reply = xcb_get_selection_owner_reply(connection, xcb_get_selection_owner(connection, selection), nullptr))
+		{
+			owner = reply->owner;
+			free(reply);
+		}
+		return owner;
+	};
+	const xcb_window_t firstOwner = makeOwner();
+	xcb_set_selection_owner(connection, firstOwner, selection, XCB_CURRENT_TIME);
+	xcb_flush(connection);
+	check(ownerOf() == firstOwner, "the probe really owns the tray selection");
+
+	appendText(win, "legacy-probe");
+	pump(80);
+	win.showMinimized();
+	waitFor([&win] { return !win.isVisible(); }, "window did not hide with a live legacy selection owner");
+	// The negative control: with the owner alive and unchanged the hidden
+	// state must survive several verification cycles — the availability of
+	// the legacy tray is real and must not degrade into a plain minimize.
+	pump(6000);
+	check(!win.isVisible(), "live legacy owner: the window must stay hidden across poll cycles");
+	// The host dies — its owner window is destroyed exactly like the real
+	// XCloseDisplay of the blocking report.
+	xcb_destroy_window(connection, firstOwner);
+	xcb_flush(connection);
+	waitFor([&win] { return win.isVisible() && !win.isMinimized(); }, "legacy owner died: window stayed hidden forever");
+	{
+		auto &editor = editorOf(win);
+		const auto length = editor.send(SCI_GETLENGTH);
+		QByteArray content(length + 1, 0);
+		editor.send(SCI_GETTEXT, length + 1, reinterpret_cast<sptr_t>(content.data()));
+		check(content.contains("legacy-probe"), "unsaved text survives the legacy owner loss");
+	}
+	// Second shape: the owner window is REPLACED — another window takes the
+	// selection while the first one still exists. Re-embedding by a new host
+	// is not knowable, so the safe answer is the same: the editor comes back.
+	const xcb_window_t secondOwner = makeOwner();
+	xcb_set_selection_owner(connection, secondOwner, selection, XCB_CURRENT_TIME);
+	xcb_flush(connection);
+	check(ownerOf() == secondOwner, "the probe re-owns the tray selection");
+	win.showMinimized();
+	waitFor([&win] { return !win.isVisible(); }, "window did not re-hide with the renewed legacy owner");
+	pump(4000); // let the first verification record the owner of this generation
+	check(!win.isVisible(), "renewed legacy owner: the window must stay hidden before the replacement");
+	const xcb_window_t replacement = makeOwner();
+	xcb_set_selection_owner(connection, replacement, selection, XCB_CURRENT_TIME);
+	xcb_flush(connection);
+	check(ownerOf() == replacement && replacement != secondOwner, "the selection owner really changed hands");
+	waitFor([&win] { return win.isVisible() && !win.isMinimized(); }, "legacy owner replaced: window stayed hidden forever");
+	xcb_destroy_window(connection, secondOwner);
+	xcb_destroy_window(connection, replacement);
+	xcb_flush(connection);
+	pass("legacy: real xcb owner keeps the tray hidden, owner death and owner replacement both restore the window");
+}
+
 void stageMenuLeak()
 {
 	watcherUp();
@@ -1098,6 +1203,8 @@ void schedule()
 			stageVanish();
 		else if (stage == "menuleak")
 			stageMenuLeak();
+		else if (stage == "legacy")
+			stageLegacy();
 		else
 			qFatal("System tray: unknown stage %s", stage.constData());
 	});

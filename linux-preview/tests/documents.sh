@@ -2311,6 +2311,10 @@ if [[ $probe == system-tray ]]; then
     runs "$(seededi 1)" vanish english tray-fixture.txt
     # Repeated cycles keep exactly one menu object with a stable action set.
     runs "$(seededi 1)" menuleak english tray-fixture.txt
+    # The legacy XEmbed path with a real xcb selection owner on the test
+    # display: owner alive keeps the hidden state, owner death and owner
+    # replacement both restore the window with its unsaved work.
+    runs "$(seededi 1)" legacy english tray-fixture.txt
     exit 0
 fi
 if [[ $probe == short-title ]]; then

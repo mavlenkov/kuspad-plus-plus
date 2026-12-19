@@ -1677,6 +1677,9 @@ private:
 	int _trayGeneration = 0;
 	bool _traySniConfirmed = false;
 	QStringList _trayOurServices;
+	// The confirmed XEmbed selection owner of the current hiding — zero until
+	// the first positive legacy confirmation of this generation.
+	quint32 _trayLegacyOwner = 0;
 	void ensureTrayIcon();
 	void populateTrayMenu();
 	bool hideToTray();
@@ -10384,6 +10387,7 @@ bool PreviewWindow::hideToTray()
 	// abandoning unsaved work in an invisible editor.
 	_traySniConfirmed = false;
 	_trayOurServices.clear();
+	_trayLegacyOwner = 0;
 	++_trayGeneration;
 	const int generation = _trayGeneration;
 	QTimer::singleShot(800, this, [this, generation] { pollTrayRegistration(generation, 0); });
@@ -10396,8 +10400,9 @@ bool PreviewWindow::hideToTray()
 // never answers is indistinguishable from a broken one — the bounded miss
 // count restores the window either way. XEmbed without any SNI watcher is
 // the one display path Qt can use that leaves no registry footprint: when
-// the watcher service simply does not exist the poll trusts that legacy
-// path and ends, exactly like before.
+// the watcher service simply does not exist the poll falls back to watching
+// the X11 selection owner of the legacy tray — never trusting it blindly,
+// since a dead or replaced host takes the icon with it.
 void PreviewWindow::pollTrayRegistration(int generation, int misses)
 {
 	if (!_hiddenToTray || generation != _trayGeneration)
@@ -10456,23 +10461,78 @@ void PreviewWindow::pollTrayRegistration(int generation, int misses)
 					// No watcher service anywhere: the only display path left
 					// is the legacy XEmbed tray, and it is trusted solely on
 					// positive evidence — the selection owner of the X11
-					// session really exists. Every other outcome restores.
-					bool legacyConfirmed = false;
+					// screen this window really lives on. The owner presence
+					// is necessary but never sufficient: nothing here can
+					// prove that the host behind the owner actually accepted
+					// and displays the icon, so the verification does not end
+					// at the first success — it keeps re-reading the owner for
+					// as long as the window stays hidden, and the death of the
+					// owner window or its replacement by another one returns
+					// the editor exactly like the loss of an SNI registration.
+					// The xcb round trips below are synchronous on the GUI
+					// thread by design: a handful of small local requests per
+					// poll cycle, microseconds on any healthy X server — and
+					// a server dead enough to stall them takes the whole xcb
+					// connection of the process down with it anyway, so no
+					// extra timeout would change the outcome.
+					xcb_window_t ownerWindow = XCB_WINDOW_NONE;
 					if (auto *x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>())
 						if (auto *connection = static_cast<xcb_connection_t *>(x11->connection()))
 						{
-							const xcb_atom_t selection = NppKwinAbove::X11::atom(connection, "_NET_SYSTEM_TRAY_S0");
-							if (selection != XCB_ATOM_NONE)
-								if (auto *owner = xcb_get_selection_owner_reply(connection, xcb_get_selection_owner(connection, selection), nullptr))
-								{
-									legacyConfirmed = owner->owner != XCB_WINDOW_NONE;
-									free(owner);
-								}
+							// The screen of THIS window decides the selection
+							// name — _NET_SYSTEM_TRAY_S<n>, never a hardcoded
+							// S0: a query_tree round trip reports the root of
+							// the window directly, and the setup maps it to
+							// the screen number. Anything unreadable is doubt,
+							// and doubt restores.
+							int screen = -1;
+							if (auto *tree = xcb_query_tree_reply(connection,
+									xcb_query_tree(connection, static_cast<xcb_window_t>(winId())), nullptr))
+							{
+								const xcb_window_t root = tree->root;
+								free(tree);
+								int index = 0;
+								for (auto it = xcb_setup_roots_iterator(xcb_get_setup(connection)); it.rem; xcb_screen_next(&it), ++index)
+									if (it.data->root == root)
+									{
+										screen = index;
+										break;
+									}
+							}
+							if (screen >= 0)
+							{
+								const xcb_atom_t selection = NppKwinAbove::X11::atom(connection,
+									qPrintable(QStringLiteral("_NET_SYSTEM_TRAY_S%1").arg(screen)));
+								if (selection != XCB_ATOM_NONE)
+									if (auto *owner = xcb_get_selection_owner_reply(connection, xcb_get_selection_owner(connection, selection), nullptr))
+									{
+										ownerWindow = owner->owner;
+										free(owner);
+									}
+							}
 						}
-					if (!legacyConfirmed)
+					if (ownerWindow == XCB_WINDOW_NONE)
+					{
+						// No owner at all: on X11 the host died or never
+						// existed, anywhere else there never was a legacy
+						// path — nothing displays the icon anymore.
 						restore();
-					// A confirmed legacy host displays the icon without any
-					// registry: nothing left to poll, the verification ends.
+						return;
+					}
+					if (_trayLegacyOwner == 0)
+						_trayLegacyOwner = ownerWindow;
+					else if (_trayLegacyOwner != ownerWindow)
+					{
+						// The confirmed owner window is gone and another one
+						// holds the selection now: whether the new host ever
+						// re-embeds the icon is not knowable here — the safe
+						// answer is the editor back on screen.
+						restore();
+						return;
+					}
+					// The legacy host is alive and unchanged — keep watching
+					// it underneath the hidden window.
+					QTimer::singleShot(1500, this, [this, generation] { pollTrayRegistration(generation, 0); });
 				});
 				return;
 			}
