@@ -344,19 +344,31 @@ private:
 		return {};
 	}
 
-	// The error colour of the Dark Mode tones: the not-found feedback is the
-	// one error surface the port owns, so the field background answers the
-	// customized colour for real instead of the setting being a dead write.
-	// Only an effective dark mode tints — the light palette keeps its own
-	// error-less look, exactly like the original where the colour belongs to
-	// the dark machinery.
+	// The not-found feedback of the original exists in BOTH modes: light is
+	// the fixed #ff6666/white pair, dark the tone error colors — so the field
+	// background answers the customized colour for real instead of the
+	// setting being a dead write.
 	void applyErrorTint()
 	{
-		const QByteArray darkKey = qApp ? qApp->property("nppDarkErrorBackground").toByteArray() : QByteArray();
-		if (_notFound && !darkKey.isEmpty())
-			_field->setStyleSheet(QStringLiteral("background-color: %1").arg(QString::fromLatin1(darkKey)));
-		else
+		if (!_notFound)
+		{
 			_field->setStyleSheet(QString());
+			return;
+		}
+		// The two faces of the original's not-found feedback, WM_CTLCOLOREDIT
+		// of FindReplaceDlg.cpp: LIGHT mode is the fixed BCKGRD_COLOR/TXT_COLOR
+		// pair of NppConstants.h — background #ff6666, text white — while an
+		// effective dark mode answers onCtlColorError: the tone's error
+		// background with the tone's own text color.
+		const QByteArray darkKey = qApp ? qApp->property("nppDarkErrorBackground").toByteArray() : QByteArray();
+		if (!darkKey.isEmpty())
+		{
+			const QByteArray darkText = qApp->property("nppDarkErrorText").toByteArray();
+			_field->setStyleSheet(QStringLiteral("background-color: %1; color: %2")
+				.arg(QString::fromLatin1(darkKey), QString::fromLatin1(darkText.isEmpty() ? QByteArray("#e0e0e0") : darkText)));
+		}
+		else
+			_field->setStyleSheet(QStringLiteral("background-color: #ff6666; color: #ffffff"));
 	}
 
 	void run(bool advance, bool forwardDirection, bool caseChanged = false)

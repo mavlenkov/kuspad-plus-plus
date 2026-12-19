@@ -25,10 +25,33 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QTest>
+#include <QProxyStyle>
 #include <cstdio>
 
 namespace
 {
+
+// A Qt style whose standard palette is dark — the acceptance reproduction of
+// a desktop style that cannot lend any light colors. Installed only for the
+// darkstyle stage, inside the preloaded probe's startup function: early
+// enough that the seeded-mode startup resolution already faces it.
+class DarkProxyStyle final : public QProxyStyle
+{
+public:
+	DarkProxyStyle() : QProxyStyle(QStringLiteral("fusion")) {}
+	QPalette standardPalette() const override
+	{
+		QPalette palette = QProxyStyle::standardPalette();
+		const QColor dark(0x11, 0x11, 0x11), light(0xEE, 0xEE, 0xEE);
+		for (auto role : {QPalette::Window, QPalette::Button, QPalette::Base})
+			palette.setColor(role, dark);
+		for (auto role : {QPalette::WindowText, QPalette::ButtonText, QPalette::Text})
+			palette.setColor(role, light);
+		return palette;
+	}
+};
+
+
 
 void check(bool ok, const char *message)
 {
@@ -266,10 +289,13 @@ void stageSwitch()
 	pump(80);
 	const auto lightBack = editor.send(SCI_STYLEGETBACK, STYLE_DEFAULT);
 	const QPalette lightPalette = qApp->palette();
+	const auto modifyBefore = editor.send(SCI_GETMODIFY);
+	check(modifyBefore, "the document is dirty before the switch — the probe state itself proves it");
 	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
 		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeDark"))->click();
 	});
 	pump(300);
+	check(editor.send(SCI_GETMODIFY) == modifyBefore, "the modify flag is untouched by the dark switch");
 	check(settings().value(QLatin1String(NppDarkMode::modeKey)).toInt() == NppDarkMode::darkMode, "the dark radio writes the mode live");
 	const QPalette dark = qApp->palette();
 	check(dark.color(QPalette::Window).rgb() == 0xFF202020, "Window role is the dialog background of the black tone");
@@ -294,6 +320,7 @@ void stageSwitch()
 	check(editor.send(SCI_GETLENGTH) == initialLength, "undo survives the mode switch — history depth intact");
 	editor.send(SCI_REDO);
 	pump(60);
+	check(editor.send(SCI_GETMODIFY) == modifyBefore, "the modify flag survives undo/redo across the switches");
 	// Tone switching live: red tone backgrounds shift exactly by the offset.
 	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
 		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeTone1"))->click();
@@ -306,6 +333,7 @@ void stageSwitch()
 		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeLight"))->click();
 	});
 	pump(300);
+	check(editor.send(SCI_GETMODIFY) == modifyBefore, "the modify flag is untouched by the light switch back");
 	check(qApp->palette().color(QPalette::Window) == lightPalette.color(QPalette::Window),
 		"the light radio restores the pre-override palette");
 	check(editor.send(SCI_STYLEGETBACK, STYLE_DEFAULT) == lightBack, "the editor is back in the light theme");
@@ -596,6 +624,42 @@ void stageBothViews()
 	pass("both-views: distinct tab widgets, one shared document, both restyle, bytes and undo shared");
 }
 
+// ---------- darkstyle: a dark Qt style cannot make Light unreadable ----------
+
+void stageDarkStyle()
+{
+	auto &win = window();
+	// The proxy was installed in the probe's startup function and a dark
+	// polish palette pushed before the window existed — the startup state of
+	// the acceptance. The seeded profile pins Light.
+	check(dynamic_cast<DarkProxyStyle *>(qApp->style()) != nullptr, "the dark proxy style is active");
+	check(settings().value(QLatin1String(NppDarkMode::modeKey)).toInt() == NppDarkMode::lightMode, "the seeded profile pins light");
+	const QColor startupWindow = qApp->palette().color(QPalette::Window);
+	check(startupWindow.lightness() >= 128,
+		qPrintable(QStringLiteral("startup with a pinned light on a dark style is readable (%1)").arg(startupWindow.name())));
+	check(qApp->palette().color(QPalette::Text).lightness() < 128, "the foreground is dark on the light surface — readable contrast");
+	check(qApp->palette().color(QPalette::Base).lightness() >= 128, "the control/content surfaces are light too");
+	check(!NppStyleTheme::Store::instance().active.path.endsWith(QStringLiteral("DarkModeDefault.xml")),
+		"the editor theme is the light default, never the dark one");
+	// The runtime round trip: Dark applies the tones, back to Light returns
+	// the readable light — never the dark standard palette of the style.
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeDark"))->click();
+	});
+	pump(300);
+	check(qApp->palette().color(QPalette::Window).rgb() == 0xFF202020, "the dark tones apply on the dark style as well");
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeLight"))->click();
+	});
+	pump(300);
+	const QColor restored = qApp->palette().color(QPalette::Window);
+	check(restored.lightness() >= 128 && restored.rgb() != 0xFF111111,
+		qPrintable(QStringLiteral("back to light stays readable — never the dark standard palette (%1)").arg(restored.name())));
+	check(qApp->palette().color(QPalette::Base).lightness() >= 128 && qApp->palette().color(QPalette::Button).lightness() >= 128,
+		"base and button surfaces readable light as well");
+	pass("darkstyle: pinned light readable at startup and round trips on a dark Qt style");
+}
+
 void schedule()
 {
 	QTimer::singleShot(2200, [] {
@@ -621,6 +685,8 @@ void schedule()
 			stageMigration();
 		else if (stage == "both-views")
 			stageBothViews();
+		else if (stage == "darkstyle")
+			stageDarkStyle();
 		else
 			qFatal("DarkMode probe: unknown stage %s", stage.constData());
 	});
@@ -628,3 +694,26 @@ void schedule()
 
 } // namespace
 Q_COREAPP_STARTUP_FUNCTION(schedule)
+
+namespace
+{
+// Preloaded through LD_PRELOAD, this runs at the end of the QApplication
+// construction — before any widget exists. For the darkstyle stage only it
+// installs the dark standard-palette style AND pushes the dark polish of the
+// acceptance reproduction, so the window constructor captures the dark
+// desktop honestly.
+void installDarkStyle()
+{
+	if (qgetenv("PREVIEW_DARKMODE_STAGE") != "darkstyle")
+		return;
+	QApplication::setStyle(new DarkProxyStyle);
+	QPalette polish = qApp->palette();
+	const QColor dark(0x11, 0x11, 0x11), light(0xEE, 0xEE, 0xEE);
+	for (auto role : {QPalette::Window, QPalette::Button, QPalette::Base})
+		polish.setColor(role, dark);
+	for (auto role : {QPalette::WindowText, QPalette::ButtonText, QPalette::Text})
+		polish.setColor(role, light);
+	qApp->setPalette(polish);
+}
+}
+Q_COREAPP_STARTUP_FUNCTION(installDarkStyle)

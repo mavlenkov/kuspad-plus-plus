@@ -215,6 +215,44 @@ inline QColor rgb(int color)
 	return QColor::fromRgb(static_cast<QRgb>(color) & 0xFFFFFF);
 }
 
+// The guaranteed-readable light palette for a PINNED Light mode whose
+// desktop AND whose Qt style are both dark — the fixed light colors of the
+// original have no style to borrow from in that corner, so the fallback is
+// explicit. Deterministic by construction: classic fusion-like light values,
+// every role the tone palette sets plus the foreground/disabled halves.
+inline QPalette lightPalette()
+{
+	QPalette palette;
+	const QColor window(0xF0, 0xF0, 0xF0), base(0xFF, 0xFF, 0xFF), text(0x11, 0x11, 0x11);
+	const QColor button(0xF0, 0xF0, 0xF0), disabled(0x80, 0x80, 0x80);
+	palette.setColor(QPalette::Window, window);
+	palette.setColor(QPalette::Base, base);
+	palette.setColor(QPalette::AlternateBase, QColor(0xF7, 0xF7, 0xF7));
+	palette.setColor(QPalette::Button, button);
+	palette.setColor(QPalette::Text, text);
+	palette.setColor(QPalette::WindowText, text);
+	palette.setColor(QPalette::ButtonText, text);
+	palette.setColor(QPalette::BrightText, QColor(0xFF, 0xFF, 0xFF));
+	palette.setColor(QPalette::ToolTipBase, QColor(0xFF, 0xFF, 0xDC));
+	palette.setColor(QPalette::ToolTipText, text);
+	palette.setColor(QPalette::Highlight, QColor(0x30, 0x8C, 0xC6));
+	palette.setColor(QPalette::HighlightedText, QColor(0xFF, 0xFF, 0xFF));
+	palette.setColor(QPalette::Link, QColor(0x00, 0x00, 0xFF));
+	palette.setColor(QPalette::LinkVisited, QColor(0xFF, 0x00, 0xFF));
+	palette.setColor(QPalette::Accent, QColor(0x30, 0x8C, 0xC6));
+	palette.setColor(QPalette::Light, QColor(0xFF, 0xFF, 0xFF));
+	palette.setColor(QPalette::Midlight, QColor(0xF7, 0xF7, 0xF7));
+	palette.setColor(QPalette::Mid, QColor(0xA0, 0xA0, 0xA0));
+	palette.setColor(QPalette::Dark, QColor(0x70, 0x70, 0x70));
+	palette.setColor(QPalette::Shadow, QColor(0x50, 0x50, 0x50));
+	palette.setColor(QPalette::PlaceholderText, disabled);
+	palette.setColor(QPalette::Disabled, QPalette::Text, disabled);
+	palette.setColor(QPalette::Disabled, QPalette::WindowText, disabled);
+	palette.setColor(QPalette::Disabled, QPalette::ButtonText, disabled);
+	palette.setColor(QPalette::Disabled, QPalette::Base, window);
+	return palette;
+}
+
 // The application palette of a dark tone. The honest role mapping — every
 // role the twelve colors can genuinely drive in Qt, nothing pretending:
 //   content background  → Base (and the alternate rows) — the content surfaces

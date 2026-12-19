@@ -5454,20 +5454,30 @@ void PreviewWindow::applyDarkMode()
 		// field — reads the effective colour through this application property.
 		qApp->setProperty("nppDarkErrorBackground", QByteArray(QStringLiteral("#%1")
 			.arg(colors.errorBackground & 0xFFFFFF, 6, 16, QLatin1Char('0')).toLatin1()));
+		qApp->setProperty("nppDarkErrorText", QByteArray(QStringLiteral("#%1")
+			.arg(colors.text & 0xFFFFFF, 6, 16, QLatin1Char('0')).toLatin1()));
 	}
 	else
 	{
 		target = _systemPalette;
 		if (NppDarkMode::mode(_preferences) == NppDarkMode::lightMode
 			&& target.color(QPalette::Window).lightness() < 128 && qApp->style())
+		{
+			// The pinned Light of the original is a FIXED readable light —
+			// never the dark desktop. The style's standard palette is the
+			// first stand-in, but a dark Qt style answers a dark standard
+			// palette (reproduced with a proxy style at the acceptance):
+			// the color is verified before use and the explicit light table
+			// is the final fallback — readability is guaranteed either way.
 			target = qApp->style()->standardPalette();
+			if (target.color(QPalette::Window).lightness() < 128)
+				target = NppDarkMode::lightPalette();
+		}
 		qApp->setProperty("nppDarkErrorBackground", QByteArray());
+		qApp->setProperty("nppDarkErrorText", QByteArray());
 	}
 	if (target != qApp->palette())
 	{
-		if (qEnvironmentVariableIsSet("PREVIEW_DARKMODE_DEBUG"))
-			std::fprintf(stderr, "darkdbg: WRITE win=%s acc=%s dark=%d\n",
-				qPrintable(target.color(QPalette::Window).name()), qPrintable(target.color(QPalette::Accent).name()), int(dark));
 		qApp->setPalette(target);
 	}
 	// The echo ledger: whatever this machinery last wrote — or the desktop
@@ -5508,18 +5518,12 @@ void PreviewWindow::queueDarkModeReapply()
 	QTimer::singleShot(0, this, [this] {
 		_darkModeReapplyPending = false;
 		const QPalette current = qApp->palette();
-		const bool debugDark = qEnvironmentVariableIsSet("PREVIEW_DARKMODE_DEBUG");
 		if (current != _lastAppliedPalette)
 		{
 			_systemPalette = current;
 			_systemPaletteDark = current.color(QPalette::Window).lightness() < 128;
 			qApp->setProperty("nppSystemPalette", QVariant::fromValue(_systemPalette));
-			if (debugDark)
-				std::fprintf(stderr, "darkdbg: CAPTURE win=%s acc=%s\n",
-					qPrintable(current.color(QPalette::Window).name()), qPrintable(current.color(QPalette::Accent).name()));
 		}
-		else if (debugDark)
-			std::fprintf(stderr, "darkdbg: echo win=%s\n", qPrintable(current.color(QPalette::Window).name()));
 		applyDarkMode();
 	});
 }
@@ -6203,12 +6207,13 @@ QWidget *PreviewWindow::buildDarkModePreferencesPage(QWidget *parent)
 		connect(radio, &QRadioButton::toggled, page, [this, radio, applyAndRefresh](bool checked) {
 			if (!checked)
 				return;
-			// The tone radios of the original write ONLY the tone — the mode
-			// selection is never touched by them (preferenceDlg.cpp WM_COMMAND
-			// of IDC_RADIO_DARKMODE_BLACK..CUSTOMIZED), and a follow-system
-			// selection survives the tone change. Unreachable in practice
-			// outside an effective dark since they disable; the write itself
-			// is applied live in the same event turn.
+			// preferenceDlg.cpp:2875 of the original: the tone write does set
+			// _isEnabled = true — but it never clears the Follow selection,
+			// and since the radios disable outside an effective dark the
+			// enable-forcing is unreachable in practice. The port's single
+			// mode enum needs no such write: the mode selection — follow
+			// included — survives the tone change, which is applied live in
+			// the same event turn.
 			_preferences.setValue(QLatin1String(NppDarkMode::toneKey), radio->property("tone").toInt());
 			applyAndRefresh();
 		});

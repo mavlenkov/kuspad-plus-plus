@@ -317,15 +317,33 @@ void incremental(Editor &e)
 	const auto secondRu = QString::fromUtf8("привет\r\nмир ").toUtf8().size();
 	check(e.pos() == secondRu + 12, "second Cyrillic match across a CRLF boundary");
 
-	// The live error tint of the dark machinery: with an ACTIVE not-found
-	// query the field background answers the palette switch itself — no new
-	// search, no retyping, the change event alone repaints the state.
+	// The not-found feedback of the original exists in BOTH modes — light is
+	// the fixed #ff6666/white of NppConstants.h, dark the tone error colors —
+	// and it answers the palette switch itself: no new search, no retyping,
+	// the change event alone repaints the state.
 	{
 		field->setText(QStringLiteral("zzz-no-such-needle"));
 		QCoreApplication::processEvents();
 		if (auto *label = incBar(e.window)->findChild<QLabel *>("incrementalStatus"))
 			check(!label->text().isEmpty(), "the not-found status is active");
-		check(field->styleSheet().isEmpty(), "no error tint in the light palette");
+		check(field->styleSheet().contains(QStringLiteral("#ff6666"), Qt::CaseInsensitive)
+			&& field->styleSheet().contains(QStringLiteral("#ffffff"), Qt::CaseInsensitive),
+			"light mode tints the active not-found with the fixed #ff6666 and white text of the original");
+		// A successful search clears the tint at once.
+		field->setText(QStringLiteral("привет"));
+		QCoreApplication::processEvents();
+		check(field->styleSheet().isEmpty(), "a successful search clears the not-found tint");
+		field->setText(QStringLiteral("zzz-no-such-needle"));
+		QCoreApplication::processEvents();
+		check(field->styleSheet().contains(QStringLiteral("#ff6666"), Qt::CaseInsensitive), "the tint is back with the failed search");
+		// An empty needle is not a failure either.
+		field->setText(QString());
+		QCoreApplication::processEvents();
+		check(field->styleSheet().isEmpty(), "an empty needle carries no error tint");
+		field->setText(QStringLiteral("zzz-no-such-needle"));
+		QCoreApplication::processEvents();
+		// The dark side: the tone error background AND the tone text color of
+		// onCtlColorError — both live, without any repeated search.
 		const QPalette before = qApp->palette();
 		QPalette desktopDark = before;
 		desktopDark.setColor(QPalette::Window, QColor(0x11, 0x11, 0x11));
@@ -334,9 +352,12 @@ void incremental(Editor &e)
 		QTest::qWait(350);
 		check(field->styleSheet().contains(QStringLiteral("b00000"), Qt::CaseInsensitive),
 			"the active not-found tint follows the dark switch without re-searching");
+		check(field->styleSheet().contains(QStringLiteral("e0e0e0"), Qt::CaseInsensitive),
+			"the dark tint carries the tone text color of onCtlColorError");
 		qApp->setPalette(before);
 		QTest::qWait(350);
-		check(field->styleSheet().isEmpty(), "the tint clears with the light palette without re-searching");
+		check(field->styleSheet().contains(QStringLiteral("#ff6666"), Qt::CaseInsensitive),
+			"the light tint returns with the light palette without re-searching");
 	}
 }
 

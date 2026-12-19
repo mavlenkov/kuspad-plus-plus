@@ -2361,6 +2361,14 @@ INI
     # Live enablement on the OPEN page in both directions and repeated
     # cycles; the tone write never resets the follow mode.
     rundm "$(freshdm)" enablement english
+    # A dark Qt style (proxy with a dark standardPalette plus a dark startup
+    # polish): a pinned Light is readable at startup and across round trips.
+    darkstylecfg=$(freshdm)
+    cat > "$darkstylecfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<'INI'
+[DarkMode]
+Mode=0
+INI
+    rundm "$darkstylecfg" darkstyle english
     # Migration: a pre-page profile with a user theme keeps it across mode
     # round trips — the light slot inherits the choice exactly once.
     migcfg=$(freshdm)
