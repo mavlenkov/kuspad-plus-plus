@@ -29,6 +29,7 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
+#include <QVariantMap>
 #include <QXmlStreamReader>
 #include <QPushButton>
 #include <QProcess>
@@ -75,22 +76,107 @@ void pump(int ms)
 	QTest::qWait(ms);
 }
 
-// Minimal org.kde.StatusNotifierWatcher as a virtual object — no moc. The
-// client side needs exactly the two Register methods; every registration is
-// recorded for the probe's later activation calls.
+// org.kde.StatusNotifierWatcher as a virtual object — no moc. Beyond the
+// plain happy path of stage 77 this watcher implements the properties the
+// client's verification reads and the failure shapes of the real world:
+// a registration refused with an error, a host that never exists, a hung
+// implementation that accepts the name yet never answers, foreign-only
+// item lists and the different service/path normalization forms.
+// The mode comes from the probe environment — the shipped editor carries
+// no test switches; this watcher lives entirely inside the probe.
+static QString watcherMode()
+{
+	return QString::fromUtf8(qgetenv("PREVIEW_TRAYWATCHER_MODE"));
+}
+
 class TestWatcher final : public QDBusVirtualObject
 {
 public:
-	QStringList items;
+	QStringList items;      // activation targets: the service tokens of every registration
+	QStringList itemForms;  // the full normalized RegisteredStatusNotifierItems entries
+	QStringList senders;    // the sender unique names parallel to items
+	bool hostAlive = true;  // the host half of the watcher can die on its own
 	bool handleMessage(const QDBusMessage &message, const QDBusConnection &connection) override
 	{
 		const auto member = message.member();
+		const auto iface = message.interface();
+		if (iface == QLatin1String("org.freedesktop.DBus.Properties"))
+		{
+			if (member == QLatin1String("GetAll"))
+			{
+				if (watcherMode() == QLatin1String("hung"))
+					return true; // accepted and never answered — the hung watcher shape
+				QVariantMap values;
+				values.insert(QStringLiteral("IsStatusNotifierHostRegistered"),
+					hostAlive && watcherMode() != QLatin1String("hostless"));
+				values.insert(QStringLiteral("ProtocolVersion"), 0);
+				if (watcherMode() == QLatin1String("foreign"))
+					values.insert(QStringLiteral("RegisteredStatusNotifierItems"),
+						QStringList{QStringLiteral("org.kde.StatusNotifierItem-1-1/StatusNotifierItem")});
+				else
+					values.insert(QStringLiteral("RegisteredStatusNotifierItems"), itemForms);
+				connection.send(message.createReply(QVariant::fromValue(values)));
+				return true;
+			}
+			if (member == QLatin1String("Get"))
+			{
+				const auto args = message.arguments();
+				if (args.size() == 2)
+				{
+					const auto property = args.at(1).toString();
+					if (property == QLatin1String("IsStatusNotifierHostRegistered"))
+					{
+						connection.send(message.createReply(QVariant::fromValue(
+							QDBusVariant(QVariant(hostAlive && watcherMode() != QLatin1String("hostless"))))));
+						return true;
+					}
+					if (property == QLatin1String("RegisteredStatusNotifierItems"))
+					{
+						connection.send(message.createReply(QVariant::fromValue(QDBusVariant(
+							watcherMode() == QLatin1String("foreign")
+								? QVariant(QStringList{QStringLiteral("org.kde.StatusNotifierItem-1-1/StatusNotifierItem")})
+								: QVariant(itemForms)))));
+						return true;
+					}
+				}
+			}
+			return false;
+		}
 		if (member == QLatin1String("RegisterStatusNotifierItem") || member == QLatin1String("RegisterStatusNotifierHost"))
 		{
+			if (watcherMode() == QLatin1String("hung"))
+				return true; // the call is never answered — exactly the frozen implementation
+			if (watcherMode() == QLatin1String("regerror") && member == QLatin1String("RegisterStatusNotifierItem"))
+			{
+				connection.send(message.createErrorReply(QStringLiteral("org.kde.StatusNotifierWatcher.Refused"),
+					QStringLiteral("registration refused by the test watcher")));
+				return true;
+			}
 			const auto args = message.arguments();
 			if (!args.isEmpty() && member == QLatin1String("RegisterStatusNotifierItem"))
 			{
-				items.append(args.first().toString());
+				// The argument may be a service or an object path; the sender
+				// completes a bare path exactly like the real watchers do.
+				const QString argument = args.first().toString();
+				QString service = argument, path = QStringLiteral("/StatusNotifierItem");
+				if (argument.startsWith(QLatin1Char('/')))
+					service = message.service();
+				else if (argument.contains(QLatin1Char('/')))
+				{
+					service = argument.section(QLatin1Char('/'), 0, 0);
+					path = QLatin1Char('/') + argument.section(QLatin1Char('/'), 1);
+				}
+				if (service.isEmpty())
+					service = message.service();
+				items.append(service);
+				senders.append(message.service());
+				// The normalization form of the items property is a watcher
+				// implementation detail — KDE writes service/path, smaller
+				// watchers keep the bare service.
+				if (watcherMode() == QLatin1String("forms-bare"))
+					itemForms.append(service);
+				else
+					itemForms.append(service + path);
 				std::fprintf(stderr, "watcher: registered %s\n", qPrintable(items.last()));
 			}
 			connection.send(message.createReply());
@@ -106,9 +192,24 @@ public:
 			"<method name=\"RegisterStatusNotifierHost\"><arg type=\"s\" direction=\"in\"/></method>"
 			"<property name=\"IsStatusNotifierHostRegistered\" type=\"b\" access=\"read\"/>"
 			"<property name=\"ProtocolVersion\" type=\"i\" access=\"read\"/>"
+			"<property name=\"RegisteredStatusNotifierItems\" type=\"as\" access=\"read\"/>"
+			"<signal name=\"StatusNotifierItemRegistered\"><arg type=\"s\"/></signal>"
+			"<signal name=\"StatusNotifierItemUnregistered\"><arg type=\"s\"/></signal>"
+			"<signal name=\"StatusNotifierHostUnregistered\"/></signal>"
 			"</interface>");
 	}
 };
+
+// Emit one watcher signal exactly like the real implementation would — a
+// plain signal message on the bus, no object ownership needed.
+void emitWatcherSignal(const QString &name, const QString &argument = QString())
+{
+	auto signal = QDBusMessage::createSignal(QStringLiteral("/StatusNotifierWatcher"),
+		QStringLiteral("org.kde.StatusNotifierWatcher"), name);
+	if (!argument.isEmpty())
+		signal << argument;
+	QDBusConnection::sessionBus().send(signal);
+}
 
 TestWatcher &watcher()
 {
@@ -568,10 +669,29 @@ void stageMinimize()
 	// the icon itself — its order and captions pin down here.
 	checkMenu(win);
 	activateAndVerify(win);
-	waitFor([&win] { return win.isActiveWindow() || win.isVisible(); }, "restored window visible");
-	// Undo reaches back across the whole hide/restore round trip.
+	// The restoration is only real when the editor takes the keyboard back.
+	// isActiveWindow alone cannot prove it — on a bare Xvfb without any
+	// window manager activation semantics are vestigial — so the evidence
+	// here is the input path itself: the focus widget is the editor and
+	// typed text lands in the document.
 	auto *tabs = mainTabs(win);
 	auto &editor = editorOf(win);
+	waitFor([&editor] { return QApplication::focusWidget() == &editor; }, "editor is not the focus widget after restoration");
+	{
+		const auto lengthBeforeKeys = editor.send(SCI_GETLENGTH);
+		QTest::keyClicks(QApplication::focusWidget(), QStringLiteral("qf"));
+		pump(120);
+		check(editor.send(SCI_GETLENGTH) == lengthBeforeKeys + 2, "typed characters reach the document after restoration");
+		// Scintilla may coalesce adjacent typing into one undo action or keep
+		// the two characters apart — undo until the probe text is gone.
+		for (int undo = 0; undo < 4 && editor.send(SCI_GETLENGTH) != lengthBeforeKeys; ++undo)
+		{
+			editor.send(SCI_UNDO);
+			pump(40);
+		}
+		check(editor.send(SCI_GETLENGTH) == lengthBeforeKeys, "focus probe text undone");
+	}
+	// Undo reaches back across the whole hide/restore round trip.
 	const auto before = editor.send(SCI_GETLENGTH);
 	editor.send(SCI_UNDO);
 	pump(80);
@@ -627,7 +747,7 @@ void stageMinimize()
 	waitFor([findDialog] { return findDialog->isVisible(); }, "modeless dialog did not come back");
 	findDialog->close();
 	pump(120);
-	pass("minimize: hide/activate round trip, maximized restore, middle-click New and Paste, undo survival, modeless dialog follows");
+	pass("minimize: hide/activate round trip, keyboard input restored, maximized restore, middle-click New and Paste, undo survival, modeless dialog follows");
 }
 
 void stageClose()
@@ -745,6 +865,142 @@ void stageForward()
 	pass("forward: the mono-instance file handoff restores the hidden window and opens the document");
 }
 
+// The shared shape of the registration-failure stages: the window hides
+// into what it believes is a working tray, and the bounded verification
+// must bring it back on its own — no activation, no user anywhere — with
+// every unsaved byte intact. The wait itself running to completion is the
+// proof the GUI thread never blocked on the broken watcher.
+void hideAndExpectSelfRestore(QMainWindow &win, const char *what)
+{
+	appendText(win, "selfrestore-probe");
+	pump(80);
+	win.showMinimized();
+	waitFor([&win] { return !win.isVisible(); }, "window did not hide into the tray");
+	// Hiding began — the tray may even look requested-visible application-side.
+	waitFor([&win] { return win.isVisible() && !win.isMinimized(); }, what);
+	auto &editor = editorOf(win);
+	const auto length = editor.send(SCI_GETLENGTH);
+	QByteArray content(length + 1, 0);
+	editor.send(SCI_GETTEXT, length + 1, reinterpret_cast<sptr_t>(content.data()));
+	check(content.contains("selfrestore-probe"), "unsaved text survives the failed-tray round trip");
+}
+
+void stageRegError()
+{
+	watcherUp();
+	auto &win = window();
+	hideAndExpectSelfRestore(win, "registration refused: window stayed hidden without any usable icon");
+	pass("regerror: refused registration restores the window, edits preserved, GUI never blocked");
+}
+
+void stageHostless()
+{
+	watcherUp();
+	auto &win = window();
+	hideAndExpectSelfRestore(win, "watcher without host: window stayed hidden without any displayed icon");
+	pass("hostless: IsStatusNotifierHostRegistered=false restores the window, edits preserved");
+}
+
+void stageHung()
+{
+	watcherUp();
+	auto &win = window();
+	hideAndExpectSelfRestore(win, "hung watcher: window stayed hidden past the bounded verification");
+	pass("hung: an unanswering watcher restores the window within the bound, GUI responsive");
+}
+
+void stageForeign()
+{
+	watcherUp();
+	auto &win = window();
+	hideAndExpectSelfRestore(win, "foreign-only items: window stayed hidden counting someone else's icon as ours");
+	pass("foreign: foreign registrations never count as our icon, window restored");
+}
+
+void stageUnregistered()
+{
+	watcherUp();
+	auto &win = window();
+	appendText(win, "unregistered-probe");
+	pump(80);
+	minimizeToTrayAndVerify(win);
+	// Negative control first: across one full verification cycle the normal
+	// registration must hold — the window stays hidden, no false positive.
+	pump(2600);
+	check(!win.isVisible(), "healthy registration must not restore the window");
+	// The host drops exactly our item: the entry leaves the registered list
+	// and the signal fires, like the real StatusNotifierItemUnregistered.
+	const QString ours = watcher().items.last();
+	for (int i = watcher().itemForms.size() - 1; i >= 0; --i)
+		if (watcher().itemForms[i].startsWith(ours))
+			watcher().itemForms.removeAt(i);
+	emitWatcherSignal(QStringLiteral("StatusNotifierItemUnregistered"), ours + QStringLiteral("/StatusNotifierItem"));
+	waitFor([&win] { return win.isVisible(); }, "losing our item underneath the hidden window did not restore it");
+	auto &editor = editorOf(win);
+	const auto length = editor.send(SCI_GETLENGTH);
+	QByteArray content(length + 1, 0);
+	editor.send(SCI_GETTEXT, length + 1, reinterpret_cast<sptr_t>(content.data()));
+	check(content.contains("unregistered-probe"), "unsaved text survives the item-loss restoration");
+	pass("unregistered: losing our own registration restores the window, healthy cycles never fire falsely");
+}
+
+void stageHostUnreg()
+{
+	watcherUp();
+	auto &win = window();
+	minimizeToTrayAndVerify(win);
+	pump(2600);
+	check(!win.isVisible(), "healthy registration must not restore the window");
+	// The watcher itself survives but its host is gone — nothing visualizes
+	// the icon anymore.
+	watcher().hostAlive = false;
+	emitWatcherSignal(QStringLiteral("StatusNotifierHostUnregistered"));
+	waitFor([&win] { return win.isVisible(); }, "losing the host underneath the hidden window did not restore it");
+	pass("hostunreg: host loss underneath the hidden window restores it");
+}
+
+void stageForms()
+{
+	watcherUp();
+	auto &win = window();
+	// Bare-service entries: the verification cannot use the service/path
+	// shape and must still recognize its own icon through the pid resolution.
+	minimizeToTrayAndVerify(win);
+	pump(2600);
+	check(!win.isVisible(), "bare-service form: healthy registration restored falsely");
+	activateAndVerify(win);
+	pass("forms: bare unique-name entries verify correctly, activate round trip intact");
+}
+
+void stageMenuLeak()
+{
+	watcherUp();
+	auto &win = window();
+	const auto countMenus = [&win] {
+		int menus = 0, actions = 0;
+		for (auto *menu : win.findChildren<QMenu *>(QStringLiteral("systemTrayMenu")))
+		{
+			++menus;
+			actions += static_cast<int>(menu->actions().size());
+		}
+		return qMakePair(menus, actions);
+	};
+	minimizeToTrayAndVerify(win);
+	activateAndVerify(win);
+	const auto first = countMenus();
+	for (int cycle = 0; cycle < 3; ++cycle)
+	{
+		pump(1000);
+		minimizeToTrayAndVerify(win);
+		activateAndVerify(win);
+	}
+	const auto after = countMenus();
+	check(first.first == 1, "exactly one tray menu object exists");
+	check(after.first == 1, "tray menu objects do not accumulate across the cycles");
+	check(after.second == first.second, "tray menu actions do not accumulate across the cycles");
+	pass("menuleak: one persistent menu, no accumulation across repeated cycles");
+}
+
 void schedule()
 {
 	QTimer::singleShot(2500, [] {
@@ -765,6 +1021,22 @@ void schedule()
 			stageUnavailable();
 		else if (stage == "forward")
 			stageForward();
+		else if (stage == "regerror")
+			stageRegError();
+		else if (stage == "hostless")
+			stageHostless();
+		else if (stage == "hung")
+			stageHung();
+		else if (stage == "foreign")
+			stageForeign();
+		else if (stage == "unregistered")
+			stageUnregistered();
+		else if (stage == "hostunreg")
+			stageHostUnreg();
+		else if (stage == "forms")
+			stageForms();
+		else if (stage == "menuleak")
+			stageMenuLeak();
 		else
 			qFatal("System tray: unknown stage %s", stage.constData());
 	});

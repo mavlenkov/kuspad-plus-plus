@@ -25,6 +25,9 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QCloseEvent>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
 #include <QDBusServiceWatcher>
 #include <QSystemTrayIcon>
 #include <QComboBox>
@@ -1659,18 +1662,28 @@ private:
 	// trayIconControler of the original: the icon exists exactly while the
 	// window hides in the tray — minimization or system close in the chosen
 	// modes — and is removed by the restoration or the real exit. The icon
-	// object itself is lazy and persistent; its visibility is the state.
+	// object itself is created lazily per hiding and destroyed per restoration
+	// — the doTrayIcon(ADD/REMOVE) pair of the original — while the menu is
+	// one persistent object repopulated in place.
 	QSystemTrayIcon *_trayIcon = nullptr;
 	QMenu *_trayMenu = nullptr;
 	bool _hiddenToTray = false;
 	bool _trayRestoreMaximized = false;
 	QList<QPointer<QWidget>> _trayHiddenWidgets;
 	QDBusServiceWatcher *_trayWatcher = nullptr;
+	// The registration verification of the hidden state: every hiding is one
+	// generation, and every asynchronous continuation of its poll chain dies
+	// with it — answers of previous cycles never decide the current one.
+	int _trayGeneration = 0;
+	bool _traySniConfirmed = false;
+	QStringList _trayOurServices;
 	void ensureTrayIcon();
 	void populateTrayMenu();
 	bool hideToTray();
 	void restoreFromTray();
 	void trayNewAndPaste();
+	void pollTrayRegistration(int generation, int misses);
+	void confirmTrayTokens(int generation, int misses, QStringList tokens);
 
 	DocumentPage *documentAt(int index) const { return static_cast<DocumentPage *>(_tabs->widget(index)); }
 	DocumentPage *currentDocument() const { return documentAt(_tabs->currentIndex()); }
@@ -10224,8 +10237,16 @@ void PreviewWindow::ensureTrayIcon()
 		return;
 	_trayIcon = new QSystemTrayIcon(windowIcon(), this);
 	_trayIcon->setObjectName(QStringLiteral("systemTrayIcon"));
-	_trayMenu = new QMenu(this);
-	_trayMenu->setObjectName(QStringLiteral("systemTrayMenu"));
+	// The menu object is persistent across the add/remove cycles of the
+	// icon: recreating it per hiding leaked one menu with its six actions
+	// per cycle, and destroying it underneath the DBusMenu delivery stack
+	// would be the same use-after-free as the icon itself. One object,
+	// repopulated in place — exactly how the original keeps its template.
+	if (!_trayMenu)
+	{
+		_trayMenu = new QMenu(this);
+		_trayMenu->setObjectName(QStringLiteral("systemTrayMenu"));
+	}
 	populateTrayMenu();
 	_trayIcon->setContextMenu(_trayMenu);
 	connect(_trayIcon, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
@@ -10253,6 +10274,9 @@ void PreviewWindow::populateTrayMenu()
 {
 	if (!_trayMenu)
 		return;
+	// Repopulation must not accumulate the previous generation of actions:
+	// QMenu::clear() itself deletes the actions the menu owns, so the set
+	// stays bounded across the add/remove cycles of the icon.
 	_trayMenu->clear();
 	// The rc literals are the permanent fallback, exactly like the untranslated
 	// menu template of the original before changeLangTrayIconContexMenu.
@@ -10327,7 +10351,9 @@ bool PreviewWindow::hideToTray()
 		_trayHiddenWidgets.append(widget);
 		widget->hide();
 	}
-	_trayIcon->setToolTip(NppUiLanguage::port("app.title"));
+	// trayIconControler of the original is created with an empty tip — no
+	// tooltip text is set here either; what a host shows for the item is its
+	// own business, exactly like the notification area of the original.
 	_trayIcon->show();
 	// The watcher service vanishing underneath a hidden window is the one
 	// way an editor could become unreachable — no taskbar entry, no icon.
@@ -10346,11 +10372,197 @@ bool PreviewWindow::hideToTray()
 	}
 	hide();
 	_hiddenToTray = true;
-	QTimer::singleShot(2000, this, [this] {
-		if (_hiddenToTray && _trayIcon && !_trayIcon->isVisible())
-			restoreFromTray();
-	});
+	// QSystemTrayIcon::isVisible means only that this application asked for a
+	// visible icon — never that a host accepted and displays it: a watcher
+	// answering the registration with an error, a watcher without any host
+	// and a silently dropped item all leave the window unreachable while the
+	// flag stays true. The registration is therefore verified against the
+	// watcher itself, asynchronously and bounded, and the verification keeps
+	// polling for as long as the window stays hidden: the loss of the host
+	// or of our own item underneath a hidden window restores it instead of
+	// abandoning unsaved work in an invisible editor.
+	_traySniConfirmed = false;
+	_trayOurServices.clear();
+	++_trayGeneration;
+	const int generation = _trayGeneration;
+	QTimer::singleShot(800, this, [this, generation] { pollTrayRegistration(generation, 0); });
 	return true;
+}
+
+// org.kde.StatusNotifierWatcher verification of the hidden state. Nothing
+// here ever blocks the GUI thread: every round trip is an asynchronous
+// D-Bus call with its own timeout, and a watcher that accepts the name but
+// never answers is indistinguishable from a broken one — the bounded miss
+// count restores the window either way. XEmbed without any SNI watcher is
+// the one display path Qt can use that leaves no registry footprint: when
+// the watcher service simply does not exist the poll trusts that legacy
+// path and ends, exactly like before.
+void PreviewWindow::pollTrayRegistration(int generation, int misses)
+{
+	if (!_hiddenToTray || generation != _trayGeneration)
+		return;
+	auto bus = QDBusConnection::sessionBus();
+	if (!bus.isConnected())
+	{
+		// The bus underneath a hidden window is gone — no activation can
+		// ever arrive again, so the window must not stay invisible.
+		restoreFromTray();
+		return;
+	}
+	auto message = QDBusMessage::createMethodCall(QStringLiteral("org.kde.StatusNotifierWatcher"),
+		QStringLiteral("/StatusNotifierWatcher"), QStringLiteral("org.freedesktop.DBus.Properties"),
+		QStringLiteral("GetAll"));
+	message << QStringLiteral("org.kde.StatusNotifierWatcher");
+	auto *pending = new QDBusPendingCallWatcher(bus.asyncCall(message, 1200), this);
+	connect(pending, &QDBusPendingCallWatcher::finished, this, [this, generation, misses](QDBusPendingCallWatcher *call) {
+		call->deleteLater();
+		if (!_hiddenToTray || generation != _trayGeneration)
+			return;
+		const QDBusMessage reply = call->reply();
+		auto restore = [this] { restoreFromTray(); };
+		if (reply.type() == QDBusMessage::ErrorMessage)
+		{
+			const QString error = reply.errorName();
+			if (error.contains(QLatin1String("ServiceUnknown")) || error.contains(QLatin1String("UnknownService")))
+				return; // no SNI watcher at all: the XEmbed/legacy display path, nothing to verify
+			// A watcher that exists but refuses or never answers the
+			// properties of its own interface is broken — the registration
+			// cannot be trusted to mean a visible icon.
+			restore();
+			return;
+		}
+		const auto values = qdbus_cast<QVariantMap>(reply.arguments().value(0));
+		const bool hostRegistered = values.value(QStringLiteral("IsStatusNotifierHostRegistered")).toBool();
+		const QStringList items = values.value(QStringLiteral("RegisteredStatusNotifierItems")).toStringList();
+		if (!hostRegistered)
+		{
+			// Without a host no pixel of the icon exists anywhere: safe or
+			// not, nothing is displayed. The window comes back immediately.
+			restore();
+			return;
+		}
+		// The service token of every item, whatever form the watcher
+		// normalizes registrations into: KDE writes service/path pairs,
+		// minimal watchers may keep the bare unique or well-known service.
+		QStringList tokens;
+		for (const auto &item : items)
+		{
+			QString service = item.section(QLatin1Char('/'), 0, 0);
+			if (!service.isEmpty())
+				tokens.append(service);
+		}
+		if (!_traySniConfirmed)
+		{
+			confirmTrayTokens(generation, misses, tokens);
+			return;
+		}
+		// A confirmed registration that no longer lists our service is the
+		// StatusNotifierItemUnregistered loss: the icon is gone while the
+		// window is hidden.
+		bool stillThere = false;
+		for (const auto &service : tokens)
+			if (_trayOurServices.contains(service))
+			{
+				stillThere = true;
+				break;
+			}
+		if (!stillThere)
+		{
+			restore();
+			return;
+		}
+		// Everything in order — keep watching underneath the hidden window.
+		QTimer::singleShot(1500, this, [this, generation] { pollTrayRegistration(generation, 0); });
+	});
+}
+
+// Ownership verification of the registered items: only an entry whose
+// service belongs to THIS process is our icon. The fast path recognizes
+// the well-known org.kde.StatusNotifierItem-<pid>-<n> form without any
+// round trip; unique names and foreign well-known forms are resolved
+// through the daemon, so another application — or another instance of this
+// editor — is never mistaken for our icon.
+void PreviewWindow::confirmTrayTokens(int generation, int misses, QStringList tokens)
+{
+	if (!_hiddenToTray || generation != _trayGeneration)
+		return;
+	const auto pid = static_cast<qlonglong>(::getpid());
+	QStringList direct;
+	for (const auto &service : tokens)
+	{
+		if (service.startsWith(QLatin1String("org.kde.StatusNotifierItem-")))
+		{
+			const auto rest = service.mid(QStringLiteral("org.kde.StatusNotifierItem-").size());
+			const auto end = rest.indexOf(QLatin1Char('-'));
+			if (end > 0 && rest.left(end).toLongLong() == pid)
+				direct.append(service);
+		}
+	}
+	if (!direct.isEmpty())
+	{
+		_traySniConfirmed = true;
+		_trayOurServices = direct;
+		QTimer::singleShot(1500, this, [this, generation] { pollTrayRegistration(generation, 0); });
+		return;
+	}
+	if (tokens.isEmpty())
+	{
+		// No items at all — either the registration is still crossing the
+		// bus (one grace round) or it was refused outright.
+		if (misses >= 1)
+		{
+			restoreFromTray();
+			return;
+		}
+		QTimer::singleShot(900, this, [this, generation, misses] { pollTrayRegistration(generation, misses + 1); });
+		return;
+	}
+	// Resolve every candidate in parallel; a single affirmative answer is
+	// the confirmation, and a full round of negatives is one miss.
+	auto bus = QDBusConnection::sessionBus();
+	auto pending = std::make_shared<int>(static_cast<int>(tokens.size()));
+	auto failed = std::make_shared<int>(0);
+	for (const auto &service : tokens)
+	{
+		auto message = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.DBus"),
+			QStringLiteral("/org/freedesktop/DBus"), QStringLiteral("org.freedesktop.DBus"),
+			QStringLiteral("GetConnectionUnixProcessID"));
+		message << service;
+		auto *call = new QDBusPendingCallWatcher(bus.asyncCall(message, 1200), this);
+		connect(call, &QDBusPendingCallWatcher::finished, this,
+			[this, generation, misses, service, pending, failed](QDBusPendingCallWatcher *reply) {
+				reply->deleteLater();
+				if (!_hiddenToTray || generation != _trayGeneration || _traySniConfirmed)
+					return;
+				const QDBusMessage answer = reply->reply();
+				bool ours = false;
+				if (answer.type() == QDBusMessage::ReplyMessage && !answer.arguments().isEmpty())
+					ours = answer.arguments().first().toLongLong() == static_cast<qlonglong>(::getpid());
+				if (ours)
+					_trayOurServices.append(service);
+				else
+					++*failed;
+				if (ours || --*pending == 0)
+				{
+					if (!_trayOurServices.isEmpty())
+					{
+						_traySniConfirmed = true;
+						QTimer::singleShot(1500, this, [this, generation] { pollTrayRegistration(generation, 0); });
+						return;
+					}
+					if (*pending != 0)
+						return;
+					// Every candidate belongs to someone else — foreign
+					// icons only, or a registration that never landed.
+					if (misses >= 1)
+					{
+						restoreFromTray();
+						return;
+					}
+					QTimer::singleShot(900, this, [this, generation, misses] { pollTrayRegistration(generation, misses + 1); });
+				}
+			});
+	}
 }
 
 void PreviewWindow::restoreFromTray()

@@ -2293,6 +2293,19 @@ if [[ $probe == system-tray ]]; then
     runs "$(seededi 3)" unavailable english tray-fixture.txt
     # Mono-instance file handoff reactivates the hidden window.
     timeout 70s "${probe_env[@]}" XDG_CONFIG_HOME="$(seededi 1)" PREVIEW_SYSTEMTRAY_STAGE=forward NPP_UI_LANGUAGE=english         "$preview/work/kuspad-plus-plus" -nosession tray-fixture.txt
+    # The registration-failure shapes of the real world: every one must end
+    # with the window back on screen, never invisible with unsaved work.
+    PREVIEW_TRAYWATCHER_MODE=regerror runs "$(seededi 1)" regerror english tray-fixture.txt
+    PREVIEW_TRAYWATCHER_MODE=hostless runs "$(seededi 1)" hostless english tray-fixture.txt
+    PREVIEW_TRAYWATCHER_MODE=hung runs "$(seededi 1)" hung english tray-fixture.txt
+    PREVIEW_TRAYWATCHER_MODE=foreign runs "$(seededi 1)" foreign english tray-fixture.txt
+    # Item and host loss underneath an already hidden, already verified window.
+    runs "$(seededi 1)" unregistered english tray-fixture.txt
+    runs "$(seededi 1)" hostunreg english tray-fixture.txt
+    # Bare unique-name entries without the service/path normalization.
+    PREVIEW_TRAYWATCHER_MODE=forms-bare runs "$(seededi 1)" forms english tray-fixture.txt
+    # Repeated cycles keep exactly one menu object with a stable action set.
+    runs "$(seededi 1)" menuleak english tray-fixture.txt
     exit 0
 fi
 if [[ $probe == short-title ]]; then
