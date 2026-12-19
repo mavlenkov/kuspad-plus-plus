@@ -1708,6 +1708,7 @@ private:
 	void updateSaveActions();
 	void addEditMenu();
 	void addSearchMenu();
+	void findStatusFeedback(const char *statusId);
 	QString findAll(const QByteArray &needle, unsigned mode, unsigned flags, bool allDocuments);
 	std::optional<NppFindFiles::Result> discoverFiles(const FindDialog::FileRequest &request, QProgressDialog &progress,
 		const std::shared_ptr<std::atomic_bool> &cancelled);
@@ -7050,6 +7051,10 @@ void PreviewWindow::execSavedMacroCommand(const NppMacro::Step &step, NppMacro::
 		return; // regex backward search disabled upstream: a no-action step
 	intptr_t count = 0;
 	const auto *result = _search(page, action, mode, flags, snr.find.constData(), snr.replace.constData(), &count);
+	// The playback routes the saved steps through the same dialog commands of
+	// the original — an FSNotFound outcome rings and flashes there exactly
+	// like the interactive operation it replays.
+	findStatusFeedback(result);
 	// execSavedCommand of the original surfaces the outcome of the bulk
 	// operations on the status bar — count and replace-all produce their
 	// localized N-instantiated messages there.
@@ -12184,6 +12189,27 @@ QString textForFindWithSettings(ScintillaEditBase &editor, const QSettings &pref
 		NppSearching::fillFindWhatThreshold(prefs));
 }
 
+// FindReplaceDlg::setStatusbarMessage of the original: an FSNotFound status
+// rings exactly once — unless muted — and flashes the find dialog, or the
+// main window when the dialog is hidden, three times even while muted; the
+// flash is visual feedback and never part of the muting. A successful wrap
+// never rings and only flashes while the dialog is invisible. QApplication
+//::alert is the Qt analog of FlashWindowEx: it requests attention without
+// ever grabbing the focus or touching the session of the user.
+void PreviewWindow::findStatusFeedback(const char *statusId)
+{
+	if (!statusId || !*statusId)
+		return;
+	QWidget *target = _findDialog && _findDialog->isVisible() ? static_cast<QWidget *>(_findDialog) : static_cast<QWidget *>(this);
+	if (NppMuteSounds::findNotFound(statusId))
+	{
+		NppMuteSounds::beep(_preferences);
+		QApplication::alert(target, 600);
+	}
+	else if (NppMuteSounds::findWrapped(statusId) && !(_findDialog && _findDialog->isVisible()))
+		QApplication::alert(target, 400);
+}
+
 QString PreviewWindow::replaceAllInOpenedDocs(const QByteArray &needle, const QByteArray &insert, unsigned mode, unsigned flags, intptr_t *countOut)
 {
 	intptr_t count = 0;
@@ -12198,6 +12224,7 @@ QString PreviewWindow::replaceAllInOpenedDocs(const QByteArray &needle, const QB
 		if (replaced < 0)
 		{
 			*countOut = count;
+			findStatusFeedback(result);
 			return NppSearchMessages::text(result);
 		}
 		count += replaced;
@@ -12218,6 +12245,9 @@ QString PreviewWindow::findAll(const QByteArray &needle, unsigned mode, unsigned
 		_results->beginFile(page, page->doc->path.isEmpty() ? page->name() : page->doc->path, page->doc->path);
 		if (auto *error = _matches(page, mode, flags, needle.constData(), MatchDetails::LineExcerpt, _results, &SearchResults::receive))
 		{
+			// findAllIn of the original never checks FIND_INVALID_REGULAR_EXPRESSION
+			// — a Find All regex error surfaces in the finder only, without the
+			// FSNotFound status, so there is no sound and no flash here.
 			_results->discardSearch();
 			return NppSearchMessages::text(error);
 		}
@@ -12638,6 +12668,7 @@ QString PreviewWindow::markAll(const QByteArray &needle, unsigned mode, unsigned
 		succeeded = false;
 		if (mode == static_cast<unsigned>(FindDialog::Mode::Regex))
 			hint = QString::fromStdString(g_exceptionMessage);
+		findStatusFeedback(error);
 		return NppSearchMessages::text(error);
 	}
 	succeeded = true;
@@ -12687,7 +12718,7 @@ void PreviewWindow::addSearchMenu()
 	onCommand(IDM_SEARCH_GOTONEXTFOUND, [this] { _results->nextHit(false); })->setEnabled(false);
 	onCommand(IDM_SEARCH_GOTOPREVFOUND, [this] { _results->nextHit(true); })->setEnabled(false);
 	auto run = [this](FindDialog::Action action, FindDialog::Mode mode, unsigned flags,
-		const QString &pattern, const QString &replacement, QString &hint, bool &markSucceeded) {
+		const QString &pattern, const QString &replacement, QString &hint, bool &markSucceeded, bool dialogInitiated) {
 		const auto needle = pattern.toUtf8();
 		const auto insert = replacement.toUtf8();
 		// saveInMacro of the original: the in-document dialog actions record
@@ -12695,7 +12726,11 @@ void PreviewWindow::addSearchMenu()
 		// replacement, booleans, exec — in the exact IDC/IDF numbering of
 		// FindReplaceDlg_rc.h, so the macro is interchangeable with the
 		// original. File/project scans and count are not macro-recorded there.
-		if (_recordingMacro && !pattern.isEmpty())
+		// Only the dialog controls themselves write the sequence: the menu
+		// commands (F3 repeats, select-and-find) are already captured as
+		// type-2 menu steps — recording both would execute the search twice
+		// per playback step.
+		if (_recordingMacro && dialogInitiated && !pattern.isEmpty())
 		{
 			int execCmd = 0;
 			unsigned opFlags = 0;
@@ -12797,8 +12832,10 @@ void PreviewWindow::addSearchMenu()
 		}
 		else
 		{
-			message = NppSearchMessages::text(_search(currentDocument(), static_cast<unsigned>(action),
-				static_cast<unsigned>(mode), flags, needle.constData(), insert.constData(), &count));
+			const auto *result = _search(currentDocument(), static_cast<unsigned>(action),
+				static_cast<unsigned>(mode), flags, needle.constData(), insert.constData(), &count);
+			findStatusFeedback(result);
+			message = NppSearchMessages::text(result);
 		}
 		message.replace("$INT_REPLACE$", QString::number(count)).replace("$STR_REPLACE$", pattern);
 		statusBar()->showMessage(message);

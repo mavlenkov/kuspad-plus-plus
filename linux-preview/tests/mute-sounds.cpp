@@ -14,6 +14,11 @@
 #include <QSettings>
 #include <QTabWidget>
 #include <QTest>
+#include <QComboBox>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QRadioButton>
 #include <QTimer>
 #include <QTreeWidget>
 #include <cstdio>
@@ -198,6 +203,243 @@ void toggleMute(QMainWindow &window, bool on)
 	check(Store().value(QStringLiteral("MuteSounds")).toBool() == on, "the live toggle persisted");
 }
 
+// --- FSNotFound of the find dialog -----------------------------------------
+// FindReplaceDlg.cpp of the original: an interactive find/replace missing
+// the text, an invalid regular expression in any interactive operation or a
+// read-only replace target is the FSNotFound status — exactly one beep,
+// unless muted, plus a window flash that stays visual even while muted.
+// Successful wraps, the bulk counts, Find All, Mark All, a replace that did
+// find and the incremental passes never ring.
+
+void resetEditor(ScintillaEditBase &page, const QByteArray &bytes)
+{
+	page.send(SCI_SETUNDOCOLLECTION, 0);
+	page.send(SCI_CLEARALL);
+	if (!bytes.isEmpty())
+		page.sends(SCI_ADDTEXT, bytes.size(), bytes.constData());
+	page.send(SCI_EMPTYUNDOBUFFER);
+	page.send(SCI_SETSAVEPOINT);
+	page.send(SCI_SETUNDOCOLLECTION, 1);
+	page.send(SCI_SETSEL, 0, 0);
+	QCoreApplication::processEvents();
+}
+
+void settle(int ms = 100)
+{
+	QTest::qWait(ms);
+	QCoreApplication::processEvents();
+}
+
+QDialog *findDialogOf(QMainWindow &window)
+{
+	return window.findChild<QDialog *>(QStringLiteral("findDialog"));
+}
+
+void openFind(QMainWindow &window)
+{
+	if (auto *existing = findDialogOf(window); existing && existing->isVisible())
+		return;
+	command(window, IDM_SEARCH_FIND);
+	settle();
+	check(findDialogOf(window) && findDialogOf(window)->isVisible(), "the find dialog opens");
+}
+
+void closeFind(QMainWindow &window)
+{
+	if (auto *dialog = findDialogOf(window); dialog && dialog->isVisible())
+	{
+		dialog->close();
+		settle();
+	}
+}
+
+template <typename T>
+T &findControl(QWidget &root, const char *name)
+{
+	auto *item = root.findChild<T *>(name);
+	check(item, qPrintable(QStringLiteral("find control %1 exists").arg(name)));
+	return *item;
+}
+
+// Types the pattern into the find field, clicks the dialog button and
+// returns the exact number of application beeps the operation produced.
+int clickSearch(QDialog &dialog, const QString &pattern, const char *button)
+{
+	findControl<QComboBox>(dialog, "findWhat").setEditText(pattern);
+	QCoreApplication::processEvents();
+	const int ring = beeps;
+	findControl<QPushButton>(dialog, button).click();
+	settle();
+	return beeps - ring;
+}
+
+QString findStatusText(QDialog &dialog)
+{
+	return findControl<QLabel>(dialog, "findStatus").text();
+}
+
+QByteArray docContents(ScintillaEditBase &page)
+{
+	return {reinterpret_cast<const char *>(page.send(SCI_GETCHARACTERPOINTER)), page.send(SCI_GETLENGTH)};
+}
+
+// F3 of the original without the dialog: the last interactive pattern is
+// repeated in either direction — a miss rings exactly once.
+int repeatMiss(QMainWindow &window, int id)
+{
+	const int ring = beeps;
+	command(window, id);
+	settle();
+	return beeps - ring;
+}
+
+void stageFind(QMainWindow &window)
+{
+	auto &page = editor(window);
+	resetEditor(page, "alpha beta gamma\nalpha beta delta\n");
+
+	// The Ctrl+F path of the acceptance: absent text, Find Next — exactly one
+	// beep unmuted, the visible cannot-find status appears, nothing changes.
+	openFind(window);
+	auto *dialog = findDialogOf(window);
+	auto *focusBefore = QApplication::focusWidget();
+	check(clickSearch(*dialog, QStringLiteral("absent123"), "findNext") == 1, "unmuted: a missed Find Next rings exactly once");
+	check(!findStatusText(*dialog).isEmpty(), "the visible cannot-find status is shown");
+	check(!page.send(SCI_GETMODIFY), "the missed search never modifies the document");
+	check(QApplication::focusWidget() == focusBefore, "the FSNotFound attention request never steals the focus");
+
+	// Count, Find All and Mark All are FSMessage-class bulk operations of the
+	// original — even zero matches produce only their counted status.
+	check(clickSearch(*dialog, QStringLiteral("absent123"), "countAll") == 0, "count of zero matches never rings");
+	check(!findStatusText(*dialog).isEmpty(), "count still shows its zero-matches status");
+	check(clickSearch(*dialog, QStringLiteral("absent123"), "findAllCurrent") == 0, "Find All without matches never rings");
+	check(clickSearch(*dialog, QStringLiteral("absent123"), "markAll") == 0, "Mark All without matches never rings");
+
+	// An invalid regular expression is FSNotFound in every interactive
+	// operation of the original — it rings once per operation.
+	findControl<QRadioButton>(*dialog, "searchModeRegex").setChecked(true);
+	check(clickSearch(*dialog, QStringLiteral("["), "findNext") == 1, "unmuted: an invalid regex rings once on Find Next");
+	check(clickSearch(*dialog, QStringLiteral("["), "countAll") == 1, "unmuted: an invalid regex rings once on Count too");
+	findControl<QRadioButton>(*dialog, "searchModeNormal").setChecked(true);
+
+	// A replace missing its text rings once; a replace that did replace but
+	// finds no next occurrence is the FSMessage class of the original.
+	check(clickSearch(*dialog, QStringLiteral("absent123"), "replaceOne") == 1, "unmuted: a missed replace rings exactly once");
+	resetEditor(page, "betaone x");
+	page.send(SCI_SETSEL, 0, 7);
+	findControl<QComboBox>(*dialog, "replaceWith").setEditText(QStringLiteral("zzz"));
+	const int ring = beeps;
+	findControl<QComboBox>(*dialog, "findWhat").setEditText(QStringLiteral("betaone"));
+	QCoreApplication::processEvents();
+	findControl<QPushButton>(*dialog, "replaceOne").click();
+	settle();
+	check(beeps - ring == 0, "replaced-but-no-next is the FSMessage class — silent");
+	check(docContents(page) == "zzz x", "the replacement itself happened");
+	check(!findStatusText(*dialog).isEmpty(), "the replace status is still shown");
+	page.send(SCI_UNDO);
+	QCoreApplication::processEvents();
+	check(docContents(page) == "betaone x", "undo restores the replaced bytes exactly");
+
+	// A successful wrap is FSEndReached of the original — it finds, it shows
+	// its wrap status, but it never rings.
+	resetEditor(page, "alpha beta\nalpha end\n");
+	page.send(SCI_SETSEL, 15, 15);
+	auto &wrap = findControl<QCheckBox>(*dialog, "wrapAround");
+	if (!wrap.isChecked())
+		wrap.setChecked(true);
+	check(clickSearch(*dialog, QStringLiteral("alpha"), "findNext") == 0, "a successful wrap never rings");
+	check(page.send(SCI_GETSELECTIONSTART) == 0, "the wrapped search really found the first occurrence");
+	check(!findStatusText(*dialog).isEmpty(), "the wrap status is shown");
+
+	// F3/Shift+F3 with the dialog closed: the last interactive pattern is
+	// repeated in either direction — a miss rings exactly once. Seed the
+	// missing pattern through the real dialog field first.
+	resetEditor(page, "alpha beta\nalpha end\n");
+	check(clickSearch(*dialog, QStringLiteral("zzabsent"), "findNext") == 1, "seeding the missing F3 pattern rings once");
+	closeFind(window);
+	check(repeatMiss(window, IDM_SEARCH_FINDNEXT) == 1, "dialog closed: F3 repeating the absent pattern rings once");
+	check(repeatMiss(window, IDM_SEARCH_FINDPREV) == 1, "dialog closed: Shift+F3 backward miss rings once");
+	// A pattern that exists: the wrap then finds instead of ringing.
+	openFind(window);
+	dialog = findDialogOf(window);
+	clickSearch(*dialog, QStringLiteral("alpha"), "findNext");
+	closeFind(window);
+	resetEditor(page, "alpha beta gamma\nalpha beta delta\n");
+	page.send(SCI_SETSEL, 30, 30);
+	const int wrapRing = beeps;
+	command(window, IDM_SEARCH_FINDNEXT);
+	settle();
+	// alpha is absent from position 30 forward, so this either wraps and
+	// finds — silent — or misses, which must not happen with wrap enabled.
+	check(beeps - wrapRing == 0, "a successful wrapped F3 never rings");
+	check(page.send(SCI_GETSELECTIONSTART) == 0, "the wrapped F3 found the first occurrence");
+
+	// The incremental bar of the original never triggers messages at all —
+	// typing a missing text letter by letter stays completely silent.
+	resetEditor(page, "alpha beta gamma\n");
+	command(window, IDM_SEARCH_FINDINCREMENT);
+	settle();
+	auto *field = qobject_cast<QLineEdit *>(QApplication::focusWidget());
+	check(field, "the incremental bar field takes the focus");
+	const int incRing = beeps;
+	QTest::keyClicks(field, QStringLiteral("zzabsent"));
+	settle();
+	check(beeps - incRing == 0, "incremental typing of a missing text never rings");
+	QTest::keyClick(field, Qt::Key_Escape);
+	settle();
+
+	// Macro playback of the original replays the saved find through the same
+	// dialog commands — an FSNotFound outcome rings there exactly like the
+	// interactive operation it replays. Record one F3 miss, then measure the
+	// playback alone.
+	resetEditor(page, "alpha beta gamma\n");
+	// Record through the real dialog button: exactly this path writes the
+	// type-3 parameter sequence of saveInMacro — its playback executes the
+	// search step and rings once, like the original.
+	openFind(window);
+	command(window, IDM_MACRO_STARTRECORDINGMACRO);
+	settle(60);
+	check(clickSearch(*findDialogOf(window), QStringLiteral("zzmacromiss"), "findNext") == 1, "recording: the interactive miss rings once");
+	closeFind(window);
+	command(window, IDM_MACRO_STOPRECORDINGMACRO);
+	settle(60);
+	const int playbackRing = beeps;
+	std::printf("FACT playback enabled=%d\n", int(action(window, IDM_MACRO_PLAYBACKRECORDEDMACRO).isEnabled()));
+	std::fflush(stdout);
+	command(window, IDM_MACRO_PLAYBACKRECORDEDMACRO);
+	settle();
+	std::printf("FACT playback delta=%d\n", beeps - playbackRing);
+	std::fflush(stdout);
+	check(beeps - playbackRing == 1, "macro playback of a missing find rings exactly once like the original");
+
+	// Live-mute: the same paths go silent at once while the statuses and the
+	// operations themselves keep working exactly.
+	toggleMute(window, true);
+	openFind(window);
+	dialog = findDialogOf(window);
+	check(clickSearch(*dialog, QStringLiteral("absent123"), "findNext") == 0, "muted: the missed Find Next is silent");
+	check(!findStatusText(*dialog).isEmpty(), "muted: the visible status is NOT suppressed with the sound");
+	findControl<QRadioButton>(*dialog, "searchModeRegex").setChecked(true);
+	check(clickSearch(*dialog, QStringLiteral("["), "findNext") == 0, "muted: the invalid regex is silent");
+	findControl<QRadioButton>(*dialog, "searchModeNormal").setChecked(true);
+	clickSearch(*dialog, QStringLiteral("zzabsent"), "findNext");
+	closeFind(window);
+	check(repeatMiss(window, IDM_SEARCH_FINDNEXT) == 0, "muted: the F3 miss is silent");
+	openFind(window);
+	clickSearch(*findDialogOf(window), QStringLiteral("alpha"), "findNext");
+	closeFind(window);
+	resetEditor(page, "alpha beta gamma\n");
+	page.send(SCI_SETSEL, 13, 13);
+	const int mutedWrap = beeps;
+	command(window, IDM_SEARCH_FINDNEXT);
+	settle();
+	check(beeps - mutedWrap == 0, "muted: the successful wrap stays silent");
+	check(page.send(SCI_GETSELECTIONSTART) == 0, "muted: the wrap still finds — the operation is not suppressed");
+	toggleMute(window, false);
+
+	pass("FSNotFound rings exactly once per miss/invalid-regex, wraps and bulk operations never ring, incremental silent, live mute silences all while statuses and operations survive");
+}
+
 // Factory-default profile: every audible path rings; the live toggle through
 // the real preferences checkbox silences them all at once and unmuting
 // returns the sound — while every operation itself keeps working exactly.
@@ -272,7 +514,9 @@ void verify()
 	auto *tabs = w->findChild<QTabWidget *>("mainDocumentTabs");
 	check(tabs && tabs->currentWidget(), "a document is open");
 	const auto stage = qEnvironmentVariable("PREVIEW_MUTE_STAGE");
-	if (stage == "ui")
+	if (stage == "find")
+		stageFind(*w);
+	else if (stage == "ui")
 		stageUi(*w);
 	else if (stage == "behave")
 		stageBehave(*w);

@@ -42,7 +42,12 @@ public:
 	enum class Query { Field, Last };
 	enum class Mode : unsigned { Normal, Extended, Regex };
 	enum Flag : unsigned { WholeWord = 1, MatchCase = 2, Wrap = 4, DotNewline = 8, InSelection = 16, Backwards = 32, BookmarkLine = 64, PurgeMarks = 128 };
-	using Handler = std::function<QString(Action, Mode, unsigned, const QString &, const QString &, QString &hint, bool &markSucceeded)>;
+	// The trailing flag tells the type-3 macro recording of the original
+	// apart: only operations started by the dialog controls themselves record
+	// the search-parameter sequence — menu commands (F3 repeats, select-and-
+	// find) are already captured as type-2 menu steps upstream and must never
+	// be recorded twice.
+	using Handler = std::function<QString(Action, Mode, unsigned, const QString &, const QString &, QString &hint, bool &markSucceeded, bool dialogInitiated)>;
 	struct FileRequest
 	{
 		QString pattern, replacement, filters, directory;
@@ -1131,7 +1136,7 @@ inline void FindDialog::findSelection(const QString &pattern, bool backwards, bo
 	QString hint;
 	bool markSucceeded = false;
 	const auto result = _handler(backwards ? Action::Previous : Action::Next, Mode::Normal,
-		setFindText ? literalFlags() : Wrap, pattern, {}, hint, markSucceeded);
+		setFindText ? literalFlags() : Wrap, pattern, {}, hint, markSucceeded, false);
 	setStatus(result, hint);
 	updateSelection();
 }
@@ -1195,7 +1200,7 @@ inline void FindDialog::run(Action action, Query query)
 		saveInMacroLike(IDC_REPLACE_OPENEDFILES, 2 | 8); // FR_OP_REPLACE + FR_OP_GLOBAL
 	QString hint;
 	bool markSucceeded = false;
-	const auto message = _handler(action, mode, flags, pattern, replacement, hint, markSucceeded);
+	const auto message = _handler(action, mode, flags, pattern, replacement, hint, markSucceeded, query == Query::Field);
 	if (action != Action::CopyMarked)
 		setStatus(message, hint, action == Action::MarkAll ? std::optional{markSucceeded} : std::nullopt);
 	updateSelection();

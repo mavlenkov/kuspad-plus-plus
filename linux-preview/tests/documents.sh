@@ -2223,6 +2223,9 @@ if [[ $probe == mute-sounds ]]; then
     # The interposed sound counter: factory default rings on every original
     # path, the live checkbox silences and returns them, operations intact.
     runm "$(freshm)" behave english
+    # FSNotFound of the find dialog: exact single rings per miss and invalid
+    # regex, silent wraps/bulk/incremental, live muting, operation survival.
+    runm "$(freshm)" find english
     # Restart persistence straight from the seeded profile.
     restartsync=$(freshm)
     printf 'MuteSounds=true\n' > "$restartsync/kuspad-plus-plus/kuspad-plus-plus.ini"

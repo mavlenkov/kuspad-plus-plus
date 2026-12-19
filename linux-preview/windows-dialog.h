@@ -38,7 +38,9 @@ public:
 	using ApplyOrder = std::function<bool(const QList<QWidget *> &)>;
 	using Muted = std::function<bool()>;
 
-	WindowsDialog(QWidget *parent, Entries entries, QWidget *active, PageAction activate, PageAction save, Close closePage, ApplyOrder applyOrder, Muted muted = {}) :
+	// The mute callback is the single control path of the typeahead bell, so it
+	// is a mandatory explicit construction argument — never a silent default.
+	WindowsDialog(QWidget *parent, Entries entries, QWidget *active, PageAction activate, PageAction save, Close closePage, ApplyOrder applyOrder, Muted muted) :
 		QDialog(parent), _entries(std::move(entries)), _activate(std::move(activate)), _save(std::move(save)),
 		_closePage(std::move(closePage)), _applyOrder(std::move(applyOrder)), _muted(std::move(muted))
 	{

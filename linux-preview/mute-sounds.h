@@ -16,6 +16,7 @@
 // Only the sound is gated everywhere — never a message, a flash or a status.
 
 #include <QApplication>
+#include <QByteArrayView>
 #include <QSettings>
 #include <QVariant>
 
@@ -42,5 +43,39 @@ inline void beep(const QSettings &preferences)
 {
 	if (!muted(preferences))
 		QApplication::beep();
+}
+
+// The FindStatus classes of FindReplaceDlg::setStatusbarMessage of the
+// original, keyed by the stable untranslated status ids of the search engine
+// — never by any localized text. FSNotFound — a failed interactive
+// single-target operation — rings once (when not muted) and flashes the
+// window even while muted: find/replace missing the text, an invalid regular
+// expression in the operations checking it interactively (find next, replace,
+// replace-all, count, mark-all — Find All of the original never checks it)
+// or replacing into a read-only
+// document. The status ids are the semantic keys of the original
+// nativeLang strings, not translations.
+inline bool findNotFound(const char *statusId)
+{
+	if (!statusId)
+		return false;
+	const QByteArrayView id(statusId);
+	return id == "find-status-cannot-find" || id == "find-status-replace-not-found"
+		|| id == "find-status-invalid-re" || id == "find-status-replaceall-readonly"
+		|| id == "find-status-replace-readonly";
+}
+
+// FSTopReached/FSEndReached of the original: a successful wrap never rings —
+// it only flashes while the find dialog is invisible (the plain F3 case).
+// The bulk-operation results, "replaced, no more occurrences", engine
+// failures and the disabled backward-regex message are FSMessage-class and
+// produce neither sound nor flash, exactly like the original.
+inline bool findWrapped(const char *statusId)
+{
+	if (!statusId)
+		return false;
+	const QByteArrayView id(statusId);
+	return id == "find-status-top-reached" || id == "find-status-end-reached"
+		|| id == "find-status-replace-top-reached" || id == "find-status-replace-end-reached";
 }
 }
