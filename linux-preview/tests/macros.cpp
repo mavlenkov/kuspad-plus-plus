@@ -697,7 +697,10 @@ void repetition(Editor &e)
 	// replayed against the decoded semantics — down stays down.
 	e.reset(QString::fromUtf8("текст\nтекст\n").toUtf8());
 	e.run(IDM_MACRO_STARTRECORDINGMACRO);
-	e.run(IDM_SEARCH_REPLACE);
+	// The Count button of the original lives on the Find tab — the
+	// IDCCOUNTALL case is guarded by _currentStatus == FIND_DLG. Drive the
+	// visible button of that tab, never a hidden control of another tab.
+	e.run(IDM_SEARCH_FIND);
 	for (int i = 0; i < 60; ++i)
 		QCoreApplication::processEvents();
 	QDialog *recDialog = nullptr;
@@ -708,14 +711,8 @@ void repetition(Editor &e)
 	if (auto *find = recDialog->findChild<QLineEdit *>())
 		find->setText(QString::fromUtf8("текст"));
 	// Count is recorded in the original as well (IDCCOUNTALL): press it.
-	QPushButton *countButton = nullptr;
-	for (auto *button : recDialog->findChildren<QPushButton *>())
-	{
-		const auto caption = button->text();
-		if (caption.contains("Coun&t") || caption.contains(QString::fromUtf8("Подсчитать")))
-			countButton = button;
-	}
-	check(countButton, "count button in the dialog");
+	auto *countButton = recDialog->findChild<QPushButton *>(QStringLiteral("countAll"));
+	check(countButton && countButton->isVisible() && countButton->isEnabled(), "count button visible on the Find tab");
 	countButton->click();
 	for (int i = 0; i < 60; ++i)
 		QCoreApplication::processEvents();
@@ -742,6 +739,66 @@ void repetition(Editor &e)
 	if (!dirBlock.contains("lParam=\"768\"") && !dirBlock.contains("lParam=\"512\""))
 		qFatal("direction-down bit missing in recorded flags: %s", dirBlock.left(800).constData());
 	std::puts("PASS count recording and direction-bit semantics");
+	fflush(stdout);
+
+	// IDCCOUNTALL with an empty find field: the original executes and records
+	// it exactly as typed — the empty text, never a substitution of the
+	// previous query (FindReplaceDlg.cpp:2657-2704 has no empty-text guard
+	// and the button is enabled). The count of the empty search is zero.
+	e.reset(QString::fromUtf8("текст\nтекст\n").toUtf8());
+	e.run(IDM_SEARCH_FIND);
+	pumpEvents();
+	e.run(IDM_MACRO_STARTRECORDINGMACRO);
+	QDialog *countDialog = nullptr;
+	for (auto *top : QApplication::topLevelWidgets())
+		if (auto *dialog = qobject_cast<QDialog *>(top); dialog && dialog->isVisible())
+			countDialog = dialog;
+	check(countDialog, "dialog open for the empty-field count");
+	auto *countWhat = countDialog->findChild<QComboBox *>(QStringLiteral("findWhat"));
+	check(countWhat, "find field present");
+	countWhat->setEditText(QString());
+	QCoreApplication::processEvents();
+	auto *countBtn = countDialog->findChild<QPushButton *>(QStringLiteral("countAll"));
+	check(countBtn && countBtn->isVisible() && countBtn->isEnabled(), "count button enabled with the empty field");
+	countBtn->click();
+	pumpEvents();
+	// The live execution reports zero rather than matches of any previous text.
+	if (auto *countStatus = countDialog->findChild<QLabel *>(QStringLiteral("findStatus")))
+	{
+		const auto live = countStatus->text();
+		std::printf("FACT emptycount-status=[%s]\n", live.toUtf8().constData());
+		check(live.contains(QStringLiteral("0")), "the empty-field count reports zero live");
+	}
+	e.run(IDM_MACRO_STOPRECORDINGMACRO);
+	countDialog->close();
+	pumpEvents();
+	saveMacroWithName(e, QStringLiteral("count-empty"));
+	pumpEvents();
+	const QByteArray countXml = readShortcuts();
+	const int countAt = countXml.indexOf("count-empty");
+	check(countAt >= 0, "count-empty macro saved");
+	const QByteArray countBlock = countXml.mid(countAt, 1600);
+	check(countBlock.contains("lParam=\"1614\""), "the empty-field count is recorded as IDCCOUNTALL");
+	{
+		// IDFINDWHAT of the recording is the empty text itself.
+		const int whatAt = countBlock.indexOf("message=\"1601\"");
+		check(whatAt >= 0, "IDFINDWHAT step present in the count record");
+		const QByteArray el = countBlock.mid(whatAt, 220);
+		const int sp = el.indexOf("sParam=");
+		check(sp >= 0 && el.mid(sp, 9) == "sParam=\"\"", "the recorded search text is empty, not the previous query");
+	}
+	// Playback executes the recorded count once: zero matches again — had the
+	// engine substituted the previous text, the document holds two of them.
+	e.page.send(SCI_SETSEL, 0, 0);
+	QCoreApplication::processEvents();
+	e.run(IDM_MACRO_PLAYBACKRECORDEDMACRO);
+	pumpEvents();
+	{
+		const auto bar = e.window.statusBar() ? e.window.statusBar()->currentMessage() : QString();
+		std::printf("FACT emptycount-playback-bar=[%s]\n", bar.toUtf8().constData());
+		check(bar.contains(QStringLiteral("0")) && !bar.contains(QStringLiteral("2")), "playback of the empty count yields zero, not a substituted query");
+	}
+	std::puts("PASS empty-field count recording, zero result and playback");
 	fflush(stdout);
 }
 

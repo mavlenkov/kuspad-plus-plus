@@ -17,6 +17,7 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QScrollBar>
 #include <QSettings>
 #include <QTabWidget>
@@ -772,9 +773,91 @@ void stageResultsScroll(QMainWindow &window)
 	std::puts("PASS scroll persistence across mouse activations");
 }
 
+// finishFilesSearch/putFindResult of the original run even when the scan of
+// Find All breaks on an invalid regular expression (Notepad_plus.cpp:2473-2484):
+// the new zero-hit group still lands in the panel on top of the previous
+// results, older groups stay intact and navigable and the status line reports
+// the regex error rather than a generic zero count.
+void stageResultsRegexError(QMainWindow &window)
+{
+	auto &page = editor(window);
+	resetEditor(page, "alpha one\nalpha two\n");
+	openFind(window);
+	auto &dialog = findDialog(window);
+	auto *find = dialog.findChild<QComboBox *>("findWhat");
+	find->setEditText(QStringLiteral("alpha"));
+	QApplication::processEvents();
+	auto *all = dialog.findChild<QPushButton *>("findAllCurrent");
+	check(all && all->isEnabled(), "find all in current document enabled");
+	all->click();
+	settle(400);
+
+	auto *dock = window.findChild<QWidget *>("searchResults");
+	check(dock && dock->isVisible(), "results dock visible after the good search");
+	auto *tree = dock->findChild<QTreeView *>();
+	const auto model = tree->model();
+	check(model && model->rowCount() == 1, "one group after the good search");
+	const auto goodGroup = model->index(0, 0);
+	check(model->rowCount(goodGroup) == 1, "the good search has its file node");
+	const auto goodFile = model->index(0, 0, goodGroup);
+	check(model->rowCount(goodFile) >= 1, "the good search has hit rows");
+	const QString goodTitle = model->data(goodGroup).toString();
+	check(goodTitle.contains(QStringLiteral("alpha")), "the good group carries the pattern");
+
+	// The invalid regex scan: same dialog, regex mode, broken expression.
+	auto *regex = dialog.findChild<QRadioButton *>("searchModeRegex");
+	check(regex, "regex mode radio present");
+	regex->setChecked(true);
+	QApplication::processEvents();
+	find->setEditText(QStringLiteral("["));
+	QApplication::processEvents();
+	all->click();
+	settle(400);
+
+	check(dock->isVisible(), "results dock stays visible after the error search");
+	check(model->rowCount() == 2, "the error search prepends its own group instead of discarding it");
+	const auto errorGroup = model->index(0, 0);
+	const QString errorTitle = model->data(errorGroup).toString();
+	std::printf("FACT errortitle=[%s]\n", errorTitle.toUtf8().constData());
+	check(errorTitle.contains(QStringLiteral("[")), "the error group carries the broken pattern");
+	check(errorTitle.contains(QStringLiteral("0")), "the error group reports zero hits");
+	check(model->rowCount(errorGroup) == 0, "the error group has no file nodes");
+	// The previous group survives with its hits and folding: the original
+	// collapses the older searches (1st level) when the new one lands.
+	const auto keptGroup = model->index(1, 0);
+	check(model->data(keptGroup).toString() == goodTitle, "the previous group is kept under the new one");
+	check(model->rowCount(keptGroup) == 1, "the previous group keeps its file node");
+	check(!tree->isExpanded(keptGroup), "the previous group is folded like beginNewFilesSearch of the original");
+	check(tree->isExpanded(errorGroup), "the new group is the expanded current one");
+
+	// The status of the dialog is the regex error, not a generic zero count.
+	auto *status = dialog.findChild<QLabel *>("findStatus");
+	check(status, "dialog status label present");
+	const auto text = status->text();
+	std::printf("FACT status=[%s]\n", text.toUtf8().constData());
+	check(!text.isEmpty(), "the regex-error status is visible");
+	// english.xml find-status-invalid-re — the stage runs in the EN locale.
+	check(text.contains(QStringLiteral("nvalid")), "the status is the invalid-regex error, not a plain zero count");
+	closeFind(window);
+
+	// Navigation still reaches the hits of the previous search.
+	page.send(SCI_SETSEL, 0, 0);
+	QApplication::processEvents();
+	command(window, IDM_SEARCH_GOTONEXTFOUND);
+	settle();
+	check(page.send(SCI_GETSELECTIONSTART) == 0, "navigation still reaches the first hit of the kept results");
+	command(window, IDM_SEARCH_GOTONEXTFOUND);
+	settle();
+	// "alpha one\n" is ten bytes: the second occurrence starts at 10.
+	check(page.send(SCI_GETSELECTIONSTART) == 10, "navigation reaches the second hit of the kept results");
+	std::puts("PASS invalid-regex Find All keeps the group, the previous results and the error status");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
+
+
 	const auto stage = qEnvironmentVariable("PREVIEW_SEARCHING_STAGE");
 	if (stage == "ui") stageUi(window);
 	else if (stage == "fill") stageFill(window);
@@ -788,6 +871,7 @@ void verify(QMainWindow &window)
 	else if (stage == "results-click") stageResultsClick(window, true);
 	else if (stage == "results-click-split") stageResultsClick(window, false);
 	else if (stage == "results-scroll") stageResultsScroll(window);
+	else if (stage == "results-regex-error") stageResultsRegexError(window);
 	else qFatal("Searching: unknown stage");
 	std::fflush(stdout);
 	std::exit(0);

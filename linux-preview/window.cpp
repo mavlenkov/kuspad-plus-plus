@@ -12245,11 +12245,15 @@ QString PreviewWindow::findAll(const QByteArray &needle, unsigned mode, unsigned
 		_results->beginFile(page, page->doc->path.isEmpty() ? page->name() : page->doc->path, page->doc->path);
 		if (auto *error = _matches(page, mode, flags, needle.constData(), MatchDetails::LineExcerpt, _results, &SearchResults::receive))
 		{
-			_results->discardSearch();
-			// Notepad_plus.cpp:2480-2483/2536-2556 of the original: the caller of
-			// both Find All commands checks FIND_INVALID_REGULAR_EXPRESSION and
-			// sets the FSNotFound regex status — one sound and one flash per
-			// operation, never per document, since the scan stops at the error.
+			// Notepad_plus.cpp:2473-2484/2546-2557 of the original: finishFilesSearch
+			// and putFindResult run even when the scan broke on an invalid regex —
+			// the new group lands in the panel with the partial (usually zero) hits,
+			// the older groups collapse and the panel shows exactly like after a
+			// completed search. Only then does the caller report the FSNotFound
+			// regex error — one sound and one flash per operation, never per
+			// document, since the scan stops at the error. discardSearch stays the
+			// rollback mechanism of the cancellable file/project scans only.
+			finishFindAll(files.size());
 			findStatusFeedback(error);
 			return NppSearchMessages::text(error);
 		}

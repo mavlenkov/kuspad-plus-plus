@@ -1093,6 +1093,10 @@ if [[ $probe == searching ]]; then
         ini_env "$scrollcfg"
         run_probe "$scrollcfg" results-scroll "$language" sample.txt
     done
+    # Invalid-regex Find All keeps its zero-hit group and the previous results.
+    regexerrcfg="$case_dir/search-regexerrcfg"
+    ini_env "$regexerrcfg"
+    run_probe "$regexerrcfg" results-regex-error english sample.txt
     exit 0
 fi
 export NPP_UI_LANGUAGE=${NPP_UI_LANGUAGE:-russian}

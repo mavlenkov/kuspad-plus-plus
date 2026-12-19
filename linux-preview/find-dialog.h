@@ -1155,10 +1155,13 @@ inline void FindDialog::run(Action action, Query query)
 		if (action == Action::Replace || action == Action::ReplaceAll || action == Action::ReplaceAllOpen)
 			_replacement->remember();
 	}
-	if (pattern.isEmpty() && usesPattern && action != Action::MarkAll)
+	// The original guards only the operations whose buttons depend on the text
+	// — Count has no empty-text guard in the IDCCOUNTALL case (FindReplaceDlg.cpp:2657-2704):
+	// it executes with the empty field exactly as typed (never the previous
+	// query), yields zero matches and is macro-recorded like any other count.
+	if (pattern.isEmpty() && usesPattern && action != Action::MarkAll && action != Action::Count)
 	{
-		setStatus(action == Action::Count ? NppUiLanguage::misc("find-status-count-nb-matches", "Count: $INT_REPLACE$ matches")
-			.replace("$INT_REPLACE$", "0") : QString());
+		setStatus(QString());
 		return;
 	}
 	const auto mode = searchMode();

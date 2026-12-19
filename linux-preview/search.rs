@@ -335,6 +335,13 @@ pub(super) extern "C" fn execute(
     let count = unsafe { &mut *count };
     *count = 0;
     if pattern.is_empty() {
+        // IDCCOUNTALL of the original executes even with an empty find field
+        // (no guard in the case): the empty search text — never a previous
+        // query — counts zero matches and the status says so, like the
+        // interactive click on the enabled button.
+        if action == COUNT {
+            return c"find-status-count-nb-matches".as_ptr();
+        }
         return c"".as_ptr();
     }
     let query = Query {
