@@ -247,6 +247,11 @@ inline QPalette darkPalette(const Colors &colors)
 	palette.setColor(QPalette::BrightText, text);
 	palette.setColor(QPalette::HighlightedText, text);
 	palette.setColor(QPalette::Highlight, rgb(colors.hotBackground));
+	// The Accent role gets an explicit tone-coherent value as well: roles left
+	// implicit in a written palette are re-resolved by Qt against the style's
+	// standard palette, which would make the effective tone colors depend on
+	// the palette history instead of the tone table alone.
+	palette.setColor(QPalette::Accent, rgb(colors.hotBackground));
 	palette.setColor(QPalette::Link, rgb(colors.linkText));
 	palette.setColor(QPalette::LinkVisited, rgb(colors.linkText));
 	palette.setColor(QPalette::ToolTipBase, button);

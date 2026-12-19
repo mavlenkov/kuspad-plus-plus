@@ -92,9 +92,9 @@ public:
 	// Both persisted slots at once — like the dark/lightTb* attributes of the
 	// original: the active half is chosen by the current palette, so a theme
 	// change re-renders the bar without any help from the window.
-	void applyVisuals(const Visuals &light, const Visuals &dark)
+	void applyVisuals(const Visuals &light, const Visuals &dark, bool force = false)
 	{
-		if (_lightVisuals == light && _darkVisuals == dark)
+		if (!force && _lightVisuals == light && _darkVisuals == dark)
 			return;
 		_lightVisuals = light;
 		_darkVisuals = dark;
@@ -187,7 +187,17 @@ private:
 	// own light or dark surrounding, unlike the single OS-wide Windows accent.
 	static QRgb accentColor(bool dark)
 	{
-		const auto palette = QGuiApplication::palette();
+		// The accent is the DESKTOP's color by definition — under a dark-mode
+		// tone override the application palette carries the tone colors and
+		// the system accent would be lost, so the pre-override palette the
+		// dark machinery publishes takes precedence wherever it exists.
+		auto palette = QGuiApplication::palette();
+		if (qApp)
+		{
+			const QVariant sys = qApp->property("nppSystemPalette");
+			if (sys.isValid() && sys.canConvert<QPalette>())
+				palette = sys.value<QPalette>();
+		}
 		const QColor accent = palette.color(QPalette::Accent);
 		if (accent.isValid() && accent != QColor())
 			return accent.rgb();

@@ -421,19 +421,106 @@ void stageFollow()
 		"the desktop going light restores the pre-override palette");
 	check(!NppStyleTheme::Store::instance().active.path.endsWith(QStringLiteral("DarkModeDefault.xml")),
 		"the editor theme follows the desktop back into light");
-	// A pinned mode never answers the desktop: the machinery leaves the
-	// arriving palette exactly as it is, no tone colors anywhere.
+	qApp->setPalette(before);
+	pump(150);
+	pass("follow: live palette-channel resolution both ways without recursion");
+}
+
+// ---------- pin: pinned modes against the desktop, both directions ----------
+
+void stagePin()
+{
+	auto &win = window();
+	const QPalette before = qApp->palette();
+	// A dark desktop under the factory follow mode resolves into the tones.
+	QPalette desktopDark = before;
+	desktopDark.setColor(QPalette::Window, QColor(0x11, 0x11, 0x11));
+	desktopDark.setColor(QPalette::WindowText, QColor(0xEE, 0xEE, 0xEE));
+	qApp->setPalette(desktopDark);
+	pump(400);
+	check(qApp->palette().color(QPalette::Window).rgb() == 0xFF202020, "follow resolved the dark desktop into the tones");
+	// Scenario 1 of the acceptance: an explicit Light over a really dark
+	// desktop is a READABLE light palette — the fixed light colors of the
+	// original — never the dark desktop the user pinned against.
 	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
 		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeLight"))->click();
 	});
-	pump(150);
-	qApp->setPalette(systemWentDark);
-	pump(350);
-	check(qApp->palette().color(QPalette::Window).rgb() == 0xFF303030,
-		"a pinned light mode never rewrites the desktop palette with tone colors");
+	pump(300);
+	const QColor pinnedLight = qApp->palette().color(QPalette::Window);
+	check(pinnedLight.lightness() >= 128 && pinnedLight.rgb() != 0xFF111111 && pinnedLight.rgb() != 0xFF202020,
+		qPrintable(QStringLiteral("explicit Light over a dark desktop is readable light, not the desktop, not the tones (%1)").arg(pinnedLight.name())));
+	// Scenario 2: a pinned Dark holds against the desktop flipping light.
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeDark"))->click();
+	});
+	pump(250);
+	check(qApp->palette().color(QPalette::Window).rgb() == 0xFF202020, "the dark pin applies");
+	QPalette desktopLight = before;
+	desktopLight.setColor(QPalette::Window, QColor(0xEE, 0xEE, 0xEE));
+	desktopLight.setColor(QPalette::WindowText, QColor(0x11, 0x11, 0x11));
+	qApp->setPalette(desktopLight);
+	pump(400);
+	check(qApp->palette().color(QPalette::Window).rgb() == 0xFF202020,
+		"the pinned dark holds against the desktop flip — the pin never follows");
+	// …yet the tracking underneath never stopped: switching to Follow now
+	// returns the ACTUAL current desktop palette, not a stale snapshot.
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeFollow"))->click();
+	});
+	pump(300);
+	check(qApp->palette().color(QPalette::Window).rgb() == 0xFFEEEEEE,
+		"follow returns the actual current desktop palette, tracked under the pin");
 	qApp->setPalette(before);
 	pump(150);
-	pass("follow: live palette-channel resolution both ways without recursion, pinned modes immune");
+	pass("pin: readable explicit light, dark pin holds the desktop flip, follow returns the tracked actual palette");
+}
+
+// ---------- enablement: live on the open page, both directions ----------
+
+void stageEnablement()
+{
+	auto &win = window();
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		const QPalette before = qApp->palette();
+		auto *tone0 = dialog->findChild<QRadioButton *>(QStringLiteral("darkModeTone0"));
+		auto *tone1 = dialog->findChild<QRadioButton *>(QStringLiteral("darkModeTone1"));
+		auto *customized = dialog->findChild<QRadioButton *>(QStringLiteral("darkModeToneCustomized"));
+		auto *follow = dialog->findChild<QRadioButton *>(QStringLiteral("darkModeFollow"));
+		auto *reset = dialog->findChild<QToolButton *>(QStringLiteral("darkModeReset"));
+		auto *picker = dialog->findChild<QPushButton *>(QStringLiteral("darkModeColor1"));
+		check(follow->isChecked(), "the fresh profile starts in follow");
+		check(!tone0->isEnabled() && !reset->isEnabled() && !picker->isEnabled(), "light desktop: tones, pickers and reset disabled");
+		// The desktop goes dark UNDERNEATH THE OPEN PAGE.
+		QPalette desktopDark = before;
+		desktopDark.setColor(QPalette::Window, QColor(0x11, 0x11, 0x11));
+		desktopDark.setColor(QPalette::WindowText, QColor(0xEE, 0xEE, 0xEE));
+		qApp->setPalette(desktopDark);
+		pump(400);
+		check(tone0->isEnabled(), "the tones enable live on the open page when the desktop goes dark");
+		check(!reset->isEnabled() && !picker->isEnabled(), "the customized half still waits for the customized tone");
+		// Choosing a tone never resets the follow mode — the original writes
+		// only the tone in IDC_RADIO_DARKMODE_*.
+		tone1->click();
+		pump(120);
+		check(follow->isChecked(), "the tone write keeps the follow mode selection");
+		check(settings().value(QLatin1String(NppDarkMode::modeKey), NppDarkMode::followSystem).toInt() == NppDarkMode::followSystem,
+			"the mode key itself is untouched by the tone write");
+		customized->click();
+		pump(120);
+		check(reset->isEnabled() && picker->isEnabled(), "the customized tone enables its twelve and the reset live");
+		// Back to a light desktop: everything disables again on the open page.
+		qApp->setPalette(before);
+		pump(400);
+		check(!tone0->isEnabled() && !reset->isEnabled() && !picker->isEnabled(),
+			"everything disables live when the desktop goes light again");
+		// And once more — the cycles never stick.
+		qApp->setPalette(desktopDark);
+		pump(400);
+		check(tone0->isEnabled() && reset->isEnabled(), "the repeated cycle re-enables — no stuck enablement");
+		qApp->setPalette(before);
+		pump(200);
+	});
+	pass("enablement: live both directions on the open page, tone writes never reset follow");
 }
 
 // ---------- migration: a pre-existing profile keeps its theme ----------
@@ -469,27 +556,44 @@ void stageMigration()
 void stageBothViews()
 {
 	auto &win = window();
-	// Move the document into the second view, then switch modes: both areas
-	// answer the same restyle, the shared document is never rewritten.
-	command(win, IDM_VIEW_GOTO_ANOTHER_VIEW);
-	pump(250);
-	int editors = 0;
-	for (auto *tabs : win.findChildren<QTabWidget *>())
-		for (int i = 0; i < tabs->count(); ++i)
-			if (qobject_cast<ScintillaEditBase *>(tabs->widget(i)))
-				++editors;
-	check(editors >= 1, "the split view probe has editors");
-	const auto before = editorOf(win).send(SCI_STYLEGETBACK, STYLE_DEFAULT);
+	auto &first = editorOf(win);
+	// A clone in the second view: two DISTINCT tab widgets, two distinct
+	// editor objects, ONE shared document — bytes and undo history shared.
+	first.send(SCI_INSERTTEXT, 0, reinterpret_cast<sptr_t>("clone-bytes"));
+	pump(80);
+	command(win, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	pump(300);
+	auto *mainTabs = win.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	auto *subTabs = win.findChild<QTabWidget *>(QStringLiteral("subDocumentTabs"));
+	check(mainTabs && subTabs && mainTabs != subTabs, "two distinct view tab widgets exist");
+	auto *firstEditor = qobject_cast<ScintillaEditBase *>(mainTabs->currentWidget());
+	auto *cloneEditor = qobject_cast<ScintillaEditBase *>(subTabs->currentWidget());
+	check(firstEditor && cloneEditor && firstEditor != cloneEditor, "the clone is a distinct editor object in the other view");
+	check(firstEditor->send(SCI_GETDOCPOINTER) == cloneEditor->send(SCI_GETDOCPOINTER), "both views share one document");
+	const auto lightBackFirst = firstEditor->send(SCI_STYLEGETBACK, STYLE_DEFAULT);
+	const auto lightBackClone = cloneEditor->send(SCI_STYLEGETBACK, STYLE_DEFAULT);
 	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
 		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeDark"))->click();
 	});
 	pump(300);
-	for (auto *tabs : win.findChildren<QTabWidget *>())
-		for (int i = 0; i < tabs->count(); ++i)
-			if (auto *editor = qobject_cast<ScintillaEditBase *>(tabs->widget(i)))
-				check(editor->send(SCI_STYLEGETBACK, STYLE_DEFAULT) != before || tabs->count() == 0,
-					"every view restyles into the dark theme");
-	pass("both-views: the split areas restyle together");
+	check(firstEditor->send(SCI_STYLEGETBACK, STYLE_DEFAULT) != lightBackFirst, "the main view restyles into the dark theme");
+	check(cloneEditor->send(SCI_STYLEGETBACK, STYLE_DEFAULT) != lightBackClone, "the clone view restyles into the dark theme");
+	// The shared document is byte-identical in both views after the switch —
+	// the restyle never writes document content.
+	const auto length = firstEditor->send(SCI_GETLENGTH);
+	QByteArray inMain(length + 1, 0), inClone(length + 1, 0);
+	firstEditor->send(SCI_GETTEXT, length + 1, reinterpret_cast<sptr_t>(inMain.data()));
+	cloneEditor->send(SCI_GETTEXT, length + 1, reinterpret_cast<sptr_t>(inClone.data()));
+	check(inMain == inClone && inMain.startsWith("clone-bytes"), "the shared document bytes are identical and intact in both views");
+	// The undo history is shared through the one document: undoing in one
+	// view is visible in the other, and the switch added nothing to undo.
+	firstEditor->send(SCI_UNDO);
+	pump(80);
+	const auto afterLength = cloneEditor->send(SCI_GETLENGTH);
+	QByteArray reverted(afterLength + 1, 0);
+	cloneEditor->send(SCI_GETTEXT, afterLength + 1, reinterpret_cast<sptr_t>(reverted.data()));
+	check(!reverted.startsWith("clone-bytes"), "the shared undo reverts the insertion — visible from the clone view");
+	pass("both-views: distinct tab widgets, one shared document, both restyle, bytes and undo shared");
 }
 
 void schedule()
@@ -509,6 +613,10 @@ void schedule()
 			stageRestart();
 		else if (stage == "follow")
 			stageFollow();
+		else if (stage == "pin")
+			stagePin();
+		else if (stage == "enablement")
+			stageEnablement();
 		else if (stage == "migration")
 			stageMigration();
 		else if (stage == "both-views")

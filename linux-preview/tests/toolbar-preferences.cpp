@@ -20,6 +20,8 @@
 #include <QSettings>
 #include <QToolBar>
 #include <QTimer>
+#include <QEventLoop>
+#include <QElapsedTimer>
 #include <cstdio>
 #include <functional>
 
@@ -422,6 +424,64 @@ void stagePickerAccent(QMainWindow &window)
 	std::exit(0);
 }
 
+// The dark-mode regression of the acceptance: under the factory follow mode
+// a dark desktop push makes the tone palette own the application palette —
+// the Accent/Highlight roles of the DESKTOP would be lost underneath it.
+// The picker must still open on the system accent, exactly like before the
+// dark machinery existed.
+void stagePickerAccentDark(QMainWindow &window)
+{
+	QPalette palette = qApp->palette();
+	palette.setColor(QPalette::Window, Qt::black);
+	palette.setColor(QPalette::WindowText, Qt::white);
+	palette.setColor(QPalette::Accent, QColor(0xa3, 0x50, 0x23));
+	palette.setColor(QPalette::Highlight, QColor(0x19, 0xbf, 0xc7));
+	qApp->setPalette(palette);
+	// The follow resolution owns the application palette with the tone colors
+	// by now — the pre-condition of the regression itself.
+	QElapsedTimer settle;
+	settle.start();
+	while (settle.elapsed() < 400)
+		qApp->processEvents(QEventLoop::AllEvents, 25);
+	if (qApp->palette().color(QPalette::Window).rgb() != 0xFF202020)
+		qFatal("Toolbar preferences: the follow resolution did not apply the tone palette");
+	openPreferencesAtToolbar(window, [&](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>("toolbarSetFilledLarge")->click();
+		dialog->findChild<QRadioButton *>("toolbarColorCustom")->click();
+		dialog->findChild<QRadioButton *>("toolbarColorComplete")->click();
+		qApp->processEvents();
+		// The rendered icons already prove the resolution: the pixels are the
+		// SYSTEM accent underneath the tone palette, not any tone color.
+		const QPixmap pixmap = saveAction(window)->icon().pixmap(16, 16);
+		check(coloredPixels(pixmap, qRgb(0xa3, 0x50, 0x23)) > 20, "the icons render the system accent under the tone override");
+		QTimer::singleShot(0, [] {
+			for (auto *widget : QApplication::topLevelWidgets())
+				if (auto *colors = qobject_cast<QColorDialog *>(widget))
+				{
+					if (colors->currentColor() != QColor(0xa3, 0x50, 0x23))
+						qFatal("picker initial %s is not the system accent under the tone override", qPrintable(colors->currentColor().name()));
+					colors->accept();
+					return;
+				}
+			qFatal("Toolbar preferences: the color dialog did not open");
+		});
+		dialog->findChild<QPushButton *>("toolbarCustomColorButton")->click();
+		qApp->processEvents();
+		QCoreApplication::processEvents();
+		check(settings().value("Interface/DarkToolBarCustomColor", -1).toLongLong() == -1
+			&& settings().value("Interface/LightToolBarCustomColor", -1).toLongLong() == -1,
+			"OK without changes writes no custom color in either slot");
+		// Independence: the dark machinery never clobbered the per-palette
+		// slots of the toolbar page — the dark slot owns the filled-large
+		// choice written above, the light slot keeps its own factory values.
+		check(settings().value("Interface/DarkToolBarIconSet").toInt() == 3, "the dark slot owns the filled-large choice");
+		check(settings().value("Interface/LightToolBarIconSet", 4).toInt() == 4, "the light slot is untouched by the dark-side writes");
+	});
+	std::puts("PASS picker opens on the system accent under the dark-mode tone override, slots independent");
+	std::fflush(stdout);
+	std::exit(0);
+}
+
 // The exact X11/Wayland scenario: light Filled large Complete Custom #2378ab,
 // flip to dark, open the picker in dark, choose #008877, flip the palette to
 // light INSIDE the modal picker, confirm. The write must land in the slot the
@@ -429,6 +489,11 @@ void stagePickerAccent(QMainWindow &window)
 // returning to dark renders the new color. Cancel with a flip writes nothing.
 void stagePickerFlip(QMainWindow &window)
 {
+	// The clean light desktop palette of the stage start, before any flip of
+	// the simulation — the follow machinery of dark mode answers every push,
+	// so the later pushes are built from this explicit base instead of the
+	// (possibly tone-overridden) current palette.
+	const QPalette baseLight = qApp->palette();
 	// The light half of the scenario: Filled large complete custom #2378ab.
 	settings().setValue("Interface/LightToolBarIconSet", 3);
 	settings().setValue("Interface/LightToolBarColorMono", true);
@@ -505,15 +570,21 @@ void stagePickerFlip(QMainWindow &window)
 		check(settings().value("Interface/DarkToolBarCustomColor").toLongLong() == darkBefore, "cancel keeps the dark custom");
 		check(settings().value("Interface/LightToolBarCustomColor").toLongLong() == lightBefore, "cancel keeps the light custom");
 		// The accent choice stays dynamic: it resolves the palette accent at
-		// render time instead of fixating a stored value.
+		// render time instead of fixating a stored value. Measured on the
+		// light side of the follow resolution — a clean light desktop leaves
+		// the pushed palette itself in effect, so the shift is deterministic.
+		qApp->setPalette(baseLight);
+		for (int i = 0; i < 16; ++i)
+			qApp->processEvents(QEventLoop::AllEvents, 25);
 		dialog->findChild<QRadioButton *>("toolbarColorAccent")->click();
 		qApp->processEvents();
 		{
-			QPalette shifted = qApp->palette();
+			QPalette shifted = baseLight;
 			shifted.setColor(QPalette::Accent, QColor(0x77, 0x11, 0x99));
 			shifted.setColor(QPalette::Highlight, QColor(0x77, 0x11, 0x99));
 			qApp->setPalette(shifted);
-			qApp->processEvents();
+			for (int i = 0; i < 16; ++i)
+				qApp->processEvents(QEventLoop::AllEvents, 25);
 			const QPixmap pixmap = saveAction(window)->icon().pixmap(16, 16);
 			check(coloredPixels(pixmap, qRgb(0x77, 0x11, 0x99)) > 0, "system accent follows the live palette dynamically");
 		}
@@ -534,6 +605,7 @@ void verify(QMainWindow &window)
 	else if (stage == "restart") stageRestart(window);
 	else if (stage == "theme-flip") stageThemeFlip(window);
 	else if (stage == "picker-accent") stagePickerAccent(window);
+	else if (stage == "picker-accent-dark") stagePickerAccentDark(window);
 	else if (stage == "picker-flip") stagePickerFlip(window);
 	else qFatal("Toolbar preferences: unknown stage %s", stage.toUtf8().constData());
 }

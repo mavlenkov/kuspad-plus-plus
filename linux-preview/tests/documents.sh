@@ -750,6 +750,9 @@ INI
     # Custom=0 with distinct Accent/Highlight: the picker opens on the really
     # applied accent, unchanged OK writes nothing.
     runp "$(fresh)" picker-accent english
+    # The dark-mode regression: under the tone override the picker opens on
+    # the system accent of the pre-override desktop palette.
+    runp "$(fresh)" picker-accent-dark english
     # The picker write across a mid-dialog theme flip: open-time slot only.
     runp "$(fresh)" picker-flip english
     exit 0
@@ -2350,8 +2353,14 @@ ColorTone=3
 INI
     rundm "$restartcfg" restart english
     # Follow-system: live scheme-change resolution in both directions,
-    # pinned modes immune, no recursion.
+    # no recursion.
     rundm "$(freshdm)" follow english
+    # The pins: readable explicit light over a dark desktop, the dark pin
+    # holding the desktop flip, follow returning the tracked actual palette.
+    rundm "$(freshdm)" pin english
+    # Live enablement on the OPEN page in both directions and repeated
+    # cycles; the tone write never resets the follow mode.
+    rundm "$(freshdm)" enablement english
     # Migration: a pre-page profile with a user theme keeps it across mode
     # round trips — the light slot inherits the choice exactly once.
     migcfg=$(freshdm)

@@ -316,6 +316,28 @@ void incremental(Editor &e)
 	QCoreApplication::sendEvent(field, &enter3);
 	const auto secondRu = QString::fromUtf8("привет\r\nмир ").toUtf8().size();
 	check(e.pos() == secondRu + 12, "second Cyrillic match across a CRLF boundary");
+
+	// The live error tint of the dark machinery: with an ACTIVE not-found
+	// query the field background answers the palette switch itself — no new
+	// search, no retyping, the change event alone repaints the state.
+	{
+		field->setText(QStringLiteral("zzz-no-such-needle"));
+		QCoreApplication::processEvents();
+		if (auto *label = incBar(e.window)->findChild<QLabel *>("incrementalStatus"))
+			check(!label->text().isEmpty(), "the not-found status is active");
+		check(field->styleSheet().isEmpty(), "no error tint in the light palette");
+		const QPalette before = qApp->palette();
+		QPalette desktopDark = before;
+		desktopDark.setColor(QPalette::Window, QColor(0x11, 0x11, 0x11));
+		desktopDark.setColor(QPalette::WindowText, QColor(0xEE, 0xEE, 0xEE));
+		qApp->setPalette(desktopDark);
+		QTest::qWait(350);
+		check(field->styleSheet().contains(QStringLiteral("b00000"), Qt::CaseInsensitive),
+			"the active not-found tint follows the dark switch without re-searching");
+		qApp->setPalette(before);
+		QTest::qWait(350);
+		check(field->styleSheet().isEmpty(), "the tint clears with the light palette without re-searching");
+	}
 }
 
 // ---------------- Find characters in range ----------------

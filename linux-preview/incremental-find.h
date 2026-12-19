@@ -297,7 +297,24 @@ public:
 			refocus();
 	}
 
+public:
+	// The dark machinery repaints the tint itself after every mode
+	// application: the property change does not always come with a palette
+	// write (a light resolution can be a no-op write), so the bar cannot rely
+	// on palette events alone.
+	void refreshErrorTint() { applyErrorTint(); }
+
 protected:
+	void changeEvent(QEvent *event) override
+	{
+		QWidget::changeEvent(event);
+		// The tint must answer a dark-mode flip live — the application palette
+		// change reaches the bar without any new search, and the ACTIVE
+		// not-found state repaints into or out of the error colour in place.
+		if (event->type() == QEvent::ApplicationPaletteChange || event->type() == QEvent::PaletteChange)
+			applyErrorTint();
+	}
+
 	bool eventFilter(QObject *watched, QEvent *event) override
 	{
 		if (watched == _field && event->type() == QEvent::KeyPress)
@@ -325,6 +342,21 @@ private:
 		if (auto *view = _editor())
 			return NppIncrementalFind::encode(*view, _field->text());
 		return {};
+	}
+
+	// The error colour of the Dark Mode tones: the not-found feedback is the
+	// one error surface the port owns, so the field background answers the
+	// customized colour for real instead of the setting being a dead write.
+	// Only an effective dark mode tints — the light palette keeps its own
+	// error-less look, exactly like the original where the colour belongs to
+	// the dark machinery.
+	void applyErrorTint()
+	{
+		const QByteArray darkKey = qApp ? qApp->property("nppDarkErrorBackground").toByteArray() : QByteArray();
+		if (_notFound && !darkKey.isEmpty())
+			_field->setStyleSheet(QStringLiteral("background-color: %1").arg(QString::fromLatin1(darkKey)));
+		else
+			_field->setStyleSheet(QString());
 	}
 
 	void run(bool advance, bool forwardDirection, bool caseChanged = false)
@@ -386,18 +418,11 @@ private:
 				}
 			}
 			_status->setText(status);
-			// The error colour of the Dark Mode tones: the not-found feedback
-			// is the one error surface the port owns, so the field background
-			// answers the customized colour for real instead of the setting
-			// being a dead write. Only an effective dark mode tints — the
-			// light palette keeps its own error-less look, exactly like the
-			// original where the colour belongs to the dark machinery.
-			const QByteArray darkKey = qApp ? qApp->property("nppDarkErrorBackground").toByteArray() : QByteArray();
-			if (result.start < 0 && !darkKey.isEmpty())
-				_field->setStyleSheet(QStringLiteral("background-color: %1").arg(QString::fromLatin1(darkKey)));
-			else
-				_field->setStyleSheet(QString());
+			_notFound = result.start < 0;
 		}
+		else
+			_notFound = false;
+		applyErrorTint();
 		if (_highlightAll->isChecked() && !bytes.isEmpty())
 			NppIncrementalFind::highlight(*view, bytes, matchCase());
 		else
@@ -413,4 +438,5 @@ private:
 	QToolButton *_previous, *_next, *_close, *_moveUpDown;
 	QCheckBox *_matchCase, *_highlightAll, *_count;
 	bool _atTop = false;
+	bool _notFound = false;
 };

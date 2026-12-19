@@ -1817,7 +1817,7 @@ private:
 	EditorToolBar::Visuals toolBarVisuals(bool dark) const;
 	bool toolbarDarkMode() const;
 	void updateToolbarColorableState(QWidget *page);
-	void applyToolBarVisuals();
+	void applyToolBarVisuals(bool force = false);
 	void applyToolBarVisibility();
 	void menuAccessKey(bool f10);
 	bool isMenuLoopPopup(QWidget *widget) const;
@@ -1838,10 +1838,9 @@ private:
 	// the per-mode editor theme memory and the follow-system re-resolution.
 	// _darkModeGuard closes the recursion — applying a palette emits the very
 	// palette-change notifications the follow logic listens to.
-	bool _startupPaletteDark = false;
+	bool _systemPaletteDark = false;
 	bool _darkModeGuard = false;
 	bool _darkModeReapplyPending = false;
-	bool _darkModePaletteOverridden = false;
 	QPalette _systemPalette;
 	QPalette _lastAppliedPalette;
 	void captureSystemPalette();
@@ -1849,6 +1848,7 @@ private:
 	void applyDarkMode();
 	void queueDarkModeReapply();
 	void applyDarkModeTheme(bool dark);
+	void refreshOpenDarkModePage();
 	void recordActiveThemeForMode(bool force = false);
 	QString darkModeThemePath(bool dark) const;
 	QWidget *buildDarkModePreferencesPage(QWidget *parent);
@@ -5342,15 +5342,20 @@ void PreviewWindow::applyStyleTheme()
 void PreviewWindow::captureSystemPalette()
 {
 	// The palette the desktop handed to the application BEFORE any override of
-	// this feature. Every later re-capture happens only while no override of
-	// ours is in effect, so the restore never snapshots our own dark colors.
+	// this feature. Later re-captures happen only when the arriving palette is
+	// not the echo of our own write, so the restore never snapshots our own
+	// dark colors. The property publishes it for the consumers that must read
+	// the DESKTOP colors even while a tone override owns the application
+	// palette — the system accent of the toolbar recoloring is one.
 	_systemPalette = qApp->palette();
-	_startupPaletteDark = _systemPalette.color(QPalette::Window).lightness() < 128;
+	_systemPaletteDark = _systemPalette.color(QPalette::Window).lightness() < 128;
+	_lastAppliedPalette = _systemPalette;
+	qApp->setProperty("nppSystemPalette", QVariant::fromValue(_systemPalette));
 }
 
 bool PreviewWindow::effectiveDarkMode() const
 {
-	return NppDarkMode::effectiveDark(_preferences, _startupPaletteDark);
+	return NppDarkMode::effectiveDark(_preferences, _systemPaletteDark);
 }
 
 // The theme file bound to a mode slot: the file NAME inside the themes bank
@@ -5426,73 +5431,95 @@ void PreviewWindow::applyDarkModeTheme(bool dark)
 // The palette is the honest Qt half; the editor theme, the toolbar icon set
 // and the per-mode slots follow the same switch. Data, undo, selection and
 // sessions are never touched — the restyle is in place by construction.
+// The resolution is a single target palette: the tone colors for an
+// effective dark; for a light resolution the last palette the desktop itself
+// owned — except a PINNED Light mode on a dark desktop, which is exactly the
+// original's fixed light Windows colors: the style's standard palette stands
+// in so the window is always readable, never a dark desktop palette the user
+// explicitly pinned against. Follow never forces anything — following the
+// desktop means taking whichever palette the desktop owns.
 void PreviewWindow::applyDarkMode()
 {
 	if (_darkModeGuard)
 		return;
 	_darkModeGuard = true;
 	const bool dark = effectiveDarkMode();
+	QPalette target;
 	if (dark)
 	{
 		const auto colors = NppDarkMode::effectiveColors(_preferences, NppDarkMode::tone(_preferences));
-		_lastAppliedPalette = NppDarkMode::darkPalette(colors);
-		qApp->setPalette(_lastAppliedPalette);
-		_darkModePaletteOverridden = true;
+		target = NppDarkMode::darkPalette(colors);
 		// The error surface channel: no Qt palette role exists for it, so the
 		// one error feedback the port owns — the incremental search not-found
 		// field — reads the effective colour through this application property.
 		qApp->setProperty("nppDarkErrorBackground", QByteArray(QStringLiteral("#%1")
 			.arg(colors.errorBackground & 0xFFFFFF, 6, 16, QLatin1Char('0')).toLatin1()));
 	}
-	else if (_darkModePaletteOverridden)
+	else
 	{
-		// The restore target is the last palette the desktop itself owned —
-		// captured at startup and refreshed whenever a system change arrives
-		// while no override is in effect, never our own dark colors.
-		qApp->setPalette(_systemPalette);
-		_darkModePaletteOverridden = false;
+		target = _systemPalette;
+		if (NppDarkMode::mode(_preferences) == NppDarkMode::lightMode
+			&& target.color(QPalette::Window).lightness() < 128 && qApp->style())
+			target = qApp->style()->standardPalette();
 		qApp->setProperty("nppDarkErrorBackground", QByteArray());
 	}
-	else
-		qApp->setProperty("nppDarkErrorBackground", QByteArray());
+	if (target != qApp->palette())
+	{
+		if (qEnvironmentVariableIsSet("PREVIEW_DARKMODE_DEBUG"))
+			std::fprintf(stderr, "darkdbg: WRITE win=%s acc=%s dark=%d\n",
+				qPrintable(target.color(QPalette::Window).name()), qPrintable(target.color(QPalette::Accent).name()), int(dark));
+		qApp->setPalette(target);
+	}
+	// The echo ledger: whatever this machinery last wrote — or the desktop
+	// palette when nothing is written — is what a later palette change is
+	// compared against. Anything else is the desktop itself. The ledger reads
+	// the palette BACK after the write: Qt re-resolves every role the target
+	// left implicit against the style's standard palette inside setPalette,
+	// so the stored truth differs from the target object — comparing against
+	// the target would misread every own echo as a desktop change.
+	_lastAppliedPalette = qApp->palette();
 	applyDarkModeTheme(dark);
-	applyToolBarVisuals();
+	applyToolBarVisuals(true);
+	refreshOpenDarkModePage();
+	if (_incrementalFind)
+		_incrementalFind->refreshErrorTint();
 	_darkModeGuard = false;
 }
 
-// Follow-system re-resolution. The signal arrives synchronously inside the
-// platform theme's own notification — re-entering palette writes there is
-// exactly the recursion the original avoids with isFromBtn — so the work is
-// deferred one event turn and coalesced: a storm of scheme/palette changes
-// resolves once, with the final state. The Linux channel reality: the style
+// Palette re-resolution, mode-agnostic. The Linux channel reality: the style
 // hints report a color scheme only where the platform integration supports
 // it — under the generic theme and several minimal desktops the answer is
-// always Unknown, and the palette IS the only observable signal. An arriving
-// palette that differs from the last override of this machinery is therefore
-// treated as the desktop itself: it refreshes the restore target AND the
-// darkness heuristic, whether or not an override is in effect. The echo of
-// our own override compares equal and is ignored, which is what keeps the
-// loop closed without any recursion.
+// always Unknown, and the palette IS the only observable signal. Every
+// palette change is deferred one event turn and coalesced — re-entering
+// palette writes inside the platform theme's own notification is exactly the
+// recursion the original avoids with isFromBtn, and a storm of changes
+// resolves once with the final state. The echo ledger decides: an arriving
+// palette equal to what this machinery last applied is its own echo and is
+// ignored; anything else is the desktop itself — it is captured as the
+// restore target AND the darkness heuristic in EVERY mode, so a pinned mode
+// never follows the desktop (the pin is re-applied over the arriving
+// palette) yet a later switch to Follow still returns the ACTUAL current
+// desktop palette rather than a stale startup snapshot.
 void PreviewWindow::queueDarkModeReapply()
 {
-	if (NppDarkMode::mode(_preferences) != NppDarkMode::followSystem || _darkModeGuard || _darkModeReapplyPending)
+	if (_darkModeGuard || _darkModeReapplyPending)
 		return;
 	_darkModeReapplyPending = true;
 	QTimer::singleShot(0, this, [this] {
 		_darkModeReapplyPending = false;
-		if (NppDarkMode::mode(_preferences) != NppDarkMode::followSystem)
-			return;
 		const QPalette current = qApp->palette();
-		if (!_darkModePaletteOverridden || current != _lastAppliedPalette)
+		const bool debugDark = qEnvironmentVariableIsSet("PREVIEW_DARKMODE_DEBUG");
+		if (current != _lastAppliedPalette)
 		{
-			// No override at all — the palette simply IS the desktop's. Or an
-			// override is in effect yet the arriving palette is not its echo:
-			// the platform theme pushed a new system palette underneath, so
-			// the ownership returns to the desktop until the re-resolution.
 			_systemPalette = current;
-			_startupPaletteDark = current.color(QPalette::Window).lightness() < 128;
-			_darkModePaletteOverridden = false;
+			_systemPaletteDark = current.color(QPalette::Window).lightness() < 128;
+			qApp->setProperty("nppSystemPalette", QVariant::fromValue(_systemPalette));
+			if (debugDark)
+				std::fprintf(stderr, "darkdbg: CAPTURE win=%s acc=%s\n",
+					qPrintable(current.color(QPalette::Window).name()), qPrintable(current.color(QPalette::Accent).name()));
 		}
+		else if (debugDark)
+			std::fprintf(stderr, "darkdbg: echo win=%s\n", qPrintable(current.color(QPalette::Window).name()));
 		applyDarkMode();
 	});
 }
@@ -5769,10 +5796,10 @@ bool PreviewWindow::toolbarDarkMode() const
 	return palette().color(QPalette::Window).lightness() < 128;
 }
 
-void PreviewWindow::applyToolBarVisuals()
+void PreviewWindow::applyToolBarVisuals(bool force)
 {
 	if (auto *bar = findChild<QToolBar *>(QStringLiteral("editorToolBar")))
-		static_cast<EditorToolBar *>(bar)->applyVisuals(toolBarVisuals(false), toolBarVisuals(true));
+		static_cast<EditorToolBar *>(bar)->applyVisuals(toolBarVisuals(false), toolBarVisuals(true), force);
 }
 
 void PreviewWindow::applyToolBarVisibility()
@@ -5960,6 +5987,37 @@ void PreviewWindow::endTransientMenu()
 			page->setFocus();
 }
 
+// Live enablement of an OPEN Dark Mode page: the original's enablement
+// answers the effective mode whenever it changes — including a follow-system
+// desktop flip happening underneath the open dialog. The port writes through
+// immediately, so the effective state IS the selection state; the controls
+// are found by their object names in whichever top-level dialog hosts them.
+void PreviewWindow::refreshOpenDarkModePage()
+{
+	for (auto *top : QApplication::topLevelWidgets())
+	{
+		auto *first = top->findChild<QRadioButton *>(QStringLiteral("darkModeTone0"));
+		if (!first)
+			continue;
+		const bool darkChosen = effectiveDarkMode();
+		const bool customizedActive = darkChosen && NppDarkMode::tone(_preferences) == NppDarkMode::customizedTone;
+		for (int tone = 0; tone <= 6; ++tone)
+			if (auto *radio = top->findChild<QRadioButton *>(QStringLiteral("darkModeTone%1").arg(tone)))
+				radio->setEnabled(darkChosen);
+		if (auto *radio = top->findChild<QRadioButton *>(QStringLiteral("darkModeToneCustomized")))
+			radio->setEnabled(darkChosen);
+		for (int index = 1; index <= 12; ++index)
+		{
+			if (auto *picker = top->findChild<QPushButton *>(QStringLiteral("darkModeColor%1").arg(index)))
+				picker->setEnabled(customizedActive);
+			if (auto *label = top->findChild<QLabel *>(QStringLiteral("darkModeColorLabel%1").arg(index)))
+				label->setEnabled(customizedActive);
+		}
+		if (auto *reset = top->findChild<QToolButton *>(QStringLiteral("darkModeReset")))
+			reset->setEnabled(customizedActive);
+	}
+}
+
 // IDD_PREFERENCE_SUB_DARKMODE of the original, live in both directions like
 // every other page of the port. Layout follows preference.rc: the mode triad
 // on top, the Tones group below with the seven tone radios in the first
@@ -6092,7 +6150,7 @@ QWidget *PreviewWindow::buildDarkModePreferencesPage(QWidget *parent)
 	};
 	const auto refreshEnablement = [this, toneRadios, pickers, colorLabels, reset] {
 		const bool darkChosen = NppDarkMode::mode(_preferences) == NppDarkMode::darkMode
-			|| (NppDarkMode::mode(_preferences) == NppDarkMode::followSystem && NppDarkMode::systemDark(_startupPaletteDark));
+			|| (NppDarkMode::mode(_preferences) == NppDarkMode::followSystem && NppDarkMode::systemDark(_systemPaletteDark));
 		const bool customizedActive = darkChosen && NppDarkMode::tone(_preferences) == NppDarkMode::customizedTone;
 		for (auto *radio : toneRadios)
 			radio->setEnabled(darkChosen);
@@ -6145,9 +6203,12 @@ QWidget *PreviewWindow::buildDarkModePreferencesPage(QWidget *parent)
 		connect(radio, &QRadioButton::toggled, page, [this, radio, applyAndRefresh](bool checked) {
 			if (!checked)
 				return;
-			// The tone radios of the original force dark mode on — unreachable
-			// in practice since they disable outside it; the write itself is
-			// the tone, applied live in the same event turn.
+			// The tone radios of the original write ONLY the tone — the mode
+			// selection is never touched by them (preferenceDlg.cpp WM_COMMAND
+			// of IDC_RADIO_DARKMODE_BLACK..CUSTOMIZED), and a follow-system
+			// selection survives the tone change. Unreachable in practice
+			// outside an effective dark since they disable; the write itself
+			// is applied live in the same event turn.
 			_preferences.setValue(QLatin1String(NppDarkMode::toneKey), radio->property("tone").toInt());
 			applyAndRefresh();
 		});
