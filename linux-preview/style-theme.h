@@ -535,7 +535,7 @@ inline constexpr auto globalOverrideKeys = {
 	"Style/GlobalOverride/underline"
 };
 
-inline GlobalOverride globalOverrideFlags()
+inline GlobalOverride iniGlobalOverrideFlags()
 {
 	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 	GlobalOverride flags;
@@ -549,7 +549,25 @@ inline GlobalOverride globalOverrideFlags()
 	return flags;
 }
 
-inline void writeGlobalOverrideFlags(const GlobalOverride &flags)
+// The live in-memory state — the exact role of NppParameters' own glo object
+// of the original: preview edits mutate it without touching the profile,
+// every paint reads it instead of re-parsing configuration, and the ini is
+// loaded once at first use. Persistence happens only on an explicit save.
+inline GlobalOverride &liveGlobalOverride()
+{
+	static GlobalOverride state = iniGlobalOverrideFlags();
+	return state;
+}
+
+inline GlobalOverride globalOverrideFlags()
+{
+	return liveGlobalOverride();
+}
+
+// Returns false when the profile refused the write — the caller must not
+// pretend the flags were saved: the original never has a silent success
+// either, its config write failure surfaces at the same point.
+inline bool writeGlobalOverrideFlags(const GlobalOverride &flags)
 {
 	QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 	settings.setValue(QStringLiteral("Style/GlobalOverride/fg"), flags.fg);
@@ -560,6 +578,7 @@ inline void writeGlobalOverrideFlags(const GlobalOverride &flags)
 	settings.setValue(QStringLiteral("Style/GlobalOverride/italic"), flags.italic);
 	settings.setValue(QStringLiteral("Style/GlobalOverride/underline"), flags.underline);
 	settings.sync();
+	return settings.status() == QSettings::NoError;
 }
 
 // ScintillaEditView::setStyle of the original, merge half: EVERY style sent

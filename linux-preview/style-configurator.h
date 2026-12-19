@@ -142,12 +142,18 @@ public:
 		auto *fontNameLabel = new QLabel(NppUiLanguage::dialog("StyleConfig/SubDialog", 2208, QStringLiteral("Font name:")), fontGroup);
 		_fontName = new QFontComboBox(fontGroup);
 		_fontName->setObjectName(QStringLiteral("fontName"));
-		_fontName->setEditable(true);
+		// IDC_FONT_COMBO is CBS_DROPDOWNLIST: a choice from the list only.
+		// Fonts the opened XML names but the host lacks are inserted as
+		// temporary items when the row is shown, so they survive untouched.
+		_fontName->setEditable(false);
 		fontNameLabel->setBuddy(_fontName);
 		auto *fontSizeLabel = new QLabel(NppUiLanguage::dialog("StyleConfig/SubDialog", 2209, QStringLiteral("Font size:")), fontGroup);
 		_fontSize = new QComboBox(fontGroup);
 		_fontSize->setObjectName(QStringLiteral("fontSize"));
-		_fontSize->setEditable(true);
+		// IDC_FONTSIZE_COMBO is CBS_DROPDOWNLIST as well. The leading empty
+		// item is the deliberate inheritance choice; sizes outside the stock
+		// list arrive as temporary items exactly like unknown fonts.
+		_fontSize->setEditable(false);
 		_fontSize->addItem(QString(), 0);
 		for (int size : {5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28})
 			_fontSize->addItem(QString::number(size), size);
@@ -244,9 +250,10 @@ public:
 		const auto overrideToggled = [this](bool NppStyleTheme::GlobalOverride::*member, bool checked) {
 			if (_loading)
 				return;
-			auto flags = NppStyleTheme::globalOverrideFlags();
-			flags.*member = checked;
-			NppStyleTheme::writeGlobalOverrideFlags(flags);
+			// The glo object of the original is memory until a real save: the
+			// preview never touches the profile, so a concurrent instance, a
+			// cancel, a close or a crash can neither see nor destroy anything.
+			NppStyleTheme::liveGlobalOverride().*member = checked;
 			// notifyDataModified + apply of the original: the change is live
 			// in every view at once and counts as dialog modification.
 			_dirty = true;
@@ -265,7 +272,7 @@ public:
 		// _gOverride2restored of the original: the flags live in the
 		// application configuration, so Cancel owes the profile their exact
 		// pre-dialog state even though every toggle applies live.
-		_originalOverride = NppStyleTheme::globalOverrideFlags();
+		_originalOverride = NppStyleTheme::liveGlobalOverride();
 		populateLanguages();
 		switchTheme(true);
 		// NPPM_INTERNAL_CRLFLAUNCHSTYLECONF/NPCLAUNCHSTYLECONF of the original:
@@ -492,8 +499,26 @@ private:
 			_fg->setColour(NppPrint::sciColour(value.foreground));
 		if (value.background >= 0)
 			_bg->setColour(NppPrint::sciColour(value.background));
-		_fontName->setCurrentText(value.fontName);
-		_fontSize->setCurrentText(value.fontSize > 0 ? QString::number(value.fontSize) : QString());
+		const auto selectComboValue = [](QComboBox *combo, const QString &text) {
+			// Purge the temporary foreign entries of the previously shown row;
+			// the stock items and the inheritance entry are permanent.
+			for (int i = combo->count() - 1; i >= 0; --i)
+				if (combo->itemData(i, Qt::UserRole + 1).toBool())
+					combo->removeItem(i);
+			int index = combo->findText(text);
+			if (index < 0 && !text.isEmpty())
+			{
+				// A foreign value of the opened XML: visible, selectable and
+				// preserved until the user deliberately picks another entry.
+				combo->insertItem(0, text);
+				combo->setItemData(0, true, Qt::UserRole + 1);
+				index = 0;
+			}
+			if (index >= 0)
+				combo->setCurrentIndex(index);
+		};
+		selectComboValue(_fontName, value.fontName);
+		selectComboValue(_fontSize, value.fontSize > 0 ? QString::number(value.fontSize) : QString());
 		const int fontStyle = value.fontStyle >= 0 ? value.fontStyle : 0;
 		_bold->setChecked((fontStyle & NppStyleTheme::fontBold) != 0);
 		_italic->setChecked((fontStyle & NppStyleTheme::fontItalic) != 0);
@@ -575,6 +600,17 @@ private:
 	void saveAndClose()
 	{
 		liveApply();
+		// The flags are configuration, not theme: this is the one moment they
+		// reach the profile. A refused write is no success — report it with
+		// the same surface as a theme failure and keep the dialog open.
+		if (!(NppStyleTheme::liveGlobalOverride() == NppStyleTheme::iniGlobalOverrideFlags())
+			&& !NppStyleTheme::writeGlobalOverrideFlags(NppStyleTheme::liveGlobalOverride()))
+		{
+			const QSettings probe(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+			QMessageBox::warning(this, NppUiLanguage::message("FileLockedWarning", "title", QStringLiteral("Save failed")),
+				QStringLiteral("Cannot write the override flags to %1").arg(probe.fileName()));
+			return;
+		}
 		QString error;
 		auto &store = NppStyleTheme::Store::instance();
 		NppStyleTheme::Store::SaveFailure failure = NppStyleTheme::Store::SaveFailure::none;
@@ -594,10 +630,10 @@ private:
 
 	void reject() override
 	{
-		// restoreGlobalOverrideValues of the original — the profile sees the
-		// exact pre-dialog flags again before the theme itself is rolled back.
-		if (!(NppStyleTheme::globalOverrideFlags() == _originalOverride))
-			NppStyleTheme::writeGlobalOverrideFlags(_originalOverride);
+		// restoreGlobalOverrideValues of the original — memory only. Nothing
+		// was written during preview, so nothing is owed to the profile and a
+		// concurrent instance's saved flags are never clobbered by a cancel.
+		NppStyleTheme::liveGlobalOverride() = _originalOverride;
 		QDomDocument document;
 		document.setContent(_originalXml);
 		auto theme = parse(document, _originalPath, _originalName);

@@ -109,7 +109,7 @@ inline const char *styleName(int id)
 struct Style
 {
 	bool present = false;
-	int foreground = -1, background = -1, fontStyle = 0, fontSize = 0, colorStyle = 3, nesting = 0;
+	int foreground = -1, background = -1, fontStyle = -1, fontSize = 0, colorStyle = 3, nesting = 0;
 	QString fontName;
 };
 
@@ -231,7 +231,11 @@ inline bool readDefinition(const QDomElement &node, Definition &out, QString *er
 		style.present = true;
 		style.foreground = colour(child.attribute(QStringLiteral("fgColor")));
 		style.background = colour(child.attribute(QStringLiteral("bgColor")));
-		style.fontStyle = child.attribute(QStringLiteral("fontStyle")).toInt();
+		// intAttribute(..., STYLE_NOT_USED) of the original: a missing
+		// fontStyle is -1 and therefore never written into Scintilla at all —
+		// the style inherits the bold/italic/underline of the default instead
+		// of being forcibly unstyled. A present-but-empty attribute is 0.
+		style.fontStyle = child.hasAttribute(QStringLiteral("fontStyle")) ? child.attribute(QStringLiteral("fontStyle")).toInt() : -1;
 		style.fontSize = child.attribute(QStringLiteral("fontSize")).toInt();
 		style.colorStyle = child.attribute(QStringLiteral("colorStyle"), QStringLiteral("3")).toInt();
 		style.nesting = child.attribute(QStringLiteral("nesting")).toInt();
@@ -1012,25 +1016,62 @@ inline bool applyDefinition(ScintillaEditBase &editor, const Definition &def, bo
 		editor.sends(SCI_SETPROPERTY, reinterpret_cast<uintptr_t>("userDefine.currentBufferID"), QByteArray::number(qulonglong(stableBufferToken(editor))).constData());
 	}
 
+	// defineDocType of the original for L_USER is not a separate world: the
+	// theme's Default Style — merged with the global override — owns
+	// STYLE_DEFAULT first, SCI_STYLECLEARALL makes every other style inherit
+	// it, and only then the UDL rows land on top. Transparent rows therefore
+	// inherit the correct themed base, and fonts of a previously shown
+	// language can never linger inside untouched slots.
+	const auto udlOverride = NppStyleTheme::globalOverrideFlags();
 	const bool dark = editor.palette().color(QPalette::Base).lightness() < 128;
 	const int defaultFg = dark ? 0xdadada : 0x000000;
 	const int defaultBg = dark ? 0x202020 : 0xffffff;
-	editor.send(SCI_STYLESETFORE, STYLE_DEFAULT, defaultFg);
-	editor.send(SCI_STYLESETBACK, STYLE_DEFAULT, defaultBg);
-	for (int id = 0; id <= STYLE_MAX; ++id)
-		if (id < STYLE_DEFAULT || id > STYLE_LASTPREDEFINED)
-		{
-			editor.send(SCI_STYLESETFORE, id, defaultFg);
-			editor.send(SCI_STYLESETBACK, id, defaultBg);
-			editor.send(SCI_STYLESETBOLD, id, false);
-			editor.send(SCI_STYLESETITALIC, id, false);
-			editor.send(SCI_STYLESETUNDERLINE, id, false);
-			editor.send(SCI_STYLESETEOLFILLED, id, false);
-		}
-	// Upstream routes user-defined styles through the very same merging
-	// setStyle as built-in languages: the global override flags apply to UDL
-	// documents exactly like everywhere else.
-	const auto udlOverride = NppStyleTheme::globalOverrideFlags();
+	NppStyleTheme::XmlStyle baseStyle;
+	baseStyle.foreground = defaultFg;
+	baseStyle.background = defaultBg;
+	baseStyle.fontStyle = 0;
+	baseStyle = NppStyleTheme::globalDefault(baseStyle);
+	baseStyle.colorStyle = 3;
+	NppStyleTheme::mergeGlobalOverride(baseStyle, STYLE_DEFAULT, udlOverride);
+	if (baseStyle.colorStyle & 1)
+		editor.send(SCI_STYLESETFORE, STYLE_DEFAULT, baseStyle.foreground);
+	if (baseStyle.colorStyle & 2)
+		editor.send(SCI_STYLESETBACK, STYLE_DEFAULT, baseStyle.background);
+	if (!baseStyle.fontName.isEmpty())
+	{
+		const auto encoded = NppStyleTheme::scintillaFontName(baseStyle.fontName);
+		editor.send(SCI_STYLESETFONT, STYLE_DEFAULT, reinterpret_cast<sptr_t>(encoded.constData()));
+	}
+	if (baseStyle.fontSize > 0)
+		editor.send(SCI_STYLESETSIZE, STYLE_DEFAULT, baseStyle.fontSize);
+	if (baseStyle.fontStyle != -1)
+	{
+		editor.send(SCI_STYLESETBOLD, STYLE_DEFAULT, (baseStyle.fontStyle & 1) != 0);
+		editor.send(SCI_STYLESETITALIC, STYLE_DEFAULT, (baseStyle.fontStyle & 2) != 0);
+		editor.send(SCI_STYLESETUNDERLINE, STYLE_DEFAULT, (baseStyle.fontStyle & 4) != 0);
+	}
+	if (NppStyleTheme::Store::instance().active.valid)
+	{
+		editor.send(SCI_STYLECLEARALL);
+		for (int id = 0; id <= STYLE_MAX; ++id)
+			if (id < STYLE_DEFAULT || id > STYLE_LASTPREDEFINED)
+				editor.send(SCI_STYLESETEOLFILLED, id, false);
+	}
+	else
+	{
+		// No XML theme: the compile-time default base fills every style
+		// manually, as before themes existed in the port.
+		for (int id = 0; id <= STYLE_MAX; ++id)
+			if (id < STYLE_DEFAULT || id > STYLE_LASTPREDEFINED)
+			{
+				editor.send(SCI_STYLESETFORE, id, defaultFg);
+				editor.send(SCI_STYLESETBACK, id, defaultBg);
+				editor.send(SCI_STYLESETBOLD, id, false);
+				editor.send(SCI_STYLESETITALIC, id, false);
+				editor.send(SCI_STYLESETUNDERLINE, id, false);
+				editor.send(SCI_STYLESETEOLFILLED, id, false);
+			}
+	}
 	for (int id = 0; id < 24; ++id)
 	{
 		const auto &style = def.styles[id];
@@ -1048,11 +1089,19 @@ inline bool applyDefinition(ScintillaEditBase &editor, const Definition &def, bo
 			editor.send(SCI_STYLESETFORE, id, merged.foreground);
 		if ((merged.colorStyle & 2) && merged.background >= 0)
 			editor.send(SCI_STYLESETBACK, id, merged.background);
-		editor.send(SCI_STYLESETBOLD, id, merged.fontStyle & 1);
-		editor.send(SCI_STYLESETITALIC, id, merged.fontStyle & 2);
-		editor.send(SCI_STYLESETUNDERLINE, id, merged.fontStyle & 4);
+		if (merged.fontStyle != -1)
+		{
+			editor.send(SCI_STYLESETBOLD, id, merged.fontStyle & 1);
+			editor.send(SCI_STYLESETITALIC, id, merged.fontStyle & 2);
+			editor.send(SCI_STYLESETUNDERLINE, id, merged.fontStyle & 4);
+		}
 			if (!merged.fontName.isEmpty())
-				editor.sends(SCI_STYLESETFONT, id, merged.fontName.toUtf8().constData());
+			{
+				// setSpecialStyle substitutes the upstream default when the
+				// host lacks the named font rather than passing it down raw.
+				const auto encoded = NppStyleTheme::scintillaFontName(merged.fontName);
+				editor.send(SCI_STYLESETFONT, id, reinterpret_cast<sptr_t>(encoded.constData()));
+			}
 			if (merged.fontSize > 0)
 				editor.send(SCI_STYLESETSIZE, id, merged.fontSize);
 		if (!sharedLexer)

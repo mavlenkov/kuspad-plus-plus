@@ -22,6 +22,8 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <QTabWidget>
 #include <QThread>
 #include <QTimer>
@@ -287,12 +289,20 @@ inline void atomicWrite(const QString &path, const QByteArray &bytes)
 		"atomically replace the external theme fixture");
 }
 
+inline void selectComboItem(QComboBox *combo, const QString &text)
+{
+	// CBS_DROPDOWNLIST driving: only a real listed entry can be chosen.
+	const int index = combo->findText(text);
+	check(index >= 0, "combo entry exists: " + text);
+	combo->setCurrentIndex(index);
+	QApplication::processEvents();
+}
+
 inline void chooseFontSize(QDialog &dialog, const QString &size)
 {
 	auto *sizes = dialog.findChild<QComboBox *>(QStringLiteral("fontSize"));
 	check(sizes, "font size combo exists");
-	sizes->setCurrentText(size);
-	QApplication::processEvents();
+	selectComboItem(sizes, size);
 }
 
 inline void closeRefusalBox(bool russian, const QString &target)
@@ -484,6 +494,15 @@ inline void overrideStage(QMainWindow &window)
 		dialog.resize(720, 560);
 		QApplication::processEvents();
 
+		// Both combos are CBS_DROPDOWNLIST of the original: no free text can
+		// ever overwrite a foreign font or size of the opened XML.
+		auto *fontNameCombo = dialog.findChild<QComboBox *>(QStringLiteral("fontName"));
+		auto *fontSizeCombo = dialog.findChild<QComboBox *>(QStringLiteral("fontSize"));
+		check(fontNameCombo && fontSizeCombo, "the font combos exist");
+		check(!fontNameCombo->isEditable() && !fontSizeCombo->isEditable(), "both font combos are dropdown-list only");
+		// The bank override row carries fontSize="": the deliberate
+		// inheritance entry is what the row shows.
+		check(fontSizeCombo->currentText().isEmpty(), "an empty XML size shows the deliberate inheritance entry");
 		// Visibility follows the selection in both directions.
 		chooseStyle(dialog, QString(), QStringLiteral("Default Style"));
 		check(!group->isVisible(), "the group hides again for Default Style");
@@ -497,7 +516,7 @@ inline void overrideStage(QMainWindow &window)
 		chooseTheme(dialog, QStringLiteral("Obsidian"));
 		fgBox->setChecked(true);
 		QApplication::processEvents();
-		check(iniFlag("Style/GlobalOverride/fg"), "the fg flag lands in the ini immediately");
+		check(!iniFlag("Style/GlobalOverride/fg"), "the preview never writes the ini — a concurrent instance sees nothing");
 		check(int(page.send(SCI_STYLEGETFORE, 4)) == forcedFgObsidian,
 			QStringLiteral("forced fg is live and follows the active theme, got %1").arg(page.send(SCI_STYLEGETFORE, 4), 0, 16));
 		// Back to the default theme: discard the (nonexistent) XML edits.
@@ -546,7 +565,7 @@ inline void overrideStage(QMainWindow &window)
 		// bg/font/fontSize/bold: each flag independently applies its own half.
 		bgBox->setChecked(true);
 		QApplication::processEvents();
-		check(iniFlag("Style/GlobalOverride/bg"), "the bg flag lands in the ini");
+		check(!iniFlag("Style/GlobalOverride/bg"), "the bg preview stays memory-only as well");
 		check(int(page.send(SCI_STYLEGETBACK, 4)) == forcedBgDefault, "forced bg is live");
 		fontBox->setChecked(true);
 		QApplication::processEvents();
@@ -599,9 +618,9 @@ inline void overrideStage(QMainWindow &window)
 	check(iniFlag("Style/GlobalOverride/fg") && !iniFlag("Style/GlobalOverride/bg") && !iniFlag("Style/GlobalOverride/bold"),
 		"Save & Close persists exactly the surviving flags");
 
-	// Cancel owes the profile the exact pre-dialog flag state: open again,
-	// toggle two flags, cancel — neither survives, the colors stay forced only
-	// by the saved fg.
+	// Cancel owes only the memory: the ini is never rewritten — not by the
+	// toggles and not by the rollback — so concurrent saved settings of
+	// another instance can never be clobbered by cancelling here.
 	withDialog(window, [&](QDialog &dialog) {
 		chooseStyle(dialog, QString(), QStringLiteral("Global override"));
 		auto *fgBox = dialog.findChild<QCheckBox *>(QStringLiteral("overrideForceForeground"));
@@ -611,14 +630,53 @@ inline void overrideStage(QMainWindow &window)
 		fgBox->setChecked(false);
 		italicBox->setChecked(true);
 		QApplication::processEvents();
-		check(!iniFlag("Style/GlobalOverride/fg") && iniFlag("Style/GlobalOverride/italic"), "the toggles write the ini live");
+		check(iniFlag("Style/GlobalOverride/fg") && !iniFlag("Style/GlobalOverride/italic"),
+			"neither toggle touches the ini during preview");
+		check(int(page.send(SCI_STYLEGETFORE, 4)) != forcedFgDefault, "the memory preview still drives the live restyle");
 		auto *cancel = dialog.findChild<QPushButton *>(QStringLiteral("cancel"));
 		cancel->click();
 	});
 	QApplication::processEvents();
 	check(iniFlag("Style/GlobalOverride/fg") && !iniFlag("Style/GlobalOverride/italic"),
-		"Cancel restores the exact pre-dialog override flags in the ini");
-	check(int(page.send(SCI_STYLEGETFORE, 4)) == forcedFgDefault, "the restored flags drive the live restyle after Cancel");
+		"the ini keeps exactly the saved flags after Cancel — nothing was ever written");
+	check(int(page.send(SCI_STYLEGETFORE, 4)) == forcedFgDefault, "the restored memory flags drive the live restyle after Cancel");
+
+	// A refused write is no silent success: read-only profile, Save must
+	// report and keep the dialog open instead of pretending.
+	{
+		const QSettings probe(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+		// Qt persists ini atomically through the DIRECTORY, so the reliable
+		// refusal surface is a read-only profile directory, not the file.
+		const QString iniDir = QFileInfo(probe.fileName()).absolutePath();
+		const auto dirPerms = QFile::permissions(iniDir);
+		check(::chmod(iniDir.toUtf8().constData(), 0555) == 0, "make the profile directory read-only for the refusal check");
+		bool refusalSeen = false;
+		withDialog(window, [&](QDialog &dialog) {
+			chooseStyle(dialog, QString(), QStringLiteral("Global override"));
+			dialog.findChild<QCheckBox *>(QStringLiteral("overrideForceItalic"))->setChecked(true);
+			QApplication::processEvents();
+			QTimer::singleShot(120, [&] {
+				auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+				check(box, "a refused override-flag save shows an explicit warning");
+				box->button(QMessageBox::Ok)->click();
+				refusalSeen = true;
+			});
+			dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+			QApplication::processEvents();
+			check(refusalSeen, "the refusal warning was answered");
+			check(dialog.isVisible(), "a refused save keeps the configurator open");
+			auto *cancel = dialog.findChild<QPushButton *>(QStringLiteral("cancel"));
+			cancel->click();
+		});
+		check(::chmod(iniDir.toUtf8().constData(), 0755) == 0, "restore the profile directory permissions");
+		(void)dirPerms;
+		QApplication::processEvents();
+		// The honest disk check reads the bytes: QSettings keeps its own
+		// in-process cache, which reflects even a write the disk refused.
+		const QString iniPath = probe.fileName();
+		const QByteArray iniBytes = fileBytes(iniPath);
+		check(!iniBytes.contains("italic=true"), "the refused flag never reached the ini bytes");
+	}
 
 	// Nothing about the document itself ever moved.
 	check(contents(page) == originalBytes + "//x", "the override pass never touches document bytes");
@@ -645,7 +703,37 @@ inline void overrideRestart(QMainWindow &window)
 	check(miniIndex >= 0, "the UDL document reopened in the second launch");
 	tabs->setCurrentIndex(miniIndex);
 	QApplication::processEvents();
-	check(int(editor(window).send(SCI_STYLEGETFORE, 0)) == forcedFgDefault, "the saved force reaches UDL at startup");
+	auto &udl = editor(window);
+	check(int(udl.send(SCI_STYLEGETFORE, 0)) == forcedFgDefault, "the saved force reaches UDL at startup");
+	// The themed base underneath: KEYWORDS1 of the seeded mini language is
+	// fully transparent (colorStyle=0), so its background must be the theme
+	// default through SCI_STYLECLEARALL inheritance — never the palette fill.
+	int keywordStyle = -1;
+	for (int id = 0; id < 24; ++id)
+		if (udl.send(SCI_STYLEGETBOLD, id))
+		{
+			keywordStyle = id;
+			break;
+		}
+	check(keywordStyle > 0, "the seeded bold KEYWORDS1 style is present");
+	check(int(udl.send(SCI_STYLEGETFORE, keywordStyle)) == forcedFgDefault, "the force covers even a transparent UDL row");
+	check(udl.send(SCI_STYLEGETBACK, keywordStyle) == udl.send(SCI_STYLEGETBACK, STYLE_DEFAULT),
+		"the transparent UDL row inherits the themed default background, not a palette fill");
+	const QByteArray keywordFont = fontOf(udl, keywordStyle);
+	// Repeated language re-application must be a fixed point: switching tabs
+	// forth and back leaves fonts and colours exactly as the first pass did.
+	const int backBefore = int(udl.send(SCI_STYLEGETBACK, keywordStyle));
+	for (int cycle = 0; cycle < 3; ++cycle)
+	{
+		tabs->setCurrentIndex(0);
+		QApplication::processEvents();
+		tabs->setCurrentIndex(miniIndex);
+		QApplication::processEvents();
+	}
+	check(int(udl.send(SCI_STYLEGETBACK, keywordStyle)) == backBefore && fontOf(udl, keywordStyle) == keywordFont,
+		"repeated UDL application is stable — no lingering fonts, no drifting colours");
+	tabs->setCurrentIndex(0);
+	QApplication::processEvents();
 	// The language styles in the XML itself are untouched by the flag storage:
 	// the ini keys are the only persistence and the theme XML is byte-stable.
 	check(iniFlag("Style/GlobalOverride/fg"), "the fg flag persisted across the restart");
@@ -790,8 +878,8 @@ inline void setup(QMainWindow &window)
 		bgEnable->setChecked(true);
 		fg->setColour(QColor("#123456"));
 		bg->setColour(QColor("#654321"));
-		fontName->setCurrentText(QStringLiteral("DejaVu Sans Mono"));
-		fontSize->setCurrentText(QStringLiteral("12"));
+		selectComboItem(fontName, QStringLiteral("DejaVu Sans Mono"));
+		selectComboItem(fontSize, QStringLiteral("12"));
 		bold->setChecked(true);
 		QApplication::processEvents();
 		check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("123456"), "edited foreground previews in the open editor");
