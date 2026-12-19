@@ -1528,6 +1528,20 @@ PYRACE
         mkdir -p "$cleancfg"
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$cleancfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=builtin-clean \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # Global override: own profile, seeded mini UDL, two launches —
+        # the live stage persists the fixture, the restart stage verifies it.
+        ovcfg="$case_dir/stylecfg-override-$language"
+        mkdir -p "$ovcfg/kuspad-plus-plus/userDefineLangs"
+        cat > "$ovcfg/kuspad-plus-plus/userDefineLangs/mini.xml" <<'MINIUDL'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><UserLang name="mini" ext="mini" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">alpha</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /><WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>
+MINIUDL
+        printf 'alpha plain\n' > sample.mini
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$ovcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=override \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp sample.mini
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$ovcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=override2 \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp sample.mini
     done
     exit 0
 fi

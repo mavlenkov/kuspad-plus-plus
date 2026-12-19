@@ -513,6 +513,124 @@ inline constexpr int rgb(int red, int green, int blue) { return red | (green << 
 inline constexpr int findDlgHighlightIndicator = 30;
 inline constexpr int urlIndicator = 8;
 
+// struct GlobalOverride of Parameters.h: the seven independent force flags of
+// the GUIConfig "globalOverride" node. They are application configuration,
+// not theme data — the Qt profile carries them in its own ini keys exactly
+// like the original carries them in config.xml, separate from every XML the
+// user edits in the Style Configurator.
+struct GlobalOverride
+{
+	bool fg = false, bg = false, font = false, fontSize = false, bold = false, italic = false, underline = false;
+	bool any() const { return fg || bg || font || fontSize || bold || italic || underline; }
+	bool operator==(const GlobalOverride &other) const
+	{
+		return fg == other.fg && bg == other.bg && font == other.font && fontSize == other.fontSize
+			&& bold == other.bold && italic == other.italic && underline == other.underline;
+	}
+};
+
+inline constexpr auto globalOverrideKeys = {
+	"Style/GlobalOverride/fg", "Style/GlobalOverride/font", "Style/GlobalOverride/bold",
+	"Style/GlobalOverride/bg", "Style/GlobalOverride/fontSize", "Style/GlobalOverride/italic",
+	"Style/GlobalOverride/underline"
+};
+
+inline GlobalOverride globalOverrideFlags()
+{
+	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+	GlobalOverride flags;
+	flags.fg = settings.value(QStringLiteral("Style/GlobalOverride/fg"), false).toBool();
+	flags.bg = settings.value(QStringLiteral("Style/GlobalOverride/bg"), false).toBool();
+	flags.font = settings.value(QStringLiteral("Style/GlobalOverride/font"), false).toBool();
+	flags.fontSize = settings.value(QStringLiteral("Style/GlobalOverride/fontSize"), false).toBool();
+	flags.bold = settings.value(QStringLiteral("Style/GlobalOverride/bold"), false).toBool();
+	flags.italic = settings.value(QStringLiteral("Style/GlobalOverride/italic"), false).toBool();
+	flags.underline = settings.value(QStringLiteral("Style/GlobalOverride/underline"), false).toBool();
+	return flags;
+}
+
+inline void writeGlobalOverrideFlags(const GlobalOverride &flags)
+{
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+	settings.setValue(QStringLiteral("Style/GlobalOverride/fg"), flags.fg);
+	settings.setValue(QStringLiteral("Style/GlobalOverride/bg"), flags.bg);
+	settings.setValue(QStringLiteral("Style/GlobalOverride/font"), flags.font);
+	settings.setValue(QStringLiteral("Style/GlobalOverride/fontSize"), flags.fontSize);
+	settings.setValue(QStringLiteral("Style/GlobalOverride/bold"), flags.bold);
+	settings.setValue(QStringLiteral("Style/GlobalOverride/italic"), flags.italic);
+	settings.setValue(QStringLiteral("Style/GlobalOverride/underline"), flags.underline);
+	settings.sync();
+}
+
+// ScintillaEditView::setStyle of the original, merge half: EVERY style sent
+// to Scintilla passes through this — the arithmetic is replicated bit for
+// bit, including the forcing of an UNSET property (a checked flag whose
+// override value is off actively clears the bit in every language style),
+// the transparent-colour exception of STYLE_DEFAULT (it keeps its own colour
+// bit while all other styles become transparent), the empty-font and
+// zero-size guard (they never force) and the fontStyle gate (bold/italic/
+// underline merge only when the override row itself carries a fontStyle).
+inline void mergeGlobalOverride(XmlStyle &styleToSet, int scintillaId, const GlobalOverride &go)
+{
+	if (!go.any())
+		return;
+	const auto *pStyle = Store::instance().global(QStringLiteral("Global override"));
+	if (!pStyle)
+		return;
+	if (go.fg)
+	{
+		if (pStyle->colorStyle & 1)
+		{
+			styleToSet.colorStyle |= 1;
+			styleToSet.foreground = pStyle->foreground;
+		}
+		else if (scintillaId == STYLE_DEFAULT)
+			styleToSet.colorStyle |= 1;
+		else
+			styleToSet.colorStyle &= ~1;
+	}
+	if (go.bg)
+	{
+		if (pStyle->colorStyle & 2)
+		{
+			styleToSet.colorStyle |= 2;
+			styleToSet.background = pStyle->background;
+		}
+		else if (scintillaId == STYLE_DEFAULT)
+			styleToSet.colorStyle |= 2;
+		else
+			styleToSet.colorStyle &= ~2;
+	}
+	if (go.font && !pStyle->fontName.isEmpty())
+		styleToSet.fontName = pStyle->fontName;
+	if (go.fontSize && pStyle->fontSize > 0)
+		styleToSet.fontSize = pStyle->fontSize;
+	if (pStyle->fontStyle != -1)
+	{
+		if (go.bold)
+		{
+			if (pStyle->fontStyle & fontBold)
+				styleToSet.fontStyle |= fontBold;
+			else
+				styleToSet.fontStyle &= ~fontBold;
+		}
+		if (go.italic)
+		{
+			if (pStyle->fontStyle & fontItalic)
+				styleToSet.fontStyle |= fontItalic;
+			else
+				styleToSet.fontStyle &= ~fontItalic;
+		}
+		if (go.underline)
+		{
+			if (pStyle->fontStyle & fontUnderline)
+				styleToSet.fontStyle |= fontUnderline;
+			else
+				styleToSet.fontStyle &= ~fontUnderline;
+		}
+	}
+}
+
 inline void applyGlobalFrame(ScintillaEditBase &editor, bool clearAll = true)
 {
 	const auto &store = Store::instance();
@@ -535,27 +653,40 @@ inline void applyGlobalFrame(ScintillaEditBase &editor, bool clearAll = true)
 		}
 		if (value->fontSize > 0)
 			editor.send(SCI_STYLESETSIZE, style, value->fontSize);
-		if (value->fontStyle >= 0)
+		if (value->fontStyle != -1)
 		{
 			editor.send(SCI_STYLESETBOLD, style, (value->fontStyle & fontBold) != 0);
 			editor.send(SCI_STYLESETITALIC, style, (value->fontStyle & fontItalic) != 0);
 			editor.send(SCI_STYLESETUNDERLINE, style, (value->fontStyle & fontUnderline) != 0);
 		}
 	};
+	// Upstream routes the indent-guide and brace styles through the merging
+	// setStyle, while the line-number margin is the exception painted by the
+	// raw setSpecialStyle — the override never touches it.
+	const auto frameOverride = globalOverrideFlags();
 	if (const auto *defaultStyle = store.global(QStringLiteral("Default Style")))
 	{
 		// defineDocType deliberately overrides transparency of STYLE_DEFAULT:
 		// its colour channels are applied even if colorStyle says otherwise.
 		XmlStyle forced = *defaultStyle;
 		forced.colorStyle = 3;
+		mergeGlobalOverride(forced, STYLE_DEFAULT, frameOverride);
 		applyStyle(STYLE_DEFAULT, &forced);
 	}
 	if (clearAll)
 		editor.send(SCI_STYLECLEARALL);
 	applyStyle(STYLE_LINENUMBER, store.global(QStringLiteral("Line number margin")));
-	applyStyle(STYLE_BRACELIGHT, store.global(QStringLiteral("Brace highlight style")));
-	applyStyle(STYLE_BRACEBAD, store.global(QStringLiteral("Bad brace colour")));
-	applyStyle(STYLE_INDENTGUIDE, store.global(QStringLiteral("Indent guideline style")));
+	const auto mergedGlobal = [&](int styleId, const char *name) {
+		const auto *found = store.global(QString::fromLatin1(name));
+		if (!found)
+			return;
+		XmlStyle merged = *found;
+		mergeGlobalOverride(merged, styleId, frameOverride);
+		applyStyle(styleId, &merged);
+	};
+	mergedGlobal(STYLE_BRACELIGHT, "Brace highlight style");
+	mergedGlobal(STYLE_BRACEBAD, "Bad brace colour");
+	mergedGlobal(STYLE_INDENTGUIDE, "Indent guideline style");
 	// Scintilla global widgets with dedicated element/message channels rather
 	// than lexer style IDs. These direct reads intentionally ignore colorStyle,
 	// as ScintillaEditView::performGlobalStyles does; rows absent from an
@@ -719,4 +850,6 @@ inline XmlStyle globalDefault(const XmlStyle &fallback)
 		return *found;
 	return fallback;
 }
+
+
 }

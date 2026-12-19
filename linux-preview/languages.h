@@ -121,7 +121,10 @@ inline void setThemeStyle(ScintillaEditBase &editor, int id, const NppStyleTheme
 	}
 	if (style.fontSize > 0)
 		editor.send(SCI_STYLESETSIZE, id, style.fontSize);
-	if (style.fontStyle >= 0)
+	// Upstream gates on fontStyle != STYLE_NOT_USED rather than non-negative:
+	// the global-override merge can produce other negative values when it
+	// clears bits of a styleless row, and those must still be written.
+	if (style.fontStyle != -1)
 	{
 		editor.send(SCI_STYLESETBOLD, id, (style.fontStyle & NppStyleTheme::fontBold) != 0);
 		editor.send(SCI_STYLESETITALIC, id, (style.fontStyle & NppStyleTheme::fontItalic) != 0);
@@ -374,6 +377,10 @@ inline bool apply(ScintillaEditBase &editor, int command, bool sharedLexer = fal
 	baseStyle = NppStyleTheme::globalDefault(baseStyle);
 	// defineDocType deliberately overrides transparency of STYLE_DEFAULT.
 	baseStyle.colorStyle = 3;
+	// ScintillaEditView::setStyle: the global override flags merge into EVERY
+	// style of the pass, including the default one — read once per pass.
+	const auto overrideFlags = NppStyleTheme::globalOverrideFlags();
+	NppStyleTheme::mergeGlobalOverride(baseStyle, STYLE_DEFAULT, overrideFlags);
 	setThemeStyle(editor, STYLE_DEFAULT, baseStyle);
 	if (NppStyleTheme::Store::instance().active.valid)
 	{
@@ -432,9 +439,15 @@ inline bool apply(ScintillaEditBase &editor, int command, bool sharedLexer = fal
 		fallback.colorStyle = 1 | (style.background >= 0 ? 2 : 0);
 		NppStyleTheme::XmlStyle value;
 		if (NppStyleTheme::mergedLexerValue(lexerGroups, style.id, fallback, value))
+		{
+			NppStyleTheme::mergeGlobalOverride(value, styleIds[style.id], overrideFlags);
 			setThemeStyle(editor, styleIds[style.id], value);
+		}
 		else if (!themeKnowsLanguage)
+		{
+			NppStyleTheme::mergeGlobalOverride(fallback, styleIds[style.id], overrideFlags);
 			setThemeStyle(editor, styleIds[style.id], fallback);
+		}
 	}
 	if (NppStyleTheme::Store::instance().active.valid)
 		NppStyleTheme::applyGlobalFrame(editor, false);

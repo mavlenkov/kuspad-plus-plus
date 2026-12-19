@@ -19,6 +19,10 @@ void schedule()
 					StyleProbe::raceSecond(*window);
 				else if (stage == "builtin-clean")
 					StyleProbe::builtinClean(*window);
+				else if (stage == "override")
+					StyleProbe::overrideStage(*window);
+				else if (stage == "override2")
+					StyleProbe::overrideRestart(*window);
 				else
 					StyleProbe::setup(*window);
 				QApplication::processEvents();

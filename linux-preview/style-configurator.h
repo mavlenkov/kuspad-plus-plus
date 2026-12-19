@@ -167,6 +167,47 @@ public:
 		fonts->addWidget(_underline, 2, 3);
 		layout->addWidget(fontGroup);
 
+		// The Global override group of the original dialog (WordStyleDlg.rc):
+		// seven independent force checkboxes plus the "What is Global
+		// override?" help link. Like the original they exist only for the one
+		// style row they belong to — visibility follows the list selection.
+		_overrideBox = new QWidget(this);
+		_overrideBox->setObjectName(QStringLiteral("overrideBox"));
+		auto *overrideGrid = new QGridLayout(_overrideBox);
+		overrideGrid->setContentsMargins(0, 0, 0, 0);
+		const auto forceCheckbox = [this](int id, const QString &fallback, const char *objectName) {
+			auto *box = new QCheckBox(NppUiLanguage::dialog("StyleConfig/SubDialog", id, fallback), _overrideBox);
+			box->setObjectName(QString::fromLatin1(objectName));
+			return box;
+		};
+		_overrideFg = forceCheckbox(2226, QStringLiteral("Force foreground color for all styles"), "overrideForceForeground");
+		_overrideBg = forceCheckbox(2227, QStringLiteral("Force background color for all styles"), "overrideForceBackground");
+		_overrideFont = forceCheckbox(2228, QStringLiteral("Force font choice for all styles"), "overrideForceFont");
+		_overrideFontSize = forceCheckbox(2229, QStringLiteral("Force font size choice for all styles"), "overrideForceFontSize");
+		_overrideBold = forceCheckbox(2230, QStringLiteral("Force bold choice for all styles"), "overrideForceBold");
+		_overrideItalic = forceCheckbox(2231, QStringLiteral("Force italic choice for all styles"), "overrideForceItalic");
+		_overrideUnderline = forceCheckbox(2232, QStringLiteral("Force underline choice for all styles"), "overrideForceUnderline");
+		_whatIsOverride = new QLabel(NppUiLanguage::dialog("StyleConfig/SubDialog", 2235, QStringLiteral("What is Global override?")), _overrideBox);
+		_whatIsOverride->setObjectName(QStringLiteral("whatIsGlobalOverride"));
+		// The original link carries no action — its whole behaviour is the
+		// hover tooltip with the global-override-tip string of nativeLang.
+		_whatIsOverride->setToolTip(NppUiLanguage::misc("global-override-tip",
+			QString::fromUtf8("Enabling \u201CGlobal override\u201D here will override that parameter in all language styles. "
+				"What you probably really want is to use the \u201CDefault Style\u201D settings instead")));
+		_whatIsOverride->setCursor(Qt::PointingHandCursor);
+		overrideGrid->addWidget(_overrideFg, 0, 0);
+		overrideGrid->addWidget(_overrideFont, 0, 1);
+		overrideGrid->addWidget(_overrideBg, 1, 0);
+		overrideGrid->addWidget(_overrideFontSize, 1, 1);
+		overrideGrid->addWidget(_whatIsOverride, 2, 0);
+		overrideGrid->addWidget(_overrideBold, 2, 1);
+		overrideGrid->addWidget(_overrideItalic, 3, 1);
+		overrideGrid->addWidget(_overrideUnderline, 4, 1);
+		overrideGrid->setColumnStretch(0, 1);
+		overrideGrid->setColumnStretch(1, 1);
+		layout->addWidget(_overrideBox);
+		_overrideBox->hide();
+
 		auto *buttons = new QDialogButtonBox(this);
 		_save = buttons->addButton(NppUiLanguage::dialog("StyleConfig", 2301, QStringLiteral("Save && Close")), QDialogButtonBox::AcceptRole);
 		_save->setObjectName(QStringLiteral("saveClose"));
@@ -200,9 +241,31 @@ public:
 		connect(_bold, &QCheckBox::toggled, this, [this](bool) { editCurrent(editFontStyle); });
 		connect(_italic, &QCheckBox::toggled, this, [this](bool) { editCurrent(editFontStyle); });
 		connect(_underline, &QCheckBox::toggled, this, [this](bool) { editCurrent(editFontStyle); });
+		const auto overrideToggled = [this](bool NppStyleTheme::GlobalOverride::*member, bool checked) {
+			if (_loading)
+				return;
+			auto flags = NppStyleTheme::globalOverrideFlags();
+			flags.*member = checked;
+			NppStyleTheme::writeGlobalOverrideFlags(flags);
+			// notifyDataModified + apply of the original: the change is live
+			// in every view at once and counts as dialog modification.
+			_dirty = true;
+			liveApply();
+		};
+		connect(_overrideFg, &QCheckBox::toggled, this, [this, overrideToggled](bool checked) { overrideToggled(&NppStyleTheme::GlobalOverride::fg, checked); });
+		connect(_overrideBg, &QCheckBox::toggled, this, [this, overrideToggled](bool checked) { overrideToggled(&NppStyleTheme::GlobalOverride::bg, checked); });
+		connect(_overrideFont, &QCheckBox::toggled, this, [this, overrideToggled](bool checked) { overrideToggled(&NppStyleTheme::GlobalOverride::font, checked); });
+		connect(_overrideFontSize, &QCheckBox::toggled, this, [this, overrideToggled](bool checked) { overrideToggled(&NppStyleTheme::GlobalOverride::fontSize, checked); });
+		connect(_overrideBold, &QCheckBox::toggled, this, [this, overrideToggled](bool checked) { overrideToggled(&NppStyleTheme::GlobalOverride::bold, checked); });
+		connect(_overrideItalic, &QCheckBox::toggled, this, [this, overrideToggled](bool checked) { overrideToggled(&NppStyleTheme::GlobalOverride::italic, checked); });
+		connect(_overrideUnderline, &QCheckBox::toggled, this, [this, overrideToggled](bool checked) { overrideToggled(&NppStyleTheme::GlobalOverride::underline, checked); });
 		connect(_save, &QPushButton::clicked, this, [this] { saveAndClose(); });
 		connect(_cancel, &QPushButton::clicked, this, [this] { cancel(); });
 
+		// _gOverride2restored of the original: the flags live in the
+		// application configuration, so Cancel owes the profile their exact
+		// pre-dialog state even though every toggle applies live.
+		_originalOverride = NppStyleTheme::globalOverrideFlags();
 		populateLanguages();
 		switchTheme(true);
 		// NPPM_INTERNAL_CRLFLAUNCHSTYLECONF/NPCLAUNCHSTYLECONF of the original:
@@ -404,6 +467,22 @@ private:
 		const auto element = currentElement();
 		if (element.isNull())
 			return;
+		// showGlobalOverrideCtrls of the original: only the one row.
+		const bool isOverride = _styles->currentItem()->text() == QLatin1String("Global override");
+		_overrideBox->setVisible(isOverride);
+		if (isOverride)
+		{
+			const auto flags = NppStyleTheme::globalOverrideFlags();
+			const QSignalBlocker blockers[] = {QSignalBlocker(_overrideFg), QSignalBlocker(_overrideBg), QSignalBlocker(_overrideFont),
+				QSignalBlocker(_overrideFontSize), QSignalBlocker(_overrideBold), QSignalBlocker(_overrideItalic), QSignalBlocker(_overrideUnderline)};
+			_overrideFg->setChecked(flags.fg);
+			_overrideBg->setChecked(flags.bg);
+			_overrideFont->setChecked(flags.font);
+			_overrideFontSize->setChecked(flags.fontSize);
+			_overrideBold->setChecked(flags.bold);
+			_overrideItalic->setChecked(flags.italic);
+			_overrideUnderline->setChecked(flags.underline);
+		}
 		NppStyleTheme::XmlStyle value;
 		NppStyleTheme::readStyle(value, element);
 		_loading = true;
@@ -515,6 +594,10 @@ private:
 
 	void reject() override
 	{
+		// restoreGlobalOverrideValues of the original — the profile sees the
+		// exact pre-dialog flags again before the theme itself is rolled back.
+		if (!(NppStyleTheme::globalOverrideFlags() == _originalOverride))
+			NppStyleTheme::writeGlobalOverrideFlags(_originalOverride);
 		QDomDocument document;
 		document.setContent(_originalXml);
 		auto theme = parse(document, _originalPath, _originalName);
@@ -536,6 +619,11 @@ private:
 	ColourButton *_fg = nullptr, *_bg = nullptr;
 	QFontComboBox *_fontName = nullptr;
 	QPushButton *_save = nullptr, *_cancel = nullptr;
+	QWidget *_overrideBox = nullptr;
+	QCheckBox *_overrideFg = nullptr, *_overrideBg = nullptr, *_overrideFont = nullptr, *_overrideFontSize = nullptr;
+	QCheckBox *_overrideBold = nullptr, *_overrideItalic = nullptr, *_overrideUnderline = nullptr;
+	QLabel *_whatIsOverride = nullptr;
+	NppStyleTheme::GlobalOverride _originalOverride;
 	Apply _apply;
 	QDomDocument _working;
 	QByteArray _originalXml;

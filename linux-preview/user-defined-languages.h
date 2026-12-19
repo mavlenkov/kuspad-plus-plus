@@ -17,6 +17,7 @@
 #include <QStringList>
 #include <QtXml/QDomDocument>
 
+#include "style-theme.h"
 #include "ScintillaEditBase.h"
 #include "ILexer.h"
 #include "Lexilla.h"
@@ -1026,22 +1027,34 @@ inline bool applyDefinition(ScintillaEditBase &editor, const Definition &def, bo
 			editor.send(SCI_STYLESETUNDERLINE, id, false);
 			editor.send(SCI_STYLESETEOLFILLED, id, false);
 		}
+	// Upstream routes user-defined styles through the very same merging
+	// setStyle as built-in languages: the global override flags apply to UDL
+	// documents exactly like everywhere else.
+	const auto udlOverride = NppStyleTheme::globalOverrideFlags();
 	for (int id = 0; id < 24; ++id)
 	{
 		const auto &style = def.styles[id];
 		if (!style.present)
 			continue;
-		if ((style.colorStyle & 1) && style.foreground >= 0)
-			editor.send(SCI_STYLESETFORE, id, style.foreground);
-		if ((style.colorStyle & 2) && style.background >= 0)
-			editor.send(SCI_STYLESETBACK, id, style.background);
-		editor.send(SCI_STYLESETBOLD, id, style.fontStyle & 1);
-		editor.send(SCI_STYLESETITALIC, id, style.fontStyle & 2);
-		editor.send(SCI_STYLESETUNDERLINE, id, style.fontStyle & 4);
-			if (!style.fontName.isEmpty())
-				editor.sends(SCI_STYLESETFONT, id, style.fontName.toUtf8().constData());
-			if (style.fontSize > 0)
-				editor.send(SCI_STYLESETSIZE, id, style.fontSize);
+		NppStyleTheme::XmlStyle merged;
+		merged.foreground = style.foreground;
+		merged.background = style.background;
+		merged.colorStyle = style.colorStyle;
+		merged.fontStyle = style.fontStyle;
+		merged.fontSize = style.fontSize;
+		merged.fontName = style.fontName;
+		NppStyleTheme::mergeGlobalOverride(merged, id, udlOverride);
+		if ((merged.colorStyle & 1) && merged.foreground >= 0)
+			editor.send(SCI_STYLESETFORE, id, merged.foreground);
+		if ((merged.colorStyle & 2) && merged.background >= 0)
+			editor.send(SCI_STYLESETBACK, id, merged.background);
+		editor.send(SCI_STYLESETBOLD, id, merged.fontStyle & 1);
+		editor.send(SCI_STYLESETITALIC, id, merged.fontStyle & 2);
+		editor.send(SCI_STYLESETUNDERLINE, id, merged.fontStyle & 4);
+			if (!merged.fontName.isEmpty())
+				editor.sends(SCI_STYLESETFONT, id, merged.fontName.toUtf8().constData());
+			if (merged.fontSize > 0)
+				editor.send(SCI_STYLESETSIZE, id, merged.fontSize);
 		if (!sharedLexer)
 		{
 			const QByteArray key = "userDefine.nesting." + QByteArray::number(id).rightJustified(2, '0');

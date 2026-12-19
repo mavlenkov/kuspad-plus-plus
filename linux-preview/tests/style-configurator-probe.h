@@ -2,6 +2,7 @@
 
 #include "ScintillaEditBase.h"
 #include "menuCmdID.h"
+#include "../port-languages.h"
 #include "../style-configurator.h"
 
 #include <QApplication>
@@ -376,6 +377,279 @@ inline void prepareImportFixture(QMainWindow &window, QString *valid, QString *i
 	bad.write("<NotepadPlus><LexerStyles>");
 	bad.close();
 	(void)window;
+}
+
+
+inline bool iniFlag(const char *key)
+{
+	const QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+	return settings.value(QString::fromLatin1(key), false).toBool();
+}
+
+inline void answerUnsavedSwitch()
+{
+	// The unsaved-theme question of the switch path: decline the save so the
+	// roll stays a pure discard — the override flags live outside the theme.
+	QTimer::singleShot(120, [] {
+		auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+		check(box, "theme switch asks about the unsaved changes");
+		auto *no = box->button(QMessageBox::No);
+		check(no, "the question has a No button");
+		no->click();
+	});
+}
+
+inline void overrideStage(QMainWindow &window)
+{
+	const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";
+	auto &page = editor(window);
+	// The pass must never disturb the document itself: capture the complete
+	// editing state before any override work and demand it back at the end.
+	page.send(SCI_EMPTYUNDOBUFFER);
+	page.send(SCI_SETSAVEPOINT);
+	const QByteArray originalBytes = contents(page);
+	const auto originalPos = page.send(SCI_GETCURRENTPOS);
+	const auto originalScroll = page.send(SCI_GETFIRSTVISIBLELINE);
+	page.sends(SCI_APPENDTEXT, 3, "//x");
+	const bool canUndoBefore = page.send(SCI_CANUNDO);
+	const int baseFg4 = int(page.send(SCI_STYLEGETFORE, 4));
+	const int baseSize4 = int(page.send(SCI_STYLEGETSIZE, 4));
+	// A style that starts bold is needed for the force-OFF half; scan the cpp
+	// range of the default theme instead of hardcoding one.
+	int boldStyle = -1;
+	for (int id = 0; id < 24; ++id)
+		if (page.send(SCI_STYLEGETBOLD, id))
+		{
+			boldStyle = id;
+			break;
+		}
+	check(boldStyle >= 0, "the default cpp theme has at least one bold style for the force-off check");
+
+	auto *clone = command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	clone->trigger();
+	QApplication::processEvents();
+	auto *peer = subEditor(window);
+	check(peer, "clone exists for the second-view override checks");
+	auto *mapToggle = command(window, IDM_VIEW_DOC_MAP);
+	mapToggle->trigger();
+	QApplication::processEvents();
+	auto *map = mapView(window);
+	check(map, "document map exists for the override checks");
+
+	const int forcedFgDefault = xmlColour("FFFF80");
+	const int forcedBgDefault = xmlColour("FF8000");
+	const int forcedFgObsidian = xmlColour("E0E2E4");
+
+	withDialog(window, [&](QDialog &dialog) {
+		auto *group = dialog.findChild<QWidget *>(QStringLiteral("overrideBox"));
+		check(group, "the override group widget exists");
+		// The group is hidden for every other style row of both lists.
+		check(!group->isVisible(), "the override group starts hidden outside its row");
+		chooseStyle(dialog, QString(), QStringLiteral("Global override"));
+		check(group->isVisible(), "the override group appears only at the Global override row");
+		auto *fgBox = dialog.findChild<QCheckBox *>(QStringLiteral("overrideForceForeground"));
+		auto *bgBox = dialog.findChild<QCheckBox *>(QStringLiteral("overrideForceBackground"));
+		auto *fontBox = dialog.findChild<QCheckBox *>(QStringLiteral("overrideForceFont"));
+		auto *sizeBox = dialog.findChild<QCheckBox *>(QStringLiteral("overrideForceFontSize"));
+		auto *boldBox = dialog.findChild<QCheckBox *>(QStringLiteral("overrideForceBold"));
+		auto *italicBox = dialog.findChild<QCheckBox *>(QStringLiteral("overrideForceItalic"));
+		auto *underlineBox = dialog.findChild<QCheckBox *>(QStringLiteral("overrideForceUnderline"));
+		check(fgBox && bgBox && fontBox && sizeBox && boldBox && italicBox && underlineBox, "all seven force checkboxes exist");
+		const struct { QCheckBox *box; const char *en; const char *ru; } captions[] = {
+			{fgBox, "Force foreground color for all styles", "Общий цвет текста"},
+			{bgBox, "Force background color for all styles", "Общий цвет фона текста"},
+			{fontBox, "Force font choice for all styles", "Общий шрифт"},
+			{sizeBox, "Force font size choice for all styles", "Общий размер шрифта"},
+			{boldBox, "Force bold choice for all styles", "Общая полужирность шрифтов"},
+			{italicBox, "Force italic choice for all styles", "Общий курсив шрифтов"},
+			{underlineBox, "Force underline choice for all styles", "Общее подчёркивание шрифтов"}
+		};
+		for (const auto &row : captions)
+		{
+			const QString expected = russian ? QString::fromUtf8(row.ru) : QString::fromLatin1(row.en);
+			check(row.box->text() == expected, "force caption follows nativeLang by id: " + row.box->text());
+			check(row.box->isVisible() && row.box->width() > 40 && row.box->height() > 8,
+				"force caption keeps a usable size in the " + QString(russian ? "russian" : "english") + " layout: " + row.box->text());
+		}
+		auto *whatIs = dialog.findChild<QLabel *>(QStringLiteral("whatIsGlobalOverride"));
+		check(whatIs, "the What is Global override help exists");
+		check(whatIs->text() == (russian ? QString::fromUtf8("Что делает 'Global override'?") : QStringLiteral("What is Global override?")),
+			"the help caption follows nativeLang 2235: " + whatIs->text());
+		check(whatIs->toolTip().contains(QStringLiteral("Default Style")) && whatIs->toolTip().contains(QStringLiteral("Global override")),
+			"the help tooltip carries the global-override-tip text: " + whatIs->toolTip());
+		// A smaller dialog keeps the controls visible — no clipping away.
+		dialog.resize(560, 480);
+		QApplication::processEvents();
+		check(fgBox->isVisible() && underlineBox->isVisible() && whatIs->isVisible(), "the group survives a small dialog");
+		dialog.resize(720, 560);
+		QApplication::processEvents();
+
+		// Visibility follows the selection in both directions.
+		chooseStyle(dialog, QString(), QStringLiteral("Default Style"));
+		check(!group->isVisible(), "the group hides again for Default Style");
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+		check(!group->isVisible(), "the group hides for lexer styles too");
+		chooseStyle(dialog, QString(), QStringLiteral("Global override"));
+		check(group->isVisible(), "the group returns with its own row");
+
+		// Theme-following: switch to Obsidian first (clean dialog, no prompt),
+		// then the forced colour must be the one of the ACTIVE theme at once.
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		fgBox->setChecked(true);
+		QApplication::processEvents();
+		check(iniFlag("Style/GlobalOverride/fg"), "the fg flag lands in the ini immediately");
+		check(int(page.send(SCI_STYLEGETFORE, 4)) == forcedFgObsidian,
+			QStringLiteral("forced fg is live and follows the active theme, got %1").arg(page.send(SCI_STYLEGETFORE, 4), 0, 16));
+		// Back to the default theme: discard the (nonexistent) XML edits.
+		answerUnsavedSwitch();
+		chooseTheme(dialog, QString::fromLatin1("Default (stylers.xml)"));
+		QApplication::processEvents();
+		check(int(page.send(SCI_STYLEGETFORE, 4)) == forcedFgDefault, "the forced fg follows the theme switch back");
+
+		// Both views, the document map and a brand-new document are forced.
+		check(int(peer->send(SCI_STYLEGETFORE, 4)) == forcedFgDefault, "the force reaches the clone in the second view");
+		check(int(map->send(SCI_STYLEGETFORE, 4)) == forcedFgDefault, "the force reaches the document map miniature");
+		command(window, IDM_FILE_NEW)->trigger();
+		QApplication::processEvents();
+		auto &fresh = editor(window);
+		check(int(fresh.send(SCI_STYLEGETFORE, 0)) == forcedFgDefault || int(fresh.send(SCI_STYLEGETFORE, 4)) == forcedFgDefault,
+			"the force reaches newly created documents");
+		// The port-only 1C/BSL fallback rows are inside the same merge.
+		command(window, IDM_LANG_BSL)->trigger();
+		QApplication::processEvents();
+		bool bslForced = false;
+		for (int id = 0; id < 32; ++id)
+			if (fresh.send(SCI_STYLEGETFORE, id) == forcedFgDefault)
+			{
+				bslForced = true;
+				break;
+			}
+		check(bslForced, "the force reaches the port-only 1C/BSL fallback styles");
+		command(window, IDM_FILE_CLOSE)->trigger();
+		QApplication::processEvents();
+
+		// UDL: the seeded mini language document carries the force as well.
+		{
+			auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+			int miniIndex = -1;
+			for (int i = 0; i < tabs->count(); ++i)
+				if (tabs->tabText(i).contains(QStringLiteral("sample.mini")))
+					miniIndex = i;
+			check(miniIndex >= 0, "the seeded UDL document is open");
+			tabs->setCurrentIndex(miniIndex);
+			QApplication::processEvents();
+			check(int(editor(window).send(SCI_STYLEGETFORE, 0)) == forcedFgDefault, "the force reaches UDL styles");
+			tabs->setCurrentIndex(0);
+			QApplication::processEvents();
+		}
+
+		// bg/font/fontSize/bold: each flag independently applies its own half.
+		bgBox->setChecked(true);
+		QApplication::processEvents();
+		check(iniFlag("Style/GlobalOverride/bg"), "the bg flag lands in the ini");
+		check(int(page.send(SCI_STYLEGETBACK, 4)) == forcedBgDefault, "forced bg is live");
+		fontBox->setChecked(true);
+		QApplication::processEvents();
+		check(fontOf(page, 4) == "Courier New", "the forced font name reaches SCI_STYLEGETFONT");
+		sizeBox->setChecked(true);
+		QApplication::processEvents();
+		check(int(page.send(SCI_STYLEGETSIZE, 4)) == baseSize4, "the bank override has an empty fontSize, so nothing is forced — the zero guard");
+		sizeBox->setChecked(false);
+		QApplication::processEvents();
+		// Bold force-OFF: the override row carries fontStyle=0, so the checked
+		// flag actively clears bold even in a style that has it by theme.
+		boldBox->setChecked(true);
+		QApplication::processEvents();
+		check(!page.send(SCI_STYLEGETBOLD, boldStyle), "force-bold with an unset override bit actively clears bold");
+		// Flip the override style itself bold through the normal font group:
+		// the merge reads the LIVE edit, now forcing bold ON everywhere.
+		auto *styleBold = dialog.findChild<QCheckBox *>(QStringLiteral("bold"));
+		check(styleBold, "the style-editing bold checkbox exists");
+		styleBold->setChecked(true);
+		QApplication::processEvents();
+		check(page.send(SCI_STYLEGETBOLD, 4), "force-bold with a set override bit forces bold on every style");
+		styleBold->setChecked(false);
+		QApplication::processEvents();
+		check(!page.send(SCI_STYLEGETBOLD, boldStyle), "returning the override bit restores the force-off");
+
+		// Transparent background: clearing the override row's own bg bit turns
+		// the force into transparency — every style inherits the default one.
+		auto *bgEnable = dialog.findChild<QCheckBox *>(QStringLiteral("backgroundEnabled"));
+		check(bgEnable, "the style-editing background enable exists");
+		bgEnable->setChecked(false);
+		QApplication::processEvents();
+		check(int(page.send(SCI_STYLEGETBACK, 4)) == int(page.send(SCI_STYLEGETBACK, STYLE_DEFAULT)),
+			"a transparent override background makes lexer styles inherit the default background");
+		bgEnable->setChecked(true);
+		QApplication::processEvents();
+		check(int(page.send(SCI_STYLEGETBACK, 4)) == forcedBgDefault, "restoring the override bg bit forces the colour again");
+
+		// Unchecking a flag reverts its half while the others stay forced.
+		boldBox->setChecked(false);
+		bgBox->setChecked(false);
+		fontBox->setChecked(false);
+		QApplication::processEvents();
+		check(page.send(SCI_STYLEGETBOLD, boldStyle), "releasing the force brings the theme bold back");
+		check(int(page.send(SCI_STYLEGETFORE, 4)) == forcedFgDefault, "the surviving fg force is untouched");
+		// End state persisted by Save & Close: ONLY fg forced.
+		auto *save = dialog.findChild<QPushButton *>(QStringLiteral("saveClose"));
+		save->click();
+	});
+	QApplication::processEvents();
+	check(iniFlag("Style/GlobalOverride/fg") && !iniFlag("Style/GlobalOverride/bg") && !iniFlag("Style/GlobalOverride/bold"),
+		"Save & Close persists exactly the surviving flags");
+
+	// Cancel owes the profile the exact pre-dialog flag state: open again,
+	// toggle two flags, cancel — neither survives, the colors stay forced only
+	// by the saved fg.
+	withDialog(window, [&](QDialog &dialog) {
+		chooseStyle(dialog, QString(), QStringLiteral("Global override"));
+		auto *fgBox = dialog.findChild<QCheckBox *>(QStringLiteral("overrideForceForeground"));
+		auto *italicBox = dialog.findChild<QCheckBox *>(QStringLiteral("overrideForceItalic"));
+		check(fgBox->isChecked(), "the saved fg flag is reflected when the dialog reopens");
+		check(!italicBox->isChecked(), "the unset italic flag is reflected");
+		fgBox->setChecked(false);
+		italicBox->setChecked(true);
+		QApplication::processEvents();
+		check(!iniFlag("Style/GlobalOverride/fg") && iniFlag("Style/GlobalOverride/italic"), "the toggles write the ini live");
+		auto *cancel = dialog.findChild<QPushButton *>(QStringLiteral("cancel"));
+		cancel->click();
+	});
+	QApplication::processEvents();
+	check(iniFlag("Style/GlobalOverride/fg") && !iniFlag("Style/GlobalOverride/italic"),
+		"Cancel restores the exact pre-dialog override flags in the ini");
+	check(int(page.send(SCI_STYLEGETFORE, 4)) == forcedFgDefault, "the restored flags drive the live restyle after Cancel");
+
+	// Nothing about the document itself ever moved.
+	check(contents(page) == originalBytes + "//x", "the override pass never touches document bytes");
+	check(page.send(SCI_GETMODIFY), "the document stays dirty exactly as the fixture left it");
+	check(bool(page.send(SCI_CANUNDO)) == canUndoBefore, "undo state is untouched");
+	check(page.send(SCI_GETCURRENTPOS) == originalPos, "the caret never moves");
+	check(page.send(SCI_GETFIRSTVISIBLELINE) == originalScroll, "the scroll position never moves");
+	std::fprintf(stderr, "PASS global override live, persistence fixture saved\n");
+}
+
+inline void overrideRestart(QMainWindow &window)
+{
+	// Second launch of the same profile: the saved fg flag alone applies at
+	// startup, before any dialog — to the cpp document and to the UDL one.
+	auto &page = editor(window);
+	const int forcedFgDefault = xmlColour("FFFF80");
+	check(int(page.send(SCI_STYLEGETFORE, 4)) == forcedFgDefault,
+		QStringLiteral("the saved force applies at startup without the dialog, got %1").arg(page.send(SCI_STYLEGETFORE, 4), 0, 16));
+	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	int miniIndex = -1;
+	for (int i = 0; i < tabs->count(); ++i)
+		if (tabs->tabText(i).contains(QStringLiteral("sample.mini")))
+			miniIndex = i;
+	check(miniIndex >= 0, "the UDL document reopened in the second launch");
+	tabs->setCurrentIndex(miniIndex);
+	QApplication::processEvents();
+	check(int(editor(window).send(SCI_STYLEGETFORE, 0)) == forcedFgDefault, "the saved force reaches UDL at startup");
+	// The language styles in the XML itself are untouched by the flag storage:
+	// the ini keys are the only persistence and the theme XML is byte-stable.
+	check(iniFlag("Style/GlobalOverride/fg"), "the fg flag persisted across the restart");
+	std::fprintf(stderr, "PASS global override restart persistence\n");
 }
 
 inline void setup(QMainWindow &window)
