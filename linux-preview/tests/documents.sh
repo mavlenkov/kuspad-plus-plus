@@ -2264,6 +2264,8 @@ if [[ $probe == short-title ]]; then
     # marker, a repeated pair and a middle marker inside a marked directory.
     printf 'leading\n' > '[*]начало.txt'
     printf 'repeated\n' > '[*][*]двойной.txt'
+    # Markers separated by a single character each — the acceptance shape.
+    printf 'separated\n' > '[*]x[*]y[*].txt'
     mkdir -p 'd[*]ir'
     printf 'middle\n' > 'd[*]ir/mid[*]name.txt'
     runs() {
@@ -2282,7 +2284,7 @@ if [[ $probe == short-title ]]; then
     # The integration pass: full/short captions of every document kind.
     runs "$(freshs)" behave english a/shared.txt b/shared.txt "uni-имя-файла.txt" 'bracket[*]name.txt'
     # The exact native captions of the literal-marker names, clean and dirty.
-    runs "$(freshs)" markers english '[*]начало.txt' '[*][*]двойной.txt' 'd[*]ir/mid[*]name.txt'
+    runs "$(freshs)" markers english '[*]начало.txt' '[*][*]двойной.txt' 'd[*]ir/mid[*]name.txt' '[*]x[*]y[*].txt'
     # The behave pass renamed the first fixture away — restore it for the
     # startup-caption checks.
     printf 'alpha shared\n' > a/shared.txt

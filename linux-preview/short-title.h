@@ -33,10 +33,14 @@ constexpr auto key = "ShortTitleBar";
 
 inline bool enabled(const QSettings &preferences)
 {
-	// getBoolAttribute of the original accepts only a clean yes/no: corrupted
-	// content falls back to the default — the full path — instead of the
-	// QVariant any-nonempty-string conversion that would shorten arbitrary
-	// garbage.
+	// The port's own ini reading — not the XML attribute of the original:
+	// QSettings writes booleans as the true/false strings of the ini file,
+	// so a clean boolean or its trimmed case-insensitive string form enables
+	// the flag, while anything else — corrupted content included — falls
+	// back to the false default instead of the QVariant any-nonempty-string
+	// conversion that would shorten arbitrary garbage. The GUIConfig XML of
+	// the original is a different strict yes/no world; nothing of it applies
+	// to this flat key.
 	const QVariant value = preferences.value(key, false);
 	if (value.metaType().id() == QMetaType::Bool)
 		return value.toBool();

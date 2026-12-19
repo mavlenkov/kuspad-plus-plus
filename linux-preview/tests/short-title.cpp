@@ -33,6 +33,29 @@ namespace {
 
 const QString brand = QStringLiteral("Кусьпад++");
 
+// The stderr regression of the placeholder mechanism: setWindowModified
+// warns whenever a dirty transition meets a title without any "[*]". The
+// probe counts exactly that warning — it must never fire on ordinary names.
+int placeholderWarnings = 0;
+void countPlaceholderWarnings(QtMsgType type, const QMessageLogContext &context, const QString &message)
+{
+	if (message.contains(QLatin1String("setWindowModified")) && message.contains(QLatin1String("does not contain")))
+	{
+		++placeholderWarnings;
+		return;
+	}
+	// Keep the rest of the noise visible exactly like the default handler.
+	std::fprintf(stderr, "%s\n", qPrintable(message));
+	if (type == QtFatalMsg)
+		abort();
+}
+
+void checkNoPlaceholderWarning(const char *what)
+{
+	if (placeholderWarnings != 0)
+		qFatal("Short title: %s — %d setWindowModified placeholder warnings fired", what, placeholderWarnings);
+}
+
 void check(bool passed, const char *message)
 {
 	if (!passed)
@@ -95,13 +118,25 @@ QString expected(const QString &documentPart, bool dirty)
 void checkTitle(QMainWindow &window, const QString &documentPart, bool dirty, const char *what)
 {
 	const auto want = expected(documentPart, dirty);
-	// The native caption is the exact final string — the inversion of the Qt
-	// helper through the even-series escape. The widget title is the escaped
-	// template itself; both pin the implementation from both sides.
-	auto escaped = want;
-	escaped.replace("[*]", "[*][*]");
-	if (window.windowTitle() != escaped)
-		qFatal("Short title: %s — widget template got [%s], want [%s]", what, qPrintable(window.windowTitle()), qPrintable(escaped));
+	// The native caption is the exact final string in both shapes. The widget
+	// title is the template: names not starting with a literal marker carry
+	// the static standard Qt template — leading placeholder plus the doubled
+	// document part, identical clean and dirty — while leading-marker names
+	// carry the manually composed caption, escaped as a whole.
+	QString templ;
+	if (documentPart.startsWith(QLatin1String("[*]")))
+	{
+		templ = want;
+		templ.replace("[*]", "[*][*]");
+	}
+	else
+	{
+		templ = documentPart;
+		templ.replace("[*]", "[*][*]");
+		templ = QStringLiteral("[*]") + templ + QStringLiteral(" — ") + brand;
+	}
+	if (window.windowTitle() != templ)
+		qFatal("Short title: %s — widget template got [%s], want [%s]", what, qPrintable(window.windowTitle()), qPrintable(templ));
 	check(window.windowHandle(), "the window handle exists for the native caption");
 	if (window.windowHandle()->title() != want)
 		qFatal("Short title: %s — native got [%s], want [%s]", what, qPrintable(window.windowHandle()->title()), qPrintable(want));
@@ -242,9 +277,10 @@ void stageCorrupt(QMainWindow &window)
 void stageMarkers(QMainWindow &window)
 {
 	auto *main = window.findChild<QTabWidget *>("mainDocumentTabs");
-	check(main && main->count() == 3, "the three marker fixtures open in order");
+	check(main && main->count() == 4, "the four marker fixtures open in order");
 	const QString leading = QStringLiteral("[*]начало.txt");
 	const QString repeated = QStringLiteral("[*][*]двойной.txt");
+	const QString separated = QStringLiteral("[*]x[*]y[*].txt");
 	const QString middleDir = QFileInfo(QStringLiteral("d[*]ir/mid[*]name.txt")).absoluteFilePath();
 
 	// Full mode first: the exact full paths, markers and all.
@@ -297,12 +333,28 @@ void stageMarkers(QMainWindow &window)
 	QCoreApplication::processEvents();
 	checkTitle(window, QStringLiteral("mid[*]name.txt"), false, "middle marker short clean");
 
+	// Markers separated by a single character: every single-marker series
+	// of the name collapses back exactly, clean and dirty, in short mode.
+	main->setCurrentIndex(3);
+	QCoreApplication::processEvents();
+	checkTitle(window, separated, false, "separated markers short clean");
+	append(editor(window), "s");
+	QCoreApplication::processEvents();
+	checkTitle(window, separated, true, "separated markers short dirty");
+	command(window, IDM_FILE_SAVE);
+	settle(200);
+	checkTitle(window, separated, false, "separated markers short saved");
+
 	// Back to full mode: the same names stay exact inside the full path.
 	toggleShortTitle(window, false);
 	main->setCurrentIndex(0);
 	QCoreApplication::processEvents();
 	checkTitle(window, QFileInfo(leading).absoluteFilePath(), false, "leading marker full path after toggling back");
-	pass("leading/repeated/middle markers exact natively, type/undo/redo/save transitions, both modes");
+	main->setCurrentIndex(3);
+	QCoreApplication::processEvents();
+	checkTitle(window, QFileInfo(QStringLiteral("[*]x[*]y[*].txt")).absoluteFilePath(), false, "separated markers full path clean");
+	checkNoPlaceholderWarning("marker-name operations");
+	pass("leading/repeated/separated/middle markers exact natively, type/undo/redo/save transitions, both modes");
 }
 
 // The integration pass over the real document flow: fixtures arrive as
@@ -419,6 +471,10 @@ void stageBehave(QMainWindow &window)
 	toggleShortTitle(window, false);
 	checkTitle(window, QFileInfo(QStringLiteral("a/renamed-a.txt")).absoluteFilePath(), false, "toggling off restores the full path live");
 
+	// The stderr regression: every dirty transition above ran on ordinary
+	// names — the standard Qt template carries its placeholder, so the
+	// setWindowModified warning must never have fired.
+	checkNoPlaceholderWarning("ordinary-name operations");
 	pass("two directories one name, Unicode, literal marker, dirty/save, clone, panes, draft, Save As, rename, live both ways");
 }
 
@@ -438,6 +494,7 @@ void verify(QMainWindow &window)
 
 void schedule()
 {
+	qInstallMessageHandler(countPlaceholderWarnings);
 	QTimer::singleShot(2500, [] {
 		for (auto *widget : QApplication::topLevelWidgets())
 			if (auto *main = qobject_cast<QMainWindow *>(widget))

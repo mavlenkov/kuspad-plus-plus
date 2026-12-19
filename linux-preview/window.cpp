@@ -2651,21 +2651,39 @@ void PreviewWindow::updateWindowTitle(DocumentPage *page)
 		: page->name();
 	// qt_setWindowTitle_helperHelper of qwidget.cpp processes every "[*]"
 	// series of the title: an odd-count series loses its last marker to the
-	// modification substitution — even when no placeholder was ever intended
-	// — while every even-count series collapses pairwise into literal
-	// markers. No template with the real "[*]" placeholder can therefore
-	// render a name that itself starts with "[*]" — the prefix series merges
-	// and pairs left-to-right — so the caption is composed manually with the
-	// star ahead of the document part and then escaped as a whole: doubling
-	// every "[*]" of the final string makes every series even, and the Qt
-	// helper collapses it back into exactly the intended caption — star,
-	// literal markers and all, in both modes. isWindowModified below keeps
-	// carrying the dirty state for everything else; updateCaption refreshes
-	// this caption on every savepoint change, so the star follows typing,
-	// undo, redo and saving without any tab switch.
-	auto caption = (page->isDirty() ? QStringLiteral("*") : QString()) + title + " — " + NppUiLanguage::port("app.title");
-	caption.replace("[*]", "[*][*]"); // Qt-helper inversion: even series collapse back to the exact literals.
-	setWindowTitle(caption);
+	// modification substitution, every even-count series collapses pairwise
+	// into literal markers. Two caption shapes follow from that:
+	//
+	// A document part NOT starting with a literal "[*]" takes the standard
+	// Qt template — the leading modification placeholder plus the part with
+	// every literal marker doubled: the prefix series is exactly one marker
+	// long, so the substitution shows the star only when modified, and the
+	// escaped literal series collapse back exactly. The template is static
+	// per document — Qt itself re-evaluates it on every setWindowModified —
+	// and the placeholder keeps setWindowModified silent: without any "[*]"
+	// in the title it warns on every dirty transition.
+	//
+	// A document part starting with a literal "[*]" cannot use that
+	// template — the prefix series would merge with the escaped leading
+	// marker into an odd series pairing left-to-right — so the caption is
+	// composed manually, star ahead of the part, and then escaped as a
+	// whole: doubling makes every series even and the Qt helper collapses
+	// them back into exactly the intended caption. updateCaption refreshes
+	// the caption on every savepoint change, so the manual star follows
+	// typing, undo, redo and saving without any tab switch. The escaped
+	// leading marker also keeps the title carrying a "[*]" sequence at all
+	// times, so even this shape never trips the setWindowModified warning.
+	if (title.startsWith(QLatin1String("[*]")))
+	{
+		auto caption = (page->isDirty() ? QStringLiteral("*") : QString()) + title + " — " + NppUiLanguage::port("app.title");
+		caption.replace("[*]", "[*][*]"); // Qt-helper inversion: even series collapse back to the exact literals.
+		setWindowTitle(caption);
+	}
+	else
+	{
+		title.replace("[*]", "[*][*]"); // Double the literal markers of the document part only.
+		setWindowTitle("[*]" + title + " — " + NppUiLanguage::port("app.title"));
+	}
 	setWindowModified(page->isDirty());
 }
 
