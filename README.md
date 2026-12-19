@@ -35,7 +35,7 @@
 
 ### Агентская разработка и гарантии
 
-Всё началось с эксперимента: мне было интересно, смогут ли ИИ-агенты перенести Notepad++ на Linux. Всю разработку Linux-порта ведёт моя команда ИИ-агентов. У меня нет необходимой квалификации, чтобы самому проверять их код, поэтому в этом я полностью полагаюсь на них.
+Кусь: Всё началось с эксперимента, мне было интересно, смогут ли ИИ-агенты перенести Notepad++ на Linux. Всю разработку Linux-порта ведёт моя команда ИИ-агентов. У меня нет необходимой квалификации, чтобы самому проверять их код, поэтому в этом я полностью полагаюсь на них.
 
 Сборки экспериментальные. Если работаете с важными файлами, используйте копии.
 
@@ -57,7 +57,7 @@ The wolf was inspired by [Kadabrus’s illustrations](https://discours.io/expo/i
 
 ### AI-agent development and warranty
 
-This started as an experiment: I wanted to see whether AI agents could port Notepad++ to Linux. My team of AI agents handles all development of the Linux port. I’m not qualified to review their code myself, so I rely entirely on them.
+Кусь: This started as an experiment, I wanted to see whether AI agents could port Notepad++ to Linux. My team of AI agents handles all development of the Linux port. I’m not qualified to review their code myself, so I rely entirely on them.
 
 These builds are experimental. When working with important files, use copies.
 
