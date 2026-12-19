@@ -177,6 +177,7 @@
 #include "mute-sounds.h"
 #include "short-title.h"
 #include "system-tray.h"
+#include "dark-mode.h"
 #include "clickable-link.h"
 #include "smart-highlight.h"
 #include "tag-match.h"
@@ -1833,6 +1834,24 @@ private:
 	NppContextMenu::Model _editorContextMenu;
 	bool _editorContextMenuLoaded = false;
 	void applyStyleTheme();
+	// Preferences → Dark Mode of the original: the palette override machinery,
+	// the per-mode editor theme memory and the follow-system re-resolution.
+	// _darkModeGuard closes the recursion — applying a palette emits the very
+	// palette-change notifications the follow logic listens to.
+	bool _startupPaletteDark = false;
+	bool _darkModeGuard = false;
+	bool _darkModeReapplyPending = false;
+	bool _darkModePaletteOverridden = false;
+	QPalette _systemPalette;
+	QPalette _lastAppliedPalette;
+	void captureSystemPalette();
+	bool effectiveDarkMode() const;
+	void applyDarkMode();
+	void queueDarkModeReapply();
+	void applyDarkModeTheme(bool dark);
+	void recordActiveThemeForMode(bool force = false);
+	QString darkModeThemePath(bool dark) const;
+	QWidget *buildDarkModePreferencesPage(QWidget *parent);
 	void showStyleConfigurator(const QString &preselectGlobalStyle = QString());
 	template <class Handler> QAction *onCommand(int id, Handler handler)
 	{
@@ -5320,6 +5339,164 @@ void PreviewWindow::applyStyleTheme()
 		_documentMap->refreshTheme();
 }
 
+void PreviewWindow::captureSystemPalette()
+{
+	// The palette the desktop handed to the application BEFORE any override of
+	// this feature. Every later re-capture happens only while no override of
+	// ours is in effect, so the restore never snapshots our own dark colors.
+	_systemPalette = qApp->palette();
+	_startupPaletteDark = _systemPalette.color(QPalette::Window).lightness() < 128;
+}
+
+bool PreviewWindow::effectiveDarkMode() const
+{
+	return NppDarkMode::effectiveDark(_preferences, _startupPaletteDark);
+}
+
+// The theme file bound to a mode slot: the file NAME inside the themes bank
+// exactly like the darkThemeName/lightThemeName attributes of the original —
+// the empty light default means the plain stylers.xml, the dark default is
+// DarkModeDefault.xml. Resolution order mirrors Store::themes: the user bank
+// of the profile first, the read-only installation bank second.
+QString PreviewWindow::darkModeThemePath(bool dark) const
+{
+	auto &store = NppStyleTheme::Store::instance();
+	const QString name = _preferences.value(dark ? QLatin1String(NppDarkMode::darkThemeKey) : QLatin1String(NppDarkMode::lightThemeKey),
+		dark ? QStringLiteral("DarkModeDefault.xml") : QString()).toString();
+	if (name.isEmpty() || name.compare(QStringLiteral("stylers.xml"), Qt::CaseInsensitive) == 0)
+	{
+		if (QFileInfo::exists(store.userStylersPath()))
+			return store.userStylersPath();
+		return store.installedDefaultPath();
+	}
+	const QString user = store.userThemeDir() + QLatin1Char('/') + name;
+	if (QFileInfo::exists(user))
+		return user;
+	return store.installedThemeDir() + QLatin1Char('/') + name;
+}
+
+// Style Configurator writes the active theme here through the very same
+// apply callback: whichever mode is in effect OWNS the choice — the
+// setThemeName slot logic of the original. A mode switch itself never lands
+// here because the guard is up for the whole application of a mode.
+void PreviewWindow::recordActiveThemeForMode(bool force)
+{
+	if (_darkModeGuard && !force)
+		return;
+	auto &store = NppStyleTheme::Store::instance();
+	const QString path = store.active.path;
+	QString name;
+	if (path == store.userStylersPath() || path == store.installedDefaultPath())
+		name.clear();
+	else
+		name = QFileInfo(path).fileName();
+	if (name.isEmpty() || name.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive))
+		_preferences.setValue(effectiveDarkMode() ? QLatin1String(NppDarkMode::darkThemeKey) : QLatin1String(NppDarkMode::lightThemeKey), name);
+}
+
+void PreviewWindow::applyDarkModeTheme(bool dark)
+{
+	auto &store = NppStyleTheme::Store::instance();
+	// Migration seeding of profiles that predate the page: neither slot was
+	// ever written, but the user may already have a theme choice — the slot
+	// of the mode in effect inherits it once instead of snapping back to the
+	// factory theme at the first switch. The other slot keeps its factory
+	// default exactly like the original's empty attributes do.
+	const bool hasDark = _preferences.contains(QLatin1String(NppDarkMode::darkThemeKey));
+	const bool hasLight = _preferences.contains(QLatin1String(NppDarkMode::lightThemeKey));
+	if (!hasDark && !hasLight)
+		recordActiveThemeForMode(true);
+	const QString path = darkModeThemePath(dark);
+	if (path == store.active.path)
+		return;
+	NppStyleTheme::Theme loaded;
+	if (NppStyleTheme::loadFile(path, loaded))
+	{
+		store.replaceActive(loaded);
+		// The selection key follows the effective theme so a restart restores
+		// exactly what the mode switch shows — the same file, no XML writes.
+		QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+		settings.setValue(QLatin1String(NppStyleTheme::settingsKey), path);
+		settings.sync();
+		applyStyleTheme();
+	}
+}
+
+// refreshDarkMode of the original: a mode change is live, nothing restarts.
+// The palette is the honest Qt half; the editor theme, the toolbar icon set
+// and the per-mode slots follow the same switch. Data, undo, selection and
+// sessions are never touched — the restyle is in place by construction.
+void PreviewWindow::applyDarkMode()
+{
+	if (_darkModeGuard)
+		return;
+	_darkModeGuard = true;
+	const bool dark = effectiveDarkMode();
+	if (dark)
+	{
+		const auto colors = NppDarkMode::effectiveColors(_preferences, NppDarkMode::tone(_preferences));
+		_lastAppliedPalette = NppDarkMode::darkPalette(colors);
+		qApp->setPalette(_lastAppliedPalette);
+		_darkModePaletteOverridden = true;
+		// The error surface channel: no Qt palette role exists for it, so the
+		// one error feedback the port owns — the incremental search not-found
+		// field — reads the effective colour through this application property.
+		qApp->setProperty("nppDarkErrorBackground", QByteArray(QStringLiteral("#%1")
+			.arg(colors.errorBackground & 0xFFFFFF, 6, 16, QLatin1Char('0')).toLatin1()));
+	}
+	else if (_darkModePaletteOverridden)
+	{
+		// The restore target is the last palette the desktop itself owned —
+		// captured at startup and refreshed whenever a system change arrives
+		// while no override is in effect, never our own dark colors.
+		qApp->setPalette(_systemPalette);
+		_darkModePaletteOverridden = false;
+		qApp->setProperty("nppDarkErrorBackground", QByteArray());
+	}
+	else
+		qApp->setProperty("nppDarkErrorBackground", QByteArray());
+	applyDarkModeTheme(dark);
+	applyToolBarVisuals();
+	_darkModeGuard = false;
+}
+
+// Follow-system re-resolution. The signal arrives synchronously inside the
+// platform theme's own notification — re-entering palette writes there is
+// exactly the recursion the original avoids with isFromBtn — so the work is
+// deferred one event turn and coalesced: a storm of scheme/palette changes
+// resolves once, with the final state. The Linux channel reality: the style
+// hints report a color scheme only where the platform integration supports
+// it — under the generic theme and several minimal desktops the answer is
+// always Unknown, and the palette IS the only observable signal. An arriving
+// palette that differs from the last override of this machinery is therefore
+// treated as the desktop itself: it refreshes the restore target AND the
+// darkness heuristic, whether or not an override is in effect. The echo of
+// our own override compares equal and is ignored, which is what keeps the
+// loop closed without any recursion.
+void PreviewWindow::queueDarkModeReapply()
+{
+	if (NppDarkMode::mode(_preferences) != NppDarkMode::followSystem || _darkModeGuard || _darkModeReapplyPending)
+		return;
+	_darkModeReapplyPending = true;
+	QTimer::singleShot(0, this, [this] {
+		_darkModeReapplyPending = false;
+		if (NppDarkMode::mode(_preferences) != NppDarkMode::followSystem)
+			return;
+		const QPalette current = qApp->palette();
+		if (!_darkModePaletteOverridden || current != _lastAppliedPalette)
+		{
+			// No override at all — the palette simply IS the desktop's. Or an
+			// override is in effect yet the arriving palette is not its echo:
+			// the platform theme pushed a new system palette underneath, so
+			// the ownership returns to the desktop until the re-resolution.
+			_systemPalette = current;
+			_startupPaletteDark = current.color(QPalette::Window).lightness() < 128;
+			_darkModePaletteOverridden = false;
+		}
+		applyDarkMode();
+	});
+}
+
 QString PreviewWindow::contextMenuPath() const
 {
 	return QFileInfo(_preferences.fileName()).absolutePath() + QStringLiteral("/contextMenu.xml");
@@ -5512,7 +5689,7 @@ void PreviewWindow::fillEditorContextMenu(DocumentPage *editor, QMenu *menu)
 
 void PreviewWindow::showStyleConfigurator(const QString &preselectGlobalStyle)
 {
-	NppStyleConfigurator::Dialog dialog(this, [this] { applyStyleTheme(); }, preselectGlobalStyle);
+	NppStyleConfigurator::Dialog dialog(this, [this] { applyStyleTheme(); recordActiveThemeForMode(); }, preselectGlobalStyle);
 	dialog.exec();
 }
 
@@ -5783,6 +5960,247 @@ void PreviewWindow::endTransientMenu()
 			page->setFocus();
 }
 
+// IDD_PREFERENCE_SUB_DARKMODE of the original, live in both directions like
+// every other page of the port. Layout follows preference.rc: the mode triad
+// on top, the Tones group below with the seven tone radios in the first
+// column, Customized heading the second, the twelve colour rows in their
+// three rc columns and the Reset split button bottom right. Every control
+// writes through immediately and applies without a restart.
+QWidget *PreviewWindow::buildDarkModePreferencesPage(QWidget *parent)
+{
+	auto *page = new QWidget(parent);
+	auto *layout = new QVBoxLayout(page);
+	const auto catalogText = [](int id, const QString &fallback = QString()) {
+		return NppUiLanguage::dialog("Preference/DarkMode", id, fallback);
+	};
+	const int currentMode = NppDarkMode::mode(_preferences);
+	auto *lightRadio = new QRadioButton(catalogText(IDC_RADIO_DARKMODE_LIGHTMODE, QStringLiteral("Light mode")), page);
+	lightRadio->setObjectName(QStringLiteral("darkModeLight"));
+	auto *darkRadio = new QRadioButton(catalogText(IDC_RADIO_DARKMODE_DARKMODE, QStringLiteral("Dark mode")), page);
+	darkRadio->setObjectName(QStringLiteral("darkModeDark"));
+	// IDC_RADIO_DARKMODE_FOLLOWWINDOWS rebound to the Linux desktop: the text
+	// is the catalog's own, only the Windows binding in it is adapted.
+	QString followText = catalogText(IDC_RADIO_DARKMODE_FOLLOWWINDOWS, QStringLiteral("Follow system"));
+	followText.replace(QStringLiteral("Windows"), QStringLiteral("system"));
+	auto *followRadio = new QRadioButton(followText, page);
+	followRadio->setObjectName(QStringLiteral("darkModeFollow"));
+	layout->addWidget(lightRadio);
+	layout->addWidget(darkRadio);
+	layout->addWidget(followRadio);
+
+	auto *tones = new QGroupBox(catalogText(IDC_DARKMODE_TONES_GB_STATIC, QStringLiteral("Tones")), page);
+	tones->setObjectName(QStringLiteral("darkModeTonesGroup"));
+	auto *tonesGrid = new QGridLayout(tones);
+	struct ToneRow { int tone; int id; const char *fallback; };
+	static const ToneRow toneRows[] = {
+		{NppDarkMode::blackTone,  7102, "Black"}, {NppDarkMode::redTone,   7103, "Red"},
+		{NppDarkMode::greenTone, 7104, "Green"}, {NppDarkMode::blueTone,  7105, "Blue"},
+		{NppDarkMode::purpleTone, 7107, "Purple"}, {NppDarkMode::cyanTone, 7108, "Cyan"},
+		{NppDarkMode::oliveTone, 7109, "Olive"}
+	};
+	QList<QRadioButton *> toneRadios;
+	int row = 0;
+	for (const auto &entry : toneRows)
+	{
+		auto *radio = new QRadioButton(catalogText(entry.id, QString::fromLatin1(entry.fallback)), tones);
+		radio->setObjectName(QStringLiteral("darkModeTone%1").arg(entry.tone));
+		radio->setProperty("tone", entry.tone);
+		tonesGrid->addWidget(radio, row, 0);
+		toneRadios.append(radio);
+		++row;
+	}
+	auto *customized = new QRadioButton(catalogText(IDC_RADIO_DARKMODE_CUSTOMIZED, QStringLiteral("Customized")), tones);
+	customized->setObjectName(QStringLiteral("darkModeToneCustomized"));
+	customized->setProperty("tone", NppDarkMode::customizedTone);
+	tonesGrid->addWidget(customized, 0, 1);
+	toneRadios.append(customized);
+
+	// The twelve customized colours in the exact rc columns: content/hot/
+	// control/dialog/error in the first, text/darker/disabled/link in the
+	// second, the edge trio in the third. Every row is a label — catalog
+	// text by the static id — with its colour swatch to the LEFT of the
+	// label, mirroring move2CtrlLeft of the original.
+	struct ColorRow { int labelId; int colorField; const char *fallback; };
+	static const ColorRow colorRows[] = {
+		{7116, 0, "Content background"}, {7117, 2, "Hot track item"}, {7118, 1, "Control background"},
+		{7119, 3, "Dialog background"}, {7120, 4, "Error"},
+		{7121, 5, "Text"}, {7122, 6, "Darker text"}, {7123, 7, "Disabled text"}, {7125, 8, "Link"},
+		{7124, 9, "Edge"}, {7126, 10, "Edge highlight"}, {7127, 11, "Edge disabled"}
+	};
+	// colorField indexes into the Colors struct in the customKeys order:
+	// 0 background, 1 softer, 2 hot, 3 pure, 4 error, 5 text, 6 darker,
+	// 7 disabled, 8 link, 9 edge, 10 hotEdge, 11 disabledEdge.
+	QList<QPushButton *> pickers(12);
+	QList<QLabel *> colorLabels;
+	static const int columnOf[] = {0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2};
+	static const int rowOf[] =    {0, 1, 2, 3, 4, 0, 1, 2, 3, 0, 1, 2};
+	for (int index = 0; index < 12; ++index)
+	{
+		const auto &entry = colorRows[index];
+		auto *rowWidget = new QWidget(tones);
+		auto *rowLayout = new QHBoxLayout(rowWidget);
+		rowLayout->setContentsMargins(0, 0, 0, 0);
+		auto *swatch = new QPushButton(rowWidget);
+		swatch->setObjectName(QStringLiteral("darkModeColor%1").arg(index + 1));
+		swatch->setProperty("colorField", entry.colorField);
+		swatch->setFixedSize(25, 25);
+		auto *label = new QLabel(catalogText(entry.labelId, QString::fromLatin1(entry.fallback)), rowWidget);
+		label->setObjectName(QStringLiteral("darkModeColorLabel%1").arg(index + 1));
+		label->setBuddy(swatch);
+		rowLayout->addWidget(swatch);
+		rowLayout->addWidget(label, 1);
+		tonesGrid->addWidget(rowWidget, 1 + rowOf[index], 1 + columnOf[index]);
+		pickers[entry.colorField] = swatch;
+		colorLabels.append(label);
+	}
+	// IDD_CUSTOMIZED_RESET_BUTTON — BS_SPLITBUTTON: the main press resets to
+	// the black defaults, the dropdown offers every other tone. Qt's split
+	// button is the MenuButtonPopup tool button: default action is the press,
+	// the arrow opens the very same seven-entry menu of the original.
+	auto *reset = new QToolButton(tones);
+	reset->setObjectName(QStringLiteral("darkModeReset"));
+	reset->setText(catalogText(IDD_CUSTOMIZED_RESET_BUTTON, QStringLiteral("Reset")));
+	reset->setPopupMode(QToolButton::MenuButtonPopup);
+	auto *resetMenu = new QMenu(reset);
+	reset->setMenu(resetMenu);
+	QList<QAction *> resetActions;
+	for (const auto &entry : toneRows)
+	{
+		auto *action = resetMenu->addAction(catalogText(entry.id, QString::fromLatin1(entry.fallback)));
+		action->setProperty("tone", entry.tone);
+		resetActions.append(action);
+	}
+	tonesGrid->addWidget(reset, 6, 3, Qt::AlignRight | Qt::AlignBottom);
+	layout->addWidget(tones);
+	layout->addStretch();
+
+	// enableCustomizedColorCtrls + the tones enablement of the original:
+	// tones answer only to an effective dark mode — the Dark radio or Follow
+	// on a dark desktop — and the customized half additionally needs the
+	// Customized tone itself. Swatches always show the real stored colour.
+	const auto customValues = [this] {
+		const auto colors = NppDarkMode::customColors(_preferences);
+		return QList<int>{colors.background, colors.softerBackground, colors.hotBackground, colors.pureBackground,
+			colors.errorBackground, colors.text, colors.darkerText, colors.disabledText, colors.linkText,
+			colors.edge, colors.hotEdge, colors.disabledEdge};
+	};
+	const auto refreshSwatches = [this, pickers, customValues] {
+		const auto values = customValues();
+		for (int field = 0; field < 12; ++field)
+			if (pickers[field])
+				pickers[field]->setStyleSheet(QStringLiteral("background-color: #%1").arg(values[field] & 0xFFFFFF, 6, 16, QLatin1Char('0')));
+	};
+	const auto refreshEnablement = [this, toneRadios, pickers, colorLabels, reset] {
+		const bool darkChosen = NppDarkMode::mode(_preferences) == NppDarkMode::darkMode
+			|| (NppDarkMode::mode(_preferences) == NppDarkMode::followSystem && NppDarkMode::systemDark(_startupPaletteDark));
+		const bool customizedActive = darkChosen && NppDarkMode::tone(_preferences) == NppDarkMode::customizedTone;
+		for (auto *radio : toneRadios)
+			radio->setEnabled(darkChosen);
+		for (auto *picker : pickers)
+			if (picker)
+				picker->setEnabled(customizedActive);
+		for (auto *label : colorLabels)
+			label->setEnabled(customizedActive);
+		reset->setEnabled(customizedActive);
+	};
+	{
+		const QSignalBlocker blockLight(lightRadio), blockDark(darkRadio), blockFollow(followRadio);
+		lightRadio->setChecked(currentMode == NppDarkMode::lightMode);
+		darkRadio->setChecked(currentMode == NppDarkMode::darkMode);
+		followRadio->setChecked(currentMode == NppDarkMode::followSystem);
+		const int activeTone = NppDarkMode::tone(_preferences);
+		for (auto *radio : toneRadios)
+		{
+			const QSignalBlocker block(radio);
+			radio->setChecked(radio->property("tone").toInt() == activeTone);
+		}
+	}
+	refreshSwatches();
+	refreshEnablement();
+
+	const auto applyAndRefresh = [this, refreshSwatches, refreshEnablement] {
+		applyDarkMode();
+		refreshSwatches();
+		refreshEnablement();
+	};
+	connect(lightRadio, &QRadioButton::toggled, page, [this, applyAndRefresh](bool checked) {
+		if (!checked)
+			return;
+		_preferences.setValue(QLatin1String(NppDarkMode::modeKey), NppDarkMode::lightMode);
+		applyAndRefresh();
+	});
+	connect(darkRadio, &QRadioButton::toggled, page, [this, applyAndRefresh](bool checked) {
+		if (!checked)
+			return;
+		_preferences.setValue(QLatin1String(NppDarkMode::modeKey), NppDarkMode::darkMode);
+		applyAndRefresh();
+	});
+	connect(followRadio, &QRadioButton::toggled, page, [this, applyAndRefresh](bool checked) {
+		if (!checked)
+			return;
+		_preferences.setValue(QLatin1String(NppDarkMode::modeKey), NppDarkMode::followSystem);
+		applyAndRefresh();
+	});
+	for (auto *radio : toneRadios)
+		connect(radio, &QRadioButton::toggled, page, [this, radio, applyAndRefresh](bool checked) {
+			if (!checked)
+				return;
+			// The tone radios of the original force dark mode on — unreachable
+			// in practice since they disable outside it; the write itself is
+			// the tone, applied live in the same event turn.
+			_preferences.setValue(QLatin1String(NppDarkMode::toneKey), radio->property("tone").toInt());
+			applyAndRefresh();
+		});
+	for (auto *picker : pickers)
+	{
+		if (!picker)
+			continue;
+		connect(picker, &QPushButton::clicked, page, [this, picker, applyAndRefresh] {
+			const int field = picker->property("colorField").toInt();
+			const auto colors = NppDarkMode::customColors(_preferences);
+			const QList<int> values{colors.background, colors.softerBackground, colors.hotBackground, colors.pureBackground,
+				colors.errorBackground, colors.text, colors.darkerText, colors.disabledText, colors.linkText,
+				colors.edge, colors.hotEdge, colors.disabledEdge};
+			const QColor initial = NppDarkMode::rgb(values[field]);
+			// The ColourPicker of the original: OK applies at once, Cancel
+			// leaves everything exactly as it was.
+			const QColor chosen = QColorDialog::getColor(initial, nullptr, {}, QColorDialog::DontUseNativeDialog);
+			if (!chosen.isValid() || chosen == initial)
+				return;
+			auto updated = colors;
+			const int rgb = static_cast<int>(chosen.rgb() & 0xFFFFFF);
+			switch (field)
+			{
+				case 0: updated.background = rgb; break;
+				case 1: updated.softerBackground = rgb; break;
+				case 2: updated.hotBackground = rgb; break;
+				case 3: updated.pureBackground = rgb; break;
+				case 4: updated.errorBackground = rgb; break;
+				case 5: updated.text = rgb; break;
+				case 6: updated.darkerText = rgb; break;
+				case 7: updated.disabledText = rgb; break;
+				case 8: updated.linkText = rgb; break;
+				case 9: updated.edge = rgb; break;
+				case 10: updated.hotEdge = rgb; break;
+				case 11: updated.disabledEdge = rgb; break;
+			}
+			NppDarkMode::writeCustomColors(_preferences, updated);
+			applyAndRefresh();
+		});
+	}
+	const auto resetToTone = [this, applyAndRefresh](int tone) {
+		// IDD_CUSTOMIZED_RESET_BUTTON / IDD_DROPDOWN_RESET_* of the original:
+		// the custom slot becomes the chosen tone's factory table — the tone
+		// selection itself does not move.
+		NppDarkMode::writeCustomColors(_preferences, NppDarkMode::defaultColors(tone));
+		applyAndRefresh();
+	};
+	connect(reset, &QToolButton::clicked, page, [resetToTone] { resetToTone(NppDarkMode::blackTone); });
+	for (auto *action : resetActions)
+		connect(action, &QAction::triggered, page, [resetToTone, action] { resetToTone(action->property("tone").toInt()); });
+	return page;
+}
+
 void PreviewWindow::addPreferencesMenu()
 {
 	onCommand(IDM_LANGSTYLE_CONFIG_DLG, [this] { showStyleConfigurator(); });
@@ -5841,7 +6259,7 @@ void PreviewWindow::addPreferencesMenu()
 			categories->clear();
 			close->setText(NppUiLanguage::dialog("Preference", IDC_BUTTON_CLOSE));
 			dialog.setWindowTitle(NppUiLanguage::attribute("Preference", "title", "Preferences"));
-			for (const char *section : {"Preference/Global", "Preference/Toolbar", "Preference/Tabbar", "Preference/Scintillas", "Preference/Scintillas2", "Preference/MarginsBorderEdge", "Preference/NewDoc", "Preference/DefaultDir", "Preference/RecentFilesHistory", "Preference/Language", "Preference/Indentation", "Preference/Highlighting",
+			for (const char *section : {"Preference/Global", "Preference/Toolbar", "Preference/Tabbar", "Preference/Scintillas", "Preference/Scintillas2", "Preference/DarkMode", "Preference/MarginsBorderEdge", "Preference/NewDoc", "Preference/DefaultDir", "Preference/RecentFilesHistory", "Preference/Language", "Preference/Indentation", "Preference/Highlighting",
 				"Preference/Searching", "Preference/Backup", "Preference/MultiInstance", "Preference/Print", "Preference/AutoCompletion", "Preference/Delimiter", "Preference/Performance", "Preference/Cloud", "Preference/SearchEngine", "Preference/MISC"})
 				categories->addItem(NppUiLanguage::attribute(section, "title"));
 		auto *general = new QWidget(pages);
@@ -6170,6 +6588,7 @@ void PreviewWindow::addPreferencesMenu()
 				updateEditActions();
 		}));
 		pages->addWidget(multiEditingPage(pages));
+		pages->addWidget(buildDarkModePreferencesPage(pages));
 		pages->addWidget(NppMargins::page(pages, _preferences, [this] { applyMarginsToAll(); }));
 		pages->addWidget(NppNewDocument::page(pages, _preferences));
 		pages->addWidget(NppDefaultDir::page(pages, _preferences));
@@ -10015,6 +10434,8 @@ void PreviewWindow::changeEvent(QEvent *event)
 			if (isMinimized() && !_hiddenToTray && NppSystemTray::minimizeToTray(NppSystemTray::mode(_preferences)))
 				hideToTray();
 		});
+	if (event->type() == QEvent::PaletteChange)
+		queueDarkModeReapply();
 	if (event->type() == QEvent::PaletteChange)
 		QTimer::singleShot(0, this, [this] {
 			for (auto *editor : allPages())
@@ -13929,9 +14350,22 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 	_load(load), _fileLoader(fileLoader), _track(track), _editorGone(editorGone), _forget(forget), _exportSpellings(exportSpellings), _restore(restore), _save(save), _search(search), _matches(matches), _stats(stats), _sort(sort), _menus(menuBar())
 {
 	_workingDir = QDir::currentPath();
+	// The very first step of the dark-mode machinery: snapshot the palette the
+	// desktop itself provided, before anything in this process can override
+	// it — the follow-system heuristic and the restore target both read it.
+	captureSystemPalette();
 	NppUdl::configureFromSettings();
 	NppStyleTheme::Store::instance().configure(QFileInfo(_preferences.fileName()).absolutePath(), QCoreApplication::applicationDirPath(),
-		palette().color(QPalette::Base).lightness() < 128);
+		effectiveDarkMode());
+	// Live from the start: the configured mode decides the palette and the
+	// editor theme of this session without any restart, exactly like the
+	// original reading its DarkMode GUIConfig. The follow-system half
+	// re-resolves on every desktop scheme change — the signal of the style
+	// hints is the WM_SETTINGCHANGE of the original.
+	applyDarkMode();
+	connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this](Qt::ColorScheme) {
+		queueDarkModeReapply();
+	});
 	onCommand(IDM_FILE_NEW, [this] { addDocument(Source::Untitled); });
 	connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
 		if (state == Qt::ApplicationActive)

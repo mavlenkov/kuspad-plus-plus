@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == mute-sounds || $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 || $probe == margins || $probe == document-peeker || $probe == short-title ]]; then
+if [[ $probe == mute-sounds || $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 || $probe == margins || $probe == document-peeker || $probe == short-title || $probe == dark-mode ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -2315,6 +2315,53 @@ if [[ $probe == system-tray ]]; then
     # display: owner alive keeps the hidden state, owner death and owner
     # replacement both restore the window with its unsaved work.
     runs "$(seededi 1)" legacy english tray-fixture.txt
+    exit 0
+fi
+if [[ $probe == dark-mode ]]; then
+    # The Dark Mode regression shapes: page composition in both catalog
+    # languages, live switching with exact tone colors, the customized twelve
+    # with the reset split menu, seeded restarts, follow-system resolution
+    # and the migration of profiles that predate the page.
+    rundm() {
+        local cfg="$1" stage="$2" language="$3"
+        timeout 60s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" PREVIEW_DARKMODE_STAGE="$stage" NPP_UI_LANGUAGE="$language" \
+            "$preview/work/kuspad-plus-plus" -multiInst -nosession unicode.txt
+    }
+    freshdm() { local d; d=$(mktemp -d -p "$case_dir" cfgd.XXXXXX); mkdir -m 700 -p "$d/kuspad-plus-plus"; printf '%s' "$d"; }
+    # The ini validation of Parameters.cpp: tone tables, mode/tone fallbacks,
+    # the customized round-trip through the original attribute names.
+    rundm "$(freshdm)" unit english
+    # Page composition in both catalog languages.
+    for language in english russian; do
+        rundm "$(freshdm)" ui "$language"
+    done
+    # Live switching: exact palette colors of the black/red tones, editor
+    # theme swap, data/undo/selection survival.
+    rundm "$(freshdm)" switch english
+    # The customized twelve: picker cancel/OK, live recoloring, the reset
+    # split button and its seven-entry dropdown.
+    rundm "$(freshdm)" custom english
+    # Seeded dark blue startup: applied before the window, page reads back.
+    restartcfg=$(freshdm)
+    cat > "$restartcfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<'INI'
+[DarkMode]
+Mode=1
+ColorTone=3
+INI
+    rundm "$restartcfg" restart english
+    # Follow-system: live scheme-change resolution in both directions,
+    # pinned modes immune, no recursion.
+    rundm "$(freshdm)" follow english
+    # Migration: a pre-page profile with a user theme keeps it across mode
+    # round trips — the light slot inherits the choice exactly once.
+    migcfg=$(freshdm)
+    cat > "$migcfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<INI
+[Style]
+ThemeFile="$preview/work/themes/Obsidian.xml"
+INI
+    rundm "$migcfg" migration english
+    # The split areas restyle together.
+    rundm "$(freshdm)" both-views english
     exit 0
 fi
 if [[ $probe == short-title ]]; then

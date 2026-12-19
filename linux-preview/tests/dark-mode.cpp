@@ -1,0 +1,522 @@
+// Behavioural probe of IDD_PREFERENCE_SUB_DARKMODE in the port: the mode
+// triad with live application, the seven tones with the exact colors of
+// NppDarkMode.cpp, the customized twelve with the reset split menu, the
+// per-mode editor theme memory, follow-system re-resolution, persistence
+// across restarts and the migration of pre-existing profiles.
+#include "menuCmdID.h"
+#include "ScintillaEditBase.h"
+#include "dark-mode.h"
+#include "style-theme.h"
+#include "ui-language.h"
+
+#include <QApplication>
+#include <QColorDialog>
+#include <QDialog>
+#include <QGroupBox>
+#include <QLabel>
+#include <QListWidget>
+#include <QMainWindow>
+#include <QMenu>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QSettings>
+#include <QStyleHints>
+#include <QTabWidget>
+#include <QTimer>
+#include <QToolButton>
+#include <QTest>
+#include <cstdio>
+
+namespace
+{
+
+void check(bool ok, const char *message)
+{
+	if (!ok)
+		qFatal("DarkMode probe: %s", message);
+}
+
+void pass(const char *message)
+{
+	std::fprintf(stderr, "PASS %s\n", message);
+	std::fflush(stderr);
+	std::exit(0);
+}
+
+void pump(int ms)
+{
+	QTest::qWait(ms);
+}
+
+QSettings settings()
+{
+	return QSettings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
+}
+
+void command(QMainWindow &window, int id)
+{
+	for (auto *item : window.findChildren<QAction *>())
+		if (item->data().toInt() == id && item->isEnabled())
+		{
+			item->trigger();
+			return;
+		}
+	qFatal("DarkMode probe: missing command %d", id);
+}
+
+QMainWindow &window()
+{
+	for (auto *widget : QApplication::topLevelWidgets())
+		if (auto *main = qobject_cast<QMainWindow *>(widget))
+			return *main;
+	qFatal("DarkMode probe: no main window");
+}
+
+QTabWidget *mainTabs(QMainWindow &win)
+{
+	return win.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+}
+
+ScintillaEditBase &editorOf(QMainWindow &win)
+{
+	auto *tabs = mainTabs(win);
+	check(tabs && tabs->currentWidget(), "a current document exists");
+	return *static_cast<ScintillaEditBase *>(tabs->currentWidget());
+}
+
+// The Dark Mode row of the original category order: Editing 2 then Dark Mode
+// then Margins — position 5 of the port's list (0-based).
+void openPreferencesAtRow(QMainWindow &win, int targetRow, const std::function<void(QDialog *)> &body)
+{
+	QTimer::singleShot(0, [targetRow, body] {
+		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		check(dialog, "Preferences opens");
+		auto *list = dialog->findChild<QListWidget *>();
+		check(list && targetRow < list->count(), "category list exists");
+		list->setCurrentRow(targetRow);
+		QCoreApplication::processEvents();
+		body(dialog);
+		dialog->accept();
+		QCoreApplication::processEvents();
+	});
+	command(win, IDM_SETTING_PREFERENCE);
+}
+
+void openPreferencesAtDarkMode(QMainWindow &win, const std::function<void(QDialog *)> &body)
+{
+	QTimer::singleShot(0, [body] {
+		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		check(dialog, "Preferences opens");
+		auto *list = dialog->findChild<QListWidget *>();
+		check(list, "category list exists");
+		bool found = false;
+		for (int row = 0; row < list->count(); ++row)
+			if (list->item(row)->text() == NppUiLanguage::attribute("Preference/DarkMode", "title"))
+			{
+				list->setCurrentRow(row);
+				found = true;
+				break;
+			}
+		check(found, "Dark Mode category exists");
+		QCoreApplication::processEvents();
+		body(dialog);
+		dialog->accept();
+		QCoreApplication::processEvents();
+	});
+	command(win, IDM_SETTING_PREFERENCE);
+}
+
+void closePreferences()
+{
+	if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+		dialog->accept();
+	pump(120);
+}
+
+// ---------- unit: the exact tables and the ini logic ----------
+
+void stageUnit()
+{
+	const auto black = NppDarkMode::defaultColors(NppDarkMode::blackTone);
+	check(black.background == 0x202020 && black.softerBackground == 0x383838 && black.hotBackground == 0x454545,
+		"black tone backgrounds exact");
+	check(black.pureBackground == 0x202020 && black.errorBackground == 0xB00000, "black pure/error exact");
+	check(black.text == 0xE0E0E0 && black.darkerText == 0xC0C0C0 && black.disabledText == 0x808080, "black texts exact");
+	check(black.linkText == 0xFFFF00, "black link exact");
+	check(black.edge == 0x646464 && black.hotEdge == 0x9B9B9B && black.disabledEdge == 0x484848,
+		"black edges exact — the 0x1C1C1C edge offset belongs to the tones, not the black base");
+	const auto red = NppDarkMode::defaultColors(NppDarkMode::redTone);
+	check(red.background == 0x302020 && red.softerBackground == 0x483838 && red.hotBackground == 0x554545,
+		"red tone adds 0x10 to the red lane of the backgrounds");
+	check(red.edge == 0x908080 && red.hotEdge == 0xAB9B9B && red.disabledEdge == 0x584848, "red tone edges exact");
+	check(red.text == black.text && red.errorBackground == black.errorBackground, "tone offsets never touch text/error");
+	const auto blue = NppDarkMode::defaultColors(NppDarkMode::blueTone);
+	check(blue.background == 0x202040 && blue.pureBackground == 0x202040, "blue tone adds 0x20 to the blue lane");
+	const auto purple = NppDarkMode::defaultColors(NppDarkMode::purpleTone);
+	check(purple.background == 0x302040, "purple is red+blue lanes");
+	const auto cyan = NppDarkMode::defaultColors(NppDarkMode::cyanTone);
+	check(cyan.background == 0x203040, "cyan is green+blue lanes");
+	const auto olive = NppDarkMode::defaultColors(NppDarkMode::oliveTone);
+	check(olive.background == 0x303020, "olive is red+green lanes");
+	check(NppDarkMode::defaultColors(NppDarkMode::customizedTone).background == black.background,
+		"customized reads the black default table like the original default branch");
+	check(NppDarkMode::defaultColors(99).background == black.background, "out-of-range tone is black");
+
+	QSettings ini = settings();
+	ini.setValue(QLatin1String(NppDarkMode::toneKey), 7);
+	check(NppDarkMode::tone(ini) == NppDarkMode::blackTone, "tone 7 falls back to black like Parameters.cpp");
+	ini.setValue(QLatin1String(NppDarkMode::toneKey), 32);
+	check(NppDarkMode::tone(ini) == NppDarkMode::customizedTone, "tone 32 is customized");
+	ini.remove(QLatin1String(NppDarkMode::toneKey));
+
+	check(NppDarkMode::mode(ini) == NppDarkMode::followSystem, "absent mode key means follow-system — the pre-page profile behaviour");
+	ini.setValue(QLatin1String(NppDarkMode::modeKey), 99);
+	check(NppDarkMode::mode(ini) == NppDarkMode::followSystem, "out-of-range mode falls back to follow-system");
+	ini.setValue(QLatin1String(NppDarkMode::modeKey), 1);
+	check(NppDarkMode::mode(ini) == NppDarkMode::darkMode, "mode 1 is dark");
+	ini.remove(QLatin1String(NppDarkMode::modeKey));
+
+	auto custom = NppDarkMode::defaultColors(NppDarkMode::redTone);
+	NppDarkMode::writeCustomColors(ini, custom);
+	const auto readBack = NppDarkMode::customColors(ini);
+	check(readBack.background == custom.background && readBack.hotEdge == custom.hotEdge && readBack.errorBackground == custom.errorBackground,
+		"customized twelve round-trip through the original attribute names");
+	check(ini.contains(QStringLiteral("DarkMode/CustomColorMain")) && ini.contains(QStringLiteral("DarkMode/CustomColorEdge")),
+		"the ini keys carry the GUIConfig attribute names of the original");
+	ini.remove(QStringLiteral("DarkMode"));
+	pass("unit: exact tone tables, ini validation of Parameters.cpp, customized round-trip");
+}
+
+// ---------- ui: page composition in the catalog languages ----------
+
+static QSize darkPageHint;
+static QSize generalPageHint;
+
+
+void stageUi()
+{
+	auto &win = window();
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		auto *light = dialog->findChild<QRadioButton *>(QStringLiteral("darkModeLight"));
+		auto *dark = dialog->findChild<QRadioButton *>(QStringLiteral("darkModeDark"));
+		auto *follow = dialog->findChild<QRadioButton *>(QStringLiteral("darkModeFollow"));
+		check(light && dark && follow, "the mode triad exists");
+		check(light->text() == NppUiLanguage::dialog("Preference/DarkMode", IDC_RADIO_DARKMODE_LIGHTMODE), "light caption from the catalog");
+		check(dark->text() == NppUiLanguage::dialog("Preference/DarkMode", IDC_RADIO_DARKMODE_DARKMODE), "dark caption from the catalog");
+		check(!follow->text().contains(QStringLiteral("Windows")), "the follow caption never binds Windows on Linux");
+		const QString expected7133 = QString(NppUiLanguage::dialog("Preference/DarkMode", IDC_RADIO_DARKMODE_FOLLOWWINDOWS)).replace(QStringLiteral("Windows"), QStringLiteral("system"));
+		check(follow->text() == expected7133, "follow caption is the catalog 7133 with only the binding adapted");
+		for (int tone : {0, 1, 2, 3, 4, 5, 6})
+			check(dialog->findChild<QRadioButton *>(QStringLiteral("darkModeTone%1").arg(tone)), "tone radio exists");
+		check(dialog->findChild<QRadioButton *>(QStringLiteral("darkModeToneCustomized")), "customized radio exists");
+		for (int index = 1; index <= 12; ++index)
+		{
+			check(dialog->findChild<QPushButton *>(QStringLiteral("darkModeColor%1").arg(index)), "twelve swatches exist");
+			auto *label = dialog->findChild<QLabel *>(QStringLiteral("darkModeColorLabel%1").arg(index));
+			check(label && !label->text().isEmpty(), "twelve labels exist with text");
+			check(label->sizeHint().width() > 10, "labels are not collapsed");
+		}
+		auto *reset = dialog->findChild<QToolButton *>(QStringLiteral("darkModeReset"));
+		check(reset && reset->menu(), "reset split button exists with a menu");
+		check(reset->menu()->actions().size() == 7, "the reset menu has the seven tones of the original");
+		check(reset->menu()->actions().first()->text() == NppUiLanguage::dialog("Preference/DarkMode", 7102),
+			"the first reset entry is Black like IDD_CUSTOMIZED_RESET_BUTTON");
+		// Factory state of a fresh profile: follow-system checked, tones
+		// answer the effective desktop darkness of the test harness (light).
+		check(follow->isChecked(), "a fresh profile follows the system");
+		check(!dialog->findChild<QRadioButton *>(QStringLiteral("darkModeTone0"))->isEnabled()
+			|| NppDarkMode::systemDark(false), "tones disable outside an effective dark mode");
+		check(reset->text() == NppUiLanguage::dialog("Preference/DarkMode", IDD_CUSTOMIZED_RESET_BUTTON), "reset caption from the catalog");
+		for (int tone : {0, 1, 2, 3, 4, 5, 6})
+		{
+			auto *toneRadio = dialog->findChild<QRadioButton *>(QStringLiteral("darkModeTone%1").arg(tone));
+			check(!toneRadio->text().isEmpty() && toneRadio->sizeHint().width() < 200, "tone captions stay short");
+		}
+		// Small-screen fitness, measured honestly: the reference is the same
+		// dialog standing on its first (long accepted) category — the Dark
+		// Mode page must not push the dialog beyond what the settings already
+		// are, and the absolute ceiling keeps it inside a 1024x768 desktop
+		// with its title bar and panels. QLabel size hints are the full
+		// untruncated captions — nothing is clipped by construction of the
+		// layouts, so the page either fits or the dialog grows, which is
+		// exactly what is bounded here.
+		darkPageHint = dialog->sizeHint();
+	});
+	openPreferencesAtRow(win, 0, [](QDialog *dialog) {
+		generalPageHint = dialog->sizeHint();
+	});
+	check(darkPageHint.width() <= generalPageHint.width() + 60 && darkPageHint.height() <= generalPageHint.height() + 60,
+		qPrintable(QStringLiteral("the page does not outgrow the existing settings dialog (dark %1x%2 vs first page %3x%4)")
+			.arg(darkPageHint.width()).arg(darkPageHint.height()).arg(generalPageHint.width()).arg(generalPageHint.height())));
+	check(darkPageHint.width() <= 980 && darkPageHint.height() <= 700,
+		qPrintable(QStringLiteral("the dialog stays inside a small 1024x768 desktop (%1x%2)").arg(darkPageHint.width()).arg(darkPageHint.height())));
+	pass("ui: page composition, catalog captions of both languages, factory enablement, small-screen fitness");
+}
+
+// ---------- switch: live application without restart ----------
+
+void stageSwitch()
+{
+	auto &win = window();
+	auto &editor = editorOf(win);
+	// Dirty state, selection and undo depth the mode switch must not touch.
+	const auto initialLength = editor.send(SCI_GETLENGTH);
+	editor.send(SCI_INSERTTEXT, 0, reinterpret_cast<sptr_t>("darkmode-probe"));
+	editor.send(SCI_SETSEL, 0, 4);
+	pump(80);
+	const auto lightBack = editor.send(SCI_STYLEGETBACK, STYLE_DEFAULT);
+	const QPalette lightPalette = qApp->palette();
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeDark"))->click();
+	});
+	pump(300);
+	check(settings().value(QLatin1String(NppDarkMode::modeKey)).toInt() == NppDarkMode::darkMode, "the dark radio writes the mode live");
+	const QPalette dark = qApp->palette();
+	check(dark.color(QPalette::Window).rgb() == 0xFF202020, "Window role is the dialog background of the black tone");
+	check(dark.color(QPalette::Base).rgb() == 0xFF202020, "Base role is the content background");
+	check(dark.color(QPalette::Highlight).rgb() == 0xFF454545, "Highlight is the hot track item");
+	check(dark.color(QPalette::Text).rgb() == 0xFFE0E0E0, "Text role is the tone text");
+	check(dark.color(QPalette::Disabled, QPalette::Text).rgb() == 0xFF808080, "disabled text exact");
+	check(dark.color(QPalette::Link).rgb() == 0xFFFFFF00, "link exact");
+	const auto darkBack = editor.send(SCI_STYLEGETBACK, STYLE_DEFAULT);
+	check(darkBack != lightBack, "the editor restyles live into the dark theme");
+	check(NppStyleTheme::Store::instance().active.path.endsWith(QStringLiteral("DarkModeDefault.xml")),
+		"the dark slot theme is DarkModeDefault.xml like the original default");
+	check(editor.send(SCI_GETSELECTIONSTART) == 0 && editor.send(SCI_GETSELECTIONEND) == 4, "selection survives the mode switch");
+	{
+		const auto length = editor.send(SCI_GETLENGTH);
+		QByteArray content(length + 1, 0);
+		editor.send(SCI_GETTEXT, length + 1, reinterpret_cast<sptr_t>(content.data()));
+		check(content.startsWith("darkmode-probe"), "document bytes survive the mode switch");
+	}
+	editor.send(SCI_UNDO);
+	pump(60);
+	check(editor.send(SCI_GETLENGTH) == initialLength, "undo survives the mode switch — history depth intact");
+	editor.send(SCI_REDO);
+	pump(60);
+	// Tone switching live: red tone backgrounds shift exactly by the offset.
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeTone1"))->click();
+	});
+	pump(250);
+	check(qApp->palette().color(QPalette::Window).rgb() == 0xFF302020, "red tone applies live with the exact offset");
+	check(settings().value(QLatin1String(NppDarkMode::toneKey)).toInt() == 1, "the tone writes live");
+	// Back to light: the startup palette returns, the editor theme follows.
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeLight"))->click();
+	});
+	pump(300);
+	check(qApp->palette().color(QPalette::Window) == lightPalette.color(QPalette::Window),
+		"the light radio restores the pre-override palette");
+	check(editor.send(SCI_STYLEGETBACK, STYLE_DEFAULT) == lightBack, "the editor is back in the light theme");
+	pass("switch: live palette with exact tone colors, theme swap, data/undo/selection intact");
+}
+
+// ---------- custom: pickers, reset split menu, cancel ----------
+
+void stageCustom()
+{
+	auto &win = window();
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeDark"))->click();
+		pump(150);
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeToneCustomized"))->click();
+	});
+	pump(250);
+	check(settings().value(QLatin1String(NppDarkMode::toneKey)).toInt() == NppDarkMode::customizedTone, "customized tone writes");
+	// The picker dialog: Cancel leaves everything exactly as it was.
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		auto *picker = dialog->findChild<QPushButton *>(QStringLiteral("darkModeColor1"));
+		check(picker && picker->isEnabled(), "the content background swatch is enabled under customized");
+		QTimer::singleShot(0, [] {
+			auto *chooser = qobject_cast<QColorDialog *>(QApplication::activeModalWidget());
+			check(chooser, "the colour dialog opens");
+			chooser->reject();
+		});
+		picker->click();
+		pump(200);
+	});
+	check(!settings().contains(QStringLiteral("DarkMode/CustomColorMain")), "cancel writes nothing, exactly like ColourPicker");
+	// OK with a real color: drive the dialog to a chosen value and accept.
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		auto *picker = dialog->findChild<QPushButton *>(QStringLiteral("darkModeColor1"));
+		QTimer::singleShot(0, [] {
+			auto *chooser = qobject_cast<QColorDialog *>(QApplication::activeModalWidget());
+			check(chooser, "the colour dialog opens for the OK path");
+			chooser->setCurrentColor(QColor(0x12, 0x34, 0x56));
+			chooser->accept();
+		});
+		picker->click();
+		pump(250);
+	});
+	check(settings().value(QStringLiteral("DarkMode/CustomColorMain")).toLongLong() == 0x123456, "OK writes the picked color live");
+	check(qApp->palette().color(QPalette::Base).rgb() == 0xFF123456, "the customized content background recolors the palette live");
+	// The reset split button: the main press resets to black defaults.
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		dialog->findChild<QToolButton *>(QStringLiteral("darkModeReset"))->click();
+	});
+	pump(200);
+	check(settings().value(QStringLiteral("DarkMode/CustomColorMain")).toLongLong() == 0x202020, "reset restores the black content background");
+	check(qApp->palette().color(QPalette::Base).rgb() == 0xFF202020, "reset applies live");
+	// The dropdown entries reset to their own tone: Red for entry 2.
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		auto *reset = dialog->findChild<QToolButton *>(QStringLiteral("darkModeReset"));
+		reset->menu()->actions().at(1)->trigger(); // Red
+	});
+	pump(200);
+	check(settings().value(QStringLiteral("DarkMode/CustomColorMain")).toLongLong() == 0x302020, "the dropdown Red entry resets to the red table");
+	check(qApp->palette().color(QPalette::Base).rgb() == 0xFF302020, "the dropdown reset applies live");
+	pass("custom: picker cancel/OK, live recoloring, reset button and dropdown tones");
+}
+
+// ---------- restart: seeded startup state ----------
+
+void stageRestart()
+{
+	auto &win = window();
+	// The seeded ini of the harness: dark mode, blue tone. Everything must be
+	// applied before the first window is visible — no restart step anywhere.
+	check(qApp->palette().color(QPalette::Window).rgb() == 0xFF202040, "a seeded dark blue profile starts in the blue tone");
+	check(qApp->palette().color(QPalette::Text).rgb() == 0xFFE0E0E0, "seeded startup texts");
+	check(NppStyleTheme::Store::instance().active.path.endsWith(QStringLiteral("DarkModeDefault.xml")),
+		"the dark editor theme applies at startup");
+	auto &editor = editorOf(win);
+	const auto back = editor.send(SCI_STYLEGETBACK, STYLE_DEFAULT);
+	check(back != 0xFFFFFF, "the editor is dark at startup");
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		check(dialog->findChild<QRadioButton *>(QStringLiteral("darkModeDark"))->isChecked(), "the dark radio reads back");
+		check(dialog->findChild<QRadioButton *>(QStringLiteral("darkModeTone3"))->isChecked(), "the blue tone reads back");
+		auto *picker = dialog->findChild<QPushButton *>(QStringLiteral("darkModeColor1"));
+		check(picker && !picker->isEnabled(), "non-customized tones keep the swatches disabled");
+	});
+	pass("restart: seeded mode/tone fully applied at startup, page reads back");
+}
+
+// ---------- follow: desktop scheme changes resolve live ----------
+
+void stageFollow()
+{
+	auto &win = window();
+	// Fresh profile — follow is the default. The generic test platform cannot
+	// report a color scheme at all (QStyleHints stays Unknown and even the
+	// explicit setter does not stick — verified by spike), so the desktop
+	// change is simulated through the channel that is real on Linux: the
+	// platform theme pushing a new application palette.
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		check(dialog->findChild<QRadioButton *>(QStringLiteral("darkModeFollow"))->isChecked(), "follow reads back in a fresh profile");
+	});
+	const QPalette before = qApp->palette();
+	QPalette systemWentDark = before;
+	systemWentDark.setColor(QPalette::Window, QColor(0x30, 0x30, 0x30));
+	systemWentDark.setColor(QPalette::Base, QColor(0x25, 0x25, 0x25));
+	qApp->setPalette(systemWentDark);
+	pump(400);
+	check(qApp->palette().color(QPalette::Window).rgb() == 0xFF202020,
+		"the desktop going dark applies the tone palette without any restart");
+	check(NppStyleTheme::Store::instance().active.path.endsWith(QStringLiteral("DarkModeDefault.xml")),
+		"the editor theme follows the desktop into dark");
+	qApp->setPalette(before);
+	pump(400);
+	check(qApp->palette().color(QPalette::Window) == before.color(QPalette::Window),
+		"the desktop going light restores the pre-override palette");
+	check(!NppStyleTheme::Store::instance().active.path.endsWith(QStringLiteral("DarkModeDefault.xml")),
+		"the editor theme follows the desktop back into light");
+	// A pinned mode never answers the desktop: the machinery leaves the
+	// arriving palette exactly as it is, no tone colors anywhere.
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeLight"))->click();
+	});
+	pump(150);
+	qApp->setPalette(systemWentDark);
+	pump(350);
+	check(qApp->palette().color(QPalette::Window).rgb() == 0xFF303030,
+		"a pinned light mode never rewrites the desktop palette with tone colors");
+	qApp->setPalette(before);
+	pump(150);
+	pass("follow: live palette-channel resolution both ways without recursion, pinned modes immune");
+}
+
+// ---------- migration: a pre-existing profile keeps its theme ----------
+
+void stageMigration()
+{
+	auto &win = window();
+	// The harness seeded Style/ThemeFile with an installed bank theme and no
+	// dark-mode keys at all — the profile of a user from before the page.
+	check(NppStyleTheme::Store::instance().active.path.endsWith(QStringLiteral("Obsidian.xml")),
+		"the seeded user theme is active at startup");
+	// Switching to dark and back must return the USER's theme, never a factory
+	// reset — the slot of the light mode inherits the pre-existing choice once.
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeDark"))->click();
+	});
+	pump(300);
+	check(NppStyleTheme::Store::instance().active.path.endsWith(QStringLiteral("DarkModeDefault.xml")),
+		"dark applies the dark slot theme");
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeLight"))->click();
+	});
+	pump(300);
+	check(NppStyleTheme::Store::instance().active.path.endsWith(QStringLiteral("Obsidian.xml")),
+		"the user's own theme comes back with the light mode — no factory reset");
+	check(settings().value(QLatin1String(NppDarkMode::lightThemeKey)).toString() == QStringLiteral("Obsidian.xml"),
+		"the light slot inherited the pre-existing choice once");
+	pass("migration: pre-existing user theme survives mode round trips, slot inherited");
+}
+
+// ---------- both views: the split areas restyle together ----------
+
+void stageBothViews()
+{
+	auto &win = window();
+	// Move the document into the second view, then switch modes: both areas
+	// answer the same restyle, the shared document is never rewritten.
+	command(win, IDM_VIEW_GOTO_ANOTHER_VIEW);
+	pump(250);
+	int editors = 0;
+	for (auto *tabs : win.findChildren<QTabWidget *>())
+		for (int i = 0; i < tabs->count(); ++i)
+			if (qobject_cast<ScintillaEditBase *>(tabs->widget(i)))
+				++editors;
+	check(editors >= 1, "the split view probe has editors");
+	const auto before = editorOf(win).send(SCI_STYLEGETBACK, STYLE_DEFAULT);
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeDark"))->click();
+	});
+	pump(300);
+	for (auto *tabs : win.findChildren<QTabWidget *>())
+		for (int i = 0; i < tabs->count(); ++i)
+			if (auto *editor = qobject_cast<ScintillaEditBase *>(tabs->widget(i)))
+				check(editor->send(SCI_STYLEGETBACK, STYLE_DEFAULT) != before || tabs->count() == 0,
+					"every view restyles into the dark theme");
+	pass("both-views: the split areas restyle together");
+}
+
+void schedule()
+{
+	QTimer::singleShot(2200, [] {
+		const QByteArray stage = qgetenv("PREVIEW_DARKMODE_STAGE");
+		auto &win = window();
+		if (stage == "unit")
+			stageUnit();
+		else if (stage == "ui")
+			stageUi();
+		else if (stage == "switch")
+			stageSwitch();
+		else if (stage == "custom")
+			stageCustom();
+		else if (stage == "restart")
+			stageRestart();
+		else if (stage == "follow")
+			stageFollow();
+		else if (stage == "migration")
+			stageMigration();
+		else if (stage == "both-views")
+			stageBothViews();
+		else
+			qFatal("DarkMode probe: unknown stage %s", stage.constData());
+	});
+}
+
+} // namespace
+Q_COREAPP_STARTUP_FUNCTION(schedule)

@@ -386,6 +386,17 @@ private:
 				}
 			}
 			_status->setText(status);
+			// The error colour of the Dark Mode tones: the not-found feedback
+			// is the one error surface the port owns, so the field background
+			// answers the customized colour for real instead of the setting
+			// being a dead write. Only an effective dark mode tints — the
+			// light palette keeps its own error-less look, exactly like the
+			// original where the colour belongs to the dark machinery.
+			const QByteArray darkKey = qApp ? qApp->property("nppDarkErrorBackground").toByteArray() : QByteArray();
+			if (result.start < 0 && !darkKey.isEmpty())
+				_field->setStyleSheet(QStringLiteral("background-color: %1").arg(QString::fromLatin1(darkKey)));
+			else
+				_field->setStyleSheet(QString());
 		}
 		if (_highlightAll->isChecked() && !bytes.isEmpty())
 			NppIncrementalFind::highlight(*view, bytes, matchCase());

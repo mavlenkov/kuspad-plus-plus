@@ -72,6 +72,7 @@ python3 -B "$preview/tests/run-native-lifecycle.py"
 "$preview/tests/documents.sh" mute-sounds
 "$preview/tests/documents.sh" short-title
 "$preview/tests/documents.sh" system-tray
+"$preview/tests/documents.sh" dark-mode
 "$preview/tests/documents.sh" smart-highlight
 "$preview/tests/documents.sh" tag-match
 "$preview/tests/documents.sh" clickable-link
