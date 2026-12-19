@@ -23,6 +23,12 @@ void schedule()
 					StyleProbe::overrideStage(*window);
 				else if (stage == "override2")
 					StyleProbe::overrideRestart(*window);
+				else if (stage == "override-conflict")
+					StyleProbe::overrideConflictStage(*window);
+				else if (stage == "override-conflict2")
+					StyleProbe::overrideConflictResolve(*window);
+				else if (stage == "override-conflict3")
+					StyleProbe::overrideConflictSaved(*window);
 				else
 					StyleProbe::setup(*window);
 				QApplication::processEvents();

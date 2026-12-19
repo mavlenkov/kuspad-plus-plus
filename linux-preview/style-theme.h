@@ -14,6 +14,8 @@
 #include <QUuid>
 #include <QtXml/QDomDocument>
 
+#include <array>
+
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -564,21 +566,139 @@ inline GlobalOverride globalOverrideFlags()
 	return liveGlobalOverride();
 }
 
+inline constexpr std::array<const char *, 7> globalOverrideKeyNames = {
+	"fg", "bg", "font", "fontSize", "bold", "italic", "underline"
+};
+
+inline QString globalOverrideKey(const char *name)
+{
+	return QStringLiteral("Style/GlobalOverride/") + QString::fromLatin1(name);
+}
+
+inline void assignGlobalOverride(GlobalOverride &flags, int index, bool value)
+{
+	switch (index)
+	{
+	case 0: flags.fg = value; break;
+	case 1: flags.bg = value; break;
+	case 2: flags.font = value; break;
+	case 3: flags.fontSize = value; break;
+	case 4: flags.bold = value; break;
+	case 5: flags.italic = value; break;
+	case 6: flags.underline = value; break;
+	}
+}
+
+inline bool globalOverrideMember(const GlobalOverride &flags, int index)
+{
+	switch (index)
+	{
+	case 0: return flags.fg;
+	case 1: return flags.bg;
+	case 2: return flags.font;
+	case 3: return flags.fontSize;
+	case 4: return flags.bold;
+	case 5: return flags.italic;
+	case 6: return flags.underline;
+	}
+	return false;
+}
+
+// The exact persisted state, presence included: a key that was never written
+// is NOT the same as a key holding false, because the rollback after a
+// refused or reverted save owes the profile the absence itself — restoring
+// false where nothing stood would be a write of its own.
+struct GlobalOverrideIniState
+{
+	GlobalOverride values;
+	std::array<bool, 7> present{};
+};
+
+// The pre-save truth is parsed from the file BYTES, never the QSettings
+// cache: the cache is blind to a concurrent instance rewriting the profile,
+// and a rollback built from it would restore values that are not on the
+// disk anymore — a clobber of foreign parallel edits of its own.
+inline GlobalOverrideIniState captureGlobalOverrideIni()
+{
+	const QSettings probe(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+	GlobalOverrideIniState state;
+	QFile file(probe.fileName());
+	if (!file.open(QIODevice::ReadOnly))
+		return state;
+	bool inStyle = false;
+	const QList<QByteArray> lines = file.readAll().split('\n');
+	for (const QByteArray &raw : lines)
+	{
+		const QByteArray line = raw.trimmed();
+		if (line.startsWith('['))
+		{
+			inStyle = line == "[Style]";
+			continue;
+		}
+		if (!inStyle)
+			continue;
+		for (int i = 0; i < 7; ++i)
+		{
+			const QByteArray needle = QByteArray("GlobalOverride\\") + globalOverrideKeyNames[i] + "=";
+			if (line.startsWith(needle))
+			{
+				state.present[i] = true;
+				assignGlobalOverride(state.values, i, line.mid(needle.size()).trimmed() == "true");
+			}
+		}
+	}
+	return state;
+}
+
 // Returns false when the profile refused the write — the caller must not
 // pretend the flags were saved: the original never has a silent success
 // either, its config write failure surfaces at the same point.
 inline bool writeGlobalOverrideFlags(const GlobalOverride &flags)
 {
 	QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
-	settings.setValue(QStringLiteral("Style/GlobalOverride/fg"), flags.fg);
-	settings.setValue(QStringLiteral("Style/GlobalOverride/bg"), flags.bg);
-	settings.setValue(QStringLiteral("Style/GlobalOverride/font"), flags.font);
-	settings.setValue(QStringLiteral("Style/GlobalOverride/fontSize"), flags.fontSize);
-	settings.setValue(QStringLiteral("Style/GlobalOverride/bold"), flags.bold);
-	settings.setValue(QStringLiteral("Style/GlobalOverride/italic"), flags.italic);
-	settings.setValue(QStringLiteral("Style/GlobalOverride/underline"), flags.underline);
+	for (int i = 0; i < 7; ++i)
+		settings.setValue(globalOverrideKey(globalOverrideKeyNames[i]), globalOverrideMember(flags, i));
 	settings.sync();
 	return settings.status() == QSettings::NoError;
+}
+
+// Best-effort exact restore of a captured state: present keys go back to
+// their values, absent keys are removed again. Crucially this mutates the
+// SAME cache any later QSettings flush writes from, so values the disk
+// refused can never resurrect when the permissions come back.
+inline bool restoreGlobalOverrideIni(const GlobalOverrideIniState &state)
+{
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+	for (int i = 0; i < 7; ++i)
+	{
+		const QString key = globalOverrideKey(globalOverrideKeyNames[i]);
+		if (state.present[i])
+			settings.setValue(key, globalOverrideMember(state.values, i));
+		else
+			settings.remove(key);
+	}
+	settings.sync();
+	return settings.status() == QSettings::NoError;
+}
+
+// The honest verification reads the file bytes and parses them directly —
+// never the shared QSettings cache, which reports even values the disk
+// refused. Qt serializes the nested keys as GlobalOverride\fg=true under
+// [Style]; anything else means the write did not land.
+inline bool verifyGlobalOverrideOnDisk(const GlobalOverride &flags)
+{
+	const QSettings probe(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+	QFile file(probe.fileName());
+	if (!file.open(QIODevice::ReadOnly))
+		return false;
+	const QByteArray bytes = file.readAll();
+	for (int i = 0; i < 7; ++i)
+	{
+		const QByteArray needle = QByteArray("GlobalOverride\\") + globalOverrideKeyNames[i] + (globalOverrideMember(flags, i) ? "=true" : "=false");
+		if (!bytes.contains(needle))
+			return false;
+	}
+	return true;
 }
 
 // ScintillaEditView::setStyle of the original, merge half: EVERY style sent

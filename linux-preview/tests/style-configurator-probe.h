@@ -676,6 +676,18 @@ inline void overrideStage(QMainWindow &window)
 		const QString iniPath = probe.fileName();
 		const QByteArray iniBytes = fileBytes(iniPath);
 		check(!iniBytes.contains("italic=true"), "the refused flag never reached the ini bytes");
+		// Resurrection probe: with the permissions back, an unrelated write
+		// flushes the whole shared QSettings cache. The rollback must have
+		// scrubbed the rejected value from it — otherwise it silently lands
+		// NOW, long after the user was told nothing was saved.
+		{
+			QSettings unrelated(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+			unrelated.setValue(QStringLiteral("Style/probeResurrect"), 1);
+			unrelated.sync();
+			check(unrelated.status() == QSettings::NoError, "the unrelated flush itself succeeds once writable");
+		}
+		check(!fileBytes(iniPath).contains("italic=true"),
+			"the rejected flag never resurrects through the shared cache after the permissions return");
 	}
 
 	// Nothing about the document itself ever moved.
@@ -738,6 +750,112 @@ inline void overrideRestart(QMainWindow &window)
 	// the ini keys are the only persistence and the theme XML is byte-stable.
 	check(iniFlag("Style/GlobalOverride/fg"), "the fg flag persisted across the restart");
 	std::fprintf(stderr, "PASS global override restart persistence\n");
+}
+
+// --- 79b: the conflicted theme save must not leave the flags behind ---
+// One profile, three launches. Foreign stylers.xml appears AFTER the dialog
+// opened; the conflicted Save is answered and cancelled; the ini owes the
+// exact prior absence of every key, the foreign bytes are untouched.
+
+inline QString styleIniPath()
+{
+	const QSettings probe(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+	return probe.fileName();
+}
+
+inline void overrideConflictStage(QMainWindow &window)
+{
+	auto &page = editor(window);
+	const int normalFore = int(page.send(SCI_STYLEGETFORE, 4));
+	const int forcedFgDefault = xmlColour("FFFF80");
+	check(normalFore != forcedFgDefault, "the fixture starts without any forced colour");
+	const QString iniPath = styleIniPath();
+	const QString foreignPath = QFileInfo(iniPath).absolutePath() + QStringLiteral("/stylers.xml");
+	check(!QFile::exists(foreignPath), "the fixture starts without a user stylers.xml");
+	// The foreign file must be a valid full theme: the SAME path is the active
+	// theme at startup, so garbage here would break the restart for the wrong
+	// reason. Copy the installed default and append a legal trailing comment.
+	QByteArray foreignBytes;
+	{
+		QFile installed(QCoreApplication::applicationDirPath() + QStringLiteral("/stylers.xml"));
+		check(installed.open(QIODevice::ReadOnly), "read the installed default theme for the foreign fixture");
+		foreignBytes = installed.readAll() + "\n<!-- foreign parallel bytes -->\n";
+	}
+	bool refusalSeen = false;
+	withDialog(window, [&](QDialog &dialog) {
+		chooseStyle(dialog, QString(), QStringLiteral("Global override"));
+		dialog.findChild<QCheckBox *>(QStringLiteral("overrideForceForeground"))->setChecked(true);
+		dialog.findChild<QCheckBox *>(QStringLiteral("overrideForceBackground"))->setChecked(true);
+		QApplication::processEvents();
+		check(int(page.send(SCI_STYLEGETFORE, 4)) == forcedFgDefault, "the preview forces the colour in memory");
+		// The foreign write happens strictly AFTER the dialog captured its
+		// baseline — the exact reported conflict.
+		writeFile(foreignPath, foreignBytes);
+		QTimer::singleShot(120, [&] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			check(box, "the conflicted theme save shows the refusal warning");
+			if (box)
+				check(!box->text().isEmpty(), "the refusal warning carries the localized text: " + box->text());
+			box->button(QMessageBox::Ok)->click();
+			refusalSeen = true;
+		});
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(refusalSeen, "the conflict warning was answered");
+		check(dialog.isVisible(), "a conflicted save keeps the configurator open — no false success");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	QApplication::processEvents();
+	// The independent proof reads the bytes: not one GlobalOverride key may
+	// survive — the fixture profile never had them, so presence itself is
+	// the bug, regardless of values.
+	const QByteArray iniBytes = fileBytes(iniPath);
+	check(!iniBytes.contains("GlobalOverride"), "the conflicted save leaves not a single override key in the ini bytes");
+	check(fileBytes(foreignPath) == foreignBytes, "Cancel rolls nothing foreign back — the external XML is byte-identical");
+	check(int(page.send(SCI_STYLEGETFORE, 4)) == normalFore, "the in-memory preview is fully reverted by Cancel");
+	std::fprintf(stderr, "PASS override conflict rollback\n");
+}
+
+inline void overrideConflictResolve(QMainWindow &window)
+{
+	// Second launch, foreign XML still present: the regression itself — no
+	// premature colours, because the ini was never polluted.
+	auto &page = editor(window);
+	const int normalFore = int(page.send(SCI_STYLEGETFORE, 4));
+	const int forcedFgDefault = xmlColour("FFFF80");
+	check(normalFore != forcedFgDefault, "the restart after the conflicted save shows NO premature override colours");
+	const QString iniPath = styleIniPath();
+	check(!fileBytes(iniPath).contains("GlobalOverride"), "the ini on disk still carries no override keys at the restart");
+	const QString foreignPath = QFileInfo(iniPath).absolutePath() + QStringLiteral("/stylers.xml");
+	check(QFile::exists(foreignPath), "the foreign XML survived the restart");
+	// Resolve the conflict the way a user would — remove the foreign file —
+	// then repeat the exact same Save. It must succeed cleanly now.
+	check(QFile::remove(foreignPath), "the user resolves the conflict by removing the foreign file");
+	withDialog(window, [&](QDialog &dialog) {
+		chooseStyle(dialog, QString(), QStringLiteral("Global override"));
+		auto *fgBox = dialog.findChild<QCheckBox *>(QStringLiteral("overrideForceForeground"));
+		check(!fgBox->isChecked(), "the reopened dialog reflects the true absence of the flags");
+		fgBox->setChecked(true);
+		QApplication::processEvents();
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(!dialog.isVisible(), "the repeated Save after the resolution succeeds and closes the dialog");
+	});
+	QApplication::processEvents();
+	check(fileBytes(iniPath).contains("GlobalOverride\\fg=true"), "the repeated save persists the fg flag — byte proof");
+	check(int(page.send(SCI_STYLEGETFORE, 4)) == forcedFgDefault, "the repeated save applies the force live");
+	std::fprintf(stderr, "PASS override conflict resolve and repeat save\n");
+}
+
+inline void overrideConflictSaved(QMainWindow &window)
+{
+	// Third launch: the repeated save persisted exactly what it should —
+	// the force is active at startup, no more and no less.
+	auto &page = editor(window);
+	const int forcedFgDefault = xmlColour("FFFF80");
+	check(int(page.send(SCI_STYLEGETFORE, 4)) == forcedFgDefault, "the repeated save survives the restart as the only force");
+	check(fileBytes(styleIniPath()).contains("GlobalOverride\\fg=true"), "the ini bytes still carry exactly the saved flag");
+	std::fprintf(stderr, "PASS override conflict saved restart\n");
 }
 
 inline void setup(QMainWindow &window)

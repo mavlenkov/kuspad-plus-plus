@@ -600,22 +600,46 @@ private:
 	void saveAndClose()
 	{
 		liveApply();
-		// The flags are configuration, not theme: this is the one moment they
-		// reach the profile. A refused write is no success — report it with
-		// the same surface as a theme failure and keep the dialog open.
-		if (!(NppStyleTheme::liveGlobalOverride() == NppStyleTheme::iniGlobalOverrideFlags())
-			&& !NppStyleTheme::writeGlobalOverrideFlags(NppStyleTheme::liveGlobalOverride()))
+		// The flags and the theme are one user intent: neither store may keep
+		// a partially accepted edit. The exact pre-save ini state — presence
+		// of every key included — is captured first; the flags are written
+		// with byte-level verification, and ANY later failure restores that
+		// state, so a conflicted theme never leaves the flags behind and a
+		// refused write never resurrects from the QSettings cache.
+		const auto priorIni = NppStyleTheme::captureGlobalOverrideIni();
+		const bool flagsDirty = !(NppStyleTheme::liveGlobalOverride() == priorIni.values);
+		bool flagsPersisted = false;
+		const auto rollbackFlags = [&] {
+			if (flagsPersisted || flagsDirty)
+				NppStyleTheme::restoreGlobalOverrideIni(priorIni);
+		};
+		if (flagsDirty)
 		{
-			const QSettings probe(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
-			QMessageBox::warning(this, NppUiLanguage::message("FileLockedWarning", "title", QStringLiteral("Save failed")),
-				QStringLiteral("Cannot write the override flags to %1").arg(probe.fileName()));
-			return;
+			if (!NppStyleTheme::writeGlobalOverrideFlags(NppStyleTheme::liveGlobalOverride())
+				|| !NppStyleTheme::verifyGlobalOverrideOnDisk(NppStyleTheme::liveGlobalOverride()))
+			{
+				// The disk proof failed even if the status claimed otherwise:
+				// rollback the cache now — the next flush of anything else
+				// must serialize the prior state, not the rejected values.
+				NppStyleTheme::restoreGlobalOverrideIni(priorIni);
+				const QSettings probe(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+				QString text = NppUiLanguage::port("style.override-write-error").arg(probe.fileName());
+				if (text.isEmpty() || text == probe.fileName())
+					text = QStringLiteral("The global override flags could not be written to %1. Nothing was saved.").arg(probe.fileName());
+				QMessageBox::warning(this, NppUiLanguage::message("FileLockedWarning", "title", QStringLiteral("Save failed")), text);
+				return;
+			}
+			flagsPersisted = true;
 		}
 		QString error;
 		auto &store = NppStyleTheme::Store::instance();
 		NppStyleTheme::Store::SaveFailure failure = NppStyleTheme::Store::SaveFailure::none;
 		if (!store.saveActive(_theme->currentText(), &error, &failure))
 		{
+			// The theme half refused: the user intent is aborted as a whole,
+			// so the flags return to the exact pre-save state as well —
+			// Cancel afterwards owes nothing and undoes nothing foreign.
+			rollbackFlags();
 			showSaveFailure(this, _theme->currentText(), error, failure);
 			return;
 		}

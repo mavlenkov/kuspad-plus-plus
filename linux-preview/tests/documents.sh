@@ -1542,6 +1542,18 @@ MINIUDL
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp sample.mini
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$ovcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=override2 \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp sample.mini
+
+        # 79b conflict rollback: own profile, three launches — conflicted
+        # save refused and cancelled, restart without premature colours,
+        # resolution and a repeated save that persists exactly the intent.
+        ovccfg="$case_dir/stylecfg-ovconflict-$language"
+        mkdir -p "$ovccfg"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$ovccfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=override-conflict \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$ovccfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=override-conflict2 \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$ovccfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=override-conflict3 \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
     done
     exit 0
 fi
