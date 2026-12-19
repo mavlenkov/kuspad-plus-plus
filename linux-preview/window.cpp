@@ -2484,7 +2484,10 @@ void PreviewWindow::updateCaption(DocumentPage *page, bool dirty)
 			view->setTabToolTip(index, page->doc->path.isEmpty() ? page->name() : page->doc->path);
 		}
 	if (currentDocument() && page->doc == currentDocument()->doc)
-		setWindowModified(dirty);
+		// The manually composed caption carries the modification mark itself,
+		// so the savepoint change must retitle — typing, undo back to the
+		// savepoint, redo and saving all reach this through savePointChanged.
+		updateWindowTitle(currentDocument());
 }
 
 QString firstLineTitle(ScintillaEditBase &page)
@@ -2646,8 +2649,23 @@ void PreviewWindow::updateWindowTitle(DocumentPage *page)
 	auto title = page->doc->source == Source::File
 		? NppShortTitle::captionPath(QDir::toNativeSeparators(page->doc->path), NppShortTitle::enabled(_preferences))
 		: page->name();
-	title.replace("[*]", "[*][*]"); // Escape literal Qt modification markers in file names.
-	setWindowTitle("[*]" + title + " — " + NppUiLanguage::port("app.title"));
+	// qt_setWindowTitle_helperHelper of qwidget.cpp processes every "[*]"
+	// series of the title: an odd-count series loses its last marker to the
+	// modification substitution — even when no placeholder was ever intended
+	// — while every even-count series collapses pairwise into literal
+	// markers. No template with the real "[*]" placeholder can therefore
+	// render a name that itself starts with "[*]" — the prefix series merges
+	// and pairs left-to-right — so the caption is composed manually with the
+	// star ahead of the document part and then escaped as a whole: doubling
+	// every "[*]" of the final string makes every series even, and the Qt
+	// helper collapses it back into exactly the intended caption — star,
+	// literal markers and all, in both modes. isWindowModified below keeps
+	// carrying the dirty state for everything else; updateCaption refreshes
+	// this caption on every savepoint change, so the star follows typing,
+	// undo, redo and saving without any tab switch.
+	auto caption = (page->isDirty() ? QStringLiteral("*") : QString()) + title + " — " + NppUiLanguage::port("app.title");
+	caption.replace("[*]", "[*][*]"); // Qt-helper inversion: even series collapse back to the exact literals.
+	setWindowTitle(caption);
 	setWindowModified(page->isDirty());
 }
 

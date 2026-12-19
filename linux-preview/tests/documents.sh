@@ -2260,6 +2260,12 @@ if [[ $probe == short-title ]]; then
     printf 'beta shared\n' > b/shared.txt
     printf 'unicode content\n' > "uni-имя-файла.txt"
     printf 'bracket content\n' > 'bracket[*]name.txt'
+    # The leading-marker regression shapes: a name starting with one literal
+    # marker, a repeated pair and a middle marker inside a marked directory.
+    printf 'leading\n' > '[*]начало.txt'
+    printf 'repeated\n' > '[*][*]двойной.txt'
+    mkdir -p 'd[*]ir'
+    printf 'middle\n' > 'd[*]ir/mid[*]name.txt'
     runs() {
         local cfg="$1" stage="$2" language="$3"
         shift 3
@@ -2275,6 +2281,8 @@ if [[ $probe == short-title ]]; then
     runs "$(freshs)" unit english second.txt
     # The integration pass: full/short captions of every document kind.
     runs "$(freshs)" behave english a/shared.txt b/shared.txt "uni-имя-файла.txt" 'bracket[*]name.txt'
+    # The exact native captions of the literal-marker names, clean and dirty.
+    runs "$(freshs)" markers english '[*]начало.txt' '[*][*]двойной.txt' 'd[*]ir/mid[*]name.txt'
     # The behave pass renamed the first fixture away — restore it for the
     # startup-caption checks.
     printf 'alpha shared\n' > a/shared.txt
