@@ -1826,6 +1826,107 @@ inline void extKeywordsRefuse(QMainWindow &window)
 	std::fprintf(stderr, "PASS ext keywords write refusal\n");
 }
 
+// Row selection by occurrence — same-name WordsStyle rows of a hand-written
+// theme are addressed positionally, so the probe must be able to pick the
+// second one.
+inline void chooseStyleAt(QDialog &dialog, const QString &language, const QString &style, int occurrence)
+{
+	auto *languages = dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"));
+	auto *styles = dialog.findChild<QListWidget *>(QStringLiteral("styleList"));
+	check(languages && styles, "language and style selectors exist");
+	const int languageIndex = languages->findData(language);
+	check(languageIndex >= 0, "language listed: " + language);
+	languages->setCurrentIndex(languageIndex);
+	QApplication::processEvents();
+	for (int row = 0; row < styles->count(); ++row)
+		if (styles->item(row)->text() == style && occurrence-- == 0)
+		{
+			styles->setCurrentRow(row);
+			QApplication::processEvents();
+			return;
+		}
+	qFatal("Style Configurator: style occurrence missing %s", qPrintable(style));
+}
+
+// 80-fix, harness-crafted profile: python BEFORE cpp in document order with
+// BOTH naming confext, two instre1 rows orderfirst-then-ordersecond, two
+// same-name DUPROW rows and a mixed-content MIXEDROW (comment + foreign
+// element + CDATA + shadowed plain text).
+inline void extKeyOrderStage(QMainWindow &window)
+{
+	// SortLexersInAlphabeticalOrder of the original: ascending desc with no
+	// influence of document or hash order — cpp ("C++") beats python even
+	// though python sits earlier in this XML.
+	check(Languages::detect(QStringLiteral("x.confext")) == IDM_LANG_CPP,
+		"the ext conflict resolves alphabetically by desc, not by XML order");
+	const int instre1 = NppStyleTheme::keywordClassIndex(QStringLiteral("instre1"));
+	const QString activeKeywords = NppStyleTheme::Store::instance().lexerKeywords(QStringLiteral("cpp"), instre1);
+	check(activeKeywords == QStringLiteral("ordersecond"),
+		"the LAST shared-keywordClass row in document order wins, got: " + activeKeywords);
+	auto &page = editor(window);
+	const sptr_t secondPos = insertAndColourise(page, "ordersecond");
+	check(page.send(SCI_GETSTYLEAT, secondPos) == 5,
+		QStringLiteral("the winning row keywords style the document, got %1").arg(page.send(SCI_GETSTYLEAT, secondPos)));
+	const sptr_t firstPos = insertAndColourise(page, "orderfirst");
+	check(page.send(SCI_GETSTYLEAT, firstPos) != 5,
+		"the overwritten earlier row contributes no keywords — overwrite semantics of the original");
+	bool saved = false;
+	withDialog(window, [&](QDialog &dialog) {
+		auto *userExt = dialog.findChild<QLineEdit *>(QStringLiteral("userExt"));
+		auto *userKeywords = dialog.findChild<QLineEdit *>(QStringLiteral("userKeywords"));
+		// Preview-time priority: python entered first, cpp second — the
+		// alphabetical desc order decides, never the order of entry.
+		chooseStyle(dialog, QStringLiteral("python"), QStringLiteral("DEFAULT"));
+		typeLine(userExt, QStringLiteral("confext zzc"));
+		check(Languages::detect(QStringLiteral("x.zzc")) == IDM_LANG_PYTHON, "the sole python binding detects in preview");
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("INSTRUCTION WORD"));
+		typeLine(userExt, QStringLiteral("confext zzc"));
+		check(Languages::detect(QStringLiteral("x.zzc")) == IDM_LANG_CPP, "cpp wins the conflict even entered second — deterministic preview");
+		check(Languages::detect(QStringLiteral("x.confext")) == IDM_LANG_CPP, "the crafted conflict still resolves to cpp in preview");
+		// Same-name rows edit positionally: the second row shows its own
+		// payload, editing it never touches the first.
+		chooseStyleAt(dialog, QStringLiteral("cpp"), QStringLiteral("DUPROW"), 1);
+		check(userKeywords->text() == QStringLiteral("dupsecond"), "the second same-name row shows its OWN keywords, got: " + userKeywords->text());
+		typeLine(userKeywords, QStringLiteral("dupedited"));
+		chooseStyleAt(dialog, QStringLiteral("cpp"), QStringLiteral("DUPROW"), 0);
+		check(userKeywords->text() == QStringLiteral("dupfirst"), "the first same-name row is not clobbered by the edit of the second");
+		// Mixed content: only the first text-type child is the payload —
+		// never the comment, never the foreign element descendant text.
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("MIXEDROW"));
+		check(userKeywords->text() == QStringLiteral("mixedcdata"), "the mixed row payload is the first text-type child only, got: " + userKeywords->text());
+		typeLine(userKeywords, QStringLiteral("mixededited"));
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(!dialog.isVisible(), "the ordering save closes cleanly");
+		saved = true;
+	});
+	check(saved, "the ordering driver ran");
+	const QByteArray xml = fileBytes(profileDir() + QStringLiteral("/stylers.xml"));
+	check(xml.count("dupfirst") == 1 && xml.count("dupedited") == 1 && !xml.contains("dupsecond"),
+		"the positional edit persisted exactly on the second same-name row");
+	check(xml.contains("mixed-comment"), "the comment inside the mixed row survives the edit");
+	check(xml.contains("ForeignStyle") && xml.contains("foreignpayload"), "the foreign child element and its payload survive verbatim");
+	check(xml.count("mixededited") == 1 && !xml.contains("mixedcdata") && !xml.contains("shadowedtext"),
+		"exactly one new text payload — CDATA and shadowed text are replaced, never duplicated");
+	check(Languages::detect(QStringLiteral("x.confext")) == IDM_LANG_CPP, "the conflict resolution is stable after the save");
+	check(Languages::detect(QStringLiteral("x.zzc")) == IDM_LANG_CPP, "the preview priority persisted");
+	std::fprintf(stderr, "PASS ext keywords ordering\n");
+}
+
+inline void extKeyOrderRestart(QMainWindow &window)
+{
+	check(Languages::detect(QStringLiteral("x.confext")) == IDM_LANG_CPP, "the conflict resolution survives the restart");
+	check(Languages::detect(QStringLiteral("x.zzc")) == IDM_LANG_CPP, "the entered conflict survives the restart");
+	const int instre1 = NppStyleTheme::keywordClassIndex(QStringLiteral("instre1"));
+	check(NppStyleTheme::Store::instance().lexerKeywords(QStringLiteral("cpp"), instre1) == QStringLiteral("ordersecond"),
+		"the document-order keyword winner survives the restart");
+	auto &page = editor(window);
+	const sptr_t pos = insertAndColourise(page, "ordersecond");
+	check(page.send(SCI_GETSTYLEAT, pos) == 5,
+		QStringLiteral("the winning keywords style a fresh document after the restart, got %1").arg(page.send(SCI_GETSTYLEAT, pos)));
+	std::fprintf(stderr, "PASS ext keywords ordering restart\n");
+}
+
 inline void setup(QMainWindow &window)
 {
 	const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";

@@ -1714,6 +1714,46 @@ TYPEEOF
         mkdir -p "$ercfg/kuspad-plus-plus/themes"
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$ercfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=ext-keyrefuse \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 80-fix: deterministic ordering — a crafted stylers.xml with python
+        # before cpp, both naming confext; two instre1 rows, same-name rows
+        # and a mixed-content row.
+        okcfg="$case_dir/stylecfg-extorder-$language"
+        mkdir -p "$okcfg/kuspad-plus-plus"
+        cp -- "$preview/work/stylers.xml" "$okcfg/kuspad-plus-plus/stylers.xml"
+        python3 - "$okcfg/kuspad-plus-plus/stylers.xml" <<'PYORDER'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+data = path.read_text(encoding="utf-8")
+# Both cpp and python name confext; python moves BEFORE cpp in document
+# order — the alphabetical desc priority must still hand the win to cpp.
+data = data.replace('<LexerType name="cpp" desc="C++" ext=""', '<LexerType name="cpp" desc="C++" ext="confext"', 1)
+data = data.replace('<LexerType name="python" desc="Python" ext=""', '<LexerType name="python" desc="Python" ext="confext"', 1)
+python_start = data.index('<LexerType name="python"')
+python_end = data.index('</LexerType>', python_start) + len('</LexerType>')
+python_block = data[python_start:python_end]
+data = data[:python_start] + data[python_end:]
+cpp_start = data.index('<LexerType name="cpp"')
+data = data[:cpp_start] + python_block + '\n        ' + data[cpp_start:]
+# Positions shifted with the insertion — recompute against the moved cpp.
+cpp_start = data.index('<LexerType name="cpp"')
+# Two instre1 rows: the LAST in document order must win the class.
+# Two same-name rows and one mixed-content row exercise positional editing.
+crafted = ('<WordsStyle name="CRAFTED FIRST" styleID="18" fgColor="0000FF" bgColor="FFFFFF" fontStyle="0" keywordClass="instre1">orderfirst</WordsStyle>\n'
+           '            <WordsStyle name="CRAFTED SECOND" styleID="19" fgColor="0000FF" bgColor="FFFFFF" fontStyle="0" keywordClass="instre1">ordersecond</WordsStyle>\n'
+           '            <WordsStyle name="DUPROW" styleID="20" fgColor="0000FF" bgColor="FFFFFF" fontStyle="0" keywordClass="instre2">dupfirst</WordsStyle>\n'
+           '            <WordsStyle name="DUPROW" styleID="21" fgColor="0000FF" bgColor="FFFFFF" fontStyle="0" keywordClass="instre2">dupsecond</WordsStyle>\n'
+           '            <WordsStyle name="MIXEDROW" styleID="22" fgColor="0000FF" bgColor="FFFFFF" fontStyle="0" keywordClass="instre2"><!--mixed-comment--><ForeignStyle keep="yes">foreignpayload</ForeignStyle><![CDATA[mixedcdata]]>shadowedtext</WordsStyle>\n'
+           '        </LexerType>')
+cpp_end = data.index('</LexerType>', cpp_start)
+data = data[:cpp_end] + crafted + data[cpp_end + len('</LexerType>'):]
+path.write_text(data, encoding="utf-8")
+PYORDER
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$okcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=ext-keyorder \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$okcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=ext-keyorder2 \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
     done
     exit 0
 fi

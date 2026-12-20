@@ -11,6 +11,7 @@
 #include <QTemporaryFile>
 #include <QSaveFile>
 #include <QSettings>
+#include <algorithm>
 #include <QStringList>
 #include <QUuid>
 #include <QtXml/QDomDocument>
@@ -104,6 +105,11 @@ struct Theme
 	// original LexerStyler (space separated, empty when the row never got
 	// one). It is user data of the theme XML exactly like the keywords text.
 	QHash<QString, QString> lexerExts;
+	// The desc attribute of every LexerType — the display name the original
+	// SortLexersInAlphabeticalOrder compares. Needed wherever a scan over
+	// lexers must be deterministic: QHash iteration order is random per
+	// process, the original order never is.
+	QHash<QString, QString> lexerDescs;
 	bool valid = false;
 };
 
@@ -161,6 +167,20 @@ inline QString normalized(const QString &name)
 	return name.trimmed().toCaseFolded();
 }
 
+// NppXml::firstChild + getValue of the original keyword load, kept honest:
+// the keyword payload of a WordsStyle is the value of its FIRST text-type
+// child node (text or CDATA). QDomElement::text() is never acceptable here —
+// it concatenates every descendant text, so a comment-adjacent payload, a
+// hand-written foreign child element or extra CDATA sections would silently
+// join the user keyword list and round-trip into it on the next edit.
+inline QString wordsStyleText(const QDomElement &element)
+{
+	for (auto node = element.firstChild(); !node.isNull(); node = node.nextSibling())
+		if (node.isText() || node.isCDATASection())
+			return node.nodeValue();
+	return {};
+}
+
 inline void readStyle(XmlStyle &style, const QDomElement &element)
 {
 	style.name = element.attribute(QStringLiteral("name"));
@@ -176,7 +196,7 @@ inline void readStyle(XmlStyle &style, const QDomElement &element)
 	style.keywordClass = keywordClassIndex(element.attribute(QStringLiteral("keywordClass")));
 	// makeStyle consumes only non-empty WordsStyle text as the user-keyword
 	// prefix; the element itself is otherwise left untouched in the XML.
-	style.keywords = element.text();
+	style.keywords = wordsStyleText(element);
 	// Keep the raw colour even when a colorStyle bit is off. Upstream uses the
 	// bit only at application time for lexer styles; most GlobalStyles widgets
 	// read the stored colour directly regardless of that bit.
@@ -202,6 +222,7 @@ inline bool parseDocument(const QDomDocument &document, Theme &theme)
 		if (theme.lexers.contains(lexerName))
 			continue;
 		theme.lexerExts.insert(lexerName, lexer.attribute(QStringLiteral("ext")));
+		theme.lexerDescs.insert(lexerName, lexer.attribute(QStringLiteral("desc")));
 		auto &styles = theme.lexers[lexerName];
 		for (auto element = lexer.firstChildElement(QStringLiteral("WordsStyle")); !element.isNull(); element = element.nextSiblingElement(QStringLiteral("WordsStyle")))
 		{
@@ -454,13 +475,27 @@ struct Store
 
 	QString lexerKeywords(const QString &language, int keywordClass) const
 	{
-		const auto group = active.lexers.constFind(language);
-		if (group == active.lexers.constEnd())
-			return {};
+		// makeStyle of the original walks the lexer styles in XML document
+		// order and keywordArray[class] = keywords OVERWRITES — with several
+		// WordsStyle rows sharing one keywordClass the LAST row in document
+		// order wins. The styleID hash has no order at all (QHash iteration
+		// is random per process), so the scan runs on the document itself.
+		const auto group = active.document.documentElement().firstChildElement(QStringLiteral("LexerStyles"));
+		QDomElement lexer;
+		for (auto candidate = group.firstChildElement(QStringLiteral("LexerType")); !candidate.isNull(); candidate = candidate.nextSiblingElement(QStringLiteral("LexerType")))
+			if (!candidate.attribute(QStringLiteral("name")).compare(language, Qt::CaseInsensitive))
+			{
+				lexer = candidate;
+				break;
+			}
 		QString result;
-		for (const auto &style : group.value())
-			if (style.keywordClass == keywordClass && !style.keywords.isEmpty())
-				result = style.keywords;
+		for (auto element = lexer.firstChildElement(QStringLiteral("WordsStyle")); !element.isNull(); element = element.nextSiblingElement(QStringLiteral("WordsStyle")))
+			if (keywordClassIndex(element.attribute(QStringLiteral("keywordClass"))) == keywordClass)
+			{
+				const QString keywords = wordsStyleText(element);
+				if (!keywords.isEmpty())
+					result = keywords;
+			}
 		return result;
 	}
 
@@ -480,10 +515,27 @@ struct Store
 	{
 		if (!active.valid || extension.isEmpty())
 			return {};
-		for (auto it = active.lexerExts.constBegin(); it != active.lexerExts.constEnd(); ++it)
-			for (const auto &word : it.value().split(QLatin1Char(' '), Qt::SkipEmptyParts))
+		// getLangFromExt scans the lexer array sorted ONCE at load by
+		// SortLexersInAlphabeticalOrder: ascending by desc with "Search
+		// result" pinned last. Iterating the QHash instead made every
+		// conflict a per-process coin toss (the cs = C++/Python split of
+		// the acceptance test). QChar-wise QString comparison is the
+		// original wcscmp ordering; equal descs break by lexer name so the
+		// result never depends on hash order.
+		QStringList names = active.lexerExts.keys();
+		std::sort(names.begin(), names.end(), [this](const QString &a, const QString &b) {
+			const QString da = active.lexerDescs.value(a), db = active.lexerDescs.value(b);
+			const bool sa = da == QLatin1String("Search result"), sb = db == QLatin1String("Search result");
+			if (sa != sb)
+				return sb;
+			if (da != db)
+				return da < db;
+			return a < b;
+		});
+		for (const auto &name : names)
+			for (const auto &word : active.lexerExts.value(name).split(QLatin1Char(' '), Qt::SkipEmptyParts))
 				if (!word.compare(extension, Qt::CaseInsensitive))
-					return it.key();
+					return name;
 		return {};
 	}
 

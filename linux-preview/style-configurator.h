@@ -350,12 +350,14 @@ public:
 			// IS the user keyword list — replaced wholesale, whitespace exactly
 			// as typed, and the change is a GENERAL_CHANGE restyle of every
 			// open document at once.
-			// Every existing text node goes (the row owes exactly one text
-			// payload — the typed list); foreign child elements, should a
-			// hand-edited XML carry any, are never the keyboard row's victim.
+			// Every existing text-type node goes — text AND CDATA, or a saved
+			// CDATA payload would silently duplicate the typed list on the
+			// next save (the row owes exactly one text payload). Foreign
+			// child elements and comments, should a hand-edited XML carry
+			// any, are never the keyboard row's victim.
 			QList<QDomNode> texts;
 			for (auto node = element.firstChild(); !node.isNull(); node = node.nextSibling())
-				if (node.isText())
+				if (node.isText() || node.isCDATASection())
 					texts.append(node);
 			for (const auto &node : texts)
 				element.removeChild(node);
@@ -556,19 +558,23 @@ private:
 		if (global)
 		{
 			const auto group = _working.documentElement().firstChildElement(QStringLiteral("GlobalStyles"));
+			int position = 0;
 			for (auto element = group.firstChildElement(QStringLiteral("WidgetStyle")); !element.isNull(); element = element.nextSiblingElement(QStringLiteral("WidgetStyle")))
 			{
 				auto *item = new QListWidgetItem(element.attribute(QStringLiteral("name")), _styles);
 				item->setData(Qt::UserRole, true);
+				item->setData(Qt::UserRole + 1, position++);
 			}
 		}
 		else
 		{
 			const auto lexer = findLexer(_working, _languages->currentData().toString());
+			int position = 0;
 			for (auto element = lexer.firstChildElement(QStringLiteral("WordsStyle")); !element.isNull(); element = element.nextSiblingElement(QStringLiteral("WordsStyle")))
 			{
 				auto *item = new QListWidgetItem(element.attribute(QStringLiteral("name")), _styles);
 				item->setData(Qt::UserRole, false);
+				item->setData(Qt::UserRole + 1, position++);
 			}
 		}
 		_loading = false;
@@ -674,7 +680,7 @@ private:
 					break;
 				}
 			_defKeywords->setText(defaults);
-			_userKeywords->setText(element.text());
+			_userKeywords->setText(NppStyleTheme::wordsStyleText(element));
 		}
 		_loading = false;
 	}
@@ -683,7 +689,17 @@ private:
 	{
 		if (!_styles->currentItem())
 			return {};
-		return findStyleElement(_working, _styles->currentItem()->data(Qt::UserRole).toBool(), _languages->currentData().toString(), _styles->currentItem()->text());
+		// Address the row by its POSITION among the same-tag siblings, never
+		// by name: a hand-written theme may carry two WordsStyle rows of one
+		// name, and the original edits exactly the row the user selected.
+		const bool global = _styles->currentItem()->data(Qt::UserRole).toBool();
+		int position = _styles->currentItem()->data(Qt::UserRole + 1).toInt();
+		const auto parent = global ? _working.documentElement().firstChildElement(QStringLiteral("GlobalStyles")) : findLexer(_working, _languages->currentData().toString());
+		const auto tag = global ? QStringLiteral("WidgetStyle") : QStringLiteral("WordsStyle");
+		for (auto element = parent.firstChildElement(tag); !element.isNull(); element = element.nextSiblingElement(tag))
+			if (position-- == 0)
+				return element;
+		return {};
 	}
 
 	enum EditPart { editForeground = 1, editBackground = 2, editFontName = 4, editFontSize = 8, editFontStyle = 16 };

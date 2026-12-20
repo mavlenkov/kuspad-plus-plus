@@ -75,6 +75,10 @@ void schedule()
 					StyleProbe::extKeywordsCancel(*window);
 				else if (stage == "ext-keyrefuse")
 					StyleProbe::extKeywordsRefuse(*window);
+				else if (stage == "ext-keyorder")
+					StyleProbe::extKeyOrderStage(*window);
+				else if (stage == "ext-keyorder2")
+					StyleProbe::extKeyOrderRestart(*window);
 				else
 					StyleProbe::setup(*window);
 				QApplication::processEvents();
