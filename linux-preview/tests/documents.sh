@@ -1798,6 +1798,68 @@ UDLORDER
         mkdir -p "$transcfg"
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$transcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=transparency \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 82: model merge — a crafted OLD user stylers.xml (modelDate 20200101,
+        # javascript.js lexer and cpp PREPROCESSOR row deleted, cpp NUMBER
+        # bgColor dropped, Line-number-margin widget deleted, user colour/
+        # keywords/ext customizations plus foreign content) must gain the
+        # missing pieces in memory while every byte on disk stays untouched
+        # until the explicit save.
+        mdcfg="$case_dir/stylecfg-modelmerge-$language"
+        mkdir -p "$mdcfg/kuspad-plus-plus"
+        cp -- "$preview/work/stylers.xml" "$mdcfg/kuspad-plus-plus/stylers.xml"
+        python3 - "$mdcfg/kuspad-plus-plus/stylers.xml" <<'PYMERGE'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+data = path.read_text(encoding="utf-8")
+data = data.replace('modelDate="20261117"', 'modelDate="20200101"', 1)
+assert 'modelDate="20200101"' in data
+# Delete the whole javascript.js lexer — the clone-back test.
+js_start = data.index('<LexerType name="javascript.js"')
+js_end = data.index('</LexerType>', js_start) + len('</LexerType>')
+data = data[:js_start] + data[js_end:]
+# Delete the cpp PREPROCESSOR row — the row-clone test. Every cpp-row
+# edit is anchored inside the cpp block: identical rows exist in other
+# lexers and an unanchored replace would hit those first.
+cpp_at = data.index('<LexerType name="cpp"')
+cpp_end0 = data.index('</LexerType>', cpp_at)
+pre_row = '<WordsStyle name="PREPROCESSOR" styleID="9" fgColor="804000" bgColor="FFFFFF" fontName="" fontStyle="0" fontSize="" />'
+pre_at = data.index(pre_row, cpp_at)
+assert pre_at < cpp_end0
+data = data[:pre_at] + data[pre_at + len(pre_row):]
+# Drop bgColor from cpp NUMBER — the attribute re-add test.
+cpp_at = data.index('<LexerType name="cpp"')
+cpp_end0 = data.index('</LexerType>', cpp_at)
+num_row = '<WordsStyle name="NUMBER" styleID="4" fgColor="FF8000" bgColor="FFFFFF" fontName="" fontStyle="0" fontSize="" />'
+num_at = data.index(num_row, cpp_at)
+assert num_at < cpp_end0
+data = (data[:num_at]
+    + '<WordsStyle name="NUMBER" styleID="4" fgColor="FF8000" fontName="" fontStyle="0" fontSize="" />'
+    + data[num_at + len(num_row):])
+# Customize the cpp INSTRUCTION WORD colour and carry user keyword text.
+cpp_at = data.index('<LexerType name="cpp"')
+ins_row = '<WordsStyle name="INSTRUCTION WORD" styleID="5" fgColor="0000FF" bgColor="FFFFFF" fontName="" fontStyle="1" fontSize="" keywordClass="instre1" />'
+ins_at = data.index(ins_row, cpp_at)
+data = (data[:ins_at]
+    + '<WordsStyle name="INSTRUCTION WORD" styleID="5" fgColor="C0FFEE" bgColor="FFFFFF" fontName="" fontStyle="1" fontSize="" keywordClass="instre1">mergecustomkey</WordsStyle>'
+    + data[ins_at + len(ins_row):])
+# User extension on the cpp lexer itself.
+data = data.replace('<LexerType name="cpp" desc="C++" ext="">', '<LexerType name="cpp" desc="C++" ext="mergeext">', 1)
+# Foreign unknown content inside the cpp lexer.
+cpp_end = data.index('</LexerType>', cpp_at)
+data = data[:cpp_end] + '<ForeignMerge keep="yes">foreignMergePayload</ForeignMerge>\n        ' + data[cpp_end:]
+# Delete the Line number margin widget — the widget clone-back test.
+widget_row_at = data.index('<WidgetStyle name="Line number margin"')
+widget_row_end = data.index('/>', widget_row_at) + 2
+data = data[:widget_row_at] + data[widget_row_end:]
+path.write_text(data, encoding="utf-8")
+(path.parent.parent / 'crafted-copy.xml').write_text(data, encoding="utf-8")
+PYMERGE
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$mdcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=model-merge \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$mdcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=model-merge2 \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
     done
     exit 0
 fi

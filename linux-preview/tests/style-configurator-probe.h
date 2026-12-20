@@ -2336,6 +2336,278 @@ inline void transparencyDesktopStage(QMainWindow &window)
 	std::puts("PASS transparency desktop sync sequence");
 }
 
+
+// --- Stage 82: updateFromModelXml — the in-memory model merge -------------
+
+// Direct synthetic-unit coverage of the merge function itself: gating
+// matrix, destructive-input robustness and the preservation rules. All of
+// it runs against hand-built documents, so no installation file is ever
+// involved.
+inline void modelMergeUnits()
+{
+	using NppStyleTheme::mergeModelStylesXml;
+	const auto makeDocs = [](QDomDocument &user, QDomDocument &model, const QByteArray &userXml, const QByteArray &modelXml) {
+		check(bool(user.setContent(userXml)), "unit user xml parses");
+		check(bool(model.setContent(modelXml)), "unit model xml parses");
+	};
+	const QByteArray modelXml =
+		"<NotepadPlus modelDate=\"20261117\"><LexerStyles>"
+		"<LexerType name=\"cpp\" desc=\"C++\" ext=\"\"><WordsStyle name=\"INSTRUCTION WORD\" styleID=\"5\" fgColor=\"0000FF\" bgColor=\"FFFFFF\" fontStyle=\"1\" keywordClass=\"instre1\" /><WordsStyle name=\"PREPROCESSOR\" styleID=\"9\" fgColor=\"804000\" bgColor=\"FFFFFF\" fontStyle=\"0\" /></LexerType>"
+		"</LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"000000\" bgColor=\"FFFFFF\" /><WidgetStyle name=\"Line number margin\" styleID=\"33\" fgColor=\"808080\" bgColor=\"E4E4E4\" /></GlobalStyles></NotepadPlus>";
+
+	// Gate: user already current or newer — absolutely nothing changes.
+	for (const char *date : {"20261117", "20261118", "99999999"})
+	{
+		QDomDocument user, model;
+		makeDocs(user, model, QByteArray("<NotepadPlus modelDate=\"") + date + "\"><LexerStyles /><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"000000\" bgColor=\"FFFFFF\" /></GlobalStyles></NotepadPlus>", modelXml);
+		const QByteArray before = user.toString(2).toUtf8();
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		check(user.toString(2).toUtf8() == before, QByteArray("current/future modelDate gates the merge completely, date ") + date);
+	}
+	// Gate: a model without modelDate never updates anything.
+	{
+		QDomDocument user, model;
+		makeDocs(user, model, "<NotepadPlus><LexerStyles /><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>",
+			"<NotepadPlus><LexerStyles><LexerType name=\"cpp\" desc=\"C++\" ext=\"\" /></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>");
+		const QByteArray before = user.toString(2).toUtf8();
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		check(user.toString(2).toUtf8() == before, "a modelDate-less model never merges");
+	}
+	// Broken/empty model documents are quiet no-ops.
+	{
+		QDomDocument user, emptyModel, garbage;
+		makeDocs(user, emptyModel, "<NotepadPlus><LexerStyles /><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>", modelXml);
+		garbage.setContent(QByteArray("not xml at all"));
+		const QByteArray before = user.toString(2).toUtf8();
+		mergeModelStylesXml(user, QDomDocument(), QStringLiteral("/tmp/x/stylers.xml"));
+		mergeModelStylesXml(user, garbage, QStringLiteral("/tmp/x/stylers.xml"));
+		check(user.toString(2).toUtf8() == before, "absent/garbage model documents never merge");
+	}
+	// Upstream rule: without the GlobalStyles pair nothing merges — not even lexers.
+	{
+		QDomDocument user, model;
+		makeDocs(user, model, "<NotepadPlus><LexerStyles /></NotepadPlus>", modelXml);
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		check(user.documentElement().firstChildElement(QStringLiteral("LexerStyles")).firstChildElement(QStringLiteral("LexerType")).isNull(),
+			"missing user GlobalStyles blocks even the lexer merge — upstream fidelity");
+	}
+	// Blank-is-intentional: a deliberately emptied attribute is user data.
+	{
+		QDomDocument user, model;
+		makeDocs(user, model,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles><LexerType name=\"cpp\" desc=\"C++\" ext=\"userext\"><WordsStyle name=\"INSTRUCTION WORD\" styleID=\"5\" fgColor=\"\" bgColor=\"A0A0A0\" keywordClass=\"instre1\">userkeys</WordsStyle></LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"000000\" bgColor=\"FFFFFF\" /></GlobalStyles></NotepadPlus>", modelXml);
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		const auto lexer = user.documentElement().firstChildElement(QStringLiteral("LexerStyles")).firstChildElement(QStringLiteral("LexerType"));
+		const auto row = lexer.firstChildElement(QStringLiteral("WordsStyle"));
+		check(row.attribute(QStringLiteral("fgColor")).isEmpty() && row.hasAttribute(QStringLiteral("fgColor")), "the intentionally blank fgColor stays blank");
+		check(row.attribute(QStringLiteral("bgColor")) == QStringLiteral("A0A0A0"), "user colours are never overwritten");
+		check(row.attribute(QStringLiteral("fontStyle")) == QStringLiteral("1"), "the missing attribute is added from the model");
+		check(row.text() == QStringLiteral("userkeys"), "user keyword text is never overwritten");
+		check(lexer.attribute(QStringLiteral("ext")) == QStringLiteral("userext"), "the user ext of an existing lexer is never overwritten — upstream does not merge lexer-level attributes");
+		// Cloned rows carry their model keyword text verbatim.
+		const auto cloned = lexer.lastChildElement(QStringLiteral("WordsStyle"));
+		check(cloned.attribute(QStringLiteral("styleID")) == QStringLiteral("9"), "the missing row is cloned");
+		check(user.documentElement().attribute(QStringLiteral("modelDate")) == QStringLiteral("20261117"), "the merge stamps the user document in memory");
+		// Idempotency: a second merge is a perfect no-op.
+		const QByteArray once = user.toString(2).toUtf8();
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		check(user.toString(2).toUtf8() == once, "the merge is idempotent");
+	}
+	// Last-write-wins on duplicate styleID rows — the upstream std::map rule.
+	{
+		QDomDocument user, model;
+		makeDocs(user, model,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles><LexerType name=\"cpp\" desc=\"C++\" ext=\"\"><WordsStyle name=\"FIRST DUP\" styleID=\"5\" fgColor=\"111111\" bgColor=\"FFFFFF\" /><WordsStyle name=\"LAST DUP\" styleID=\"5\" fgColor=\"222222\" bgColor=\"FFFFFF\" /></LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"000000\" bgColor=\"FFFFFF\" /></GlobalStyles></NotepadPlus>", modelXml);
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		const auto lexer = user.documentElement().firstChildElement(QStringLiteral("LexerStyles")).firstChildElement(QStringLiteral("LexerType"));
+		auto rows = lexer.elementsByTagName(QStringLiteral("WordsStyle"));
+		check(rows.size() == 3, "no duplicate rows created by the merge");
+		check(rows.at(1).toElement().attribute(QStringLiteral("fontStyle")) == QStringLiteral("1") && rows.at(0).toElement().attribute(QStringLiteral("fontStyle")).isEmpty(),
+			"the LAST duplicate row wins the attribute merge — upstream last-write-wins");
+	}
+	// The stylers.xml vs named-theme colour rule.
+	{
+		QDomDocument user, model;
+		makeDocs(user, model,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles><LexerType name=\"cpp\" desc=\"C++\" ext=\"\" /></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"112233\" bgColor=\"445566\" /></GlobalStyles></NotepadPlus>", modelXml);
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		auto cloned = user.documentElement().firstChildElement(QStringLiteral("LexerStyles")).firstChildElement(QStringLiteral("LexerType")).firstChildElement(QStringLiteral("WordsStyle"));
+		check(cloned.attribute(QStringLiteral("fgColor")) == QStringLiteral("0000FF"), "stylers.xml keeps the model colours on clones");
+		QDomDocument themed, model2;
+		makeDocs(themed, model2,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles><LexerType name=\"cpp\" desc=\"C++\" ext=\"\" /></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"112233\" bgColor=\"445566\" /></GlobalStyles></NotepadPlus>", modelXml);
+		mergeModelStylesXml(themed, model2, QStringLiteral("/tmp/x/themes/SomeTheme.xml"));
+		cloned = themed.documentElement().firstChildElement(QStringLiteral("LexerStyles")).firstChildElement(QStringLiteral("LexerType")).firstChildElement(QStringLiteral("WordsStyle"));
+		check(cloned.attribute(QStringLiteral("fgColor")) == QStringLiteral("112233") && cloned.attribute(QStringLiteral("bgColor")) == QStringLiteral("445566"),
+			"a named theme repaints clones with its own Default Style colours");
+	}
+	std::fprintf(stderr, "PASS model merge unit matrix\n");
+}
+
+inline void modelMergeStage(QMainWindow &window)
+{
+	modelMergeUnits();
+	const auto &store = NppStyleTheme::Store::instance();
+	const QString userXml = profileDir() + QStringLiteral("/stylers.xml");
+	const QByteArray crafted = fileBytes(QFileInfo(userXml).absolutePath() + QStringLiteral("/../crafted-copy.xml"));
+	check(fileBytes(userXml) == crafted, "the crafted old file is what the session started with");
+
+	// 1. In-memory merge proof against the real installation model.
+	check(store.active.valid, "the active theme loaded");
+	const auto root = store.active.document.documentElement();
+	check(root.attribute(QStringLiteral("modelDate")) == QStringLiteral("20261117"),
+		"the old user copy is stamped with the model date in memory, got " + root.attribute(QStringLiteral("modelDate")));
+	check(store.active.lexers.contains(QStringLiteral("javascript.js")), "the deleted javascript.js lexer is back in memory — cloned from the model");
+	const auto cppGroup = store.active.lexers.value(QStringLiteral("cpp"));
+	check(cppGroup.contains(9), "the deleted cpp PREPROCESSOR row is back in memory");
+	check(cppGroup.value(5).foreground == xmlColour("C0FFEE"), "the user-customized instruction colour survives the merge");
+	check(cppGroup.value(4).background == xmlColour("FFFFFF"), "the deleted bgColor attribute is re-added from the model");
+	check(store.active.globals.contains(QStringLiteral("Line number margin")), "the deleted WidgetStyle row is back in memory");
+	check(store.active.document.toString(2).contains(QStringLiteral("foreignMergePayload")), "foreign unknown content survives the merge in memory");
+
+	// 2. Real editor effect: user customizations still drive detection and
+	// styling, merged rows are part of the active theme.
+	check(Languages::detect(QStringLiteral("x.mergeext")) == IDM_LANG_CPP, "the user ext customization survives the merge");
+	auto &page = editor(window);
+	const sptr_t keyPos = insertAndColourise(page, "mergecustomkey");
+	check(page.send(SCI_GETSTYLEAT, keyPos) == 5,
+		QStringLiteral("the user keyword customization still styles after the merge, got %1").arg(page.send(SCI_GETSTYLEAT, keyPos)));
+
+	// 3. NOTHING was written — the load-time merge never touches bytes.
+	check(fileBytes(userXml) == crafted, "the user file bytes are exactly unchanged after the load-time merge");
+	const QByteArray bankBefore = fileBytes(store.appDir + QStringLiteral("/stylers.xml"));
+
+	// 4. Direct loadFile matrix — the exact production entry point — on
+	// crafted files inside the profile.
+	const QString scratch = profileDir() + QStringLiteral("/merge-scratch");
+	QDir().mkpath(scratch);
+	const QByteArray modelBytes = bankBefore;
+	// 4a. A current-date copy missing javascript.js must NOT be merged.
+	{
+		QByteArray bytes = modelBytes;
+		const int start = bytes.indexOf("<LexerType name=\"javascript.js\"");
+		const int end = bytes.indexOf("</LexerType>", start) + int(sizeof("</LexerType>") - 1);
+		bytes.remove(start, end - start);
+		writeFile(scratch + QStringLiteral("/current.xml"), bytes);
+		NppStyleTheme::Theme theme;
+		check(NppStyleTheme::loadFile(scratch + QStringLiteral("/current.xml"), theme), "the current-date crafted file loads");
+		check(!theme.lexers.contains(QStringLiteral("javascript.js")), "a current modelDate gates the merge — nothing is added");
+	}
+	// 4b. An absent modelDate behaves like the oldest possible user file.
+	{
+		QByteArray bytes = modelBytes;
+		bytes.replace("modelDate=\"20261117\"", "");
+		const int start = bytes.indexOf("<LexerType name=\"javascript.js\"");
+		const int end = bytes.indexOf("</LexerType>", start) + int(sizeof("</LexerType>") - 1);
+		bytes.remove(start, end - start);
+		writeFile(scratch + QStringLiteral("/undated.xml"), bytes);
+		NppStyleTheme::Theme theme;
+		check(NppStyleTheme::loadFile(scratch + QStringLiteral("/undated.xml"), theme), "the undated crafted file loads");
+		check(theme.lexers.contains(QStringLiteral("javascript.js")), "an absent modelDate merges like the oldest user file");
+	}
+	// 4c. Named-theme colour rules through the real entry point: clones are
+	// repainted with the theme Default colours, dotjs rows inherit the
+	// user's EMBEDDED javascript colours where the mapping exists.
+	{
+		QByteArray bytes = modelBytes;
+		bytes.replace("modelDate=\"20261117\"", "modelDate=\"20200101\"");
+		// Theme defaults become distinctive.
+		bytes.replace("<WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"000000\" bgColor=\"FFFFFF\"",
+			"<WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"112233\" bgColor=\"445566\"");
+		// Customize the embedded javascript DEFAULT row.
+		bytes.replace("<WordsStyle name=\"DEFAULT\" styleID=\"41\" fgColor=\"000000\" bgColor=\"F2F4FF\"",
+			"<WordsStyle name=\"DEFAULT\" styleID=\"41\" fgColor=\"AA0000\" bgColor=\"BB0000\"");
+		const int start = bytes.indexOf("<LexerType name=\"javascript.js\"");
+		const int end = bytes.indexOf("</LexerType>", start) + int(sizeof("</LexerType>") - 1);
+		bytes.remove(start, end - start);
+		// The cpp PREPROCESSOR row goes missing too — the unmapped-row
+		// repaint proof needs a clone, not an existing row.
+		const QByteArray preRow = "<WordsStyle name=\"PREPROCESSOR\" styleID=\"9\" fgColor=\"804000\" bgColor=\"FFFFFF\" fontName=\"\" fontStyle=\"0\" fontSize=\"\" />";
+		const int preAt = bytes.indexOf(preRow, bytes.indexOf("<LexerType name=\"cpp\""));
+		check(preAt > 0, "the theme craft finds the cpp PREPROCESSOR row");
+		bytes.remove(preAt, preRow.size());
+		writeFile(scratch + QStringLiteral("/MergeTheme.xml"), bytes);
+		NppStyleTheme::Theme theme;
+		check(NppStyleTheme::loadFile(scratch + QStringLiteral("/MergeTheme.xml"), theme), "the crafted theme loads");
+		const auto dotjs = theme.lexers.value(QStringLiteral("javascript.js"));
+		check(!dotjs.isEmpty(), "the theme gains the missing dotjs lexer");
+		// styleID 11 inherits the customized embedded 41 colours — the
+		// mapping wins over the theme default repaint.
+		check(dotjs.value(11).foreground == xmlColour("AA0000") && dotjs.value(11).background == xmlColour("BB0000"),
+			"dotjs DEFAULT inherits the user embedded-javascript colours — upstream mapping");
+		// styleID 4 maps to embedded 45 (unmodified stock FF0000/F2F4FF) —
+		// distinct from both the model dotjs colours and the theme defaults.
+		check(dotjs.value(4).foreground == xmlColour("FF0000") && dotjs.value(4).background == xmlColour("F2F4FF"),
+			"dotjs NUMBER inherits the stock embedded colours through the mapping");
+		const auto cppGroupT = theme.lexers.value(QStringLiteral("cpp"));
+		check(cppGroupT.value(9).foreground == xmlColour("112233") && cppGroupT.value(9).background == xmlColour("445566"),
+			"unmapped cloned rows are repainted with the theme Default colours");
+	}
+	// 4d. The crafted copies never changed on disk — loadFile never writes.
+	check(fileBytes(scratch + QStringLiteral("/MergeTheme.xml")).contains("modelDate=\"20200101\""),
+		"loadFile leaves the loaded file byte-identical — no write-back anywhere");
+
+	// 5. The dialog: the merged language is listed; cancel keeps memory
+	// merged and bytes untouched; save persists exactly the merged document
+	// through the protected writer.
+	bool cancelDone = false;
+	withDialog(window, [&](QDialog &dialog) {
+		auto *languages = dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"));
+		check(languages->findData(QStringLiteral("javascript.js")) >= 0, "the merged language is listed in the Style Configurator");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+		cancelDone = true;
+	});
+	check(cancelDone, "the cancel driver ran");
+	QApplication::processEvents();
+	check(fileBytes(userXml) == crafted, "Cancel writes nothing — the old bytes are exactly preserved");
+	check(NppStyleTheme::Store::instance().active.document.documentElement().attribute(QStringLiteral("modelDate")) == QStringLiteral("20261117"),
+		"Cancel restores the pre-dialog MERGED memory state — the merge is not rolled back");
+	bool saveDone = false;
+	withDialog(window, [&](QDialog &dialog) {
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(!dialog.isVisible(), "the merge save closes without refusal");
+		saveDone = true;
+	});
+	check(saveDone, "the save driver ran");
+	const QByteArray saved = fileBytes(userXml);
+	check(saved != crafted, "the explicit save finally writes the merged content");
+	check(saved.contains("modelDate=\"20261117\""), "the saved file carries the model date");
+	check(saved.contains("name=\"javascript.js\""), "the saved file has the cloned lexer — QDom serializes cloned-element attributes in its own order, the XML is semantically identical");
+	check(saved.contains("mergecustomkey"), "the saved file keeps the user keywords");
+	check(saved.contains("ext=\"mergeext\""), "the saved file keeps the user ext");
+	check(saved.contains("foreignMergePayload"), "the saved file keeps the foreign content");
+	check(saved.contains("C0FFEE"), "the saved file keeps the user colour customization");
+	check(fileBytes(store.appDir + QStringLiteral("/stylers.xml")) == bankBefore,
+		"the read-only installation bank is byte-identical after everything — nothing ever writes there");
+	std::fprintf(stderr, "PASS model merge end-to-end\n");
+}
+
+inline void modelMergeRestart(QMainWindow &window)
+{
+	// After the restart the merged-and-saved theme is simply current: the
+	// gate makes the merge a no-op, customization and merged content agree.
+	const auto &store = NppStyleTheme::Store::instance();
+	check(store.active.lexers.contains(QStringLiteral("javascript.js")), "the merged lexer survives the restart");
+	check(store.active.lexers.value(QStringLiteral("cpp")).value(5).foreground == xmlColour("C0FFEE"), "the user colour survives the restart");
+	check(Languages::detect(QStringLiteral("x.mergeext")) == IDM_LANG_CPP, "the user ext survives the restart");
+	auto &page = editor(window);
+	const sptr_t keyPos = insertAndColourise(page, "mergecustomkey");
+	check(page.send(SCI_GETSTYLEAT, keyPos) == 5, "the user keyword styles a fresh document after the restart");
+	// Idempotent re-save: saving again produces byte-identical output.
+	const QString userXml = profileDir() + QStringLiteral("/stylers.xml");
+	const QByteArray before = fileBytes(userXml);
+	bool saveDone = false;
+	withDialog(window, [&](QDialog &dialog) {
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		saveDone = true;
+	});
+	check(saveDone, "the restart save driver ran");
+	check(fileBytes(userXml) == before, "the second save is byte-identical — the merge is idempotent across restarts");
+	std::fprintf(stderr, "PASS model merge restart idempotency\n");
+}
+
 inline void setup(QMainWindow &window)
 {
 	const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";
