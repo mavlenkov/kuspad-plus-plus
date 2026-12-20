@@ -57,6 +57,12 @@ void schedule()
 					StyleProbe::selectionRollbackStage(*window);
 				else if (stage == "selection-yesrefuse")
 					StyleProbe::selectionYesRefuseStage(*window);
+				else if (stage == "selection-typing")
+					StyleProbe::selectionTypingStage(*window);
+				else if (stage == "selection-parallel")
+					StyleProbe::selectionParallelStage(*window);
+				else if (stage == "selection-ambient")
+					StyleProbe::selectionAmbientStage(*window);
 				else
 					StyleProbe::setup(*window);
 				QApplication::processEvents();

@@ -244,10 +244,23 @@ inline QDomElement firstElement(QDomDocument &document, const QString &rootName,
 	return group.firstChildElement(elementName);
 }
 
+// The ini path never changes during the process, and resolving it once —
+// early, while the profile is healthy — is a correctness requirement, not a
+// micro-optimization: even a bare QSettings CONSTRUCTOR in a blocked window
+// already reloads the unreadable file and thereby hollows the shared cache
+// (proven by spike), so the refusal path must never construct one.
+inline const QString &settingsFilePath()
+{
+	static const QString path = [] {
+		const QSettings probe(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+		return probe.fileName();
+	}();
+	return path;
+}
+
 inline QByteArray readSettingsBytes()
 {
-	const QSettings probe(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
-	QFile file(probe.fileName());
+	QFile file(settingsFilePath());
 	if (!file.open(QIODevice::ReadOnly))
 		return {};
 	return file.readAll();
@@ -292,6 +305,46 @@ inline bool readIniValueFromDisk(const QString &key, QString *value, bool *prese
 	return true;
 }
 
+// The ini usability preflight — run UNDER the write lock BEFORE any
+// QSettings modification of the save. The check reads the real file
+// directly, never through the settings cache: when the profile path is a
+// directory or any other unsuitable object, when an existing file cannot be
+// read, or when the keys this save must capture cannot be captured, the
+// whole intent is refused up front — the cache is never poisoned by a
+// half-failed write, foreign values are never rewritten, and nothing is
+// saved at all. An absent ini is fine: the first save creates it.
+inline bool preflightIniUsable(QString *reason)
+{
+	const QString path = settingsFilePath();
+	const QFileInfo info(path);
+	if (info.exists() || info.isSymLink())
+	{
+		if (!info.isFile())
+		{
+			if (reason)
+				*reason = QStringLiteral("the profile path is not a regular file");
+			return false;
+		}
+		QFile file(path);
+		if (!file.open(QIODevice::ReadOnly))
+		{
+			if (reason)
+				*reason = QStringLiteral("the profile file cannot be read");
+			return false;
+		}
+		file.close();
+		QString value;
+		bool present = false;
+		if (!readIniValueFromDisk(QLatin1String(settingsKey), &value, &present))
+		{
+			if (reason)
+				*reason = QStringLiteral("the profile file cannot be parsed");
+			return false;
+		}
+	}
+	return true;
+}
+
 struct ThemeSelectionIniState
 {
 	bool present = false;
@@ -317,57 +370,6 @@ inline bool verifyThemeSelectionOnDisk(const QString &target)
 	bool present = false;
 	return readIniValueFromDisk(QLatin1String(settingsKey), &value, &present) && present && value == target;
 }
-
-// A whole-ini snapshot through the same independent copy-read, values as
-// verbatim strings. It exists for rollback: Qt's merge-on-sync drops cache
-// keys that were never re-touched once the file spends time unreadable
-// mid-session, so restoring ONLY the selection key would silently sacrifice
-// every foreign key — active override flags included — at the next flush.
-// Rewriting every captured key marks each one as a live change and the full
-// prior state survives the same window byte-consistently (the ini format
-// has no type system — a string written back re-encodes identically).
-inline bool captureIniSnapshot(QHash<QString, QString> *values)
-{
-	values->clear();
-	const QByteArray bytes = readSettingsBytes();
-	if (bytes.isEmpty())
-	{
-		// The file is unreadable right now — which is exactly the refusal
-		// scenario this snapshot exists for. The live cache is the last known
-		// good state and the only honest prior state left: reads through a
-		// fresh object keep it intact while the file is missing (proven by
-		// spike), so this fallback neither poisons nor loses anything.
-		const QSettings cache(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
-		const QStringList keys = cache.allKeys();
-		if (keys.isEmpty())
-			return false;
-		for (const QString &key : keys)
-			values->insert(key, cache.value(key).toString());
-		return true;
-	}
-	QTemporaryFile copy(QDir::temp().filePath(QStringLiteral("npp-ini-read-XXXXXX.ini")));
-	if (!copy.open())
-		return false;
-	if (copy.write(bytes) != bytes.size() || !copy.flush())
-		return false;
-	bool ok = false;
-	QHash<QString, QString> found;
-	{
-		const QSettings reader(copy.fileName(), QSettings::IniFormat);
-		const QStringList keys = reader.allKeys();
-		for (const QString &key : keys)
-			found.insert(key, reader.value(key).toString());
-		ok = reader.status() == QSettings::NoError;
-	}
-	if (!ok)
-		return false;
-	*values = found;
-	return true;
-}
-
-struct GlobalOverride;
-inline GlobalOverride &liveGlobalOverride();
-inline bool writeGlobalOverrideKeys(const GlobalOverride &flags, const std::array<bool, 7> &mask);
 
 struct Store
 {
@@ -482,7 +484,7 @@ struct Store
 		_saveRevisions.insert(target, readTargetRevision(target));
 	}
 
-	enum class SaveFailure { none, conflict, locked, write, selection };
+	enum class SaveFailure { none, conflict, locked, write, selection, iniRefused };
 
 	QString lockFilePath() const { return profileDir + QStringLiteral("/style-themes-write.lock"); }
 
@@ -541,8 +543,7 @@ struct Store
 	// rollback as ONE critical section. It must never re-acquire the lock:
 	// QLockFile is not re-entrant even inside one process (verified: a second
 	// tryLock in the same process fails).
-	bool saveActiveLocked(const QString &themeName, QString *error = nullptr, SaveFailure *failure = nullptr,
-		const QHash<QString, QString> *openSnapshot = nullptr)
+	bool saveActiveLocked(const QString &themeName, QString *error = nullptr, SaveFailure *failure = nullptr)
 	{
 		const auto fail = [&](SaveFailure kind, const QString &reason) {
 			if (failure)
@@ -554,6 +555,15 @@ struct Store
 		if (failure)
 			*failure = SaveFailure::none;
 		const QString target = saveTargetFor(themeName);
+
+		// The ini preflight runs BEFORE anything is written — XML, flags,
+		// selection. A profile that cannot take the selection refuses the
+		// whole intent up front: nothing is published, nothing is half-saved,
+		// and — critically — no failed settings write ever poisons the shared
+		// cache into dropping foreign values at the next flush.
+		QString iniReason;
+		if (!preflightIniUsable(&iniReason))
+			return fail(SaveFailure::iniRefused, iniReason);
 
 		if (!checkSaveBaseline(themeName, error, failure))
 			return false;
@@ -644,24 +654,12 @@ struct Store
 		// reported for what it is, the cache is scrubbed back to the exact
 		// prior state so the rejected value cannot land later when the ini
 		// path becomes writable again, and the caller keeps the dialog open.
-		// The snapshot covers the WHOLE ini and is captured when the dialog
-		// OPENS — never here. A capture attempted now would itself be the first
-		// settings access of the blocked window, and Qt's reload of the
-		// unreadable file wipes the shared cache before a single key is read
-		// (proven by spike): a late capture is empty by construction. After the
-		// refusal Qt's merge-on-sync forgets every key the rollback did not
-		// re-touch — restoring the complete open-time snapshot is what makes
-		// the next honest flush serialize the prior state instead of a
-		// hollowed-out cache.
-		QHash<QString, QString> iniBefore;
-		bool snapshotOk;
-		if (openSnapshot)
-		{
-			iniBefore = *openSnapshot;
-			snapshotOk = true;
-		}
-		else
-			snapshotOk = captureIniSnapshot(&iniBefore);
+		// The prior state of exactly ONE key — the selection itself — captured
+		// moments before the write, while the preflight just proved the file
+		// readable. Nothing else is captured because nothing else is touched:
+		// foreign keys, typed values, parallel edits all stay exactly as they
+		// are, before and after any rollback.
+		const ThemeSelectionIniState priorSelection = captureThemeSelectionIni();
 		bool selectionOk;
 		{
 			QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
@@ -671,24 +669,17 @@ struct Store
 		}
 		if (selectionOk)
 			return true;
-		// Scrub the cache: every captured key returns, and the selection key
-		// returns to its exact prior value or prior absence — anything else
-		// would be a delayed write the user was told did not happen. The disk
-		// side is a best-effort mirror of the same state.
+		// Scrub exactly the key this operation touched: the prior value back,
+		// or the prior absence — never a rewrite of anything else, never a
+		// type-destroying toString round-trip. Anything more would clobber
+		// parallel edits; anything less would be a delayed write the user was
+		// told did not happen.
 		{
 			QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
-			if (snapshotOk)
-				for (auto it = iniBefore.constBegin(); it != iniBefore.constEnd(); ++it)
-					settings.setValue(it.key(), it.value());
-			if (!snapshotOk || !iniBefore.contains(QLatin1String(settingsKey)))
+			if (priorSelection.present)
+				settings.setValue(QLatin1String(settingsKey), priorSelection.value);
+			else
 				settings.remove(QLatin1String(settingsKey));
-			// The override flags are the deliberate exception to the rewind:
-			// they were verified on disk with the published XML and stay
-			// exactly as the user set them — the snapshot is pre-save there.
-			const GlobalOverride &liveNow = liveGlobalOverride();
-			std::array<bool, 7> allKeys;
-			allKeys.fill(true);
-			writeGlobalOverrideKeys(liveNow, allKeys);
 			settings.sync();
 		}
 		return fail(SaveFailure::selection, QStringLiteral("the theme XML was published, but the selection could not be persisted"));

@@ -1657,6 +1657,30 @@ MISMATCHEOF
         mkdir -p "$sycfg"
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$sycfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=selection-yesrefuse \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 79g: foreign typed values survive the refusal byte-identically.
+        stcfg="$case_dir/stylecfg-seltype-$language"
+        mkdir -p "$stcfg/kuspad-plus-plus"
+        python3 - "$stcfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<'TYPEEOF'
+import sys
+open(sys.argv[1], 'w', encoding='utf-8').write(
+    '[Foreign]\nmyList=one, two, three\nmyBinary=@ByteArray(abc\\0def)\n')
+TYPEEOF
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$stcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=selection-typing \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 79g: a parallel foreign edit after the dialog opened survives the save.
+        spcfg="$case_dir/stylecfg-selpar-$language"
+        mkdir -p "$spcfg"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$spcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=selection-parallel \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 79g ambient control: no dialog at all.
+        sacfg="$case_dir/stylecfg-selamb-$language"
+        mkdir -p "$sacfg/kuspad-plus-plus"
+        printf '[Style]\nGlobalOverride\\fg=true\n' > "$sacfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$sacfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=selection-ambient \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
     done
     exit 0
 fi

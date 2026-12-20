@@ -30,6 +30,7 @@
 
 #include <cstdio>
 
+
 namespace StyleProbe
 {
 inline void check(bool condition, const QString &reason)
@@ -1171,19 +1172,17 @@ inline void selectionRefuseStage(QMainWindow &window)
 		QApplication::processEvents();
 		check(refusalSeen, "the refusal warning was answered");
 		check(dialog.isVisible(), "the late refusal keeps the dialog open — no false success");
-		// The user's XML work is already published and is never destroyed by
-		// the late refusal — the consequences are distinguished by design.
-		check(QFileInfo::exists(userTheme) && fileBytes(userTheme).contains("Obsidian"),
-			"the published theme XML survives the late refusal — user work is not the victim");
+		// The preflight catches the blocked ini BEFORE anything is written:
+		// the theme XML is never even published — nothing was saved at all.
+		check(!QFileInfo::exists(userTheme), "the early refusal publishes nothing — the theme XML does not exist");
+		// The real user flow: access is restored BEFORE cancelling — the
+		// blocked window then contains no settings access at all, and the
+		// shared cache is never hollowed by an unreadable reload.
+		check(QDir().rmdir(iniPath), "remove the blocking directory");
+		check(QFile::rename(iniBackup, iniPath), "restore the real ini before cancel");
 		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
 	});
 	QApplication::processEvents();
-	// Restore access and prove the rejected selection never resurrects: the
-	// cache was scrubbed to the exact prior absence, so even a forced flush
-	// of something unrelated must not write it.
-	check(QFile::exists(iniPath) && QFileInfo(iniPath).isDir(), "the ini blocker is still in place");
-	check(QDir(iniPath).removeRecursively() || QDir().rmdir(iniPath), "remove the blocking directory");
-	check(QFile::rename(iniBackup, iniPath), "restore the real ini");
 	{
 		QSettings unrelated(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 		unrelated.setValue(QStringLiteral("Style/probeResurrect"), 1);
@@ -1268,6 +1267,7 @@ inline void selectionCommaRestart(QMainWindow &window)
 // The rollback keeps the exact prior VALUE — a quoted comma path — with
 // active override flags already in the ini: the late refusal touches
 // neither, and nothing resurrects afterwards.
+
 inline void selectionRollbackStage(QMainWindow &window)
 {
 	const QString iniPath = styleIniPath();
@@ -1309,19 +1309,19 @@ inline void selectionRollbackStage(QMainWindow &window)
 		QApplication::processEvents();
 		check(refusalSeen, "the refusal warning was answered");
 		check(dialog.isVisible(), "the dialog stays open");
-		check(QFileInfo::exists(userTheme), "the published XML survives");
+		check(!QFileInfo::exists(userTheme), "the early refusal publishes no XML");
+		check(QDir().rmdir(iniPath), "remove the blocking directory");
+		check(QFile::rename(iniBackup, iniPath), "restore the real ini before cancel");
 		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
 	});
 	QApplication::processEvents();
-	check(QDir().rmdir(iniPath), "remove the blocking directory");
-	check(QFile::rename(iniBackup, iniPath), "restore the real ini");
 	{
 		QSettings unrelated(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 		unrelated.setValue(QStringLiteral("Style/probeResurrect"), 1);
 		unrelated.sync();
 	}
 	const QByteArray iniAfter = fileBytes(iniPath);
-check(iniAfter.contains(priorLine), "the prior quoted value is restored exactly — re-escaping is byte-stable");
+	check(iniAfter.contains(priorLine), "the prior quoted value is restored exactly — re-escaping is byte-stable");
 	check(!iniAfter.contains("Obsidian.xml"), "the rejected selection never lands");
 	{
 		QString fgValue;
@@ -1371,6 +1371,126 @@ inline void selectionYesRefuseStage(QMainWindow &window)
 	check(QDir().rmdir(iniPath), "cleanup the blocking directory");
 	QFile::remove(iniBackup);
 	std::fprintf(stderr, "PASS selection Yes-path refusal\n");
+}
+
+// --- 79g: foreign typed values and parallel edits are never rewrite victims ---
+
+inline void selectionTypingStage(QMainWindow &window)
+{
+	const QString iniPath = styleIniPath();
+	const QString iniBackup = iniPath + QStringLiteral(".probe-backup");
+	flushSettings();
+	waitEvents(100);
+	flushSettings();
+	const QByteArray iniBefore = fileBytes(iniPath);
+	// The exact foreign lines as Qt normalized them — whatever spelling the
+	// format uses, the refusal flow must leave it byte-identical.
+	QByteArray listLine, binaryLine;
+	for (const QByteArray &line : iniBefore.split('\n'))
+	{
+		if (line.startsWith("myList="))
+			listLine = line;
+		if (line.startsWith("myBinary="))
+			binaryLine = line;
+	}
+	check(!listLine.isEmpty(), "the fixture carries the foreign list");
+	check(!binaryLine.isEmpty(), "the fixture carries the foreign typed binary");
+	check(binaryLine.startsWith("myBinary=@ByteArray("), "the binary keeps its ByteArray type — never a @String corruption");
+	bool refusalSeen = false;
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		QApplication::processEvents();
+		check(QFile::rename(iniPath, iniBackup), "move the ini aside");
+		check(QDir().mkpath(iniPath), "block the ini path");
+		QTimer::singleShot(120, [&] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			check(box, "the early refusal is reported");
+			box->button(QMessageBox::Ok)->click();
+			refusalSeen = true;
+		});
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(refusalSeen, "the refusal was answered");
+		check(dialog.isVisible(), "the dialog stays open");
+		check(QDir().rmdir(iniPath), "remove the blocking directory");
+		check(QFile::rename(iniBackup, iniPath), "restore the real ini before cancel");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	QApplication::processEvents();
+	{
+		QSettings unrelated(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+		unrelated.setValue(QStringLiteral("Style/probeResurrect"), 1);
+		unrelated.sync();
+	}
+	const QByteArray iniAfter = fileBytes(iniPath);
+	check(iniAfter.contains(listLine), "the foreign list survives the refusal byte-identically: " + listLine);
+	check(iniAfter.contains(binaryLine), "the foreign typed binary survives byte-identically: " + binaryLine);
+	check(!iniAfter.contains("@String"), "no type corruption anywhere in the profile");
+	std::fprintf(stderr, "PASS selection foreign typing\n");
+}
+
+inline void selectionParallelStage(QMainWindow &window)
+{
+	const QString iniPath = styleIniPath();
+	flushSettings();
+	waitEvents(100);
+	flushSettings();
+	bool saved = false;
+	withDialog(window, [&](QDialog &dialog) {
+		// A parallel process commits a foreign key AFTER this dialog opened:
+		// the save must neither lose it nor fail because of it.
+		QByteArray bytes = fileBytes(iniPath);
+		if (!bytes.contains("[Foreign]\n"))
+			bytes += "\n[Foreign]\nparallelKey=before-dialog\n";
+		else
+			bytes.replace("parallelKey=before-dialog", "parallelKey=before-dialog");
+		{
+			QFile out(iniPath);
+			check(out.open(QIODevice::WriteOnly | QIODevice::Truncate), "open the ini for the parallel edit");
+			out.write(bytes);
+			out.close();
+		}
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		QApplication::processEvents();
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(!dialog.isVisible(), "the save succeeds despite the parallel foreign edit");
+		saved = true;
+	});
+	QApplication::processEvents();
+	flushSettings();
+	const QByteArray iniAfter = fileBytes(iniPath);
+	check(iniAfter.contains("parallelKey=before-dialog"), "the parallel foreign edit survives the save");
+	check(iniAfter.contains("Obsidian.xml"), "the selection itself persisted");
+	std::fprintf(stderr, "PASS selection parallel foreign edit\n");
+}
+
+// Ambient control: NO dialog, no save — just block the ini briefly, restore,
+// flush. If foreign keys die even here, the contaminant is ambient activity
+// rather than the save flow.
+inline void selectionAmbientStage(QMainWindow &window)
+{
+	const QString iniPath = styleIniPath();
+	const QString iniBackup = iniPath + QStringLiteral(".probe-backup");
+	flushSettings();
+	waitEvents(100);
+	flushSettings();
+	const QByteArray iniBefore = fileBytes(iniPath);
+	check(iniBefore.contains("GlobalOverride"), "the ambient fixture carries foreign keys");
+	check(QFile::rename(iniPath, iniBackup), "move the ini aside");
+	check(QDir().mkpath(iniPath), "block the ini path");
+	waitEvents(600);
+	check(QDir().rmdir(iniPath), "remove the blocking directory");
+	check(QFile::rename(iniBackup, iniPath), "restore the real ini");
+	waitEvents(300);
+	{
+		QSettings unrelated(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+		unrelated.setValue(QStringLiteral("Style/probeResurrect"), 1);
+		unrelated.sync();
+	}
+	const QByteArray iniAfter = fileBytes(iniPath);
+	check(iniAfter.contains("GlobalOverride"), "ambient control: foreign keys survive a blocked window with no save flow at all");
+	std::fprintf(stderr, "PASS selection ambient control\n");
 }
 
 inline void setup(QMainWindow &window)

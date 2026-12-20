@@ -14769,6 +14769,11 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 	QApplication app(argc, argv);
 	if (QGuiApplication::desktopFileName().isEmpty())
 		QGuiApplication::setDesktopFileName(QStringLiteral("kuspad-plus-plus"));
+	// The ini path is resolved once, here, while the profile is healthy: even
+	// a bare QSettings constructor in a window where the ini is unreadable
+	// hollows the shared settings cache (proven by spike), so the save
+	// refusal path must only ever read the cached value.
+	(void)NppStyleTheme::settingsFilePath();
 	{
 		// Dialog Font of the General page, applied once at startup exactly like
 		// the original's restart requirement. Family and size are independent

@@ -274,12 +274,6 @@ public:
 		// application configuration, so Cancel owes the profile their exact
 		// pre-dialog state even though every toggle applies live.
 		_originalOverride = NppStyleTheme::liveGlobalOverride();
-		// The rollback snapshot of the whole ini is taken NOW — while the
-		// profile is still readable. A capture attempted inside the refused
-		// save would itself be the first settings access of the blocked
-		// window, whose reload wipes the shared cache before anything is
-		// read: a late snapshot is empty by construction.
-		_openIniSnapshotOk = NppStyleTheme::captureIniSnapshot(&_openIniSnapshot);
 		populateLanguages();
 		switchTheme(true);
 		// NPPM_INTERNAL_CRLFLAUNCHSTYLECONF/NPCLAUNCHSTYLECONF of the original:
@@ -316,7 +310,13 @@ private:
 		const auto &store = NppStyleTheme::Store::instance();
 		const QString target = store.saveTargetFor(themeName);
 		QString text;
-		if (failure == NppStyleTheme::Store::SaveFailure::selection)
+		if (failure == NppStyleTheme::Store::SaveFailure::iniRefused)
+		{
+			// No QSettings here either: this handler runs inside the very
+			// window where even a constructor would hollow the shared cache.
+			text = NppUiLanguage::port("style.write-ini-message").arg(NppStyleTheme::settingsFilePath(), error);
+		}
+		else if (failure == NppStyleTheme::Store::SaveFailure::selection)
 			text = NppUiLanguage::port("style.write-selection-message").arg(target);
 		else if (failure == NppStyleTheme::Store::SaveFailure::conflict)
 			text = NppUiLanguage::port("style.write-refusal-message").arg(target);
@@ -355,7 +355,12 @@ private:
 			const auto answer = QMessageBox::question(this, _currentThemeName, message, QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
 			if (answer == QMessageBox::Yes)
 			{
-				liveApply();
+				// Same ordering as Save & Close: restyling reads settings, and
+				// under a refused ini that read would hollow the shared cache
+				// before saveActive ever reaches its preflight.
+				QString earlyIniReason;
+				if (NppStyleTheme::preflightIniUsable(&earlyIniReason))
+					liveApply();
 				QString error;
 				NppStyleTheme::Store::SaveFailure failure = NppStyleTheme::Store::SaveFailure::none;
 				if (!NppStyleTheme::Store::instance().saveActive(_currentThemeName, &error, &failure))
@@ -608,7 +613,15 @@ private:
 
 	void saveAndClose()
 	{
-		liveApply();
+		// The live reapply restyles every editor, and restyling itself reads
+		// settings. While the ini is refused that very first read reloads the
+		// unreadable file and thereby hollows the SHARED cache — foreign typed
+		// values included — before the preflight even runs. So the flush waits
+		// until the profile proves usable; the refusal path never touches the
+		// settings at all, and the cache survives the blocked window intact.
+		QString earlyIniReason;
+		if (NppStyleTheme::preflightIniUsable(&earlyIniReason))
+			liveApply();
 		// Only the keys the user ACTUALLY changed inside this dialog — the diff
 		// against the dialog's own opening snapshot, never against the disk.
 		// Values a parallel instance committed in keys the user did not touch
@@ -637,6 +650,19 @@ private:
 
 		QString error;
 		NppStyleTheme::Store::SaveFailure failure = NppStyleTheme::Store::SaveFailure::none;
+		// The ini preflight precedes even the flags write: when the profile
+		// cannot take the selection, the whole intent is refused before ANY
+		// settings write — a half-failed write would poison the shared cache
+		// into dropping foreign values at the next flush, and this operation
+		// must never be that contaminant.
+		QString iniReason;
+		if (!NppStyleTheme::preflightIniUsable(&iniReason))
+		{
+			lock.unlock();
+			failure = NppStyleTheme::Store::SaveFailure::iniRefused;
+			showSaveFailure(this, _theme->currentText(), iniReason, failure);
+			return;
+		}
 		// The conflict preflight runs before the ini is touched AT ALL: a
 		// refused publication leaves the profile byte-identical — including
 		// foreign boolean spellings a rewrite could never reproduce — and no
@@ -672,17 +698,15 @@ private:
 					rollbackError();
 					return;
 				}
-				const QSettings probe(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
-				QString text = NppUiLanguage::port("style.override-write-error").arg(probe.fileName());
-				if (text.isEmpty() || text == probe.fileName())
-					text = QStringLiteral("The global override flags could not be written to %1. Nothing was saved.").arg(probe.fileName());
+				QString text = NppUiLanguage::port("style.override-write-error").arg(NppStyleTheme::settingsFilePath());
+				if (text.isEmpty() || text == NppStyleTheme::settingsFilePath())
+					text = QStringLiteral("The global override flags could not be written to %1. Nothing was saved.").arg(NppStyleTheme::settingsFilePath());
 				QMessageBox::warning(this, NppUiLanguage::message("FileLockedWarning", "title", QStringLiteral("Save failed")), text);
 				return;
 			}
 			flagsPersisted = true;
 		}
-		if (!store.saveActiveLocked(_theme->currentText(), &error, &failure,
-			_openIniSnapshotOk ? &_openIniSnapshot : nullptr))
+		if (!store.saveActiveLocked(_theme->currentText(), &error, &failure))
 		{
 			// The theme half refused: the user intent is aborted as a whole,
 			// so the flags return to the exact pre-save state as well —
@@ -747,8 +771,6 @@ private:
 	QCheckBox *_overrideBold = nullptr, *_overrideItalic = nullptr, *_overrideUnderline = nullptr;
 	QLabel *_whatIsOverride = nullptr;
 	NppStyleTheme::GlobalOverride _originalOverride;
-	QHash<QString, QString> _openIniSnapshot;
-	bool _openIniSnapshotOk = false;
 	Apply _apply;
 	QDomDocument _working;
 	QByteArray _originalXml;
