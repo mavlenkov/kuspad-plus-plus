@@ -364,7 +364,9 @@ public:
 
 	// Linux-port extension in the spirit of the original's changeDlgLang of
 	// Notepad_plus.cpp:7561 — upstream retranslates only DebugInfo among these
-	// dialogs, and this dialog itself exists only in the port. The help text is
+	// dialogs; the dialog itself exists upstream as CmdLineArgsDlg
+	// (WinControls/AboutDlg/AboutDlg.cpp:751), the extension is the LIVE
+	// retranslation of the created instance. The help text is
 	// compiled syntax documentation, not a catalog string — deliberately not
 	// rewritten, so the scroll position and selection survive untouched.
 	void retranslate()

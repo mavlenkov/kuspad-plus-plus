@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include <functional>
+
 #include <QApplication>
 #include <QColor>
 #include <QComboBox>
@@ -587,34 +589,52 @@ void liveRetranslate(QMainWindow &window)
 
 // The readable link colour keys on the live window brightness: flipping the
 // dark/light mode without any language switch must repaint the links of the
-// already created About dialog — open or re-shown — while captions, anchors
-// and targets stay identical.
+// already created About dialog — across an OPEN flip, across a flip of the
+// HIDDEN instance in both directions, and on a plain re-show — while captions,
+// anchors and targets stay identical. The initial mode is read from the real
+// radio selection and restored exactly, Follow-system included.
 void linkColorFollowsPalette(QMainWindow &window)
 {
 	const QString darkHex = QColor(150, 195, 255).name();
 	const QString lightHex = QColor(20, 60, 160).name();
 
-	auto flipMode = [&window](const char *radio) {
+	auto atDarkModePage = [&window](const std::function<void(QDialog &, QListWidget &)> &body) {
 		const QString section = NppUiLanguage::attribute("Preference/DarkMode", "title");
-		QTimer::singleShot(0, [section, radio] {
+		QTimer::singleShot(0, [section, body] {
 			auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-			check(dialog != nullptr, "preferences opened for the mode flip");
+			check(dialog != nullptr, "preferences opened for the mode page");
 			auto *list = dialog->findChild<QListWidget *>();
 			check(list != nullptr, "category list");
 			const auto matches = list->findItems(section, Qt::MatchExactly);
 			check(matches.size() == 1, "Dark Mode category present exactly once");
 			list->setCurrentItem(matches.first());
 			QApplication::processEvents();
-			auto *button = dialog->findChild<QRadioButton *>(QLatin1String(radio));
-			check(button != nullptr, "mode radio present");
-			button->click();
-			pump(150);
+			body(*dialog, *list);
 			dialog->accept();
 		});
 		command(window, IDM_SETTING_PREFERENCE);
 		QApplication::processEvents();
 		pump(80);
 	};
+	auto flipMode = [&atDarkModePage](const QString &radio) {
+		atDarkModePage([radio](QDialog &dialog, QListWidget &) {
+			auto *button = dialog.findChild<QRadioButton *>(radio);
+			check(button != nullptr, "mode radio present");
+			button->click();
+			pump(150);
+		});
+	};
+
+	// The real initial selection of the mode triad — restored exactly at the
+	// end, so a follow-system profile is not converted into an explicit one.
+	QString initialRadio;
+	atDarkModePage([&initialRadio](QDialog &dialog, QListWidget &) {
+		for (const char *name : {"darkModeLight", "darkModeDark", "darkModeFollow"})
+			if (auto *button = dialog.findChild<QRadioButton *>(QLatin1String(name)); button && button->isChecked())
+				initialRadio = QString::fromLatin1(name);
+		check(!initialRadio.isEmpty(), "one mode radio checked initially");
+	});
+
 	auto linksOf = [&window](QString *html, QString *captions) {
 		auto *about = shownDialog(window, "AboutDlg");
 		check(about != nullptr, "about open for the colour check");
@@ -630,39 +650,56 @@ void linkColorFollowsPalette(QMainWindow &window)
 		}
 		*captions = pairs.join(u'|');
 	};
+	// The expectation is derived from the palette actually served to the
+	// dialog — the same brightness rule the implementation documents — never
+	// from an assumption about which mode the harness booted into.
+	auto expectColour = [&](const char *phase) {
+		QString html, captions;
+		linksOf(&html, &captions);
+		auto *about = shownDialog(window, "AboutDlg");
+		const bool windowDark = about->palette().color(QPalette::Window).lightness() < 128;
+		const QString expected = windowDark ? darkHex : lightHex;
+		const QString unexpected = windowDark ? lightHex : darkHex;
+		check(html.contains(expected) && !html.contains(unexpected),
+			qPrintable(QStringLiteral("%1: links carry %2 for a %3 window")
+				.arg(phase, expected, windowDark ? QStringLiteral("dark") : QStringLiteral("light"))));
+		return captions;
+	};
 
 	editor(window)->send(SCI_SETSEL, 0, 0);
 	command(window, IDM_ABOUT);
-	QString beforeHtml, beforeCaptions;
-	linksOf(&beforeHtml, &beforeCaptions);
-	const bool startedDark = beforeHtml.contains(darkHex);
-	const QString startHex = startedDark ? darkHex : lightHex;
-	const QString flipHex = startedDark ? lightHex : darkHex;
-	check(beforeHtml.contains(startHex) && !beforeHtml.contains(flipHex),
-		qPrintable(QStringLiteral("exactly the start colour %1 present").arg(startHex)));
+	const QString captionsBefore = expectColour("initial");
 
-	flipMode(startedDark ? "darkModeLight" : "darkModeDark");
-	QString flippedHtml, flippedCaptions;
-	linksOf(&flippedHtml, &flippedCaptions);
-	check(flippedHtml.contains(flipHex) && !flippedHtml.contains(startHex),
-		qPrintable(QStringLiteral("open dialog recoloured to %1").arg(flipHex)));
-	check(flippedCaptions == beforeCaptions, "anchors and captions byte-identical across the flip");
+	// 1. Flip to dark with the dialog OPEN: the live instance repaints.
+	flipMode(QStringLiteral("darkModeDark"));
+	check(expectColour("open-flip-dark") == captionsBefore, "anchors stable across the open flip");
 
-	// Close and re-show: the same instance presents the flipped palette too.
+	// 2. Close, flip to light with the instance HIDDEN, re-show: the colour of
+	// the light palette greets the user, not the stale dark one.
+	inside<QPushButton>(shownDialog(window, "AboutDlg"), "okButton")->click();
+	QApplication::processEvents();
+	check(shownDialog(window, "AboutDlg") == nullptr, "about hidden for the hidden flip");
+	flipMode(QStringLiteral("darkModeLight"));
+	command(window, IDM_ABOUT);
+	check(expectColour("hidden-flip-light-reshown") == captionsBefore, "anchors stable across the hidden flip");
+
+	// 3. And once more in the opposite hidden direction: light to dark.
+	inside<QPushButton>(shownDialog(window, "AboutDlg"), "okButton")->click();
+	QApplication::processEvents();
+	flipMode(QStringLiteral("darkModeDark"));
+	command(window, IDM_ABOUT);
+	check(expectColour("hidden-flip-dark-reshown") == captionsBefore, "anchors stable across both hidden directions");
+
+	// 4. A plain close+reopen without any flip keeps the same correct colour.
 	inside<QPushButton>(shownDialog(window, "AboutDlg"), "okButton")->click();
 	QApplication::processEvents();
 	command(window, IDM_ABOUT);
-	QString reshownHtml, reshownCaptions;
-	linksOf(&reshownHtml, &reshownCaptions);
-	check(reshownHtml.contains(flipHex) && !reshownHtml.contains(startHex), "re-shown dialog keeps the flipped colour");
+	expectColour("plain-reshow");
 
-	// Restore the start mode — the passes share the profile with later probes.
-	flipMode(startedDark ? "darkModeDark" : "darkModeLight");
-	QString restoredHtml, restoredCaptions;
-	linksOf(&restoredHtml, &restoredCaptions);
-	check(restoredHtml.contains(startHex) && !restoredHtml.contains(flipHex), "colour restored with the start mode");
+	// Restore the exact initial mode — the passes share the profile.
 	inside<QPushButton>(shownDialog(window, "AboutDlg"), "okButton")->click();
 	QApplication::processEvents();
+	flipMode(initialRadio);
 }
 
 void verify()
@@ -713,7 +750,7 @@ void verify()
 	}
 	QApplication::processEvents();
 
-	printf("PASS 7 help commands through the real menu: intercepted official urls, --help-consistent arguments dialog, copied linux debug facts, F1 and menu about, quote easter egg into fresh documents, original text/undo/file untouched, live language switch retranslates the created ? dialogs in place with content/scroll/clipboard intact\n");
+	printf("PASS 7 help commands through the real menu: intercepted official urls, --help-consistent arguments dialog, copied linux debug facts, F1 and menu about, quote easter egg into fresh documents, original text/undo/file untouched, live language switch retranslates the created ? dialogs in place open and hidden with content/scroll/clipboard intact, about links repainted on real dark/light flips open and hidden\n");
 	qApp->quit();
 }
 void schedule() { QTimer::singleShot(2500, verify); }
