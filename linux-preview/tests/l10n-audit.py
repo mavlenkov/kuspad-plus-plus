@@ -161,9 +161,12 @@ def referenced_keys():
                 keys["dialog"].add(f"dialog/{section}/{number}")
         # combo(section, id, index) resolves dialog/section/id/INDEX at runtime
         # (ui-language.h): extracting it as a bare dialog key would invent a
-        # phantom. A literal index gives the exact key; a computed index (loop
-        # variable, count) is expanded over the element variants that really
-        # exist in the english baseline — never over invented numbers.
+        # phantom. A literal index gives the exact key; a computed index is
+        # expanded over the element variants of the english baseline — a HEURISTIC:
+        # the loop creating the entries is bounded in the SOURCE (window.cpp
+        # iterates position < 4 unconditionally), it never reads the XML, so the
+        # agreement of the expansion with the real lookups is today's coincidence
+        # of two independent numbers, not a guaranteed invariant.
         for match in re.finditer(r'(?:NppUiLanguage::)?\bcombo\(' + literal + r'\s*,\s*(\w+)\s*,\s*([^),\s]+)', text):
             section, control, index = unescape(match[1]), match[2], match[3]
             number = values.get(control)
@@ -175,9 +178,13 @@ def referenced_keys():
                 keys["dialog"].add(f"dialog/{section}/{number}/{int(index)}")
             else:
                 keys["combo_prefixes"].add(f"dialog/{section}/{number}/")
-        # A combo whose SECTION is computed (not a literal) is invisible to the
-        # literal scan entirely: count it as unresolved rather than guessing.
-        for match in re.finditer(r'(?:NppUiLanguage::)?\bcombo\(\s*(?!")(\w+)\s*,', text):
+        # A dialog/combo whose SECTION is computed (not a literal — for example
+        # file-status-preferences.h passes the shared section variable) is invisible
+        # to the literal scan entirely: count it as unresolved rather than guessing.
+        # The qualifier is mandatory here: a bare dialog( first-token pattern is
+        # indistinguishable from local variable construction (QFileDialog dialog(this…)),
+        # while every computed-section lookup in the sources is written qualified.
+        for match in re.finditer(r'NppUiLanguage::(?:dialog|combo)\(\s*(?!")(\w+)\s*,', text):
             unresolved_dialog += 1
         for match in re.finditer(r'(?:NppUiLanguage::)?\battribute\(' + literal + r'\s*,\s*' + literal, text):
             keys["dialog"].add("dialog/" + unescape(match[1]) + "/@" + unescape(match[2]))
@@ -231,10 +238,12 @@ def audit():
         fail(f"english/russian port key sets differ: {diff[:5]}")
     if len(en_port_only) != 185:
         fail(f"expected 185 port keys in english, found {len(en_port_only)}")
-    for language, table in (("english", en_port_only), ("russian", ru_port_only)):
+    for language, table in (("english", en_port), ("russian", ru_port)):
         for key, value in table.items():
             if not value.strip():
-                fail(f"empty port value {key} in {language}")
+                fail(f"empty or whitespace-only value {key} in {language} supplement")
+            if key.startswith("message/") and key not in baseline:
+                fail(f"{language} supplement message/ entry {key} is unknown to upstream english.xml — it could never display")
     for key in en_port_only:
         if tokens(en_port_only[key]) != tokens(ru_port_only[key]):
             fail(f"placeholder mismatch between english and russian port values of {key}: "
@@ -246,7 +255,9 @@ def audit():
     # regardless of whether the entry currently wins the merge.
     for language, table in (("english", en_port), ("russian", ru_port)):
         for key, value in table.items():
-            if not key.startswith("message/") or key not in baseline:
+            # Unknown keys never reach this line silently: the emptiness/unknown-key
+            # validation above already failed the audit for them.
+            if not key.startswith("message/"):
                 continue
             if tokens(value) != tokens(english_xml[key]):
                 fail(f"placeholder multiset mismatch in {language} supplement {key}: "
@@ -280,9 +291,10 @@ def audit():
     # and intersected with the english baseline — every per-language count and the
     # summary derive from this single set. Three channels of increasing uncertainty:
     # exact literal lookups, wholesale menu keys and cross-section numeric id matching.
-    # Dynamic-index combo lookups expand over the element variants that really
-    # exist in the english baseline — the loop creating them iterates exactly
-    # those entries, so the expansion neither invents keys nor misses real ones.
+    # Dynamic-index combo lookups expand over the element variants of the english
+    # baseline. Heuristic, documented in the report: the creating loop is bounded
+    # in the source and never reads the XML, so the expansion can both miss real
+    # lookups (source count above the XML count) and overcount (the reverse).
     combo_expanded = {k for k in baseline
                       if any(k.startswith(prefix) for prefix in refs["combo_prefixes"])}
     literal_candidates = (refs["misc"] | refs["message"] | refs["dialog"] | refs["panel"] | refs["menu_commands"]
@@ -414,8 +426,10 @@ def report(data):
                "отсутствующими в финальном каталоге языка. Множество собрано один раз из трёх каналов с заведомыми ограничениями: "
                "(1) литеральные lookup'ы misc/message/dialog/panel, commandCaption и combo() из исходников — точные, но не видят "
                "динамически собираемые ключи; combo() с литеральным индексом даёт точный ключ dialog/Section/id/index, с вычисляемым "
-               "индексом — разворачивается только по вариантам Element, реально существующим в english.xml (цикл их и перебирает — "
-               "фиктивные ключи не создаются); (2) ВСЕ ключи menu/ базовой линии — допущение полного зеркалирования меню завышает оценку там, "
+               "индексом — ЭВРИСТИЧЕСКИ разворачивается по вариантам Element english.xml: создающий цикл ограничен константой в исходнике "
+               "(window.cpp перебирает position < 4 безусловно) и не читает XML, поэтому совпадение разворота с реальными lookup'ами — "
+               "сегодняшнее совпадение двух независимых чисел, а не гарантия; фиктивные ключи при этом не создаются никогда; "
+               "(2) ВСЕ ключи menu/ базовой линии — допущение полного зеркалирования меню завышает оценку там, "
                "где строки обслуживаются динамически или ветка не перенесена; (3) контрольные id caption-фабрик, сопоставленные по "
                "числу вне секции, — возможны как ложные срабатывания (совпадение числа в чужой секции), так и пропуски (динамические "
                "lookup'ы вне охвата regex-скана). Ноль в колонке не доказывает полноту, ненулевое число не доказывает дефект.\n")
@@ -456,11 +470,15 @@ def report(data):
                "3. **Собственные строки Linux** — ключи `port/` (185 в EN и RU). Остальные языки получают их английскими — "
                "осознанное решение, а не дефект: перевод специфики порта на 94 языка — отдельная задача.\n"
                "4. **Пределы аудита**: проверяемые инварианты `--check` (паритет ключей и параметров EN/RU supplements, присутствие "
-               "каждого referenced `port/`-ключа, целостность фильтра плейсхолдеров по правилу множеств, отсутствие пустых значений "
-               "в финальных каталогах, байтовая воспроизводимость JSON с work/ui-languages) в текущем дереве выполняются — в пределах "
-               "этого охвата дефектов не выявлено. Это НЕ доказательство отсутствия дефектов переноса вообще: статический охват частичен "
-               f"({data['unresolved_dialog']} обращений dialog()/combo() с неразрешённой константой контроля regex-скану не видит числом — "
-               "это lookup'ы с вычисляемым или нестандартным аргументом, их ключи вне кандидатского множества), динамическая сборка "
+               "каждого referenced `port/`-ключа, отсутствие пустых и whitespace-only значений во ВСЕХ записях обоих supplements, "
+               "известность каждой message/-записи upstream english.xml и кратность её параметров оригиналу, целостность фильтра "
+               "плейсхолдеров по правилу множеств, отсутствие пустых значений в финальных каталогах, байтовая воспроизводимость JSON "
+               "с work/ui-languages) в текущем дереве выполняются — в пределах "
+               "этого охвата дефектов не выявлено. Это НЕ доказательство отсутствия дефектов переноса вообще: статический охват частичен — "
+               f"{data['unresolved_dialog']} обращений dialog()/combo() с неразрешённой СЕКЦИЕЙ или id контроля (вычисляемая переменная "
+               "или нестандартный аргумент — напр. file-status-preferences.h передаёт общую section) regex-скан не разрешает числом, их ключи "
+               "вне кандидатского множества; счётчик охватывает лишь распознанные сканером формы вызовов (квалифицированные "
+               "NppUiLanguage::-обращения и литеральные первые аргументы), а не весь C++, динамическая сборка "
                "ключей не анализируется, поведенческая проверка UI — за пределами аудита данных.\n")
     outside = data["outside_baseline"]
     out.append(f"\nЛитеральные и разрешённые обращения исходников ВНЕ базовой линии english.xml: **{len(outside)}** "
@@ -472,8 +490,11 @@ def report(data):
 
 
 def main():
-    check_reproducibility()
+    # Validation before reproducibility: a mutated or broken supplement must
+    # fail with its own precise reason, not be masked by the artifact mismatch
+    # it inevitably causes downstream.
     data = audit()
+    check_reproducibility()
     target = PREVIEW / "l10n-audit.md"
     if "--update" in sys.argv:
         target.write_text(report(data), encoding="utf-8")
