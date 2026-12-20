@@ -12,7 +12,12 @@ window at each synchronised phase and compares them offline:
     setWindowOpacity would leave the two captures pixel-identical, which is
     exactly the trap this test exists to catch);
   * transparent vs transparent-again must be nearly identical — the effect
-    is controlled and reproducible, not capture noise or flicker.
+    is controlled and reproducible, not capture noise or flicker;
+  * the fade level follows the slider byte at 20, 100 AND 200 with both
+    percentile tails narrow — the acceptance failure (the style list
+    viewport escaping the fade) was a LOW-tail phenomenon invisible to
+    p95-only checks, and the viewport region is measured separately from
+    probe-reported live geometry.
 
 Everything private: own Xvfb, own socket, activation-free private bus, own
 profiles. Every child is reaped by handle in finally.
@@ -135,8 +140,9 @@ def run_client(env, procs, root, tag, probe_so, sync):
         HOME=str(profile),
     )
     log = (root / ("client-%s.log" % tag)).open("w+b")
+    binary = os.environ.get("NPP_TRANS_BINARY") or str(work / "kuspad-plus-plus")
     client = private_desktop.spawn(
-        [str(work / "kuspad-plus-plus"), "-nosession", str(fixture / "sample.cpp")],
+        [binary, "-nosession", str(fixture / "sample.cpp")],
         env=client_env, cwd=fixture, stdout=log, stderr=subprocess.STDOUT)
     procs.append(client)
     return client, log
@@ -148,6 +154,7 @@ def drive_and_capture(env, grabber, display, sync, root, tag, client, log):
     captures = {}
     deadline = time.monotonic() + 90
     for phase, ready, ack in (("transparent", "transparent-ready", "captured-transparent"),
+                              ("weak", "weak-ready", "captured-weak"),
                               ("opaque", "opaque-ready", "captured-opaque"),
                               ("again", "again-ready", "captured-again"),
                               ("strong", "strong-ready", "captured-strong")):
@@ -224,24 +231,38 @@ def scenario(root, tag, probe_so, grabber):
         change = image_diff(captures["transparent"], captures["opaque"])
         noise = image_diff(captures["transparent"], captures["again"])
 
-        def surface_transmittance(strong_path, base_path):
+        def percentiles(ratios):
+            ratios.sort()
+            if not ratios:
+                return 0.0, 0.0, 0.0
+            n = len(ratios)
+            return ratios[int(n * 0.05)], ratios[n // 2], ratios[int(n * 0.95)]
+
+        def surface_transmittance(strong_path, base_path, clip=None):
             """Per-pixel transmittance of the bright dialog surfaces toward
             the black backing: ratio 1 - lum(strong)/lum(base) over the
             pixels that are bright surfaces in the opaque capture, inside the
             inner 60% of the state-diff bounding box (the dialog body, never
-            the frame). Returns (median, p75, p95)."""
+            the frame). No pixel is ever discarded for being UNCHANGED —
+            a region that escapes the fade entirely (the acceptance failure:
+            the style list viewport stayed fully opaque) contributes ratios
+            near zero, and they must surface in the low percentile. Returns
+            (p05, median, p95)."""
             from PIL import Image, ImageChops
             it = Image.open(strong_path).convert("L")
             io = Image.open(base_path).convert("L")
-            diff = ImageChops.difference(
-                Image.open(strong_path).convert("RGB"),
-                Image.open(base_path).convert("RGB")).convert("L").point(lambda v: 255 if v > 12 else 0)
-            bbox = diff.getbbox()
-            if not bbox:
-                return 0.0, 0.0, 0.0
-            x0, y0, x1, y1 = bbox
-            mx, my = int((x1 - x0) * 0.2), int((y1 - y0) * 0.2)
-            x0, y0, x1, y1 = x0 + mx, y0 + my, x1 - mx, y1 - my
+            if clip is not None:
+                x0, y0, x1, y1 = clip
+            else:
+                diff = ImageChops.difference(
+                    Image.open(strong_path).convert("RGB"),
+                    Image.open(base_path).convert("RGB")).convert("L").point(lambda v: 255 if v > 12 else 0)
+                bbox = diff.getbbox()
+                if not bbox:
+                    return 0.0, 0.0, 0.0
+                x0, y0, x1, y1 = bbox
+                mx, my = int((x1 - x0) * 0.2), int((y1 - y0) * 0.2)
+                x0, y0, x1, y1 = x0 + mx, y0 + my, x1 - mx, y1 - my
             pt, po = it.load(), io.load()
             ratios = []
             for y in range(y0, y1, 2):
@@ -250,28 +271,75 @@ def scenario(root, tag, probe_so, grabber):
                     if base > 200:  # bright surfaces only — text/lines excluded
                         trans = pt[x, y]
                         ratios.append(1.0 - trans / max(base, 1))
-            ratios.sort()
-            if not ratios:
-                return 0.0, 0.0, 0.0
-            n = len(ratios)
-            return ratios[n // 2], ratios[int(n * 0.75)], ratios[int(n * 0.95)]
+            return percentiles(ratios)
 
-        med, p75, p95 = surface_transmittance(captures["transparent"], captures["opaque"])
+        def trans_summary(vals):
+            return "p05 %.2f p50 %.2f p95 %.2f" % vals
+
+        p05, med, p95 = surface_transmittance(captures["transparent"], captures["opaque"])
         # At slider 100 the alpha byte is 100/255: the surface transmittance
         # toward the black backing must center on 1 - 100/255 = 0.61 — and be
-        # UNIFORM: the acceptance failure of the palette attempt was exactly
-        # a wide spread of these percentiles.
+        # UNIFORM IN BOTH TAILS: the acceptance failure was invisible in
+        # p95-p50 because the escaped viewport sat in the LOW tail — p05 is
+        # checked exactly as strictly as p95 now.
         expected_100 = 1.0 - 100.0 / 255.0
         check("%s fade level correct: surface transmittance median %.2f at slider 100 (expected %.2f)"
               % (tag, med, expected_100), abs(med - expected_100) < 0.12,
-              "p50 %.2f p75 %.2f p95 %.2f" % (med, p75, p95))
-        check("%s fade uniform: transmittance spread p95-p50 %.2f narrow" % (tag, p95 - med),
-              (p95 - med) < 0.22, "p50 %.2f p75 %.2f p95 %.2f" % (med, p75, p95))
-        meds, _, _ = surface_transmittance(captures["strong"], captures["opaque"])
+              trans_summary((p05, med, p95)))
+        check("%s fade uniform in both tails: spread p95-p05 %.2f narrow" % (tag, p95 - p05),
+              (p95 - p05) < 0.22 and abs(p05 - expected_100) < 0.2,
+              trans_summary((p05, med, p95)))
+        w05, wmed, w95 = surface_transmittance(captures["weak"], captures["opaque"])
+        expected_20 = 1.0 - 20.0 / 255.0
+        check("%s fade level correct at slider 20: transmittance median %.2f (expected %.2f), uniform in both tails"
+              % (tag, wmed, expected_20),
+              abs(wmed - expected_20) < 0.12 and (w95 - w05) < 0.22 and abs(w05 - expected_20) < 0.2 and wmed > med + 0.15,
+              trans_summary((w05, wmed, w95)))
+        s05, smed, s95 = surface_transmittance(captures["strong"], captures["opaque"])
         expected_200 = 1.0 - 200.0 / 255.0
-        check("%s fade level follows the slider: at 200 transmittance %.2f (expected %.2f), clearly below the 100 setting"
-              % (tag, meds, expected_200), abs(meds - expected_200) < 0.12 and meds < med - 0.15,
-              "median at 200: %.2f vs at 100: %.2f" % (meds, med))
+        check("%s fade level correct at slider 200: transmittance median %.2f (expected %.2f), uniform in both tails"
+              % (tag, smed, expected_200),
+              abs(smed - expected_200) < 0.12 and (s95 - s05) < 0.22 and abs(s05 - expected_200) < 0.2 and smed < med - 0.15,
+              trans_summary((s05, smed, s95)))
+
+        # Dedicated measurement of the style list viewport — the probe
+        # reports its live global rectangle, the nested session maps 1:1
+        # onto the outer X capture. The exact defect of the acceptance:
+        # this region stayed opaque while the rest of the dialog faded.
+        listrect_file = sync / "listrect"
+        check("%s style list geometry reported" % tag, listrect_file.exists(), "")
+        if listrect_file.exists():
+            rx, ry, lw, lh = (int(v) for v in listrect_file.read_text().split())
+            # The probe rect is relative to the dialog client origin — on
+            # wayland the client cannot know its compositor-chosen position.
+            # The client area IS the state-diff bounding box: the server-side
+            # titlebar never changes, every client pixel does.
+            from PIL import Image, ImageChops
+            dbbox = ImageChops.difference(
+                Image.open(captures["transparent"]).convert("RGB"),
+                Image.open(captures["opaque"]).convert("RGB")).convert("L").point(lambda v: 255 if v > 12 else 0).getbbox()
+            check("%s dialog client area located in capture" % tag, dbbox is not None, "")
+            if dbbox is None:
+                return
+            lx, ly = dbbox[0] + rx, dbbox[1] + ry
+            # inner 60% of the viewport: no frame edge, pure list surface
+            mx, my = int(lw * 0.2), int(lh * 0.2)
+            clip = (lx + mx, ly + my, lx + lw - mx, ly + lh - my)
+            from PIL import Image
+            base_img = Image.open(captures["opaque"]).convert("L")
+            bp = base_img.load()
+            bright = [bp[x, y] for y in range(clip[1], clip[3], 2) for x in range(clip[0], clip[2], 2)]
+            check("%s style list region actually bright in opaque capture (sanity of the rect)"
+                  % tag, sum(1 for v in bright if v > 200) > len(bright) * 0.3,
+                  "rect %dx%d at %d,%d bright share %.2f" % (lw, lh, lx, ly, sum(1 for v in bright if v > 200) / max(len(bright), 1)))
+            for phase_name, expected, label in (("transparent", expected_100, "100"),
+                                                ("weak", expected_20, "20"),
+                                                ("strong", expected_200, "200")):
+                l05, lmed, l95 = surface_transmittance(captures[phase_name], captures["opaque"], clip)
+                check("%s style list viewport fades like the rest at slider %s: median %.2f (expected %.2f)"
+                      % (tag, label, lmed, expected),
+                      abs(lmed - expected) < 0.12 and abs(l05 - expected) < 0.2,
+                      trans_summary((l05, lmed, l95)))
         # Directional proof, not just a difference: the probe painted the
         # editor behind the dialog near-black, so real compositing must pull
         # the dialog region's luminance DOWN in the transparent capture. A

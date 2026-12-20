@@ -2276,15 +2276,46 @@ inline void transparencyDesktopStage(QMainWindow &window)
 			writeFile(sync + QLatin1Char('/') + ready, QByteArrayLiteral("1"));
 			waitUntil([&] { return QFileInfo::exists(sync + QLatin1Char('/') + ack); }, "harness ack " + ack);
 		};
+		// The harness measures the style list viewport region separately —
+		// the acceptance failure of the first attempt was exactly that
+		// viewport staying opaque while everything else faded. Coordinates
+		// are reported RELATIVE to the dialog client origin, never global:
+		// on wayland the client fundamentally cannot know where the
+		// compositor placed its window (mapToGlobal measures garbage —
+		// verified: the captured pixels at the "global" rect were the
+		// server-side titlebar). The harness locates the client area in
+		// the capture itself from the state-diff bounding box and applies
+		// this relative offset.
+		auto *list = dialog.findChild<QListWidget *>(QStringLiteral("styleList"));
+		check(list, "desktop style list exists");
+		const QPoint listRel = list->viewport()->mapTo(&dialog, QPoint(0, 0));
+		writeFile(sync + QStringLiteral("/listrect"), QByteArray::number(listRel.x()) + ' '
+			+ QByteArray::number(listRel.y()) + ' '
+			+ QByteArray::number(list->viewport()->width()) + ' '
+			+ QByteArray::number(list->viewport()->height()));
+		// The transparency toggle must happen on an ALREADY-PAINTED dialog:
+		// clicking inside the same event cycle as the initial show would make
+		// the very first flush carry the effect and hide the entire class of
+		// mid-life attachment defects — exactly what real users hit when they
+		// read the dialog first and click the checkbox seconds later.
+		QTest::qWait(700);
+		QApplication::processEvents();
 		phase(QStringLiteral("transparent-ready"), QStringLiteral("captured-transparent"), [&] {
 			slider->setValue(100);
 			box->setChecked(true);
+		});
+		// Deep-fade phase: slider 20 is where the acceptance measurement
+		// caught the opaque viewport — the lower the alpha byte, the more
+		// brutal the contrast of any region that escapes the fade.
+		phase(QStringLiteral("weak-ready"), QStringLiteral("captured-weak"), [&] {
+			slider->setValue(20);
 		});
 		phase(QStringLiteral("opaque-ready"), QStringLiteral("captured-opaque"), [&] {
 			box->setChecked(false);
 		});
 		phase(QStringLiteral("again-ready"), QStringLiteral("captured-again"), [&] {
 			box->setChecked(true);
+			slider->setValue(100);
 		});
 		// Level variability proof: the same dialog at the other end of the
 		// scale must measure measurably MORE opaque in the composited pixels.

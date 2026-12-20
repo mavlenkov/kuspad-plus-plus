@@ -116,7 +116,7 @@ public:
 		auto *hostLayout = new QVBoxLayout(this);
 		hostLayout->setContentsMargins(0, 0, 0, 0);
 		hostLayout->setSpacing(0);
-		_content = new QWidget(_content);
+		_content = new QWidget(this);
 		_content->setObjectName(QStringLiteral("styleConfiguratorContent"));
 		_content->setAutoFillBackground(true);
 		hostLayout->addWidget(_content);
@@ -1043,6 +1043,17 @@ private:
 			// leftover state: no palettes are ever mutated, no raw widget
 			// pointers are retained, child popups and modal dialogs are
 			// separate windows and stay fully opaque either way.
+			//
+			// The mid-life attachment hazard — measured on real kwin_wayland
+			// captures: QWidget::update() of the container damages ONLY the
+			// container's own exposed strips, never the areas covered by
+			// child widgets, so when the effect attaches to an already
+			// painted tree (the checkbox click) the effect pass is clipped
+			// to those strips and every child region keeps its stale opaque
+			// backingstore pixels — a QListWidget viewport stays fully
+			// opaque while the margins fade. The proven fix is to damage
+			// every descendant explicitly after ANY effect transition:
+			// attachment, removal and every opacity change of the slider.
 			setWindowOpacity(1.0);
 			if (on)
 			{
@@ -1059,7 +1070,16 @@ private:
 				_opacityEffect = nullptr;
 			}
 		}
+		// The recursive damage matters on both paths: on xcb it is a cheap
+		// no-op repaint of an already-dirty window, on wayland it is what
+		// makes the per-pixel alpha uniform — see the comment above.
 		update();
+		if (_content)
+		{
+			_content->update();
+			for (auto *child : _content->findChildren<QWidget *>())
+				child->update();
+		}
 	}
 
 private:
