@@ -1104,6 +1104,13 @@ if [[ $probe == searching ]]; then
     regexerrcfg="$case_dir/search-regexerrcfg"
     ini_env "$regexerrcfg"
     run_probe "$regexerrcfg" results-regex-error english sample.txt
+    # The status tone keys on the real outcome: regex errors red, completed
+    # scans blue — in-memory scopes and file scans, EN and RU.
+    for language in english russian; do
+        tonecfg="$case_dir/search-tonecfg-$language"
+        ini_env "$tonecfg"
+        run_probe "$tonecfg" status-tone "$language" sample.txt
+    done
     # Two views with independent files: the error header counts the main view.
     twoviewcfg="$case_dir/search-twoviewcfg"
     ini_env "$twoviewcfg"

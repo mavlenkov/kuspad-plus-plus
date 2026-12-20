@@ -1747,15 +1747,15 @@ private:
 	void addEditMenu();
 	void addSearchMenu();
 	void findStatusFeedback(const char *statusId);
-	QString findAll(const QByteArray &needle, unsigned mode, unsigned flags, bool allDocuments);
+	QString findAll(const QByteArray &needle, unsigned mode, unsigned flags, bool allDocuments, const char **statusIdOut = nullptr);
 	std::optional<NppFindFiles::Result> discoverFiles(const FindDialog::FileRequest &request, QProgressDialog &progress,
 		const std::shared_ptr<std::atomic_bool> &cancelled);
-	QString findFiles(const FindDialog::FileRequest &request);
-	QString replaceFiles(const FindDialog::FileRequest &request);
+	QString findFiles(const FindDialog::FileRequest &request, const char **statusIdOut = nullptr);
+	QString replaceFiles(const FindDialog::FileRequest &request, const char **statusIdOut = nullptr);
 	// replaceAllInOpenedDocs of the original: every writable open document
 	// gets its own ReplaceAll pass — the search engine wraps each document in
 	// its own undo action, so the replacement can be undone per tab.
-	QString replaceAllInOpenedDocs(const QByteArray &needle, const QByteArray &insert, unsigned mode, unsigned flags, intptr_t *countOut);
+	QString replaceAllInOpenedDocs(const QByteArray &needle, const QByteArray &insert, unsigned mode, unsigned flags, intptr_t *countOut, const char **statusIdOut = nullptr);
 	QList<ProjectPanel::FileEntry> projectFiles(unsigned panels) const;
 	bool isWorkspaceFile(const QString &path) const;
 	bool isSessionFile(const QString &path) const;
@@ -13431,8 +13431,10 @@ void PreviewWindow::findStatusFeedback(const char *statusId)
 		QApplication::alert(target, 400);
 }
 
-QString PreviewWindow::replaceAllInOpenedDocs(const QByteArray &needle, const QByteArray &insert, unsigned mode, unsigned flags, intptr_t *countOut)
+QString PreviewWindow::replaceAllInOpenedDocs(const QByteArray &needle, const QByteArray &insert, unsigned mode, unsigned flags, intptr_t *countOut, const char **statusIdOut)
 {
+	if (statusIdOut)
+		*statusIdOut = nullptr;
 	intptr_t count = 0;
 	const auto whole = (flags | FindDialog::Wrap) & ~FindDialog::InSelection;
 	for (auto *page : uniqueDocuments())
@@ -13446,6 +13448,8 @@ QString PreviewWindow::replaceAllInOpenedDocs(const QByteArray &needle, const QB
 		{
 			*countOut = count;
 			findStatusFeedback(result);
+			if (statusIdOut)
+				*statusIdOut = result;
 			return NppSearchMessages::text(result);
 		}
 		count += replaced;
@@ -13454,8 +13458,10 @@ QString PreviewWindow::replaceAllInOpenedDocs(const QByteArray &needle, const QB
 	return NppUiLanguage::misc(count == 1 ? "find-status-replaceinopenedfiles-1-replaced" : "find-status-replaceinopenedfiles-nb-replaced");
 }
 
-QString PreviewWindow::findAll(const QByteArray &needle, unsigned mode, unsigned flags, bool allDocuments)
+QString PreviewWindow::findAll(const QByteArray &needle, unsigned mode, unsigned flags, bool allDocuments, const char **statusIdOut)
 {
+	if (statusIdOut)
+		*statusIdOut = nullptr;
 	_results->beginSearch(QString::fromUtf8(needle));
 	flags |= FindDialog::Wrap;
 	if (allDocuments)
@@ -13500,6 +13506,8 @@ QString PreviewWindow::findAll(const QByteArray &needle, unsigned mode, unsigned
 				// hiding of the dialog for a scan that never completed.
 				_results->discardSearch();
 			findStatusFeedback(error);
+			if (statusIdOut)
+				*statusIdOut = error;
 			return NppSearchMessages::text(error);
 		}
 	}
@@ -13581,8 +13589,10 @@ std::optional<NppFindFiles::Result> PreviewWindow::discoverFiles(const FindDialo
 	}), progress);
 }
 
-QString PreviewWindow::findFiles(const FindDialog::FileRequest &request)
+QString PreviewWindow::findFiles(const FindDialog::FileRequest &request, const char **statusIdOut)
 {
+	if (statusIdOut)
+		*statusIdOut = nullptr;
 	auto cancelled = std::make_shared<std::atomic_bool>(false);
 	const auto stopReading = qScopeGuard([cancelled] { cancelled->store(true); });
 	QProgressDialog progress(_findDialog);
@@ -13650,6 +13660,8 @@ QString PreviewWindow::findFiles(const FindDialog::FileRequest &request)
 			needle.constData(), MatchDetails::LineExcerpt, _results, &SearchResults::receive))
 		{
 			_results->discardSearch();
+			if (statusIdOut)
+				*statusIdOut = error;
 			return NppSearchMessages::text(error);
 		}
 	}
@@ -13701,8 +13713,10 @@ bool PreviewWindow::saveReplacedFile(ScintillaEditBase &editor, const QString &p
 	return true;
 }
 
-QString PreviewWindow::replaceFiles(const FindDialog::FileRequest &request)
+QString PreviewWindow::replaceFiles(const FindDialog::FileRequest &request, const char **statusIdOut)
 {
+	if (statusIdOut)
+		*statusIdOut = nullptr;
 	auto cancelled = std::make_shared<std::atomic_bool>(false);
 	const auto stopReading = qScopeGuard([cancelled] { cancelled->store(true); });
 	QProgressDialog progress(_findDialog);
@@ -13806,6 +13820,8 @@ QString PreviewWindow::replaceFiles(const FindDialog::FileRequest &request)
 			if (error && std::strcmp(error, "find-status-replaceall-readonly") == 0)
 				continue;
 			progress.hide();
+			if (statusIdOut)
+				*statusIdOut = error;
 			return NppSearchMessages::text(error);
 		}
 		if (!replaced)
@@ -14083,15 +14099,21 @@ void PreviewWindow::addSearchMenu()
 		}
 		else if (action == FindDialog::Action::FindAllCurrent || action == FindDialog::Action::FindAllOpen)
 		{
-			message = findAll(needle, static_cast<unsigned>(mode), flags, action == FindDialog::Action::FindAllOpen);
-			tone = NppFindStatus::Message;
+			// hasInvalidRegExpr of the original (Notepad_plus.cpp:2480-2484/2554-2558):
+			// the regex error of the scan is FSNotFound, the count of a completed
+			// scan is FSMessage — zero hits included. The decision keys on the
+			// untranslated status id of the engine, never on the localized text.
+			const char *statusId = nullptr;
+			message = findAll(needle, static_cast<unsigned>(mode), flags, action == FindDialog::Action::FindAllOpen, &statusId);
+			tone = statusId ? NppFindStatus::toneForId(statusId) : NppFindStatus::Message;
 		}
 		else if (action == FindDialog::Action::ReplaceAllOpen)
 		{
+			const char *statusId = nullptr;
 			intptr_t replaced = 0;
-			message = replaceAllInOpenedDocs(needle, insert, static_cast<unsigned>(mode), flags, &replaced);
+			message = replaceAllInOpenedDocs(needle, insert, static_cast<unsigned>(mode), flags, &replaced, &statusId);
 			count = replaced;
-			tone = NppFindStatus::Message;
+			tone = statusId ? NppFindStatus::toneForId(statusId) : NppFindStatus::Message;
 		}
 		else
 		{
@@ -14140,7 +14162,16 @@ void PreviewWindow::addSearchMenu()
 			_macro.append(step);
 		}
 	});
-	dialog->setFileSearch([this](const FindDialog::FileRequest &request) { return request.replace ? replaceFiles(request) : findFiles(request); }, [this] {
+	dialog->setFileSearch([this](const FindDialog::FileRequest &request, int *toneOut) {
+		// findInFilelist/replaceInFilelist of the original: the invalid regular
+		// expression ends in setStatusbarMessageWithRegExprErr — FSNotFound — while
+		// the count of a completed scan is FSMessage even when nothing matched.
+		const char *statusId = nullptr;
+		const auto message = request.replace ? replaceFiles(request, &statusId) : findFiles(request, &statusId);
+		if (toneOut)
+			*toneOut = statusId ? NppFindStatus::toneForId(statusId) : NppFindStatus::Message;
+		return message;
+	}, [this] {
 		const auto *page = currentDocument();
 		if (!page || page->doc->source != Source::File || !QFileInfo(page->doc->path).isFile())
 			return QString();

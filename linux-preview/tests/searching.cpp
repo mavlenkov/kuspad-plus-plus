@@ -17,6 +17,9 @@
 #include <QListWidget>
 #include <QMainWindow>
 #include <QMenu>
+#include <QMessageBox>
+#include <QFile>
+#include <QDir>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QScrollBar>
@@ -1078,6 +1081,175 @@ void stageResultsRegexAsym(QMainWindow &window)
 	std::puts("PASS asymmetric two-view error header and clone regression");
 }
 
+
+// The outcome tone of the dialog status line (Notepad_plus.cpp:2480-2484/2554-2558,
+// 1401/1418 and the file scans of findInFilelist/replaceInFilelist): an invalid
+// regular expression is FSNotFound — the red of the interactive miss — while the
+// count of a completed scan is FSMessage even when nothing matched. The decision
+// keys on the untranslated status id of the engine, never on the localized text,
+// so the very same regex error that Find Next reports red is red under Find All
+// and Replace All in every scope. Light-mode fallback colours of Parameters.h:
+// red for not-found, blue for message — the fresh profile has no theme rows.
+void stageStatusTone(QMainWindow &window)
+{
+	auto &page = editor(window);
+	resetEditor(page, "alpha one\nalpha two\n");
+	openFind(window);
+	auto &dialog = findDialog(window);
+	auto *find = dialog.findChild<QComboBox *>("findWhat");
+	auto *replaceWith = dialog.findChild<QComboBox *>("replaceWith");
+	auto *regex = dialog.findChild<QRadioButton *>("searchModeRegex");
+	auto *normal = dialog.findChild<QRadioButton *>("searchModeNormal");
+	auto *all = dialog.findChild<QPushButton *>("findAllCurrent");
+	auto *allOpen = dialog.findChild<QPushButton *>("findAllOpened");
+	auto *replaceOpen = dialog.findChild<QPushButton *>("replaceAllOpened");
+	auto *status = dialog.findChild<QLabel *>("findStatus");
+	check(find && replaceWith && regex && normal && all && allOpen && replaceOpen && status, "tone stage controls present");
+	const QColor notFound(0xFF, 0, 0), message(0, 0, 0xFF);
+	const auto colour = [status] { return status->palette().color(QPalette::WindowText); };
+	const auto put = [find](const QString &text) {
+		find->setEditText(text);
+		QApplication::processEvents();
+	};
+	const auto checkTone = [&](const QColor &expected, const char *what) {
+		const auto actual = colour();
+		std::printf("FACT tone %s=[%d,%d,%d]\n", what, actual.red(), actual.green(), actual.blue());
+		check(!status->text().isEmpty(), what);
+		check(actual == expected, what);
+	};
+	// Invalid regex under Find All in the current document: the very same error
+	// Find Next reports red — never the blue of a completed scan.
+	regex->setChecked(true);
+	QApplication::processEvents();
+	put(QStringLiteral("("));
+	all->click();
+	settle(400);
+	checkTone(notFound, "regex-error Find All in the current document is not-found red");
+	// The same scan over every open document.
+	allOpen->click();
+	settle(400);
+	checkTone(notFound, "regex-error Find All in opened documents is not-found red");
+	// A completed scan without a single hit is the blue message of the original —
+	// zero is a result, not a failure.
+	normal->setChecked(true);
+	QApplication::processEvents();
+	put(QStringLiteral("zzz-absent-needle"));
+	all->click();
+	settle(400);
+	checkTone(message, "zero-hit Find All is message blue");
+	// The invalid regex under Replace All in opened documents: red again — and the
+	// document is byte-identical, the scan never replaced anything.
+	QTimer confirm;
+	confirm.setInterval(60);
+	QObject::connect(&confirm, &QTimer::timeout, [&] {
+		if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+			if (box->objectName() == QLatin1String("replaceInOpenDocsConfirm") || box->objectName() == QLatin1String("replaceInFilesConfirm"))
+			{
+				box->button(QMessageBox::Ok)->click();
+				confirm.stop();
+			}
+	});
+	const auto before = contents(page);
+	regex->setChecked(true);
+	QApplication::processEvents();
+	put(QStringLiteral("("));
+	confirm.start();
+	replaceOpen->click();
+	settle(400);
+	confirm.stop();
+	checkTone(notFound, "regex-error Replace All in opened documents is not-found red");
+	check(contents(page) == before, "the failed replacement leaves the document byte-identical");
+	// A successful replacement is blue and really rewrites the document.
+	normal->setChecked(true);
+	QApplication::processEvents();
+	put(QStringLiteral("alpha"));
+	replaceWith->setEditText(QStringLiteral("beta"));
+	QApplication::processEvents();
+	confirm.start();
+	replaceOpen->click();
+	settle(400);
+	confirm.stop();
+	checkTone(message, "successful Replace All in opened documents is message blue");
+	check(contents(page) == "beta one\nbeta two\n", "the replacement rewrote every occurrence");
+	// A completed replacement without a hit is blue as well — zero is a result.
+	put(QStringLiteral("zzz-absent-needle"));
+	confirm.start();
+	replaceOpen->click();
+	settle(400);
+	confirm.stop();
+	checkTone(message, "zero-hit Replace All in opened documents is message blue");
+	check(contents(page) == "beta one\nbeta two\n", "the zero-hit replacement changes nothing");
+	// The file scans of findInFilelist/replaceInFilelist of the original: the same
+	// classification — the invalid regex ends red, the completed scan counts blue.
+	// The isolated directory keeps the scan deterministic and the byte comparison exact.
+	auto *dir = dialog.findChild<QComboBox *>("findDirectory");
+	auto *filters = dialog.findChild<QComboBox *>("findFilters");
+	auto *filesAll = dialog.findChild<QPushButton *>("findFilesAll");
+	auto *filesReplace = dialog.findChild<QPushButton *>("replaceInFiles");
+	check(dir && filters && filesAll && filesReplace, "file-search controls present");
+	QDir().mkpath(QStringLiteral("tonescan"));
+	const auto seedPath = QStringLiteral("tonescan/seed.txt");
+	const auto writeSeed = [&seedPath](const QByteArray &bytes) {
+		QFile seed(seedPath);
+		check(seed.open(QIODevice::WriteOnly), "seed file writable");
+		seed.write(bytes);
+		seed.close();
+	};
+	const auto seedBytes = [&seedPath] {
+		QFile seed(seedPath);
+		check(seed.open(QIODevice::ReadOnly), "seed file readable");
+		return seed.readAll();
+	};
+	writeSeed("alpha file\n");
+	dir->setEditText(QStringLiteral("tonescan"));
+	filters->setEditText(QStringLiteral("*.txt"));
+	QApplication::processEvents();
+	regex->setChecked(true);
+	QApplication::processEvents();
+	put(QStringLiteral("("));
+	filesAll->click();
+	settle(400);
+	checkTone(notFound, "regex-error Find in Files is not-found red");
+	normal->setChecked(true);
+	QApplication::processEvents();
+	put(QStringLiteral("zzz-absent-needle"));
+	filesAll->click();
+	settle(400);
+	checkTone(message, "zero-hit Find in Files is message blue");
+	// The replace scan with a broken regex writes nothing anywhere.
+	regex->setChecked(true);
+	QApplication::processEvents();
+	put(QStringLiteral("("));
+	replaceWith->setEditText(QStringLiteral("gamma"));
+	QApplication::processEvents();
+	confirm.start();
+	filesReplace->click();
+	settle(400);
+	confirm.stop();
+	checkTone(notFound, "regex-error Replace in Files is not-found red");
+	check(seedBytes() == "alpha file\n", "the failed file replacement preserves the bytes");
+	// The completed replacement rewrites the file and reports blue; a zero-hit
+	// completion is blue as well.
+	normal->setChecked(true);
+	QApplication::processEvents();
+	put(QStringLiteral("alpha"));
+	confirm.start();
+	filesReplace->click();
+	settle(400);
+	confirm.stop();
+	checkTone(message, "successful Replace in Files is message blue");
+	check(seedBytes() == "gamma file\n", "the file replacement rewrote the bytes on disk");
+	put(QStringLiteral("zzz-absent-needle"));
+	confirm.start();
+	filesReplace->click();
+	settle(400);
+	confirm.stop();
+	checkTone(message, "zero-hit Replace in Files is message blue");
+	check(seedBytes() == "gamma file\n", "the zero-hit file replacement preserves the bytes");
+	closeFind(window);
+	std::puts("PASS status tone of Find All and Replace All follows the real outcome");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -1097,6 +1269,7 @@ void verify(QMainWindow &window)
 	else if (stage == "results-click-split") stageResultsClick(window, false);
 	else if (stage == "results-scroll") stageResultsScroll(window);
 	else if (stage == "results-regex-error") stageResultsRegexError(window);
+	else if (stage == "status-tone") stageStatusTone(window);
 	else if (stage == "results-regex-twoview") stageResultsRegexTwoView(window);
 	else if (stage == "results-error-decisions") stageErrorDecisions(window);
 	else if (stage == "results-regex-asym") stageResultsRegexAsym(window);

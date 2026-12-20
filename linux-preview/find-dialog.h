@@ -130,7 +130,7 @@ public:
 	{
 		showPage(MarkTab, selectedText, initialSelection);
 	}
-	void setFileSearch(std::function<QString(const FileRequest &)> start, std::function<QString()> currentDirectory,
+	void setFileSearch(std::function<QString(const FileRequest &, int *toneOut)> start, std::function<QString()> currentDirectory,
 		std::function<QString()> currentFilters = {});
 	void fileDirectoryChecked(bool valid);
 	void showFiles(const QString &directory = {}, const QString &selectedText = {});
@@ -154,7 +154,7 @@ private:
 	enum Tab { FindTab, ReplaceTab, FilesTab, ProjectsTab = 3, MarkTab = 4 };
 	Handler _handler;
 	QSettings *_prefs;
-	std::function<QString(const FileRequest &)> _fileSearch;
+	std::function<QString(const FileRequest &, int *toneOut)> _fileSearch;
 	std::function<void(const QVector<MacroStepRecord> &)> _macroRecord;
 	std::function<QString()> _currentDirectory, _currentFilters;
 	bool _invalidFileDirectory = false;
@@ -589,7 +589,7 @@ inline void FindDialog::addFileControls()
 	_fileControls = {_directoryLabel, _directory, _directoryTools, _replaceFiles, _fileOptions};
 }
 
-inline void FindDialog::setFileSearch(std::function<QString(const FileRequest &)> start,
+inline void FindDialog::setFileSearch(std::function<QString(const FileRequest &, int *toneOut)> start,
 	std::function<QString()> currentDirectory, std::function<QString()> currentFilters)
 {
 	_fileSearch = std::move(start);
@@ -809,8 +809,10 @@ inline void FindDialog::runFileSearch(bool replace)
 		const auto type = needsDefaultFilter(filters) ? QStringLiteral("*.*") : filters;
 		saveInMacroLike(replace ? IDD_FINDINFILES_REPLACEINFILES : IDD_FINDINFILES_FIND_BUTTON,
 			(replace ? 2 : 1) | 4, folder, filters); // FR_OP_REPLACE/FR_OP_FIND + FR_OP_FIF
-		setStatus(_fileSearch({pattern, replacement, type, QDir().absoluteFilePath(folder), mode, flags,
-			_subfolders->isChecked(), _hiddenFolders->isChecked(), replace}));
+		int tone = NppFindStatus::None;
+		const auto outcome = _fileSearch({pattern, replacement, type, QDir().absoluteFilePath(folder), mode, flags,
+			_subfolders->isChecked(), _hiddenFolders->isChecked(), replace}, &tone);
+		setStatus(outcome, {}, tone);
 		if (!_invalidFileDirectory)
 			return;
 	}
@@ -855,7 +857,9 @@ inline void FindDialog::runProjectSearch(bool replace)
 	const auto type = needsDefaultFilter(filters) ? QStringLiteral("*.*") : filters;
 	saveInMacroLike(replace ? IDD_FINDINFILES_REPLACEINPROJECTS : IDD_FINDINFILES_FINDINPROJECTS,
 		(replace ? 2 : 1) | 16, {}, filters); // FR_OP_REPLACE/FR_OP_FIND + FR_OP_FIP
-	setStatus(_fileSearch({pattern, replacement, type, {}, mode, flags, true, true, replace, true, panels}));
+	int tone = NppFindStatus::None;
+	const auto outcome = _fileSearch({pattern, replacement, type, {}, mode, flags, true, true, replace, true, panels}, &tone);
+	setStatus(outcome, {}, tone);
 }
 
 inline void FindDialog::bindPreferences(QSettings &prefs, QRadioButton *normal)
