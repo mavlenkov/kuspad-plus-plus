@@ -140,7 +140,7 @@ inline QString debugInfoText()
 class AboutDialog : public QDialog
 {
 public:
-	explicit AboutDialog(QWidget *parent, int aboutCommandId) : QDialog(parent)
+	explicit AboutDialog(QWidget *parent, int aboutCommandId) : QDialog(parent), _commandId(aboutCommandId)
 	{
 		setObjectName(QStringLiteral("AboutDlg"));
 		setWindowTitle(NppUiLanguage::commandCaption(aboutCommandId));
@@ -183,39 +183,7 @@ public:
 		addText("about.credits", "creditsLabel");
 		addText("about.ai-note", "aiNoteLabel");
 
-		// Every public link of the port plus the explicitly separate link to the
-		// original product. Plain text with real anchors wraps inside one label,
-		// so a narrow window never clips a URL; the palette link colours follow
-		// the active dark or light theme by themselves.
-		const QString teamAnchor = NppUiLanguage::port("about.team-anchor");
-		const QString home = NppUiLanguage::port("about.link-home");
-		const QString repo = NppUiLanguage::port("about.link-repo");
-		const QString docs = NppUiLanguage::port("about.link-docs");
-		const QString report = NppUiLanguage::port("about.link-report");
-		const QString discussions = NppUiLanguage::port("about.link-discussions");
-		const QString team = NppUiLanguage::port("about.link-team");
-		const QString original = NppUiLanguage::port("about.link-original");
-		// Link colour follows the window brightness, not the palette Link role:
-		// a QLabel honors neither setPalette(Link) nor a document style sheet
-		// (verified), and the stock link blue is unreadable on dark themes, so
-		// the readable direction is chosen deterministically and embedded inline.
-		const int windowLight = palette().color(QPalette::Window).lightness();
-		const QColor linkColor = windowLight < 128 ? QColor(150, 195, 255) : QColor(20, 60, 160);
-		const QString linkStyle = QStringLiteral(" style=\"color:%1\"").arg(linkColor.name());
-		auto anchor = [&linkStyle](const QString &url, const QString &caption) {
-			return QStringLiteral("<a href=\"%1\"%2>%3</a>").arg(url, linkStyle, caption.toHtmlEscaped());
-		};
-		const QString teamUrl = QLatin1String(portHomeUrl) + QStringLiteral("#") + teamAnchor;
-		// "Repository" sits explicitly next to "Home" as required; both lead to
-		// the same project page, which is the repository front page.
-		const QString linksHtml = anchor(QLatin1String(portHomeUrl), home) + QStringLiteral(" · ")
-			+ anchor(QLatin1String(portHomeUrl), repo) + QStringLiteral(" · ")
-			+ anchor(QLatin1String(portDocsUrl), docs) + QStringLiteral(" · ")
-			+ anchor(QLatin1String(portReportUrl), report) + QStringLiteral(" · ")
-			+ anchor(QLatin1String(portIssuesUrl), discussions) + QStringLiteral(" · ")
-			+ anchor(teamUrl, team) + QStringLiteral("<br/>")
-			+ anchor(QLatin1String(originalHomeUrl), original);
-		auto *links = new QLabel(linksHtml, this);
+		auto *links = new QLabel(linksHtml(), this);
 		links->setObjectName(QStringLiteral("linksLabel"));
 		links->setWordWrap(true);
 		links->setTextInteractionFlags(textFlags);
@@ -237,6 +205,64 @@ public:
 		layout->addLayout(buttons);
 		resize(560, 560);
 	}
+
+	// Live language switch: window title, the port-specific statement lines,
+	// the link captions including the team anchor and the OK button are the
+	// port's own strings — they follow the new catalog in place. The licence
+	// text is upstream legal text, not a catalog string, and is never rewritten.
+	void retranslate()
+	{
+		setWindowTitle(NppUiLanguage::commandCaption(_commandId));
+		if (auto *tagline = findChild<QLabel *>(QStringLiteral("taglineLabel")))
+			tagline->setText(NppUiLanguage::port("about.tagline"));
+		if (auto *credits = findChild<QLabel *>(QStringLiteral("creditsLabel")))
+			credits->setText(NppUiLanguage::port("about.credits"));
+		if (auto *note = findChild<QLabel *>(QStringLiteral("aiNoteLabel")))
+			note->setText(NppUiLanguage::port("about.ai-note"));
+		if (auto *links = findChild<QLabel *>(QStringLiteral("linksLabel")))
+			links->setText(linksHtml());
+		if (auto *ok = findChild<QPushButton *>(QStringLiteral("okButton")))
+			ok->setText(NppUiLanguage::dialog("DebugInfo", 1, QStringLiteral("OK")));
+	}
+
+private:
+	// Every public link of the port plus the explicitly separate link to the
+	// original product. Plain text with real anchors wraps inside one label,
+	// so a narrow window never clips a URL; the palette link colours follow
+	// the active dark or light theme by themselves.
+	QString linksHtml() const
+	{
+		const QString teamAnchor = NppUiLanguage::port("about.team-anchor");
+		const QString home = NppUiLanguage::port("about.link-home");
+		const QString repo = NppUiLanguage::port("about.link-repo");
+		const QString docs = NppUiLanguage::port("about.link-docs");
+		const QString report = NppUiLanguage::port("about.link-report");
+		const QString discussions = NppUiLanguage::port("about.link-discussions");
+		const QString team = NppUiLanguage::port("about.link-team");
+		const QString original = NppUiLanguage::port("about.link-original");
+		// Link colour follows the window brightness, not the palette Link role:
+		// a QLabel honors neither setPalette(Link) nor a document style sheet
+		// (verified), and the stock link blue is unreadable on dark themes, so
+		// the readable direction is chosen deterministically and embedded inline.
+		const int windowLight = palette().color(QPalette::Window).lightness();
+		const QColor linkColor = windowLight < 128 ? QColor(150, 195, 255) : QColor(20, 60, 160);
+		const QString linkStyle = QStringLiteral(" style=\"color:%1\"").arg(linkColor.name());
+		auto anchor = [&linkStyle](const QString &url, const QString &caption) {
+			return QStringLiteral("<a href=\"%1\"%2>%3</a>").arg(url, linkStyle, caption.toHtmlEscaped());
+		};
+		const QString teamUrl = QLatin1String(portHomeUrl) + QStringLiteral("#") + teamAnchor;
+		// "Repository" sits explicitly next to "Home" as required; both lead to
+		// the same project page, which is the repository front page.
+		return anchor(QLatin1String(portHomeUrl), home) + QStringLiteral(" · ")
+			+ anchor(QLatin1String(portHomeUrl), repo) + QStringLiteral(" · ")
+			+ anchor(QLatin1String(portDocsUrl), docs) + QStringLiteral(" · ")
+			+ anchor(QLatin1String(portReportUrl), report) + QStringLiteral(" · ")
+			+ anchor(QLatin1String(portIssuesUrl), discussions) + QStringLiteral(" · ")
+			+ anchor(teamUrl, team) + QStringLiteral("<br/>")
+			+ anchor(QLatin1String(originalHomeUrl), original);
+	}
+
+	int _commandId = 0;
 };
 
 class DebugInfoDialog : public QDialog
@@ -268,9 +294,35 @@ public:
 		layout->addLayout(buttons);
 		resize(560, 360);
 	}
+
+	// The same live-switch retranslation: title and the two buttons follow the
+	// catalog; the diagnostic text itself is facts about the running build,
+	// not localized content, and stays exactly as copied.
+	void retranslate()
+	{
+		setWindowTitle(NppUiLanguage::attribute("DebugInfo", "title"));
+		if (auto *copy = findChild<QPushButton *>(QStringLiteral("copyButton")))
+			copy->setText(NppUiLanguage::dialog("DebugInfo", 1752));
+		if (auto *ok = findChild<QPushButton *>(QStringLiteral("okButton")))
+			ok->setText(NppUiLanguage::dialog("DebugInfo", 1));
+	}
 private:
 	QPlainTextEdit *_info = nullptr;
 };
+
+// A dedicated dialog/CommandLineArgs/@title wins the moment any catalog
+// carries one; no upstream XML has it today, so the caption derives from
+// the menu command itself — mnemonic and trailing ellipsis stripped by
+// commandCaption — and every locale gets its own text.
+inline QString cmdLineArgsCaption()
+{
+	auto title = NppUiLanguage::attribute("CommandLineArgs", "title");
+	if (title.isEmpty())
+		title = NppUiLanguage::commandCaption(IDM_CMDLINEARGUMENTS);
+	if (title.isEmpty())
+		title = QStringLiteral("Command Line Arguments");
+	return title;
+}
 
 class CmdLineArgsDialog : public QDialog
 {
@@ -278,16 +330,7 @@ public:
 	explicit CmdLineArgsDialog(QWidget *parent) : QDialog(parent)
 	{
 		setObjectName(QStringLiteral("CmdLineArgsDlg"));
-		// A dedicated dialog/CommandLineArgs/@title wins the moment any catalog
-		// carries one; no upstream XML has it today, so the caption derives from
-		// the menu command itself — mnemonic and trailing ellipsis stripped by
-		// commandCaption — and every locale gets its own text.
-		auto title = NppUiLanguage::attribute("CommandLineArgs", "title");
-		if (title.isEmpty())
-			title = NppUiLanguage::commandCaption(IDM_CMDLINEARGUMENTS);
-		if (title.isEmpty())
-			title = QStringLiteral("Command Line Arguments");
-		setWindowTitle(title);
+		setWindowTitle(cmdLineArgsCaption());
 		auto *layout = new QVBoxLayout(this);
 		auto *text = new QPlainTextEdit(helpText(), this);
 		text->setObjectName(QStringLiteral("cmdLineArgsText"));
@@ -302,6 +345,17 @@ public:
 		buttons->addWidget(ok);
 		layout->addLayout(buttons);
 		resize(620, 480);
+	}
+
+	// changeDlgLang-on-created of the original: a live language switch retitles
+	// the already created dialog and retranslates its button. The help text is
+	// compiled syntax documentation, not a catalog string — deliberately not
+	// rewritten, so the scroll position and selection survive untouched.
+	void retranslate()
+	{
+		setWindowTitle(cmdLineArgsCaption());
+		if (auto *ok = findChild<QPushButton *>(QStringLiteral("okButton")))
+			ok->setText(NppUiLanguage::dialog("DebugInfo", 1, QStringLiteral("OK")));
 	}
 };
 

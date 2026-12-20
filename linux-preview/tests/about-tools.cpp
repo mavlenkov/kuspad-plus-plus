@@ -5,8 +5,12 @@
 #include <cstdlib>
 
 #include <QApplication>
+#include <QComboBox>
 #include <QDialog>
 #include <QClipboard>
+#include <QListWidget>
+#include <QScrollBar>
+#include <QTextCursor>
 #include <QCoreApplication>
 #include <QFile>
 #include <QLabel>
@@ -33,6 +37,14 @@ void check(bool condition, const char *message)
 {
 	if (!condition)
 		qFatal("About tools: %s", message);
+}
+
+void pump(int ms = 30)
+{
+	QApplication::processEvents();
+	if (ms)
+		QTest::qWait(ms);
+	QApplication::processEvents();
 }
 
 QAction *action(QMainWindow &window, int id)
@@ -362,6 +374,179 @@ void easterEgg(QMainWindow &window, ScintillaEditBase &page)
 	QApplication::processEvents();
 }
 
+// Exact window titles of the three "?" dialogs per probed language.
+QString expectedCmdTitle(const QByteArray &language)
+{
+	if (language == "russian")
+		return QString::fromUtf8("\u041f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u044b \u043a\u043e\u043c\u0430\u043d\u0434\u043d\u043e\u0439 \u0441\u0442\u0440\u043e\u043a\u0438");
+	if (language == "german")
+		return QStringLiteral("Kommandozeilenparameter");
+	return QStringLiteral("Command Line Arguments");
+}
+
+QString expectedDebugTitle(const QByteArray &language)
+{
+	if (language == "russian")
+		return QString::fromUtf8("\u041e\u0442\u043b\u0430\u0434\u043e\u0447\u043d\u0430\u044f \u0418\u043d\u0444\u043e\u0440\u043c\u0430\u0446\u0438\u044f");
+	if (language == "german")
+		return QStringLiteral("Debug-Info");
+	return QStringLiteral("Debug Info");
+}
+
+QString expectedAboutTitle(const QByteArray &language)
+{
+	if (language == "russian")
+		return QString::fromUtf8("\u041e \u043f\u0440\u043e\u0433\u0440\u0430\u043c\u043c\u0435");
+	return QString::fromUtf8("About \u041a\u0443\u0441\u044c\u043f\u0430\u0434++");
+}
+
+// changeDlgLang-on-created: a live switch of the interface language must
+// retranslate the already created "?" dialogs — open or hidden — without
+// touching their content, scroll position or the clipboard.
+void liveRetranslate(QMainWindow &window)
+{
+	const QByteArray language = qgetenv("NPP_UI_LANGUAGE");
+	const QString target = language == "english" ? QStringLiteral("russian") : QStringLiteral("english");
+	const QByteArray targetLang = target.toLatin1();
+
+	// IDC_COMBO_LOCALIZATION of the General page — the live retranslation
+	// path; the category caption is itself read from the live catalog, so
+	// the navigation works in every probed language. One open/select/accept
+	// cycle per call: the language change rebuilds the preferences pages and
+	// the combo widget with them, so the same dialog instance is never
+	// touched again after the selection pumps.
+	auto cycle = [&window](const QString &catalog, int forcedRow) {
+		const QString general = NppUiLanguage::attribute("Preference/Global", "title");
+		QTimer::singleShot(0, [general, catalog, forcedRow] {
+			auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			check(dialog != nullptr, "preferences opened");
+			auto *list = dialog->findChild<QListWidget *>();
+			check(list != nullptr, "category list");
+			const auto matches = list->findItems(general, Qt::MatchExactly);
+			check(matches.size() == 1, "General category present exactly once");
+			list->setCurrentItem(matches.first());
+			QApplication::processEvents();
+			auto *combo = dialog->findChild<QComboBox *>("uiLanguage");
+			check(combo != nullptr, "localization combo present");
+			int index = forcedRow;
+			if (index < 0)
+			{
+				for (int i = 0; i < combo->count(); ++i)
+					if (combo->itemData(i).toString() == catalog)
+						index = i;
+				check(index >= 0, "target catalog offered");
+			}
+			combo->setCurrentIndex(index);
+			pump(150);
+			dialog->accept();
+		});
+		command(window, IDM_SETTING_PREFERENCE);
+		QApplication::processEvents();
+		pump(60);
+	};
+	auto switchLanguage = [&window, cycle](const QString &catalog) {
+		// The combo initializes from the PERSISTED setting while an env
+		// override may have started the session in another language: when the
+		// target row is already current, setCurrentIndex is a no-op and no
+		// CBN_SELCHANGE-equivalent fires. A neutral first cycle guarantees the
+		// target selection of the second is a real change like a user's — and
+		// exercises the retranslation machinery once more on the way.
+		cycle(catalog, 1);
+		cycle(catalog, -1);
+	};
+
+	auto expectDialogs = [&](const QByteArray &lang, const char *phase) {
+		for (const char *name : {"CmdLineArgsDlg", "DebugInfoDlg", "AboutDlg"})
+			check(shownDialog(window, name) != nullptr, qPrintable(QStringLiteral("%1: %2 still open").arg(phase, name)));
+		auto *cmd = shownDialog(window, "CmdLineArgsDlg");
+		auto *debug = shownDialog(window, "DebugInfoDlg");
+		auto *about = shownDialog(window, "AboutDlg");
+		check(cmd->windowTitle() == expectedCmdTitle(lang),
+			qPrintable(QStringLiteral("%1: cmdline title %2 catalog %3").arg(phase, cmd->windowTitle(), NppUiLanguage::catalog().id)));
+		check(debug->windowTitle() == expectedDebugTitle(lang),
+			qPrintable(QStringLiteral("%1: debug title %2").arg(phase, debug->windowTitle())));
+		check(about->windowTitle() == expectedAboutTitle(lang),
+			qPrintable(QStringLiteral("%1: about title %2").arg(phase, about->windowTitle())));
+		// Buttons and port strings follow the live catalog exactly.
+		check(inside<QPushButton>(cmd, "okButton")->text() == NppUiLanguage::dialog("DebugInfo", 1, QStringLiteral("OK")),
+			qPrintable(QStringLiteral("%1: cmdline ok follows catalog").arg(phase)));
+		check(inside<QPushButton>(debug, "copyButton")->text() == NppUiLanguage::dialog("DebugInfo", 1752),
+			qPrintable(QStringLiteral("%1: copy follows catalog").arg(phase)));
+		check(inside<QPushButton>(debug, "okButton")->text() == NppUiLanguage::dialog("DebugInfo", 1),
+			qPrintable(QStringLiteral("%1: debug ok follows catalog").arg(phase)));
+		check(inside<QPushButton>(about, "okButton")->text() == NppUiLanguage::dialog("DebugInfo", 1, QStringLiteral("OK")),
+			qPrintable(QStringLiteral("%1: about ok follows catalog").arg(phase)));
+		check(inside<QLabel>(about, "taglineLabel")->text() == NppUiLanguage::port("about.tagline"),
+			qPrintable(QStringLiteral("%1: tagline follows catalog").arg(phase)));
+		check(inside<QLabel>(about, "creditsLabel")->text() == NppUiLanguage::port("about.credits"),
+			qPrintable(QStringLiteral("%1: credits follow catalog").arg(phase)));
+		check(inside<QLabel>(about, "aiNoteLabel")->text() == NppUiLanguage::port("about.ai-note"),
+			qPrintable(QStringLiteral("%1: ai note follows catalog").arg(phase)));
+		check(inside<QLabel>(about, "linksLabel")->text().contains(NppUiLanguage::port("about.link-home").toHtmlEscaped())
+			&& inside<QLabel>(about, "linksLabel")->text().contains(QLatin1String("#") + NppUiLanguage::port("about.team-anchor")),
+			qPrintable(QStringLiteral("%1: links and team anchor follow catalog").arg(phase)));
+	};
+
+	// Open all three and keep them open across the switch. No selection, so the
+	// About command is the plain dialog rather than the quote easter egg.
+	auto *page = editor(window);
+	page->send(SCI_SETSEL, 0, 0);
+	command(window, IDM_CMDLINEARGUMENTS);
+	command(window, IDM_DEBUGINFO);
+	command(window, IDM_ABOUT);
+	expectDialogs(language, "before-switch");
+
+	// State that must survive: scroll position of the help text, the texts
+	// themselves and the clipboard content.
+	auto *helpEdit = inside<QPlainTextEdit>(shownDialog(window, "CmdLineArgsDlg"), "cmdLineArgsText");
+	helpEdit->moveCursor(QTextCursor::End);
+	QApplication::processEvents();
+	const int scrollBefore = helpEdit->verticalScrollBar()->value();
+	check(scrollBefore > 0, "help text actually scrolled");
+	const QString helpBefore = helpEdit->toPlainText();
+	const QString debugBefore = inside<QPlainTextEdit>(shownDialog(window, "DebugInfoDlg"), "debugInfoText")->toPlainText();
+	const QString clipboardBefore = QStringLiteral("clipboard-marker-85a");
+	QApplication::clipboard()->setText(clipboardBefore);
+
+	// Switch the language with every dialog open: the live instances retranslate.
+	switchLanguage(target);
+	expectDialogs(targetLang, "switched-open");
+	check(shownDialog(window, "CmdLineArgsDlg")->windowTitle() != expectedCmdTitle(language),
+		"cmdline title visibly changed language");
+	if (language == "english" || language == "russian")
+		check(inside<QPushButton>(shownDialog(window, "DebugInfoDlg"), "okButton")->text()
+			!= (language == "english" ? QStringLiteral("OK") : QString::fromUtf8("\u041e&\u041a")),
+			"ok button visibly changed language inside the EN/RU pair");
+	check(helpEdit->verticalScrollBar()->value() == scrollBefore, "help scroll position preserved");
+	check(helpEdit->toPlainText() == helpBefore, "help text byte-identical");
+	check(inside<QPlainTextEdit>(shownDialog(window, "DebugInfoDlg"), "debugInfoText")->toPlainText() == debugBefore,
+		"debug info text untouched");
+	check(QApplication::clipboard()->text() == clipboardBefore, "clipboard untouched");
+
+	// Close and reopen: the reused hidden instances keep the new language.
+	for (const char *name : {"CmdLineArgsDlg", "DebugInfoDlg", "AboutDlg"})
+	{
+		inside<QPushButton>(shownDialog(window, name), "okButton")->click();
+		QApplication::processEvents();
+		check(shownDialog(window, name) == nullptr, qPrintable(QLatin1String(name) + QStringLiteral(" closed")));
+	}
+	command(window, IDM_CMDLINEARGUMENTS);
+	command(window, IDM_DEBUGINFO);
+	command(window, IDM_ABOUT);
+	expectDialogs(targetLang, "reopened");
+
+	// Switch back with the dialogs open: the original language returns in place.
+	switchLanguage(QString::fromLatin1(language));
+	expectDialogs(language, "switched-back");
+
+	// Leave the dialogs closed for the remaining scenarios.
+	for (const char *name : {"CmdLineArgsDlg", "DebugInfoDlg", "AboutDlg"})
+	{
+		inside<QPushButton>(shownDialog(window, name), "okButton")->click();
+		QApplication::processEvents();
+	}
+}
+
 void verify()
 {
 	auto *window = qobject_cast<QMainWindow *>(QApplication::activeWindow());
@@ -377,10 +562,12 @@ void verify()
 
 	if (qgetenv("PREVIEW_ABOUT_PROBE") == "title-only")
 	{
-		// The german pass of the harness: only the menu-derived dialog title is
-		// under test here — the other probes hold russian/english expectations.
+		// The german pass of the harness: the menu-derived dialog title plus the
+		// live retranslation of the created dialogs — the other probes hold
+		// russian/english expectations.
 		cmdLineArgsDialog(*window);
-		printf("PASS cmdline arguments dialog: german menu caption drives the title, mnemonic and ellipsis stripped\n");
+		liveRetranslate(*window);
+		printf("PASS cmdline arguments dialog: german menu caption drives the title, mnemonic and ellipsis stripped, live retranslation of the created dialogs verified\n");
 		qApp->quit();
 		return;
 	}
@@ -390,6 +577,7 @@ void verify()
 	aboutEmptySelection(*window, *page);
 	aboutF1(*window, *page);
 	easterEgg(*window, *page);
+	liveRetranslate(*window);
 
 	// Leave no modified documents behind, so the window closes without prompting.
 	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
@@ -406,7 +594,7 @@ void verify()
 	}
 	QApplication::processEvents();
 
-	printf("PASS 7 help commands through the real menu: intercepted official urls, --help-consistent arguments dialog, copied linux debug facts, F1 and menu about, quote easter egg into fresh documents, original text/undo/file untouched\n");
+	printf("PASS 7 help commands through the real menu: intercepted official urls, --help-consistent arguments dialog, copied linux debug facts, F1 and menu about, quote easter egg into fresh documents, original text/undo/file untouched, live language switch retranslates the created ? dialogs in place with content/scroll/clipboard intact\n");
 	qApp->quit();
 }
 void schedule() { QTimer::singleShot(2500, verify); }
