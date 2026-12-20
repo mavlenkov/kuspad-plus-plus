@@ -1,6 +1,7 @@
 #include "ScintillaEditBase.h"
 #include "menuCmdID.h"
 #include "send-trace.h"
+#include "../style-configurator.h"
 
 #include <QAction>
 #include <QApplication>
@@ -16,6 +17,11 @@
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTimer>
+#include <QTest>
+#include <QComboBox>
+#include <QPushButton>
+#include <QImage>
+#include <functional>
 #include <cstdio>
 
 // Expected results are hand-derived from ScintillaComponent/AutoCompletion.cpp,
@@ -53,6 +59,33 @@ void key(QWidget &widget, int code, Qt::KeyboardModifiers mods = Qt::NoModifier,
 	QKeyEvent press(QEvent::KeyPress, code, mods, text);
 	QApplication::sendEvent(&widget, &press);
 	QCoreApplication::processEvents();
+}
+
+void pump(int ms = 30)
+{
+	QApplication::processEvents();
+	if (ms)
+		QTest::qWait(ms);
+	QApplication::processEvents();
+}
+
+// The offscreen platform drops the focus chain across modal exercises and tab
+// switches; re-establish it exactly like the desktop would — the shortcut
+// dispatch of the generated menu needs the real focus widget.
+void focusEditor(QMainWindow &window, ScintillaEditBase &page)
+{
+	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	if (tabs)
+		for (int index = 0; index < tabs->count(); ++index)
+			if (tabs->widget(index) == &page)
+			{
+				tabs->setCurrentIndex(index);
+				break;
+			}
+	window.activateWindow();
+	page.setFocus();
+	QCoreApplication::processEvents();
+	check(QApplication::focusWidget() == &page, "editor really focused for the colour checks");
 }
 
 QByteArray contents(ScintillaEditBase &page)
@@ -537,9 +570,7 @@ void preferencesPage(QMainWindow &window, ScintillaEditBase &page)
 	// The offscreen platform clears the active window when the modal exec ends;
 	// real X11/Wayland window managers keep it. Reactivate so menu shortcuts
 	// dispatch exactly like on the desktop.
-	window.activateWindow();
-	page.setFocus();
-	QCoreApplication::processEvents();
+	focusEditor(window, page);
 	check(readback("AutoCompletion/enabled", true).toBool() == false, "the enable checkbox writes the ini key");
 
 	// Immediate effect: typing no longer pops the list.
@@ -604,9 +635,7 @@ void preferencesRestart(QMainWindow &window, ScintillaEditBase &page)
 	});
 	command(window, IDM_SETTING_PREFERENCE);
 	check(visited, "restart pass exercised the real dialog");
-	window.activateWindow();
-	page.setFocus();
-	QCoreApplication::processEvents();
+	focusEditor(window, page);
 	check(readback("AutoCompletion/enabled").toBool() == true, "re-enabled through the dialog");
 	check(readback("AutoCompletion/triggerFromNbChar").toInt() == 3, "threshold written by the spinbox");
 
@@ -719,6 +748,363 @@ void draftAndEncoding(QMainWindow &window, QTabWidget &tabs, ScintillaEditBase &
 	tabs.setCurrentIndex(0);
 }
 
+
+// ---------------------------------------------------------------------------
+// Stage 86: autocomplete list and calltip colours derived from the Default
+// Style of the active theme — drawAutocompleteColoursFromTheme of
+// Notepad_plus.cpp:6724 and AutoCompletion::drawAutocomplete. The arithmetic
+// below is hand-derived from that upstream code: DarkModeDefault.xml carries
+// fgColor=DCDCCC bgColor=3F3F3F, so the list background is #2B2B2B, the
+// selected row keeps the theme background #3F3F3F, the text is #C8C8B8, the
+// selected text the raw foreground #DCDCCC and the calltip highlight the
+// lightened foreground #F0F0E0. Every expectation is verified on the really
+// painted pixels of the shown widgets, never on stored fields.
+namespace {
+
+QListWidget *acListWidget()
+{
+	for (auto *widget : QApplication::topLevelWidgets())
+		if (auto *list = qobject_cast<QListWidget *>(widget); list && list->property("ScintillaScale").isValid() && list->isVisible())
+			return list;
+	return nullptr;
+}
+
+int countNear(const QImage &image, const QColor &target, int tolerance)
+{
+	int count = 0;
+	for (int y = 0; y < image.height(); ++y)
+		for (int x = 0; x < image.width(); ++x)
+		{
+			const QColor pixel = image.pixelColor(x, y);
+			if (qAbs(pixel.red() - target.red()) <= tolerance && qAbs(pixel.green() - target.green()) <= tolerance
+				&& qAbs(pixel.blue() - target.blue()) <= tolerance)
+				++count;
+		}
+	return count;
+}
+
+// The completion list painted for real: grab() renders the widget through the
+// same paint chain the screen uses.
+QImage grabList(QWidget &list)
+{
+	return list.grab().toImage();
+}
+
+void openThemedWordList(QMainWindow &window, ScintillaEditBase &page)
+{
+	focusEditor(window, page);
+
+	command(window, IDM_LANG_TEXT);
+	reset(page, "alpha alphabet beta\nalph");
+	key(page, Qt::Key_Return, Qt::ControlModifier);
+	check(listVisible(page), "word completion opens for the colour check");
+	QCoreApplication::processEvents();
+}
+
+void closeList(ScintillaEditBase &page)
+{
+	key(page, Qt::Key_Escape);
+	check(!listVisible(page), "list closed after the colour check");
+	page.send(SCI_EMPTYUNDOBUFFER);
+	page.send(SCI_SETSAVEPOINT);
+}
+
+// DarkModeDefault-derived expectations, computed exactly like the original.
+const QColor acBack(0x2B, 0x2B, 0x2B), acSelectedBack(0x3F, 0x3F, 0x3F), acText(0xC8, 0xC8, 0xB8),
+	acSelectedText(0xDC, 0xDC, 0xCC), acHint(0xF0, 0xF0, 0xE0);
+
+void verifyThemedListPixels(const char *phase)
+{
+	auto *list = acListWidget();
+	check(list != nullptr, qPrintable(QStringLiteral("%1: completion list widget exists").arg(phase)));
+	const QImage image = grabList(*list);
+	check(image.width() > 20 && image.height() > 20, qPrintable(QStringLiteral("%1: list has a real size").arg(phase)));
+	// The unselected rows dominate the popup in the darkened background.
+	check(countNear(image, acBack, 1) > image.width() * image.height() / 4,
+		qPrintable(QStringLiteral("%1: list background really painted in the darkened colour").arg(phase)));
+	check(countNear(image, acSelectedBack, 1) > 30,
+		qPrintable(QStringLiteral("%1: the selected row really painted in the theme background").arg(phase)));
+	check(countNear(image, acText, 3) > 2,
+		qPrintable(QStringLiteral("%1: row text really painted in the darkened foreground").arg(phase)));
+	check(countNear(image, acSelectedText, 3) > 2,
+		qPrintable(QStringLiteral("%1: selected row text really painted in the theme foreground").arg(phase)));
+}
+
+void configurator(QMainWindow &window, const std::function<void(QDialog &)> &body)
+{
+	bool seen = false;
+	QTimer::singleShot(0, [&seen, body] {
+		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		check(dialog && dialog->objectName() == QStringLiteral("styleConfigurator"), "Style Configurator opens");
+		seen = true;
+		body(*dialog);
+	});
+	command(window, IDM_LANGSTYLE_CONFIG_DLG);
+	QApplication::processEvents();
+	check(seen, "configurator driver ran");
+}
+
+void chooseTheme(QDialog &dialog, const QString &name)
+{
+	auto *themes = dialog.findChild<QComboBox *>(QStringLiteral("themeSelect"));
+	check(themes, "theme selector exists");
+	const int index = themes->findText(name);
+	check(index >= 0, qPrintable(QStringLiteral("theme listed: %1").arg(name)));
+	themes->setCurrentIndex(index);
+	QApplication::processEvents();
+}
+
+void clickButton(QDialog &dialog, const QString &objectName)
+{
+	auto *button = dialog.findChild<QPushButton *>(objectName);
+	check(button, qPrintable(QStringLiteral("configurator button %1").arg(objectName)));
+	button->click();
+	QApplication::processEvents();
+}
+
+void verifySystemList(ScintillaEditBase &page, const char *phase)
+{
+	auto *list = acListWidget();
+	check(list != nullptr, qPrintable(QStringLiteral("%1: completion list exists").arg(phase)));
+	// The white branch of the original is the SYSTEM colour set: the widget
+	// carries no residue of a themed override and follows the live palette.
+	check(list->palette().color(QPalette::Base) == qApp->palette().color(QPalette::Base),
+		qPrintable(QStringLiteral("%1: list background is the system palette without an override").arg(phase)));
+	check(list->palette().color(QPalette::Highlight) == qApp->palette().color(QPalette::Highlight),
+		qPrintable(QStringLiteral("%1: list selection is the system palette without an override").arg(phase)));
+	const QImage image = grabList(*list);
+	check(countNear(image, acBack, 1) == 0 && countNear(image, acSelectedBack, 1) == 0,
+		qPrintable(QStringLiteral("%1: no pixel residue of the themed colours").arg(phase)));
+}
+
+void themeColours(QMainWindow &window, ScintillaEditBase &page)
+{
+	// 1. Baseline: the default white stylers.xml — the system colour branch.
+	// The offscreen platform drops the focus chain across the earlier modal
+	// exercises — re-establish it exactly like the desktop would.
+	focusEditor(window, page);
+	openThemedWordList(window, page);
+	verifySystemList(page, "baseline white theme");
+	closeList(page);
+
+	// 2. Preview through the real Style Configurator: the modal dialog blocks
+	// editor input exactly like upstream, so the list is opened through the
+	// real Scintilla creation path programmatically — the painted widget is
+	// the genuine article either way.
+	configurator(window, [&page](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("DarkModeDefault"));
+		// The preview applied live: element colours of the view already carry
+		// the theme values (readback of the parity channel).
+		check((page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_BACK) & 0xffffff) == 0x2B2B2B,
+			"preview applies the darkened list background element live");
+		reset(page, "alpha alphabet beta\nalph");
+		page.send(SCI_AUTOCSHOW, 0, reinterpret_cast<sptr_t>("alpha alphabet beta"));
+		QCoreApplication::processEvents();
+		verifyThemedListPixels("live preview");
+		page.send(SCI_AUTOCCANCEL);
+		QCoreApplication::processEvents();
+		clickButton(dialog, QStringLiteral("cancel"));
+	});
+	// Cancel restored the white system branch without any themed residue.
+	openThemedWordList(window, page);
+	verifySystemList(page, "after preview cancel");
+	closeList(page);
+
+	// 3. Save the dark theme for real, then exercise everything with real input.
+	configurator(window, [](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("DarkModeDefault"));
+		clickButton(dialog, QStringLiteral("saveClose"));
+	});
+	focusEditor(window, page);
+
+	// Real invocation, filtering, navigation and selection in the themed list.
+	openThemedWordList(window, page);
+	verifyThemedListPixels("saved dark theme");
+	// Filtering and keyboard navigation are untouched by the palette override:
+	// type the narrowing character, move down and confirm with Enter.
+	key(page, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+	QCoreApplication::processEvents();
+	check(listVisible(page), "themed list still filters while typing");
+	key(page, Qt::Key_Down);
+	key(page, Qt::Key_Return);
+	check(contents(page).contains("alphabet"), "selection inside the themed list completes the word");
+	page.send(SCI_UNDO);
+	page.send(SCI_EMPTYUNDOBUFFER);
+	page.send(SCI_SETSAVEPOINT);
+
+	// The calltip painted inside the editor surface: background, dimmed text
+	// and the highlighted active parameter in their exact derived colours.
+	command(window, IDM_LANG_CPP);
+	reset(page, "int main() {\nstrchr(buf, ");
+	const qint64 end = page.send(SCI_GETLENGTH);
+	page.send(SCI_GOTOPOS, end);
+	page.send(SCI_SETSEL, end, end);
+	key(page, Qt::Key_Space, Qt::ControlModifier | Qt::ShiftModifier);
+	check(page.send(SCI_CALLTIPACTIVE), "calltip opens in the dark theme");
+	QCoreApplication::processEvents();
+	// In Qt-Scintilla the calltip is its own top-level window (CallTipImpl of
+	// ScintillaQt.cpp) painted by the core through PaintCT — grabbing the
+	// editor would never see it, so the probe reads the real tip window.
+	QWidget *tip = nullptr;
+	for (auto *widget : QApplication::topLevelWidgets())
+		if (widget->property("ScintillaScale").isValid() && !qobject_cast<QListWidget *>(widget) && widget->isVisible())
+			tip = widget;
+	check(tip != nullptr, "the calltip window exists as a real widget");
+	const QImage tipImage = tip->grab().toImage();
+	check(countNear(tipImage, acBack, 1) > tipImage.width() * tipImage.height() / 2,
+		"calltip background really painted in the darkened colour");
+	check(countNear(tipImage, acText, 3) > 2, "calltip text really painted in the darkened foreground");
+	check(countNear(tipImage, acHint, 3) > 0, "the active parameter really painted in the lightened highlight");
+	page.send(SCI_CALLTIPCANCEL);
+	check(!page.send(SCI_CANUNDO), "the themed calltip leaves no undo actions");
+
+	// 4. Both views: a clone in the second view is a fresh editor widget — it
+	// must carry the derived colours as well (upstream applies to both views).
+	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	QCoreApplication::processEvents();
+	auto *sub = window.findChild<QTabWidget *>(QStringLiteral("subDocumentTabs"));
+	check(sub && sub->currentWidget(), "clone view exists");
+	auto &clone = *static_cast<ScintillaEditBase *>(sub->currentWidget());
+	check((clone.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_BACK) & 0xffffff) == 0x2B2B2B,
+		"the clone view carries the themed list colours");
+	reset(clone, "alpha alphabet beta\nalph");
+	clone.setFocus();
+	QCoreApplication::processEvents();
+	key(clone, Qt::Key_Return, Qt::ControlModifier);
+	check(listVisible(clone), "completion opens in the clone view");
+	QCoreApplication::processEvents();
+	verifyThemedListPixels("clone view");
+	key(clone, Qt::Key_Escape);
+	clone.send(SCI_EMPTYUNDOBUFFER);
+
+	// 5. No influence on other lists of the application: the configurator's
+	// own style list keeps the untainted application palette.
+	configurator(window, [&page](QDialog &dialog) {
+		auto *styles = dialog.findChild<QListWidget *>(QStringLiteral("styleList"));
+		check(styles, "style list exists");
+		check(styles->property("ScintillaScale").isValid() == false, "foreign lists carry no scintilla marker");
+		check(styles->palette().color(QPalette::Base) == qApp->palette().color(QPalette::Base),
+			"foreign lists are not repainted");
+		// 6. The pure-black exception of the original: editing the Default
+		// Style background to pure black yields a LIGHTER list background of
+		// exactly RGB(20,20,20). Verified through the real preview inside the
+		// modal dialog and discarded with Cancel, so the saved theme files of
+		// the profile stay pristine for the dark-mode slot checks below.
+		chooseTheme(dialog, QStringLiteral("DarkModeDefault"));
+		auto *languages = dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"));
+		auto *styleRows = dialog.findChild<QListWidget *>(QStringLiteral("styleList"));
+		languages->setCurrentIndex(0); // Global styles
+		QApplication::processEvents();
+		for (int row = 0; row < styleRows->count(); ++row)
+			if (styleRows->item(row)->text() == QStringLiteral("Default Style"))
+			{
+				styleRows->setCurrentRow(row);
+				break;
+			}
+		QApplication::processEvents();
+		auto *bg = static_cast<NppStyleConfigurator::ColourButton *>(dialog.findChild<QPushButton *>(QStringLiteral("backgroundColor")));
+		auto *bgEnable = dialog.findChild<QCheckBox *>(QStringLiteral("backgroundEnabled"));
+		check(bg && bgEnable, "background controls exist");
+		bgEnable->setChecked(true);
+		bg->setColour(QColor(0, 0, 0));
+		QApplication::processEvents();
+		check((page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_BACK) & 0xffffff) == 0x141414,
+			"pure black preview applies the lightened element live");
+		page.send(SCI_AUTOCSHOW, 0, reinterpret_cast<sptr_t>("alpha alphabet beta"));
+		QApplication::processEvents();
+		auto *blackList = acListWidget();
+		check(blackList != nullptr, "list widget exists for the black exception");
+		const QImage blackImage = grabList(*blackList);
+		check(countNear(blackImage, QColor(20, 20, 20), 1) > blackImage.width() * blackImage.height() / 4,
+			"pure black background yields the lighter RGB(20,20,20) list");
+		page.send(SCI_AUTOCCANCEL);
+		QApplication::processEvents();
+		clickButton(dialog, QStringLiteral("cancel"));
+	});
+	focusEditor(window, page);
+	// The cancelled black edit leaves no trace: the saved dark theme is back.
+	openThemedWordList(window, page);
+	verifyThemedListPixels("after black-edit cancel");
+	closeList(page);
+
+	// 7. Dark mode influence: flipping the real Dark Mode radio switches the
+	// editor theme through the slot machinery — the list must follow with the
+	// derived colours of whatever theme the mode owns, and flipping back must
+	// return the white system branch (the probe ends in the default state).
+	configurator(window, [](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Default (stylers.xml)"));
+		clickButton(dialog, QStringLiteral("saveClose"));
+	});
+	focusEditor(window, page);
+	openThemedWordList(window, page);
+	verifySystemList(page, "white theme restored after save");
+	closeList(page);
+
+	// The real Dark Mode radios of the preferences dialog. The initial
+	// selection is read for real and restored exactly, Follow-system included.
+	const QString section = NppUiLanguage::attribute("Preference/DarkMode", "title");
+	auto atDarkModePage = [&window, section](const std::function<void(QDialog &)> &body) {
+		bool seen = false;
+		QTimer::singleShot(0, [&seen, section, body] {
+			auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			check(dialog != nullptr, "preferences opened for the mode page");
+			auto *list = dialog->findChild<QListWidget *>();
+			check(list != nullptr, "category list");
+			const auto matches = list->findItems(section, Qt::MatchExactly);
+			check(matches.size() == 1, "Dark Mode category present exactly once");
+			list->setCurrentItem(matches.first());
+			QApplication::processEvents();
+			seen = true;
+			body(*dialog);
+			dialog->accept();
+		});
+		command(window, IDM_SETTING_PREFERENCE);
+		QApplication::processEvents();
+		pump(80);
+		check(seen, "dark mode page driver ran");
+	};
+	auto flipMode = [&atDarkModePage](const QString &radio) {
+		atDarkModePage([radio](QDialog &dialog) {
+			auto *button = dialog.findChild<QRadioButton *>(radio);
+			check(button != nullptr, "mode radio present");
+			button->click();
+			pump(150);
+		});
+	};
+	QString initialRadio;
+	atDarkModePage([&initialRadio](QDialog &dialog) {
+		for (const char *name : {"darkModeLight", "darkModeDark", "darkModeFollow"})
+			if (auto *button = dialog.findChild<QRadioButton *>(QLatin1String(name)); button && button->isChecked())
+				initialRadio = QString::fromLatin1(name);
+		check(!initialRadio.isEmpty(), "one mode radio checked initially");
+	});
+	focusEditor(window, page);
+	// Dark on: the slot machinery switches the editor into the dark theme for
+	// real — the very same theme application path — and the list follows with
+	// the derived colours end to end.
+	flipMode(QStringLiteral("darkModeDark"));
+	focusEditor(window, page);
+	check((page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_BACK) & 0xffffff) == 0x2B2B2B,
+		"dark mode applies the dark slot theme list colours");
+	openThemedWordList(window, page);
+	verifyThemedListPixels("dark mode on");
+	closeList(page);
+	// Restoring the initial mode returns the light slot theme — the white
+	// system branch again, without themed residue.
+	if (initialRadio != QStringLiteral("darkModeDark"))
+	{
+		flipMode(initialRadio);
+		window.activateWindow();
+		page.setFocus();
+		QCoreApplication::processEvents();
+		openThemedWordList(window, page);
+		verifySystemList(page, "dark mode restored");
+		closeList(page);
+	}
+}
+
+}
+
 void verify()
 {
 	QMainWindow *window = nullptr;
@@ -743,9 +1129,10 @@ void verify()
 	sqlOverloadsAndRealBracket(*window, *page);
 	pathCompletionSpaces(*window, *page);
 	draftAndEncoding(*window, *tabs, *page);
+	themeColours(*window, *page);
 	if (!restart)
 		preferencesPage(*window, *page);
-	std::puts("PASS 6 autocompletion commands through real shortcuts and menu: word/function/path lists, overload hints, Esc/Enter/Tab, draft and file, CP932/NUL preservation, undo/redo neutrality");
+	std::puts("PASS 6 autocompletion commands through real shortcuts and menu: word/function/path lists, overload hints, Esc/Enter/Tab, draft and file, CP932/NUL preservation, undo/redo neutrality, theme-derived list/calltip colours with real pixel proof, preview/cancel/save, clone view, dark-mode follow, black exception, white restore");
 	qApp->quit();
 }
 void schedule() { QTimer::singleShot(0, verify); }

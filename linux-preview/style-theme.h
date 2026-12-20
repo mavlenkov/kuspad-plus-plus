@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 #include "ScintillaEditBase.h"
+#include "autocomplete-colours.h"
 #include "SciLexer.h"
 
 // Runtime representation of the Notepad++ stylers XML schema. The document is
@@ -1669,6 +1670,16 @@ inline void applyGlobalFrame(ScintillaEditBase &editor, bool clearAll = true)
 		forced.colorStyle = 3;
 		mergeGlobalOverride(forced, STYLE_DEFAULT, frameOverride);
 		applyStyle(STYLE_DEFAULT, &forced);
+		// drawAutocompleteColoursFromTheme of Notepad_plus.cpp:6724 followed by
+		// AutoCompletion::drawAutocomplete — at startup (Notepad_plus.cpp:489)
+		// and on every WM_UPDATESCINTILLAS (NppBigSwitch.cpp:2670) of the
+		// original, both of which funnel into this very routine in the port.
+		// The RAW theme row is read, never the override-merged one, exactly
+		// like the original reads the styler array; the Style constructor
+		// defaults (black on white) cover rows missing a channel.
+		const unsigned fg = defaultStyle->foreground >= 0 ? static_cast<unsigned>(defaultStyle->foreground) : 0u;
+		const unsigned bg = defaultStyle->background >= 0 ? static_cast<unsigned>(defaultStyle->background) : 0xffffffu;
+		NppAutocompleteColours::apply(editor, fg, bg);
 	}
 	if (clearAll)
 		editor.send(SCI_STYLECLEARALL);
