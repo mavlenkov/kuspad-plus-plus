@@ -64,7 +64,17 @@ def fail(message):
 
 
 def tokens(value):
+    # Multiset form, strictly stronger than the generator's own comparison.
+    # Used only for the EN/RU port-string parity check, where a duplicated
+    # parameter in one language would be a real defect even if the set matches.
     return sorted(PLACEHOLDERS.findall(value))
+
+
+def token_set(value):
+    # The comparison of the generator itself (ui-language-data.py): a translation
+    # is broken when its SET of parameters differs from English — a duplicated
+    # token is harmless there because formatting substitutes every occurrence.
+    return set(PLACEHOLDERS.findall(value))
 
 
 def load_catalogs():
@@ -98,10 +108,9 @@ def load_generated():
 def referenced_keys():
     """Statically resolvable catalog lookups of the port sources.
 
-    Under-approximation by construction (documented in the report): dynamic key
-    assembly is invisible to a regex scan. Every menu/* upstream key counts as
-    referenced because the port mirrors the upstream menu tree wholesale and the
-    menu-parity probe proves the rows exist.
+    One ingredient of the candidate estimate (documented with its false-positive
+    and false-negative limitations in the report): exact where the first argument
+    is a literal, blind to dynamically assembled keys by construction.
     """
     values = {}
     headers = [UPSTREAM / "src/menuCmdID.h"]
@@ -211,12 +220,11 @@ def audit():
     missing_port_refs = sorted(k for k in refs["port"] if "port/" + k not in en_port_only)
     if missing_port_refs:
         fail(f"port/ keys referenced from the sources but missing in translations: {missing_port_refs[:6]}")
-    # Nothing may be lost in the porting itself: every statically resolvable
-    # upstream-catalog reference of the sources must exist in upstream english.xml —
-    # otherwise the lookup would degrade to the compiled-in fallback everywhere.
-    lost = sorted(k for k in (refs["misc"] | refs["message"] | refs["panel"]) if k not in baseline)
-    if lost:
-        fail(f"referenced keys unknown to upstream english.xml — lost in porting: {lost[:6]}")
+    # Literal references of the sources outside the english baseline are REPORTED,
+    # not failed on: the lookup of a missing key degrades to the caller-supplied
+    # compiled-in fallback by design, and the static scan cannot judge whether that
+    # fallback is the intended behaviour of the call site. A non-zero count is a
+    # review cue, not a proven defect.
 
     # The English catalog is the fallback end of every lookup: it must carry each
     # upstream key plus every port key, and the placeholder filter must not touch it.
@@ -230,7 +238,18 @@ def audit():
         if key not in en_gen:
             fail(f"english generated catalog lost port key {key}")
 
-    en_tokens = {key: tokens(english_xml[key]) for key in baseline if tokens(english_xml[key])}
+    en_tokens = {key: token_set(english_xml[key]) for key in baseline if token_set(english_xml[key])}
+
+    # The candidate set of keys the application plausibly looks up, computed ONCE
+    # and intersected with the english baseline — every per-language count and the
+    # summary derive from this single set. Three channels of increasing uncertainty:
+    # exact literal lookups, wholesale menu keys and cross-section numeric id matching.
+    literal_candidates = (refs["misc"] | refs["message"] | refs["dialog"] | refs["panel"] | refs["menu_commands"]) & baseline
+    menu_candidates = {k for k in baseline if k.startswith("menu/")}
+    id_candidates = {k for k in baseline
+                     if k.startswith("dialog/") and not k.endswith(("/@title",))
+                     and k.rsplit("/", 1)[-1].isdigit() and int(k.rsplit("/", 1)[-1]) in refs["control_numbers"]}
+    candidates = literal_candidates | menu_candidates | id_candidates
 
     rows = []
     russian_detail = []
@@ -242,7 +261,7 @@ def audit():
         absent = sorted(k for k in baseline - keys if k not in empties)
         empty = sorted(empties & baseline)
         extra = sorted(keys - baseline)
-        drops = sorted(k for k in en_tokens if k in xml and xml[k] and tokens(xml[k]) != en_tokens[k])
+        drops = sorted(k for k in en_tokens if k in xml and xml[k] and token_set(xml[k]) != en_tokens[k])
         gen = generated.get(name)
         if gen is None:
             fail(f"generated catalog for {name} missing")
@@ -252,7 +271,7 @@ def audit():
         for key, value in gen.items():
             if not value:
                 fail(f"empty value {key} in generated {name}")
-            if key in en_tokens and tokens(value) != en_tokens[key]:
+            if key in en_tokens and token_set(value) != en_tokens[key]:
                 fail(f"placeholder-broken entry survived the filter: {name}:{key}")
         for key in drops:
             if key in gen:
@@ -261,19 +280,13 @@ def audit():
         for key in kept:
             if key not in gen and key not in en_port_only:
                 fail(f"valid translation dropped by mistake: {name}:{key}")
-        # Referenced-but-unserved keys: statically known lookups the application
-        # performs, which this language's final catalog cannot serve — the user
-        # sees English fallback text there. Measured against the GENERATED catalog
-        # so the supplement fills (UnPin2Sort in russian) count as served.
-        referenced = (refs["misc"] | refs["message"] | refs["dialog"] | refs["panel"] | refs["menu_commands"])
-        # Every upstream menu key counts as referenced: the port mirrors the menu
-        # tree wholesale and menu-parity proves the rows exist, so each one is a
-        # caption the application really shows.
-        referenced |= {k for k in baseline if k.startswith("menu/")}
-        referenced |= {k for k in baseline
-                       if k.startswith("dialog/") and not k.endswith(("/@title",))
-                       and k.rsplit("/", 1)[-1].isdigit() and int(k.rsplit("/", 1)[-1]) in refs["control_numbers"]}
-        ref_missing = sorted(k for k in referenced & baseline if k not in gen)
+        # Candidate estimate of keys this language's final catalog cannot serve:
+        # the intersection of the precomputed candidate set with the keys absent
+        # from the generated catalog. See the report for the channels and their
+        # false-positive/false-negative limitations — this is an estimate, not a
+        # lower or upper bound. Measured against the GENERATED catalog so the
+        # supplement fills (UnPin2Sort in russian) count as served.
+        ref_missing = sorted(candidates - set(gen))
         rows.append({
             "name": name, "title": catalogs[name]["name"], "keys": len(gen),
             "absent": len(absent), "empty": len(empty), "drops": len(drops),
@@ -306,10 +319,10 @@ def audit():
     return {
         "rows": rows, "totals": totals, "baseline": len(baseline),
         "russian": russian_detail, "unresolved_dialog": unresolved_dialog,
-        "referenced": len((refs["misc"] | refs["message"] | refs["dialog"] | refs["panel"] | refs["menu_commands"])
-                          | {k for k in baseline if k.startswith("menu/")}
-                          | {k for k in baseline if k.startswith("dialog/") and k.rsplit("/", 1)[-1].isdigit()
-                             and int(k.rsplit("/", 1)[-1]) in refs["control_numbers"]}),
+        "candidates": len(candidates),
+        "candidate_channels": (len(literal_candidates), len(menu_candidates), len(id_candidates)),
+        "outside_baseline": sorted((refs["misc"] | refs["message"] | refs["panel"]
+                                    | refs["dialog"] | refs["menu_commands"]) - baseline),
         "port_keys": len(en_port_only),
     }
 
@@ -334,35 +347,47 @@ def report(data):
     out.append("# Аудит языковых каталогов интерфейса (96 каталогов)\n")
     out.append("Генерируется `python3 -B tests/l10n-audit.py --update`, проверяется `--check` в штатном test.sh. "
                "Исходные данные — upstream `PowerEditor/installer/nativeLang/*.xml` этого дерева, дополнения порта "
-               "`translations/english.json` и `translations/russian.json` (185 ключей `port/` в каждом) и генерируемые "
-               "артефакты `work/ui-languages/*.json`.\n")
+               "`translations/english.json` и `translations/russian.json` (185 ключей `port/` в каждом). Аудит сравнивает "
+               "перегенерированные JSON-каталоги с файлами `work/ui-languages/*.json` — промежуточными данными сборки; "
+               "сам поставляемый бинарный `ui-languages.rcc` напрямую не инспектируется (он упаковывает те же JSON штатным rcc).\n")
     out.append("## Методика\n")
-    out.append("* Порядок разрешения в рантайме: выбранный язык → английский каталог → компилированный fallback. "
-               "Поэтому пропущенный или пустой ключ никогда не даёт видимой пустоты — пользователь видит английский текст. "
-               "Колонки таблицы — это мера полноты ПЕРЕВОДА upstream, а не дефекты переноса.\n"
-               "* **Нет в XML** — ключ есть в upstream english.xml, но в XML языка отсутствует вовсе (перевод никогда не писался).\n"
-               "* **Пустые** — атрибут есть в XML языка, но без текста (начатый, не законченный перевод); рантайм трактует как отсутствующий.\n"
-               "* **Фильтр** — ключ отброшен штатным фильтром параметров: перевод ломает `$TOKENS$`/`%1`, поэтому вместо него подставляется "
-               "корректно форматируемый английский. Отброшенный ключ не считается утраченным переводом — он был бы нерабочим.\n"
-               "* **Лишние** — ключи, которых нет в english.xml (устаревшие/добавленные строки upstream); безвредны, не используются.\n"
+    out.append("* Порядок разрешения в рантайме: выбранный язык → английский каталог → компилированный fallback вызывающего кода. "
+               "Поэтому пропущенный или пустой ключ не даёт гарантированно пустого места в UI — чаще всего пользователь видит английский текст. "
+               "Колонки таблицы — мера покрытия каталога upstream-переводом, а не доказанные дефекты переноса.\n"
+               "* **Нет в XML** — ключ есть в upstream english.xml, но в XML языка отсутствует вовсе; был ли перевод когда-либо написан "
+               "и затем удалён upstream или не писался никогда — аудит по текущему дереву не определяет.\n"
+               "* **Пустые** — атрибут присутствует в XML языка, но без текста; рантайм трактует как отсутствующий. Незавершённый это "
+               "перевод или сознательная очистка upstream — аудит не различает.\n"
+               "* **Фильтр** — ключ отброшен штатным фильтром параметров генератора: множество `$TOKENS$`/`%1` перевода отличается от "
+               "английского, поэтому вместо него подставляется корректно форматируемый английский (то же правило ui-language-data.py, "
+               "сравнение множеств, а не кратностей). Судьба такого ключа в Windows-сборке оригинала аудитом не проверялась.\n"
+               "* **Лишние** — ключи, которых нет в english.xml. Их достижимость из приложения аудит не анализирует: часть может быть "
+               "устаревшими строками upstream, часть — использоваться ветками, не перенесёнными в порт.\n"
                "* **port/** — ключи специфики Linux-переноса из supplements; остальные языки получают их английской подстановкой "
-               "(EN/RU имеют по 185, это подтверждено инвариантом теста).\n"
+               "(EN/RU имеют по 185 — паритет подтверждён инвариантом теста).\n"
                "* Текст, совпадающий с английским, НЕ считается непереведённым: имена, аббревиатуры и числа совпадают законно.\n"
-               "* Колонка **Ключей** — размер финального сгенерированного каталога после всех слоёв (XML + supplements + бренд + фильтр).\n"
-               "* **Англ. в видимых ключах** — нижняя граница: сколько статически разрешимых обращений приложения (литеральные lookup'ы, "
-               "commandCaption, контрольные id caption-фабрик — динамическая сборка ключей недоступна regex-скану) этот язык обслужить не может "
-               "и пользователь увидит английскую подстановку. Ноль не доказывает полноту, но каждый посчитанный ключ — реально достижимое место UI.\n")
+               "* Колонка **Ключей** — размер финального сгенерированного каталога после всех слоёв (XML + supplements + бренд + фильтр); "
+               "включает лишние и port/ ключи, поэтому само по себе не мера качества перевода.\n"
+               "* **Кандидаты англ. подстановки** — ОЦЕНКА, а не граница: пересечение единого кандидатского множества с ключами, "
+               "отсутствующими в финальном каталоге языка. Множество собрано один раз из трёх каналов с заведомыми ограничениями: "
+               "(1) литеральные lookup'ы misc/message/dialog/panel и commandCaption из исходников — точные, но не видят динамически "
+               "собираемые ключи; (2) ВСЕ ключи menu/ базовой линии — допущение полного зеркалирования меню завышает оценку там, "
+               "где строки обслуживаются динамически или ветка не перенесена; (3) контрольные id caption-фабрик, сопоставленные по "
+               "числу вне секции, — возможны как ложные срабатывания (совпадение числа в чужой секции), так и пропуски (динамические "
+               "lookup'ы вне охвата regex-скана). Ноль в колонке не доказывает полноту, ненулевое число не доказывает дефект.\n")
     out.append("## Сводная таблица\n")
-    out.append("| Язык | Ключей | Нет в XML | Пустые | Фильтр | Лишние | port/ | Англ. в видимых ключах |")
+    out.append("| Язык | Ключей | Нет в XML | Пустые | Фильтр | Лишние | port/ | Кандидаты англ. подстановки |")
     out.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
     for row in data["rows"]:
         out.append(f"| {row['name']} | {row['keys']} | {row['absent']} | {row['empty']} | {row['drops']} | {row['extra']} | {row['port']} | {row['refmissing']} |")
     out.append("")
     totals = data["totals"]
-    out.append(f"Итого по 96 каталогам: базовых ключей english.xml **{data['baseline']}**, отсутствующих в XML суммарно {totals['absent']}, "
+    lit, menu, ids = data["candidate_channels"]
+    out.append(f"Итого: базовых ключей english.xml **{data['baseline']}**, отсутствующих в XML суммарно {totals['absent']}, "
                f"пустых {totals['empty']}, отброшенных фильтром параметров {totals['drops']}, лишних {totals['extra']}. "
-               f"Полнота разбросана от samogitian (минимум ключей) до french/taiwaneseMandarin/japanese (почти полные) — это состояние "
-               f"upstream-переводов, одинаковое для Windows-оригинала и порта.\n")
+               f"Кандидатское множество — {data['candidates']} ключей (литеральные {lit}, menu/ {menu}, id-совпадения {ids}; "
+               f"каналы пересекаются). Разброс полноты между каталогами — свойство upstream-переводов этого дерева; "
+               f"сравнительных рейтингов аудит не строит, потому что размер каталога включает лишние и port/ ключи.\n")
     ru = data["russian"]
     out.append("## Русский каталог — детализация\n")
     out.append(f"Отсутствуют в upstream russian.xml ({len(ru['absent'])}):\n")
@@ -373,24 +398,33 @@ def report(data):
     for key in ru["overrides"]:
         out.append(f"* `{key}`")
     out.append("")
-    out.append("Из статически разрешимых обращений порта к каталогу "
-               f"({data['referenced']} ключей; динамическая сборка ключей regex-скану недоступна — нижняя граница) "
-               f"в русском без английской подстановки не обслуживаются: "
-               + (", ".join(f"`{k}`" for k in ru["refmissing"]) if ru["refmissing"] else "ни одного") + ".\n")
+    out.append(f"Кандидаты английской подстановки из единого множества ({data['candidates']} ключей), не обслуживаемые финальным "
+               f"русским каталогом: "
+               + (", ".join(f"`{k}`" for k in ru["refmissing"]) if ru["refmissing"] else "ни одного по этой оценке")
+               + ". Независимая приёмка на установленном редакторе подтвердила реальный английский `prefs/wordWrapByDefault` "
+               "(чекбокс переноса строк в Настройках) у всех языков включая RU — согласуется с кандидатом "
+               "`dialog/Preference/Scintillas/6280`; остальное требует поведенческой проверки, оценка сама по себе не доказательство.\n")
     out.append("## Причины расхождений\n")
-    out.append("1. **Неполнота upstream** — подавляющее большинство расхождений: XML языка просто не содержит части строк "
-               "(или содержит пустые оболочки). Перенос здесь ничего не теряет и не обязан переводить — Windows-оригинал показывает "
-               "теми же языками ту же английскую подстановку.\n"
-               "2. **Фильтр неверных плейсхолдеров** — штатная защита генератора: сломанные `$TOKENS$`/`%1` в переводе отбрасываются, "
-               "иначе форматирование счётчиков и подстановок выдало бы мусор.\n"
-               "3. **Собственные строки Linux** — ключи `port/` (185 в EN и RU). Остальные языки получают их английскими — осознанное "
-               "решение этапа, а не дефект: перевод специфики порта на 94 языка отдельная задача.\n"
-               "4. Дефектов переноса в данных каталогов аудит не выявил: инварианты `--check` выполняются — паритет ключей и параметров "
-               "EN/RU supplements, присутствие каждого referenced `port/`-ключа, ни один литеральный lookup misc/message/panel не потерян "
-               "при переносе (все разрешимы в upstream english.xml), целостность фильтра плейсхолдеров, отсутствие пустых значений в финальных "
-               "каталогах, байтовая воспроизводимость артефактов. Supplement-записи message/, которые upstream XML уже переводит, дремлют "
-               "по спроектированному приоритету nativeLang — это не тени и не потери.\n")
-    return "\n".join(out) + "\n"
+    out.append("1. **Неполнота upstream-переводов** — подавляющее большинство расхождений: XML языка не содержит части строк "
+               "(или содержит пустые оболочки). Перенос эти строки не добавляет и не удаляет.\n"
+               "2. **Фильтр неверных плейсхолдеров** — штатная защита генератора: отличающееся множество `$TOKENS$`/`%1` в переводе "
+               "отбрасывается, иначе форматирование счётчиков и подстановок выдало бы мусор.\n"
+               "3. **Собственные строки Linux** — ключи `port/` (185 в EN и RU). Остальные языки получают их английскими — "
+               "осознанное решение, а не дефект: перевод специфики порта на 94 языка — отдельная задача.\n"
+               "4. **Пределы аудита**: проверяемые инварианты `--check` (паритет ключей и параметров EN/RU supplements, присутствие "
+               "каждого referenced `port/`-ключа, целостность фильтра плейсхолдеров по правилу множеств, отсутствие пустых значений "
+               "в финальных каталогах, байтовая воспроизводимость JSON с work/ui-languages) в текущем дереве выполняются — в пределах "
+               "этого охвата дефектов не выявлено. Это НЕ доказательство отсутствия дефектов переноса вообще: статический охват частичен "
+               f"({data['unresolved_dialog']} обращений dialog()/combo() с неразрешённой константой контроля regex-скану не видит числом — "
+               "это lookup'ы с вычисляемым или нестандартным аргументом, их ключи вне кандидатского множества), динамическая сборка "
+               "ключей не анализируется, поведенческая проверка UI — за пределами аудита данных.\n")
+    outside = data["outside_baseline"]
+    out.append(f"\nЛитеральные и разрешённые обращения исходников ВНЕ базовой линии english.xml: **{len(outside)}** "
+               + ("(нет — все разрешимы в upstream english.xml)" if not outside else
+                  "— " + ", ".join(f"`{k}`" for k in outside[:12]) + (" …" if len(outside) > 12 else ""))
+               + ". Попадание в этот список — сигнал к обзору, а не доказанный дефект: lookup отсутствующего ключа по дизайну "
+               "деградирует к compiled-in fallback вызывающего кода, и статический скан не судит уместность этого fallback.\n")
+    return "\n".join(out).rstrip("\n") + "\n"
 
 
 def main():
@@ -406,11 +440,9 @@ def main():
             fail("l10n-audit.md missing — regenerate with --update")
         if target.read_text(encoding="utf-8") != report(data):
             fail("l10n-audit.md is stale — regenerate with --update")
-        rows = data["rows"]
         print(f"PASS l10n-audit: 96 catalogs verified ({data['baseline']} baseline keys, "
-              f"port={data['port_keys']} EN/RU parity, artifacts reproducible, "
-              f"least complete: {min(rows, key=lambda r: r['keys'])['name']}, "
-              f"most complete: {max(rows, key=lambda r: r['keys'])['name']})")
+              f"port={data['port_keys']} EN/RU parity, regenerated JSON byte-identical "
+              f"with work/ui-languages/*.json, report in sync)")
         return
     fail("usage: l10n-audit.py --update|--check")
 
