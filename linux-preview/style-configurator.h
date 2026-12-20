@@ -684,7 +684,17 @@ private:
 		};
 		if (flagsDirty)
 		{
-			priorIni = NppStyleTheme::captureGlobalOverrideIni();
+			// A capture failure is a read error of a file the preflight just
+			// proved readable — the disk worsened in between, so the save is
+			// refused exactly like the preflight refusal: nothing was written
+			// yet, the absence of keys is never fabricated from a read error.
+			if (!NppStyleTheme::captureGlobalOverrideIni(&priorIni))
+			{
+				lock.unlock();
+				failure = NppStyleTheme::Store::SaveFailure::iniRefused;
+				showSaveFailure(this, _theme->currentText(), QStringLiteral("the profile file cannot be read"), failure);
+				return;
+			}
 			if (!NppStyleTheme::writeGlobalOverrideKeys(live, mask)
 				|| !NppStyleTheme::verifyGlobalOverrideOnDisk(live, mask))
 			{

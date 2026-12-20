@@ -63,6 +63,8 @@ void schedule()
 					StyleProbe::selectionParallelStage(*window);
 				else if (stage == "selection-ambient")
 					StyleProbe::selectionAmbientStage(*window);
+				else if (stage == "override-quoted-rollback")
+					StyleProbe::overrideQuotedRollbackStage(*window);
 				else
 					StyleProbe::setup(*window);
 				QApplication::processEvents();

@@ -278,8 +278,10 @@ inline bool readIniValueFromDisk(const QString &key, QString *value, bool *prese
 {
 	*present = false;
 	const QByteArray bytes = readSettingsBytes();
+	// An empty readable ini is not a read failure — it is simply a profile
+	// without any keys yet.
 	if (bytes.isEmpty())
-		return false;
+		return true;
 	QTemporaryFile copy(QDir::temp().filePath(QStringLiteral("npp-ini-read-XXXXXX.ini")));
 	if (!copy.open())
 		return false;
@@ -823,57 +825,59 @@ struct GlobalOverrideIniState
 	std::array<bool, 7> present{};
 };
 
-// Qt boolean semantics for ini scalars, verified empirically against
-// QSettings itself: false ONLY for an empty value, a case-insensitive
-// "false" or the exact "0" — everything else ("1", "yes", "00", arbitrary
-// text) reads back true. A hand-rolled == "true" test misreads every
-// foreign-written true as false and the rollback then DESTROYS it.
-inline bool qtIniBoolean(const QByteArray &value)
+// Capture/verify read the override keys with Qt's OWN ini semantics —
+// never a hand parser: the file bytes are copied once per snapshot to a
+// private randomly-named file and parsed by a throwaway QSettings outside
+// the shared cache (no sync of the real profile, no parser of our own).
+// Presence comes from contains() — a key that was never written is not the
+// same as a key holding false — and the value from QVariant::toBool(),
+// exactly what the live code reads. A hand parser misreads every foreign
+// spelling Qt itself parses fine — a QUOTED "false" above all — and a
+// rollback fed with it would destroy the very value it owes the profile.
+// A read error is never treated as absence: the bytes are taken only from
+// a file proven openable here, and a malformed copy fails the snapshot.
+inline bool readGlobalOverrideIniState(const QByteArray &bytes, GlobalOverrideIniState *state)
 {
-	const QByteArray trimmed = value.trimmed();
-	if (trimmed.isEmpty() || trimmed == "0" || trimmed.toLower() == "false")
+	QTemporaryFile copy(QDir::temp().filePath(QStringLiteral("npp-ini-read-XXXXXX.ini")));
+	if (!copy.open())
 		return false;
-	return true;
-}
-
-// The section-aware parser shared by capture and verification: keys are
-// matched strictly inside [Style] — a foreign section mentioning the same
-// names never counts as the real setting.
-inline GlobalOverrideIniState parseGlobalOverrideIniBytes(const QByteArray &bytes)
-{
-	GlobalOverrideIniState state;
-	bool inStyle = false;
-	const QList<QByteArray> lines = bytes.split('\n');
-	for (const QByteArray &raw : lines)
+	if (!bytes.isEmpty() && (copy.write(bytes) != bytes.size() || !copy.flush()))
+		return false;
+	bool ok = false;
 	{
-		const QByteArray line = raw.trimmed();
-		if (line.startsWith('['))
-		{
-			inStyle = line == "[Style]";
-			continue;
-		}
-		if (!inStyle)
-			continue;
+		// The destructor must run before the copy is removed; the status is
+		// checked so a malformed copy is a read failure, not a silent absence.
+		const QSettings reader(copy.fileName(), QSettings::IniFormat);
 		for (int i = 0; i < 7; ++i)
 		{
-			const QByteArray needle = QByteArray("GlobalOverride\\") + globalOverrideKeyNames[i] + "=";
-			if (line.startsWith(needle))
-			{
-				state.present[i] = true;
-				assignGlobalOverride(state.values, i, qtIniBoolean(line.mid(needle.size())));
-			}
+			const QString key = globalOverrideKey(globalOverrideKeyNames[i]);
+			state->present[i] = reader.contains(key);
+			if (state->present[i])
+				assignGlobalOverride(state->values, i, reader.value(key).toBool());
 		}
+		ok = reader.status() == QSettings::NoError;
 	}
-	return state;
+	return ok;
 }
 
 // The pre-save truth is parsed from the file BYTES, never the QSettings
 // cache: the cache is blind to a concurrent instance rewriting the profile,
 // and a rollback built from it would restore values that are not on the
-// disk anymore — a clobber of foreign parallel edits of its own.
-inline GlobalOverrideIniState captureGlobalOverrideIni()
+// disk anymore — a clobber of foreign parallel edits of its own. Returns
+// false when the existing file cannot even be read: a read error is not
+// the absence of keys. An absent or empty readable ini means no keys.
+inline bool captureGlobalOverrideIni(GlobalOverrideIniState *state)
 {
-	return parseGlobalOverrideIniBytes(readSettingsBytes());
+	const QString path = settingsFilePath();
+	QByteArray bytes;
+	if (QFileInfo::exists(path))
+	{
+		QFile file(path);
+		if (!file.open(QIODevice::ReadOnly))
+			return false;
+		bytes = file.readAll();
+	}
+	return readGlobalOverrideIniState(bytes, state);
 }
 
 using GlobalOverrideMask = std::array<bool, 7>;
@@ -935,10 +939,9 @@ inline bool restoreGlobalOverrideKeys(const GlobalOverrideIniState &state, const
 // satisfy. Only the masked keys are checked.
 inline bool verifyGlobalOverrideOnDisk(const GlobalOverride &flags, const GlobalOverrideMask &mask)
 {
-	const QByteArray bytes = readSettingsBytes();
-	if (bytes.isEmpty())
+	GlobalOverrideIniState disk;
+	if (!captureGlobalOverrideIni(&disk))
 		return false;
-	const auto disk = parseGlobalOverrideIniBytes(bytes);
 	for (int i = 0; i < 7; ++i)
 		if (mask[i] && (!disk.present[i] || globalOverrideMember(disk.values, i) != globalOverrideMember(flags, i)))
 			return false;

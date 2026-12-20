@@ -1681,6 +1681,12 @@ TYPEEOF
         printf '[Style]\nGlobalOverride\\fg=true\n' > "$sacfg/kuspad-plus-plus/kuspad-plus-plus.ini"
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$sacfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=selection-ambient \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 79h: a foreign QUOTED false survives the rollback of a refused publish.
+        qrcfg="$case_dir/stylecfg-quotedrb-$language"
+        mkdir -p "$qrcfg/kuspad-plus-plus/themes"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$qrcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=override-quoted-rollback \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
     done
     exit 0
 fi

@@ -1493,6 +1493,74 @@ inline void selectionAmbientStage(QMainWindow &window)
 	std::fprintf(stderr, "PASS selection ambient control\n");
 }
 
+// --- 79h: a foreign QUOTED boolean spelling must survive the rollback ---
+// The hand parser read the quotes as part of the value, so "false" — the
+// exact spelling Qt itself parses as false — was captured as true, and the
+// rollback of a refused publish wrote true back over the user's false.
+inline void overrideQuotedRollbackStage(QMainWindow &window)
+{
+	const QString iniPath = styleIniPath();
+	const QString themesDir = QFileInfo(iniPath).absolutePath() + QStringLiteral("/themes");
+	flushSettings();
+	waitEvents(100);
+	flushSettings();
+	bool refusalSeen = false;
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		chooseStyle(dialog, QString(), QStringLiteral("Global override"));
+		dialog.findChild<QCheckBox *>(QStringLiteral("overrideForceForeground"))->setChecked(true);
+		QApplication::processEvents();
+		// A foreign program writes the flag with the QUOTED spelling before
+		// the save — for Qt this value is exactly false.
+		QByteArray bytes = fileBytes(iniPath);
+		if (!bytes.contains("[Style]"))
+			bytes += "\n[Style]\n";
+		bytes += "GlobalOverride\\fg=\"false\"\n";
+		{
+			QFile out(iniPath);
+			check(out.open(QIODevice::WriteOnly | QIODevice::Truncate), "open the ini for the foreign quoted edit");
+			check(out.write(bytes) == bytes.size(), "write the foreign quoted false");
+			out.close();
+		}
+		// The XML publish target refuses — the themes directory is read-only —
+		// while the ini itself stays perfectly writable.
+		check(QFile::setPermissions(themesDir, QFileDevice::ReadOwner | QFileDevice::ExeOwner),
+			"make the themes directory read-only");
+		QTimer::singleShot(150, [&] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			check(box, "the publish refusal is reported");
+			box->button(QMessageBox::Ok)->click();
+			refusalSeen = true;
+		});
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(refusalSeen, "the refusal was answered");
+		check(dialog.isVisible(), "the dialog stays open after the refused publish");
+		check(QFile::setPermissions(themesDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner),
+			"restore the themes directory permissions");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	QApplication::processEvents();
+	{
+		QSettings unrelated(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+		unrelated.setValue(QStringLiteral("Style/probeResurrect"), 1);
+		unrelated.sync();
+	}
+	{
+		QString fgValue;
+		bool fgPresent = false;
+		check(NppStyleTheme::readIniValueFromDisk(QStringLiteral("Style/GlobalOverride/fg"), &fgValue, &fgPresent),
+			"the independent read of the rolled-back flag succeeds");
+		check(fgPresent, "the rolled-back flag keeps its prior existence");
+		check(fgValue == QStringLiteral("false"),
+			QStringLiteral("the foreign quoted false survives the rollback as false, got: %1").arg(fgValue));
+	}
+	const QByteArray iniAfter = fileBytes(iniPath);
+	check(!iniAfter.contains("fg=true"), "the rejected true never lands or resurrects");
+	check(!QFileInfo::exists(themesDir + QStringLiteral("/Obsidian.xml")), "the refused publish leaves no user theme XML");
+	std::fprintf(stderr, "PASS override quoted false rollback\n");
+}
+
 inline void setup(QMainWindow &window)
 {
 	const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";
