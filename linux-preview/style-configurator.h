@@ -9,6 +9,7 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QSet>
 #include <QFileDialog>
 #include <QFontComboBox>
 #include <QGridLayout>
@@ -349,7 +350,11 @@ public:
 			// updateUserKeywords of the original: the WordsStyle element text
 			// IS the user keyword list — replaced wholesale, whitespace exactly
 			// as typed, and the change is a GENERAL_CHANGE restyle of every
-			// open document at once.
+			// open document at once. The writeback deliberately diverges from
+			// upstream where upstream would corrupt mixed content: instead of
+			// reusing whatever node happens to sit inside the element, every
+			// text-type node is replaced by exactly one fresh text node and
+			// comments/foreign child elements are left byte-untouched.
 			// Every existing text-type node goes — text AND CDATA, or a saved
 			// CDATA payload would silently duplicate the typed list on the
 			// next save (the row owes exactly one text payload). Foreign
@@ -522,12 +527,26 @@ private:
 		struct LanguageRow { QString description, name; };
 		QList<LanguageRow> rows;
 		const auto root = _working.documentElement().firstChildElement(QStringLiteral("LexerStyles"));
+		QSet<QString> seenLexers;
 		for (auto lexer = root.firstChildElement(QStringLiteral("LexerType")); !lexer.isNull(); lexer = lexer.nextSiblingElement(QStringLiteral("LexerType")))
 		{
 			const QString name = lexer.attribute(QStringLiteral("name"));
+			// Only the ACTIVE row of each lexer name is listed — the first
+			// occurrence, case-insensitively, exactly the row findLexer will
+			// edit and parseDocument will model. Later duplicates/case
+			// variants stay in the XML unharmed but are never shown: editing
+			// them could have no effect, so listing them would only write
+			// into a row the user did not effectively select.
+			if (seenLexers.contains(name.toCaseFolded()))
+				continue;
+			seenLexers.insert(name.toCaseFolded());
 			QString description = lexer.attribute(QStringLiteral("desc"));
 			if (description.isEmpty())
 				description = name;
+			// Never an empty item: a row with neither desc nor name carries
+			// nothing addressable at all.
+			if (description.isEmpty())
+				continue;
 			rows.append({description, name});
 		}
 		// LexerStylerArray::sort upstream orders the friendly descriptions and

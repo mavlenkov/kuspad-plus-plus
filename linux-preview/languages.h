@@ -261,13 +261,21 @@ inline int detect(const QString &path, const QByteArray &firstLine = {})
 		// getLangFromExt of the original: the user extension lists of the
 		// active stylers XML are consulted BEFORE every default association,
 		// so a user binding wins even over a stock extension of another
-		// language. Lexers the compile-time table does not know (Search
-		// result and friends) simply have no command to return.
+		// language — and an unknown lexer name still claims the extension,
+		// returning plain text like getLangIDFromStr instead of falling
+		// through.
 		const QString userLexer = NppStyleTheme::Store::instance().lexerForUserExt(extension);
 		if (!userLexer.isEmpty())
+		{
 			for (const auto &language : Detail::definitions)
 				if (userLexer == QLatin1String(language.name))
 					return language.command;
+			// getLangIDFromStr of the original RETURNS whatever the lookup
+			// produced — a user extension of a lexer the compile-time table
+			// does not know (hand-written theme rows) is L_TEXT, never a
+			// fall-through to the stock associations below.
+			return IDM_LANG_TEXT;
+		}
 		const auto command = Detail::extensions().value(extension, IDM_LANG_TEXT);
 		if (command != IDM_LANG_TEXT)
 			return command;

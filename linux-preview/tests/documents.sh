@@ -1745,14 +1745,34 @@ crafted = ('<WordsStyle name="CRAFTED FIRST" styleID="18" fgColor="0000FF" bgCol
            '            <WordsStyle name="DUPROW" styleID="20" fgColor="0000FF" bgColor="FFFFFF" fontStyle="0" keywordClass="instre2">dupfirst</WordsStyle>\n'
            '            <WordsStyle name="DUPROW" styleID="21" fgColor="0000FF" bgColor="FFFFFF" fontStyle="0" keywordClass="instre2">dupsecond</WordsStyle>\n'
            '            <WordsStyle name="MIXEDROW" styleID="22" fgColor="0000FF" bgColor="FFFFFF" fontStyle="0" keywordClass="instre2"><!--mixed-comment--><ForeignStyle keep="yes">foreignpayload</ForeignStyle><![CDATA[mixedcdata]]>shadowedtext</WordsStyle>\n'
+           '            <WordsStyle name="MERGEONE" styleID="23" fgColor="FF0000" fontStyle="1" />\n'
+           '            <WordsStyle name="MERGETWO" styleID="23" bgColor="00FF00" fontStyle="0" />\n'
+           '            <WordsStyle name="BADID" styleID="abc" fgColor="FF00FF" fontStyle="0" />\n'
            '        </LexerType>')
 cpp_end = data.index('</LexerType>', cpp_start)
 data = data[:cpp_end] + crafted + data[cpp_end + len('</LexerType>'):]
+# A shadowed case-variant duplicate, an unknown lexer claiming the stock
+# cs, and java naming udlconfext for the UDL priority check.
+extra = ('<LexerType name="CPP" desc="C++ copy" ext="shadowext">\n'
+         '            <WordsStyle name="SHADOWROW" styleID="30" fgColor="123456" bgColor="FFFFFF" fontStyle="0" keywordClass="instre1">shadowword</WordsStyle>\n'
+         '        </LexerType>\n'
+         '        <LexerType name="nosuchlexer" desc="NoSuchLexer" ext="cs">\n'
+         '            <WordsStyle name="NOSTYLE" styleID="1" fgColor="000000" bgColor="FFFFFF" fontStyle="0" />\n'
+         '        </LexerType>\n'
+         '    </LexerStyles>')
+data = data.replace('    </LexerStyles>', extra, 1)
+data = data.replace('<LexerType name="java" desc="Java" ext=""', '<LexerType name="java" desc="Java" ext="udlconfext"', 1)
 path.write_text(data, encoding="utf-8")
 PYORDER
+        cat > "$okcfg/kuspad-plus-plus/userDefineLang.xml" <<'UDLORDER'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><UserLang name="OrderUdl" ext="udlconfext" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">udlorderword</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+UDLORDER
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$okcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=ext-keyorder \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$okcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=ext-keyorder2 \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$okcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=ext-keyduplex \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
     done
     exit 0

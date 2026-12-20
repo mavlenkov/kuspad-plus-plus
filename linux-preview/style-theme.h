@@ -10,6 +10,7 @@
 #include <QLockFile>
 #include <QTemporaryFile>
 #include <QSaveFile>
+#include <QSet>
 #include <QSettings>
 #include <algorithm>
 #include <QStringList>
@@ -167,12 +168,33 @@ inline QString normalized(const QString &name)
 	return name.trimmed().toCaseFolded();
 }
 
-// NppXml::firstChild + getValue of the original keyword load, kept honest:
-// the keyword payload of a WordsStyle is the value of its FIRST text-type
-// child node (text or CDATA). QDomElement::text() is never acceptable here —
-// it concatenates every descendant text, so a comment-adjacent payload, a
-// hand-written foreign child element or extra CDATA sections would silently
-// join the user keyword list and round-trip into it on the next edit.
+// pugixml as_int semantics of the original NppXml::intAttribute: a numeric
+// prefix parses, and a value without ANY digits falls back to the default —
+// it is never silently read as zero. QString::toInt() would return 0 for
+// styleID="abc", which is the DEFAULT style row: a malformed hand-written
+// theme must never corrupt it.
+inline int xmlIntAttribute(const QDomElement &element, const QString &name, int fallback)
+{
+	if (!element.hasAttribute(name))
+		return fallback;
+	const QByteArray raw = element.attribute(name).toUtf8();
+	char *end = nullptr;
+	const long value = std::strtol(raw.constData(), &end, 10);
+	return end == raw.constData() ? fallback : static_cast<int>(value);
+}
+
+// The keyword payload of a WordsStyle is the value of its FIRST text-type
+// child node (text or CDATA). This is close to, but deliberately not
+// identical with, the original's NppXml::firstChild + getValue: upstream
+// reads the first child WHATEVER it is — a leading comment or foreign
+// element would be read as keywords there — and writes back onto the last
+// child node, potentially overwriting a foreign node. Both are data
+// corruption for hand-written mixed XML and are not copied: here only
+// text-type nodes carry keywords, comments and foreign child elements are
+// never read as payload, never overwritten and never duplicated.
+// QDomElement::text() is equally unacceptable — it concatenates every
+// descendant text, so foreign child content would silently join the user
+// keyword list and round-trip into it on the next edit.
 inline QString wordsStyleText(const QDomElement &element)
 {
 	for (auto node = element.firstChild(); !node.isNull(); node = node.nextSibling())
@@ -184,7 +206,7 @@ inline QString wordsStyleText(const QDomElement &element)
 inline void readStyle(XmlStyle &style, const QDomElement &element)
 {
 	style.name = element.attribute(QStringLiteral("name"));
-	style.id = element.attribute(QStringLiteral("styleID"), QStringLiteral("-1")).toInt();
+	style.id = xmlIntAttribute(element, QStringLiteral("styleID"), -1);
 	style.colorStyle = element.attribute(QStringLiteral("colorStyle"), QStringLiteral("3")).toInt();
 	// A present but empty numeric attribute parses as zero in the original;
 	// only a missing attribute is STYLE_NOT_USED (-1). Zero is meaningful for
@@ -204,6 +226,41 @@ inline void readStyle(XmlStyle &style, const QDomElement &element)
 	style.background = element.hasAttribute(QStringLiteral("bgColor")) ? xmlColour(element.attribute(QStringLiteral("bgColor"))) : -1;
 }
 
+// One later row merged into the accumulated state of the same styleID,
+// following the application order of the original: each channel moves only
+// when the later row would APPLY it — a colour needs both the attribute and
+// its colorStyle bit, a font name must be non-empty, a size positive, a
+// fontStyle merely present (zero is a real clear). Channels the later row
+// does not apply stay exactly where the earlier rows put them.
+inline void mergeStyleRow(XmlStyle &accumulated, const XmlStyle &later)
+{
+	if (later.foreground != -1 && (later.colorStyle & 1))
+	{
+		accumulated.foreground = later.foreground;
+		accumulated.colorStyle |= 1;
+	}
+	if (later.background != -1 && (later.colorStyle & 2))
+	{
+		accumulated.background = later.background;
+		accumulated.colorStyle |= 2;
+	}
+	if (!later.fontName.isEmpty())
+	{
+		accumulated.fontName = later.fontName;
+		accumulated.fontEnabled = true;
+	}
+	if (later.fontSize > 0)
+		accumulated.fontSize = later.fontSize;
+	if (later.fontStyle != -1)
+		accumulated.fontStyle = later.fontStyle;
+	if (later.keywordClass != -1)
+		accumulated.keywordClass = later.keywordClass;
+	if (!later.keywords.isEmpty())
+		accumulated.keywords = later.keywords;
+	if (!later.name.isEmpty())
+		accumulated.name = later.name;
+}
+
 inline bool parseDocument(const QDomDocument &document, Theme &theme)
 {
 	theme = Theme();
@@ -214,13 +271,21 @@ inline bool parseDocument(const QDomDocument &document, Theme &theme)
 	const auto globalStyles = root.firstChildElement(QStringLiteral("GlobalStyles"));
 	if (lexerStyles.isNull() || globalStyles.isNull())
 		return false;
+	QSet<QString> seenLexers;
 	for (auto lexer = lexerStyles.firstChildElement(QStringLiteral("LexerType")); !lexer.isNull(); lexer = lexer.nextSiblingElement(QStringLiteral("LexerType")))
 	{
 		const auto lexerName = lexer.attribute(QStringLiteral("name"));
 		if (lexerName.isEmpty())
 			continue;
-		if (theme.lexers.contains(lexerName))
+		// One lexer row is ACTIVE per name, compared case-insensitively like
+		// the findLexer the dialog edits through: the first occurrence. Later
+		// duplicates or case variants stay in the XML untouched — they are
+		// foreign data, never lost — but they drive neither detection nor the
+		// dialog, because editing them could never produce a visible effect.
+		const auto lexerKey = lexerName.toCaseFolded();
+		if (seenLexers.contains(lexerKey))
 			continue;
+		seenLexers.insert(lexerKey);
 		theme.lexerExts.insert(lexerName, lexer.attribute(QStringLiteral("ext")));
 		theme.lexerDescs.insert(lexerName, lexer.attribute(QStringLiteral("desc")));
 		auto &styles = theme.lexers[lexerName];
@@ -228,8 +293,18 @@ inline bool parseDocument(const QDomDocument &document, Theme &theme)
 		{
 			XmlStyle style;
 			readStyle(style, element);
-			if (style.id >= 0 && !styles.contains(style.id))
+			if (style.id < 0)
+				continue;
+			if (!styles.contains(style.id))
+			{
 				styles.insert(style.id, style);
+				continue;
+			}
+			// Duplicate styleID rows of one lexer: the original applies every
+			// row in document order and Scintilla accumulates, so a later row
+			// overrides exactly the attributes it would itself apply — never
+			// erasing an earlier attribute with its own absence.
+			mergeStyleRow(styles[style.id], style);
 		}
 	}
 	for (auto element = globalStyles.firstChildElement(QStringLiteral("WidgetStyle")); !element.isNull(); element = element.nextSiblingElement(QStringLiteral("WidgetStyle")))

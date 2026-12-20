@@ -1927,6 +1927,80 @@ inline void extKeyOrderRestart(QMainWindow &window)
 	std::fprintf(stderr, "PASS ext keywords ordering restart\n");
 }
 
+// 80b: duplicate/case-variant lexer rows, duplicate styleID merging, strict
+// styleID parsing, unknown-lexer user extensions and the UDL priority —
+// all on the same crafted profile, in a fresh instance after the ordering
+// saves, so every parse-time behaviour is restart-proven by construction.
+inline void extKeyDuplexStage(QMainWindow &window)
+{
+	// Unknown lexer claiming the stock cs: the user list claims the
+	// extension and the lookup returns plain text — never a fall-through
+	// to the stock association (getLangIDFromStr of the original).
+	check(Languages::detect(QStringLiteral("x.cs")) == IDM_LANG_TEXT,
+		"an unknown lexer's user ext blocks the stock association instead of falling through");
+	// UDL still wins over every lexer user list — java names udlconfext too.
+	const int udlCommand = NppUdl::Store::instance().commandForName(QStringLiteral("OrderUdl"));
+	check(udlCommand != 0, "the crafted UDL is loaded");
+	check(Languages::detect(QStringLiteral("x.udlconfext")) == udlCommand,
+		"the UDL association keeps priority over the lexer user ext");
+	// The shadowed case-variant row drives no detection at all.
+	check(Languages::detect(QStringLiteral("x.shadowext")) == IDM_LANG_TEXT,
+		"the shadowed duplicate row never associates");
+	// Duplicate styleID merge: the later row overrides only what it applies.
+	auto &page = editor(window);
+	page.send(SCI_COLOURISE, 0, -1);
+	QApplication::processEvents();
+	check(page.send(SCI_STYLEGETFORE, 23) == xmlColour("FF0000"),
+		QStringLiteral("the earlier row foreground survives — the later row never erases it with absence, got %1").arg(page.send(SCI_STYLEGETFORE, 23), 0, 16));
+	check(page.send(SCI_STYLEGETBACK, 23) == xmlColour("00FF00"),
+		QStringLiteral("the later row background wins, got %1").arg(page.send(SCI_STYLEGETBACK, 23), 0, 16));
+	check(page.send(SCI_STYLEGETBOLD, 23) == 0, "the later explicit fontStyle=0 clears the earlier bold");
+	// styleID="abc" parses as absent — never as zero: the DEFAULT row keeps
+	// its own colour instead of the malformed magenta.
+	check(page.send(SCI_STYLEGETFORE, 0) != xmlColour("FF00FF"),
+		"a malformed styleID never corrupts style 0");
+	// The dialog lists exactly one active row per lexer name.
+	bool saved = false;
+	withDialog(window, [&](QDialog &dialog) {
+		auto *languages = dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"));
+		int cppRows = 0;
+		bool caseVariantListed = false;
+		bool emptyItemListed = false;
+		for (int i = 0; i < languages->count(); ++i)
+		{
+			const QString data = languages->itemData(i).toString();
+			if (data == QLatin1String("cpp"))
+				++cppRows;
+			if (data == QLatin1String("CPP"))
+				caseVariantListed = true;
+			if (languages->itemText(i).isEmpty())
+				emptyItemListed = true;
+		}
+		check(cppRows == 1, "exactly one active cpp row is listed");
+		check(!caseVariantListed, "the shadowed case-variant row is never listed");
+		check(!emptyItemListed, "no empty language item is listed");
+		// Edits land in the ACTIVE row only: type a further user ext and a
+		// keyword, save, then verify the shadowed row is byte-untouched.
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("INSTRUCTION WORD"));
+		typeLine(dialog.findChild<QLineEdit *>(QStringLiteral("userExt")), QStringLiteral("confext zzc duplexkeep"));
+		typeLine(dialog.findChild<QLineEdit *>(QStringLiteral("userKeywords")), QStringLiteral("duplexword"));
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(!dialog.isVisible(), "the duplex save closes cleanly");
+		saved = true;
+	});
+	check(saved, "the duplex driver ran");
+	const QByteArray xml = fileBytes(profileDir() + QStringLiteral("/stylers.xml"));
+	check(xml.count("duplexkeep") == 1, "the user ext landed exactly once — in the active row");
+	check(xml.count("ext=\"shadowext\"") == 1, "the shadowed duplicate row keeps its own ext untouched");
+	check(xml.count("shadowword") == 1, "the shadowed row keyword payload survives verbatim");
+	check(xml.count("duplexword") == 1, "the edited keyword landed exactly once");
+	check(xml.contains("name=\"CPP\""), "the foreign duplicate lexer row is never lost");
+	check(xml.contains("nosuchlexer"), "the unknown lexer row is never lost");
+	check(Languages::detect(QStringLiteral("x.duplexkeep")) == IDM_LANG_CPP, "the active row binding detects after the save");
+	std::fprintf(stderr, "PASS ext keywords duplex\n");
+}
+
 inline void setup(QMainWindow &window)
 {
 	const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";
