@@ -2441,6 +2441,164 @@ inline void modelMergeUnits()
 		check(cloned.attribute(QStringLiteral("fgColor")) == QStringLiteral("112233") && cloned.attribute(QStringLiteral("bgColor")) == QStringLiteral("445566"),
 			"a named theme repaints clones with its own Default Style colours");
 	}
+
+	// --- 82a additions -------------------------------------------------
+	// Hex styleID keying: a user Default Style spelt styleID="0x20" IS the
+	// numeric key 32 — it must meet the decimal model row, never be
+	// duplicated next to it, and keep the user colours.
+	{
+		QDomDocument user, model;
+		makeDocs(user, model,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles /><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"0x20\" fgColor=\"C0FFEE\" bgColor=\"111111\" fontStyle=\"0\" /></GlobalStyles></NotepadPlus>",
+			"<NotepadPlus modelDate=\"20261117\"><LexerStyles /><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontName=\"Courier New\" fontStyle=\"0\" fontSize=\"10\" /></GlobalStyles></NotepadPlus>");
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		int defaultCount = 0;
+		QDomElement defaultRow;
+		const auto gs = user.documentElement().firstChildElement(QStringLiteral("GlobalStyles"));
+		for (auto widget = gs.firstChildElement(QStringLiteral("WidgetStyle")); !widget.isNull(); widget = widget.nextSiblingElement(QStringLiteral("WidgetStyle")))
+			if (widget.attribute(QStringLiteral("name")) == QStringLiteral("Default Style"))
+			{
+				++defaultCount;
+				defaultRow = widget;
+			}
+		check(defaultCount == 1, "the hex Default Style is never duplicated by the merge");
+		check(defaultRow.attribute(QStringLiteral("styleID")) == QStringLiteral("0x20"), "the user hex spelling itself is preserved");
+		check(defaultRow.attribute(QStringLiteral("fgColor")) == QStringLiteral("C0FFEE"), "the hex-row user colour is preserved");
+		check(defaultRow.hasAttribute(QStringLiteral("fontName")), "the hex row gains missing model attributes — the keys met numerically");
+	}
+	// Hex modelDate: 0x1404cff is 20991231 — far in the future — and must
+	// gate the merge exactly like its decimal value. Parsed as zero it
+	// would wrongly force a merge.
+	{
+		QDomDocument user, model;
+		makeDocs(user, model,
+			"<NotepadPlus modelDate=\"0x1404cff\"><LexerStyles /><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>",
+			modelXml);
+		const QByteArray before = user.toString(2).toUtf8();
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		check(user.toString(2).toUtf8() == before, "a hex modelDate of a future release gates the merge");
+	}
+	// Numeric twin: the user's hex NUMBER row meets the decimal model row —
+	// no clone, user colours preserved, missing attributes still gained.
+	{
+		QDomDocument user, model;
+		makeDocs(user, model,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles><LexerType name=\"cpp\" desc=\"C++\" ext=\"\"><WordsStyle name=\"NUMBER\" styleID=\"0x4\" fgColor=\"ABCDEF\" bgColor=\"FFFFFF\" /></LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>",
+			"<NotepadPlus modelDate=\"20261117\"><LexerStyles><LexerType name=\"cpp\" desc=\"C++\" ext=\"\"><WordsStyle name=\"NUMBER\" styleID=\"4\" fgColor=\"FF8000\" bgColor=\"FFFFFF\" fontStyle=\"0\" fontSize=\"\" /></LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>");
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		const auto lexer = user.documentElement().firstChildElement(QStringLiteral("LexerStyles")).firstChildElement(QStringLiteral("LexerType"));
+		const auto rows = lexer.elementsByTagName(QStringLiteral("WordsStyle"));
+		check(rows.size() == 1, "no decimal clone appears next to the user hex row");
+		const auto row = rows.at(0).toElement();
+		check(row.attribute(QStringLiteral("styleID")) == QStringLiteral("0x4"), "the user hex spelling survives");
+		check(row.attribute(QStringLiteral("fgColor")) == QStringLiteral("ABCDEF"), "the numeric twin never substitutes the user colour");
+		check(row.hasAttribute(QStringLiteral("fontSize")) && row.hasAttribute(QStringLiteral("fontStyle")), "the twin still gains the missing model attributes");
+	}
+	// Sticky mapped colours of the whole-lexer clone, on the real model
+	// composition: VERBATIM (13) is the ONE unmapped dotjs row and follows
+	// the mapped OPERATOR (10) — upstream keeps the OPERATOR's mapped
+	// colours on it instead of falling back to the theme default.
+	{
+		const QByteArray jsModel =
+			"<NotepadPlus modelDate=\"20261117\"><LexerStyles>"
+			"<LexerType name=\"javascript.js\" desc=\"JavaScript\" ext=\"\">"
+			"<WordsStyle name=\"OPERATOR\" styleID=\"10\" fgColor=\"000080\" bgColor=\"FFFFFF\" />"
+			"<WordsStyle name=\"VERBATIM\" styleID=\"13\" fgColor=\"008080\" bgColor=\"FFFFFF\" />"
+			"<WordsStyle name=\"REGEX\" styleID=\"14\" fgColor=\"800080\" bgColor=\"FFFFFF\" />"
+			"</LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>";
+		QDomDocument user, model;
+		makeDocs(user, model,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles>"
+			"<LexerType name=\"javascript\" desc=\"JavaScript (embedded)\" ext=\"\">"
+			"<WordsStyle name=\"SYMBOLS\" styleID=\"50\" fgColor=\"AA5000\" bgColor=\"BB5000\" />"
+			"<WordsStyle name=\"REGEX\" styleID=\"52\" fgColor=\"AA5200\" bgColor=\"BB5200\" />"
+			"</LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"112233\" bgColor=\"445566\" /></GlobalStyles></NotepadPlus>",
+			jsModel);
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/themes/Sticky.xml"));
+		const auto clonedLexer = user.documentElement().firstChildElement(QStringLiteral("LexerStyles")).lastChildElement(QStringLiteral("LexerType"));
+		const auto rows = clonedLexer.elementsByTagName(QStringLiteral("WordsStyle"));
+		check(rows.size() == 3, "the whole dotjs lexer cloned");
+		const auto op = rows.at(0).toElement(), verbatim = rows.at(1).toElement(), regex = rows.at(2).toElement();
+		check(op.attribute(QStringLiteral("fgColor")) == QStringLiteral("AA5000"), "the mapped OPERATOR takes the embedded SYMBOLS colours");
+		check(verbatim.attribute(QStringLiteral("fgColor")) == QStringLiteral("AA5000") && verbatim.attribute(QStringLiteral("bgColor")) == QStringLiteral("BB5000"),
+			"STICKY: the unmapped VERBATIM keeps the previous mapped colours — never the theme default");
+		check(regex.attribute(QStringLiteral("fgColor")) == QStringLiteral("AA5200"), "the next mapped row re-maps the sticky colours");
+		// Without any embedded javascript the same rows fall back to the
+		// theme default from the start — the control half of the stickiness.
+		QDomDocument user2, model2;
+		makeDocs(user2, model2,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles /><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"112233\" bgColor=\"445566\" /></GlobalStyles></NotepadPlus>",
+			jsModel);
+		mergeModelStylesXml(user2, model2, QStringLiteral("/tmp/x/themes/Sticky.xml"));
+		const auto rows2 = user2.documentElement().firstChildElement(QStringLiteral("LexerStyles")).lastChildElement(QStringLiteral("LexerType")).elementsByTagName(QStringLiteral("WordsStyle"));
+		check(rows2.at(1).toElement().attribute(QStringLiteral("fgColor")) == QStringLiteral("112233"), "without embedded rows every clone repaints to the theme default");
+	}
+	// Explicitly empty source colours propagate as empty — upstream writes
+	// the blank, never falls back to the model colour.
+	{
+		QDomDocument user, model;
+		makeDocs(user, model,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles><LexerType name=\"cpp\" desc=\"C++\" ext=\"\"><WordsStyle name=\"INSTRUCTION WORD\" styleID=\"5\" bgColor=\"A0A0A0\" /></LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>",
+			modelXml);
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/themes/Empty.xml"));
+		const auto row = user.documentElement().firstChildElement(QStringLiteral("LexerStyles")).firstChildElement(QStringLiteral("LexerType")).firstChildElement(QStringLiteral("WordsStyle"));
+		check(row.hasAttribute(QStringLiteral("fgColor")) && row.attribute(QStringLiteral("fgColor")).isEmpty(),
+			"a missing fgColor in a theme is added as the EMPTY theme default — upstream blank propagation");
+		const auto cloned = user.documentElement().firstChildElement(QStringLiteral("LexerStyles")).firstChildElement(QStringLiteral("LexerType")).lastChildElement(QStringLiteral("WordsStyle"));
+		check(cloned.attribute(QStringLiteral("styleID")) == QStringLiteral("9") && cloned.attribute(QStringLiteral("fgColor")).isEmpty() && cloned.hasAttribute(QStringLiteral("fgColor")),
+			"a cloned row in a colourless theme is blanked the same way");
+		// And the stylers.xml control: no repaint there at all.
+		QDomDocument plain, model2;
+		makeDocs(plain, model2,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles><LexerType name=\"cpp\" desc=\"C++\" ext=\"\" /></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>",
+			modelXml);
+		mergeModelStylesXml(plain, model2, QStringLiteral("/tmp/x/stylers.xml"));
+		const auto clonedPlain = plain.documentElement().firstChildElement(QStringLiteral("LexerStyles")).firstChildElement(QStringLiteral("LexerType")).firstChildElement(QStringLiteral("WordsStyle"));
+		check(clonedPlain.attribute(QStringLiteral("fgColor")) == QStringLiteral("0000FF"), "stylers.xml clones keep the model colours — control");
+	}
+	// The upstream tail: searchResult is always moved to the end.
+	{
+		QDomDocument user, model;
+		makeDocs(user, model,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles><LexerType name=\"searchResult\" desc=\"Search result\" ext=\"\" /><LexerType name=\"cpp\" desc=\"C++\" ext=\"\" /></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>",
+			modelXml);
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		const auto lastLexer = user.documentElement().firstChildElement(QStringLiteral("LexerStyles")).lastChildElement(QStringLiteral("LexerType"));
+		check(lastLexer.attribute(QStringLiteral("name")) == QStringLiteral("searchResult"), "searchResult is moved to the end after the merge");
+	}
+	// Strict applicability: no stamp of contemporary without an applicable
+	// merge — model missing GlobalStyles, user missing GlobalStyles,
+	// foreign model root.
+	{
+		QDomDocument user, model;
+		makeDocs(user, model,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles /><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>",
+			"<NotepadPlus modelDate=\"20261117\"><LexerStyles><LexerType name=\"cpp\" desc=\"C++\" ext=\"\" /></LexerStyles></NotepadPlus>");
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		check(user.documentElement().attribute(QStringLiteral("modelDate")) == QStringLiteral("20200101"), "a GlobalStyles-less model never stamps the user file");
+		QDomDocument user2, model2;
+		makeDocs(user2, model2, "<NotepadPlus modelDate=\"20200101\"><LexerStyles /></NotepadPlus>", modelXml);
+		mergeModelStylesXml(user2, model2, QStringLiteral("/tmp/x/stylers.xml"));
+		check(user2.documentElement().attribute(QStringLiteral("modelDate")) == QStringLiteral("20200101"), "a GlobalStyles-less user file is never stamped either");
+		QDomDocument user3, foreign;
+		makeDocs(user3, foreign, "<NotepadPlus modelDate=\"20200101\"><LexerStyles /><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>",
+			"<ForeignRoot modelDate=\"20261117\"><LexerStyles /><GlobalStyles /></ForeignRoot>");
+		mergeModelStylesXml(user3, foreign, QStringLiteral("/tmp/x/stylers.xml"));
+		check(user3.documentElement().attribute(QStringLiteral("modelDate")) == QStringLiteral("20200101"), "foreign XML is never accepted as the model");
+	}
+	// The structural validator itself.
+	{
+		QDomDocument valid, broken1, broken2, broken3, empty;
+		check(bool(valid.setContent(QByteArray(modelXml))), "validator fixture parses");
+		check(NppStyleTheme::isValidModelDocument(valid), "the real-shaped model validates");
+		check(bool(broken1.setContent(QByteArray("<NotepadPlus modelDate=\"20261117\"><LexerStyles /></NotepadPlus>"))), "broken1 parses");
+		check(!NppStyleTheme::isValidModelDocument(broken1), "a GlobalStyles-less model is rejected");
+		check(bool(broken2.setContent(QByteArray("<NotepadPlus><LexerStyles /><GlobalStyles /></NotepadPlus>"))), "broken2 parses");
+		check(!NppStyleTheme::isValidModelDocument(broken2), "a modelDate-less model is rejected");
+		check(bool(broken3.setContent(QByteArray("<Foreign modelDate=\"20261117\"><LexerStyles /><GlobalStyles /></Foreign>"))), "broken3 parses");
+		check(!NppStyleTheme::isValidModelDocument(broken3), "foreign XML is rejected");
+		check(!NppStyleTheme::isValidModelDocument(empty), "an empty document is rejected");
+	}
 	std::fprintf(stderr, "PASS model merge unit matrix\n");
 }
 
@@ -2542,10 +2700,37 @@ inline void modelMergeStage(QMainWindow &window)
 		const auto cppGroupT = theme.lexers.value(QStringLiteral("cpp"));
 		check(cppGroupT.value(9).foreground == xmlColour("112233") && cppGroupT.value(9).background == xmlColour("445566"),
 			"unmapped cloned rows are repainted with the theme Default colours");
+		// The sticky-colour quirk on the REAL model composition: VERBATIM
+		// (13) is the one unmapped dotjs row and follows the mapped OPERATOR
+		// (10) — both carry the stock embedded-SYMBOLS(50) colours here,
+		// distinctly NOT the theme defaults 112233/445566.
+		check(dotjs.value(10).foreground == xmlColour("000000") && dotjs.value(10).background == xmlColour("F2F4FF"),
+			"real model: dotjs OPERATOR takes the embedded SYMBOLS colours");
+		check(dotjs.value(13).foreground == xmlColour("000000") && dotjs.value(13).background == xmlColour("F2F4FF"),
+			"real model: unmapped VERBATIM sticks to the previous mapped colours — never the theme default");
 	}
 	// 4d. The crafted copies never changed on disk — loadFile never writes.
 	check(fileBytes(scratch + QStringLiteral("/MergeTheme.xml")).contains("modelDate=\"20200101\""),
 		"loadFile leaves the loaded file byte-identical — no write-back anywhere");
+
+
+	// 4e. The review reproduction through the real entry point: an old copy
+	// whose Default Style is spelt styleID="0x20" must NOT gain a duplicate
+	// decimal row — in memory and therefore in any later save.
+	{
+		QByteArray bytes = modelBytes;
+		bytes.replace("modelDate=\"20261117\"", "modelDate=\"20200101\"");
+		bytes.replace("<WidgetStyle name=\"Default Style\" styleID=\"32\"", "<WidgetStyle name=\"Default Style\" styleID=\"0x20\"");
+		writeFile(scratch + QStringLiteral("/HexTheme.xml"), bytes);
+		NppStyleTheme::Theme theme;
+		check(NppStyleTheme::loadFile(scratch + QStringLiteral("/HexTheme.xml"), theme), "the hex-default theme loads");
+		int defaultCount = 0;
+		const auto gs = theme.document.documentElement().firstChildElement(QStringLiteral("GlobalStyles"));
+		for (auto widget = gs.firstChildElement(QStringLiteral("WidgetStyle")); !widget.isNull(); widget = widget.nextSiblingElement(QStringLiteral("WidgetStyle")))
+			if (widget.attribute(QStringLiteral("name")) == QStringLiteral("Default Style"))
+				++defaultCount;
+		check(defaultCount == 1, "no duplicate Default Style after the merge of a hex-spelt copy");
+	}
 
 	// 5. The dialog: the merged language is listed; cancel keeps memory
 	// merged and bytes untouched; save persists exactly the merged document

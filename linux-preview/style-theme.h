@@ -411,22 +411,33 @@ inline void mergeModelStylesXml(QDomDocument &userDocument, const QDomDocument &
 {
 	auto rootUser = userDocument.documentElement();
 	const auto rootModel = modelDocument.documentElement();
-	if (rootUser.isNull() || rootModel.isNull() || rootUser.tagName() != QStringLiteral("NotepadPlus"))
+	if (rootUser.isNull() || rootModel.isNull() || rootUser.tagName() != QStringLiteral("NotepadPlus") || rootModel.tagName() != QStringLiteral("NotepadPlus"))
 		return;
-	const int vModel = rootModel.attribute(QStringLiteral("modelDate")).toInt();
+	// XML integer attributes are read through the same pugixml-faithful
+	// parser the rest of the port uses: hex 0x prefixes, signs, partial
+	// parses and clamping — a hex modelDate or a hex styleID must not be
+	// misread as zero and thereby either force a wrong merge or duplicate
+	// a keyed row. Plain QString::toInt has neither the prefix nor the
+	// partial-parse semantics and is never correct here.
+	const int vModel = xmlIntAttribute(rootModel, QStringLiteral("modelDate"), 0);
 	if (vModel == 0)
 		return;  // a model without modelDate never updates anything — upstream rule
-	const int vUser = rootUser.attribute(QStringLiteral("modelDate")).toInt();
+	const int vUser = xmlIntAttribute(rootUser, QStringLiteral("modelDate"), 0);
 	if (vUser >= vModel)
 		return;  // already current — the idempotency gate
 
-	const auto mainUser = rootUser.firstChildElement(QStringLiteral("LexerStyles"));
+	auto mainUser = rootUser.firstChildElement(QStringLiteral("LexerStyles"));
 	const auto mainModel = rootModel.firstChildElement(QStringLiteral("LexerStyles"));
-	if (mainUser.isNull() || mainModel.isNull())
+	const auto gsUser = rootUser.firstChildElement(QStringLiteral("GlobalStyles"));
+	const auto gsModel = rootModel.firstChildElement(QStringLiteral("GlobalStyles"));
+	// The applicability gate is strict on purpose, unlike the upstream
+	// ordering: there the user file is stamped contemporary BEFORE the
+	// structure checks, so even a structurally unmergeable file is marked
+	// current. Here nothing is stamped unless the merge can actually apply
+	// — a partial or foreign model (no LexerStyles/GlobalStyles pair on
+	// either side) must never masquerade the user copy as up to date.
+	if (mainUser.isNull() || mainModel.isNull() || gsUser.isNull() || gsModel.isNull())
 		return;
-	// Any attributeless-user-file merger only matters once everything below
-	// succeeds; upstream stamps the user document BEFORE the merge, so a
-	// partially applicable merge still marks the file as contemporary.
 	rootUser.setAttribute(QStringLiteral("modelDate"), vModel);
 
 	// useDefaultColors of the original: every theme EXCEPT the plain
@@ -439,16 +450,14 @@ inline void mergeModelStylesXml(QDomDocument &userDocument, const QDomDocument &
 	};
 
 	// --- GlobalStyles WidgetStyle rows ---
-	const auto gsUser = rootUser.firstChildElement(QStringLiteral("GlobalStyles"));
-	const auto gsModel = rootModel.firstChildElement(QStringLiteral("GlobalStyles"));
-	if (gsUser.isNull() || gsModel.isNull())
-		return;  // upstream rule: without the GlobalStyles pair nothing merges at all
 	QString defaultFg, defaultBg;
 	{
 		const auto widgetKeyOf = [](const QDomElement &widget) {
-			bool numeric = false;
-			const int styleID = widget.attribute(QStringLiteral("styleID")).toInt(&numeric);
-			if (numeric && styleID > 0 && styleID <= 256)
+			// intAttribute of the original — hex prefixes included: a
+			// styleID="0x20" widget IS the numeric key 32 and must meet the
+			// decimal model row instead of being duplicated by name.
+			const int styleID = xmlIntAttribute(widget, QStringLiteral("styleID"), 0);
+			if (styleID > 0 && styleID <= 256)
 				return QString::number(styleID);
 			return widget.attribute(QStringLiteral("name"));
 		};
@@ -483,12 +492,15 @@ inline void mergeModelStylesXml(QDomDocument &userDocument, const QDomDocument &
 					if (!found->hasAttribute(attr.nodeName()))
 					{
 						QString value = attr.nodeValue();
-						if (useDefaultColors && attr.nodeName() == QStringLiteral("fgColor") && !defaultFg.isEmpty())
+						// Upstream writes the theme default even when it is
+						// EMPTY — an explicitly blank source colour is a
+						// value, not an absence.
+						if (useDefaultColors && attr.nodeName() == QStringLiteral("fgColor"))
 							value = defaultFg;
-						else if (useDefaultColors && attr.nodeName() == QStringLiteral("bgColor") && !defaultBg.isEmpty())
+						else if (useDefaultColors && attr.nodeName() == QStringLiteral("bgColor"))
 							value = defaultBg;
 						QDomElement userWidget = found.value();
-				userWidget.setAttribute(attr.nodeName(), value);
+						userWidget.setAttribute(attr.nodeName(), value);
 					}
 				}
 			}
@@ -497,9 +509,9 @@ inline void mergeModelStylesXml(QDomDocument &userDocument, const QDomDocument &
 				auto clone = cloneInto(gsUser, modelWidget);
 				if (useDefaultColors)
 				{
-					if (clone.hasAttribute(QStringLiteral("fgColor")) && !defaultFg.isEmpty())
+					if (clone.hasAttribute(QStringLiteral("fgColor")))
 						clone.setAttribute(QStringLiteral("fgColor"), defaultFg);
-					if (clone.hasAttribute(QStringLiteral("bgColor")) && !defaultBg.isEmpty())
+					if (clone.hasAttribute(QStringLiteral("bgColor")))
 						clone.setAttribute(QStringLiteral("bgColor"), defaultBg);
 				}
 			}
@@ -571,37 +583,75 @@ inline void mergeModelStylesXml(QDomDocument &userDocument, const QDomDocument &
 				if (mapped->contains(QStringLiteral("bgColor")))
 					newBg = mapped->value(QStringLiteral("bgColor"));
 			}
-			if (row.hasAttribute(QStringLiteral("fgColor")) && !newFg.isEmpty())
+			if (row.hasAttribute(QStringLiteral("fgColor")))
 				row.setAttribute(QStringLiteral("fgColor"), newFg);
-			if (row.hasAttribute(QStringLiteral("bgColor")) && !newBg.isEmpty())
+			if (row.hasAttribute(QStringLiteral("bgColor")))
 				row.setAttribute(QStringLiteral("bgColor"), newBg);
 		};
 
 		const auto userFound = userLexers.constFind(lexerName);
 		if (userFound == userLexers.constEnd())
 		{
-			// The whole lexer is new to the user file — clone it wholesale,
-			// repainting the clones through the same colour rules.
+			// The whole lexer is new to the user file — clone it wholesale.
+			// The repaint is upstream-exact, including the quirk: newFg/newBg
+			// live OUTSIDE the row loop, so once a mapped row replaces them
+			// the colour STICKS to every following unmapped row until the
+			// next mapped row replaces it again — it never falls back to the
+			// theme default mid-lexer.
 			auto clone = cloneInto(mainUser, modelLexer);
 			if (useDefaultColors)
+			{
+				QString newFg = defaultFg, newBg = defaultBg;
 				for (auto row = clone.firstChildElement(QStringLiteral("WordsStyle")); !row.isNull(); row = row.nextSiblingElement(QStringLiteral("WordsStyle")))
-					repaintWithDefaults(row);
+				{
+					const QString id = row.attribute(QStringLiteral("styleID"));
+					const auto mapped = dotJsColours.constFind(id);
+					if (!id.isEmpty() && mapped != dotJsColours.constEnd())
+					{
+						if (row.hasAttribute(QStringLiteral("fgColor")) && mapped->contains(QStringLiteral("fgColor")))
+							newFg = mapped->value(QStringLiteral("fgColor"));
+						if (row.hasAttribute(QStringLiteral("bgColor")) && mapped->contains(QStringLiteral("bgColor")))
+							newBg = mapped->value(QStringLiteral("bgColor"));
+					}
+					if (row.hasAttribute(QStringLiteral("fgColor")))
+						row.setAttribute(QStringLiteral("fgColor"), newFg);
+					if (row.hasAttribute(QStringLiteral("bgColor")))
+						row.setAttribute(QStringLiteral("bgColor"), newBg);
+				}
+			}
 			continue;
 		}
 		const QDomElement userLexer = userFound.value();
 		QHash<QString, QDomElement> userRows;
+		QHash<int, QDomElement> userRowsNumeric;
 		for (auto row = userLexer.firstChildElement(QStringLiteral("WordsStyle")); !row.isNull(); row = row.nextSiblingElement(QStringLiteral("WordsStyle")))
 		{
 			const QString id = row.attribute(QStringLiteral("styleID"));
 			if (!id.isEmpty())
+			{
 				userRows.insert(id, row);  // upstream last-write-wins
+				userRowsNumeric.insert(xmlIntAttribute(row, QStringLiteral("styleID"), 0), row);
+			}
 		}
 		for (auto modelRow = modelLexer.firstChildElement(QStringLiteral("WordsStyle")); !modelRow.isNull(); modelRow = modelRow.nextSiblingElement(QStringLiteral("WordsStyle")))
 		{
 			const QString id = modelRow.attribute(QStringLiteral("styleID"));
 			if (id.isEmpty())
 				continue;
-			const auto rowFound = userRows.constFind(id);
+			auto rowFound = userRows.constFind(id);
+			if (rowFound == userRows.constEnd())
+			{
+				// The upstream key is the literal string — but cloning a
+				// decimal model row next to the user's hex spell of the SAME
+				// numeric style would silently shadow the user colours in
+				// application order. A numeric twin is therefore treated as
+				// the existing row: it gains the missing attributes and no
+				// clone is ever made for it.
+				const int modelNumeric = xmlIntAttribute(modelRow, QStringLiteral("styleID"), 0);
+				const auto numericTwin = modelNumeric > 0 ? userRowsNumeric.constFind(modelNumeric) : userRowsNumeric.constEnd();
+				if (numericTwin != userRowsNumeric.constEnd())
+					rowFound = userRows.constFind(numericTwin.value().attribute(QStringLiteral("styleID")));
+			}
 			if (rowFound == userRows.constEnd())
 			{
 				auto clone = cloneInto(userLexer, modelRow);
@@ -626,9 +676,9 @@ inline void mergeModelStylesXml(QDomDocument &userDocument, const QDomDocument &
 						if (mapped->contains(QStringLiteral("bgColor")))
 							newBg = mapped->value(QStringLiteral("bgColor"));
 					}
-					if (attr.nodeName() == QStringLiteral("fgColor") && !newFg.isEmpty())
+					if (attr.nodeName() == QStringLiteral("fgColor"))
 						value = newFg;
-					else if (attr.nodeName() == QStringLiteral("bgColor") && !newBg.isEmpty())
+					else if (attr.nodeName() == QStringLiteral("bgColor"))
 						value = newBg;
 				}
 				QDomElement userRow = rowFound.value();
@@ -636,6 +686,34 @@ inline void mergeModelStylesXml(QDomDocument &userDocument, const QDomDocument &
 			}
 		}
 	}
+	// The upstream tail: the searchResult LexerType is ALWAYS moved to the
+	// end of LexerStyles after the merge, regardless of where it appeared
+	// in the user XML or where freshly cloned lexers were appended.
+	QDomElement searchResult;
+	for (auto lexer = mainUser.firstChildElement(QStringLiteral("LexerType")); !lexer.isNull(); lexer = lexer.nextSiblingElement(QStringLiteral("LexerType")))
+		if (lexer.attribute(QStringLiteral("name")) == QStringLiteral("searchResult"))
+		{
+			searchResult = lexer;
+			break;
+		}
+	if (!searchResult.isNull())
+	{
+		mainUser.removeChild(searchResult);
+		mainUser.appendChild(searchResult);
+	}
+}
+
+// Structural truth test of a would-be model document: complete parse,
+// styler root, nonzero modelDate and the LexerStyles/GlobalStyles pair.
+// Exposed for the regression probe — the merge never accepts less.
+inline bool isValidModelDocument(const QDomDocument &document)
+{
+	const auto root = document.documentElement();
+	if (root.isNull() || root.tagName() != QStringLiteral("NotepadPlus"))
+		return false;
+	if (xmlIntAttribute(root, QStringLiteral("modelDate"), 0) == 0)
+		return false;
+	return !root.firstChildElement(QStringLiteral("LexerStyles")).isNull() && !root.firstChildElement(QStringLiteral("GlobalStyles")).isNull();
 }
 
 // The model the merge reads: the verbatim stylers.model.xml copy of the
@@ -1753,8 +1831,17 @@ inline QDomDocument modelStylesDocument()
 	static const QDomDocument model = [] {
 		QDomDocument document;
 		QFile file(Store::instance().installedDefaultPath());
-		if (file.open(QIODevice::ReadOnly))
-			document.setContent(&file);
+		// A model is trusted only when it is complete and structurally a
+		// styler model: a read failure, a parse error, foreign XML, or a
+		// partial document without the LexerStyles/GlobalStyles pair all
+		// degrade to an empty document — never a half-parsed or foreign
+		// substitute the merge would stamp user files contemporary against.
+		if (!file.open(QIODevice::ReadOnly))
+			return QDomDocument();
+		if (!document.setContent(&file))
+			return QDomDocument();
+		if (!isValidModelDocument(document))
+			return QDomDocument();
 		return document;
 	}();
 	return model;
