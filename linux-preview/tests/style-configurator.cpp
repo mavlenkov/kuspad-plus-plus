@@ -49,6 +49,14 @@ void schedule()
 					StyleProbe::slotSessionVerify(*window);
 				else if (stage == "selection-refuse")
 					StyleProbe::selectionRefuseStage(*window);
+				else if (stage == "selection-comma")
+					StyleProbe::selectionCommaStage(*window);
+				else if (stage == "selection-comma2")
+					StyleProbe::selectionCommaRestart(*window);
+				else if (stage == "selection-rollback")
+					StyleProbe::selectionRollbackStage(*window);
+				else if (stage == "selection-yesrefuse")
+					StyleProbe::selectionYesRefuseStage(*window);
 				else
 					StyleProbe::setup(*window);
 				QApplication::processEvents();

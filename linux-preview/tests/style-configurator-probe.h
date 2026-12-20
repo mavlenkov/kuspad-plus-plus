@@ -1205,6 +1205,174 @@ inline void selectionRefuseStage(QMainWindow &window)
 	std::fprintf(stderr, "PASS selection refusal honesty\n");
 }
 
+// --- 79f: theme names needing ini escaping round-trip exactly ---
+// A comma in the theme name is legitimate; Qt quotes the value. A quote in
+// the name is escaped. Hand-compared bytes misread both as write failures —
+// the regression saves such themes and demands no warning at all.
+
+inline void selectionCommaStage(QMainWindow &window)
+{
+	auto &page = editor(window);
+	const QString iniPath = styleIniPath();
+	const QString cyrillic = QString::fromUtf8("Океан, QA");
+	const QString quoted = QString::fromUtf8("Океан\" QA");
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, cyrillic);
+		QApplication::processEvents();
+		check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("FFCD22"), "the comma-named theme previews live");
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(!dialog.isVisible(), "saving a comma-named theme shows NO false refusal — the dialog closes");
+	});
+	QApplication::processEvents();
+	flushSettings();
+	// The independent readback is the same throwaway-QSettings semantics:
+	// the persisted value decodes to the exact target path.
+	{
+		QString value;
+		bool present = false;
+		check(NppStyleTheme::readIniValueFromDisk(QLatin1String(NppStyleTheme::settingsKey), &value, &present),
+			"the independent copy read succeeds after the comma save");
+		check(present && value.endsWith(cyrillic + QStringLiteral(".xml")),
+			"the comma-named selection persisted exactly, got: " + value);
+	}
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, quoted);
+		QApplication::processEvents();
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(!dialog.isVisible(), "saving a quote-named theme shows no false refusal either");
+	});
+	QApplication::processEvents();
+	flushSettings();
+	{
+		QString value;
+		bool present = false;
+		check(NppStyleTheme::readIniValueFromDisk(QLatin1String(NppStyleTheme::settingsKey), &value, &present)
+			&& present && value.endsWith(quoted + QStringLiteral(".xml")),
+			"the quote-named selection persisted exactly, got: " + value);
+	}
+	std::fprintf(stderr, "PASS selection escaping round-trip\n");
+}
+
+inline void selectionCommaRestart(QMainWindow &window)
+{
+	// The restart decodes the escaped selection with the same Qt semantics —
+	// the comma/quote-named user theme is active again.
+	auto &page = editor(window);
+	check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("FFCD22"),
+		QStringLiteral("the escaped theme selection survives the restart, got %1").arg(page.send(SCI_STYLEGETFORE, 4), 0, 16));
+	std::fprintf(stderr, "PASS selection escaping restart\n");
+}
+
+// The rollback keeps the exact prior VALUE — a quoted comma path — with
+// active override flags already in the ini: the late refusal touches
+// neither, and nothing resurrects afterwards.
+inline void selectionRollbackStage(QMainWindow &window)
+{
+	const QString iniPath = styleIniPath();
+	const QString iniBackup = iniPath + QStringLiteral(".probe-backup");
+	flushSettings();
+	waitEvents(100);
+	flushSettings();
+	const QByteArray iniBefore = fileBytes(iniPath);
+	check(iniBefore.contains("ThemeFile"), "the fixture carries a prior selection value");
+	{
+		QString fgValue;
+		bool fgPresent = false;
+		check(NppStyleTheme::readIniValueFromDisk(QStringLiteral("Style/GlobalOverride/fg"), &fgValue, &fgPresent)
+			&& fgPresent && fgValue == QStringLiteral("true"),
+			QStringLiteral("the fixture carries an active override flag, got present=%1 value=%2").arg(fgPresent).arg(fgValue));
+	}
+	// The exact prior line as Qt normalized it — extracted dynamically because
+	// the fixture path carries the case directory.
+	QByteArray priorLine;
+	for (const QByteArray &line : iniBefore.split('\n'))
+		if (line.startsWith("ThemeFile="))
+			priorLine = line;
+	check(!priorLine.isEmpty(), "the prior value line is identifiable");
+	check(priorLine.contains('\"') && priorLine.contains(", "), "the prior value uses the quoted comma form: " + priorLine);
+	const QString userTheme = QFileInfo(iniPath).absolutePath() + QStringLiteral("/themes/Obsidian.xml");
+	bool refusalSeen = false;
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		QApplication::processEvents();
+		check(QFile::rename(iniPath, iniBackup), "move the ini aside for the refusal fixture");
+		check(QDir().mkpath(iniPath), "an empty directory blocks the ini path");
+		QTimer::singleShot(120, [&] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			check(box, "the late refusal is reported");
+			box->button(QMessageBox::Ok)->click();
+			refusalSeen = true;
+		});
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(refusalSeen, "the refusal warning was answered");
+		check(dialog.isVisible(), "the dialog stays open");
+		check(QFileInfo::exists(userTheme), "the published XML survives");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	QApplication::processEvents();
+	check(QDir().rmdir(iniPath), "remove the blocking directory");
+	check(QFile::rename(iniBackup, iniPath), "restore the real ini");
+	{
+		QSettings unrelated(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+		unrelated.setValue(QStringLiteral("Style/probeResurrect"), 1);
+		unrelated.sync();
+	}
+	const QByteArray iniAfter = fileBytes(iniPath);
+check(iniAfter.contains(priorLine), "the prior quoted value is restored exactly — re-escaping is byte-stable");
+	check(!iniAfter.contains("Obsidian.xml"), "the rejected selection never lands");
+	{
+		QString fgValue;
+		bool fgPresent = false;
+		check(NppStyleTheme::readIniValueFromDisk(QStringLiteral("Style/GlobalOverride/fg"), &fgValue, &fgPresent)
+			&& fgPresent && fgValue == QStringLiteral("true"),
+			QStringLiteral("the pre-existing active flag is intact throughout, got present=%1 value=%2").arg(fgPresent).arg(fgValue));
+	}
+	std::fprintf(stderr, "PASS selection rollback prior value\n");
+}
+
+// The Yes-path: saving the outgoing theme through the unsaved-switch
+// question hits the same honest refusal — no false success either.
+inline void selectionYesRefuseStage(QMainWindow &window)
+{
+	const QString iniPath = styleIniPath();
+	const QString iniBackup = iniPath + QStringLiteral(".probe-backup");
+	bool yesAnswered = false, refusalSeen = false;
+	withDialog(window, [&](QDialog &dialog) {
+		// Make the outgoing theme dirty, then block the ini and switch.
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+		dialog.findChild<QCheckBox *>(QStringLiteral("bold"))->setChecked(true);
+		QApplication::processEvents();
+		check(QFile::rename(iniPath, iniBackup), "move the ini aside");
+		check(QDir().mkpath(iniPath), "block the ini path");
+		QTimer::singleShot(150, [&] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			check(box, "the unsaved-switch question appears");
+			box->button(QMessageBox::Yes)->click();
+			yesAnswered = true;
+			QTimer::singleShot(250, [&] {
+				auto *failure = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+				check(failure, "the Yes-save refusal is reported — no false success on the switch path");
+				if (failure)
+					failure->button(QMessageBox::Ok)->click();
+				refusalSeen = true;
+			});
+		});
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		QApplication::processEvents();
+		waitEvents(700);
+		check(yesAnswered && refusalSeen, "both the question and the refusal were answered");
+		check(dialog.isVisible(), "the dialog stays open after the refused Yes-save");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	QApplication::processEvents();
+	check(QDir().rmdir(iniPath), "cleanup the blocking directory");
+	QFile::remove(iniBackup);
+	std::fprintf(stderr, "PASS selection Yes-path refusal\n");
+}
+
 inline void setup(QMainWindow &window)
 {
 	const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";

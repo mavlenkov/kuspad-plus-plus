@@ -274,6 +274,12 @@ public:
 		// application configuration, so Cancel owes the profile their exact
 		// pre-dialog state even though every toggle applies live.
 		_originalOverride = NppStyleTheme::liveGlobalOverride();
+		// The rollback snapshot of the whole ini is taken NOW — while the
+		// profile is still readable. A capture attempted inside the refused
+		// save would itself be the first settings access of the blocked
+		// window, whose reload wipes the shared cache before anything is
+		// read: a late snapshot is empty by construction.
+		_openIniSnapshotOk = NppStyleTheme::captureIniSnapshot(&_openIniSnapshot);
 		populateLanguages();
 		switchTheme(true);
 		// NPPM_INTERNAL_CRLFLAUNCHSTYLECONF/NPCLAUNCHSTYLECONF of the original:
@@ -675,7 +681,8 @@ private:
 			}
 			flagsPersisted = true;
 		}
-		if (!store.saveActiveLocked(_theme->currentText(), &error, &failure))
+		if (!store.saveActiveLocked(_theme->currentText(), &error, &failure,
+			_openIniSnapshotOk ? &_openIniSnapshot : nullptr))
 		{
 			// The theme half refused: the user intent is aborted as a whole,
 			// so the flags return to the exact pre-save state as well —
@@ -740,6 +747,8 @@ private:
 	QCheckBox *_overrideBold = nullptr, *_overrideItalic = nullptr, *_overrideUnderline = nullptr;
 	QLabel *_whatIsOverride = nullptr;
 	NppStyleTheme::GlobalOverride _originalOverride;
+	QHash<QString, QString> _openIniSnapshot;
+	bool _openIniSnapshotOk = false;
 	Apply _apply;
 	QDomDocument _working;
 	QByteArray _originalXml;

@@ -1633,6 +1633,30 @@ MISMATCHEOF
         mkdir -p "$srcfg"
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$srcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=selection-refuse \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 79f: escaping round-trip — comma and quote in user theme names.
+        sccfg="$case_dir/stylecfg-selcomma-$language"
+        mkdir -p "$sccfg/kuspad-plus-plus/themes"
+        cp -- "$preview/work/themes/Obsidian.xml" "$sccfg/kuspad-plus-plus/themes/Океан, QA.xml"
+        cp -- "$preview/work/themes/Obsidian.xml" "$sccfg/kuspad-plus-plus/themes/Океан\" QA.xml"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$sccfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=selection-comma \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$sccfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=selection-comma2 \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 79f: rollback restores the exact prior quoted value, active flags intact.
+        srbcfg="$case_dir/stylecfg-selrb-$language"
+        mkdir -p "$srbcfg/kuspad-plus-plus/themes"
+        cp -- "$preview/work/themes/Obsidian.xml" "$srbcfg/kuspad-plus-plus/themes/prior, theme.xml"
+        printf '[Style]\nThemeFile="%s/kuspad-plus-plus/themes/prior, theme.xml"\nGlobalOverride\\fg=true\n' "$srbcfg" > "$srbcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$srbcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=selection-rollback \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 79f: the Yes-path of the unsaved-theme switch hits the same honest refusal.
+        sycfg="$case_dir/stylecfg-selyes-$language"
+        mkdir -p "$sycfg"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$sycfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=selection-yesrefuse \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
     done
     exit 0
 fi
