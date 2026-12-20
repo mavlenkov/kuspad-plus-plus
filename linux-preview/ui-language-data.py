@@ -35,12 +35,19 @@ def native_language(path):
     return ET.fromstring(xml).find("Native-Langue")
 
 
-def catalog(root):
+def catalog(root, empties=None):
     data = {}
 
     def put(key, value):
         if value:
             data[key] = value
+        elif value is not None and empties is not None:
+            # The attribute exists in the XML but carries no text: upstream
+            # translators sometimes leave a shell behind. The runtime treats it
+            # exactly like an absent key (English fallback), yet the audit
+            # distinguishes the two causes — an empty shell is a started but
+            # unfinished translation, not a never-written one.
+            empties.add(key)
 
     # IDR_SYSTRAYPOPUP_MENU of Notepad_plus.rc: the tray popup items live in
     # Menu/TrayIcon of nativeLang — changeLangTrayIconContexMenu of the
