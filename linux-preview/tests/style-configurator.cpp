@@ -81,6 +81,8 @@ void schedule()
 					StyleProbe::extKeyOrderRestart(*window);
 				else if (stage == "ext-keyduplex")
 					StyleProbe::extKeyDuplexStage(*window);
+				else if (stage == "ext-keyduplex2")
+					StyleProbe::extKeyDuplexRestart(*window);
 				else
 					StyleProbe::setup(*window);
 				QApplication::processEvents();

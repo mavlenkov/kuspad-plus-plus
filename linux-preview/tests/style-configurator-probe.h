@@ -1988,6 +1988,14 @@ inline void extKeyDuplexStage(QMainWindow &window)
 	check(lexerRow(5) && lexerRow(5)->foreground != xmlColour("FF00FF"),
 		"an overflowing styleID clamps dead instead of truncating into style 5");
 	check(lexerRow(INT_MAX) != nullptr, "the overflowing styleID clamps to INT_MAX — a dead row, not a truncation");
+	// 80d: hex numeric attributes of the stock row apply for real —
+	// fontStyle 0x5 is bold+underline without italic, fontSize 0xC is 12,
+	// colorStyle 0x3 keeps both colour bits.
+	check(page.send(SCI_STYLEGETBOLD, 5) == 1, "hex fontStyle 0x5 applies bold on the real lexer style");
+	check(page.send(SCI_STYLEGETUNDERLINE, 5) == 1, "hex fontStyle 0x5 applies underline");
+	check(page.send(SCI_STYLEGETITALIC, 5) == 0, "hex fontStyle 0x5 leaves italic off");
+	check(page.send(SCI_STYLEGETSIZE, 5) == 12, "hex fontSize 0xC applies as twelve points");
+	check(page.send(SCI_STYLEGETFORE, 5) == xmlColour("0000FF"), "hex colorStyle 0x3 keeps the foreground applying");
 	// The dialog lists exactly one active row per lexer name.
 	bool saved = false;
 	withDialog(window, [&](QDialog &dialog) {
@@ -2008,9 +2016,26 @@ inline void extKeyDuplexStage(QMainWindow &window)
 		check(cppRows == 1, "exactly one active cpp row is listed");
 		check(caseVariantListed, "the case-variant row is a DISTINCT lexer of the original wcscmp identity — listed, never shadowing");
 		check(!emptyItemListed, "no empty language item is listed");
+		bool noNameListed = false;
+		for (int i = 0; i < languages->count(); ++i)
+			if (languages->itemText(i) == QLatin1String("NoName"))
+				noNameListed = true;
+		check(!noNameListed, "a nameless LexerType is never listed — its empty key would alias Global Styles");
 		// Edits land in the ACTIVE row only: type a further user ext and a
 		// keyword, save, then verify the shadowed row is byte-untouched.
 		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("INSTRUCTION WORD"));
+		// The hex attributes populate the controls honestly.
+		check(dialog.findChild<QCheckBox *>(QStringLiteral("bold"))->isChecked(), "the bold checkbox follows the hex fontStyle");
+		check(dialog.findChild<QCheckBox *>(QStringLiteral("underline"))->isChecked(), "the underline checkbox follows the hex fontStyle");
+		check(!dialog.findChild<QCheckBox *>(QStringLiteral("italic"))->isChecked(), "the italic checkbox follows the hex fontStyle");
+		check(dialog.findChild<QComboBox *>(QStringLiteral("fontSize"))->currentText() == QStringLiteral("12"), "the font size combo follows the hex fontSize");
+		// Toggling exactly one checkbox must preserve every other bit — the
+		// read of the stored hex value goes through the pugixml semantics.
+		dialog.findChild<QCheckBox *>(QStringLiteral("italic"))->click();
+		QApplication::processEvents();
+		check(page.send(SCI_STYLEGETITALIC, 5) == 1, "the italic toggle applies live");
+		check(page.send(SCI_STYLEGETBOLD, 5) == 1, "the bold bit survives the italic toggle");
+		check(page.send(SCI_STYLEGETUNDERLINE, 5) == 1, "the underline bit survives the italic toggle");
 		typeLine(dialog.findChild<QLineEdit *>(QStringLiteral("userExt")), QStringLiteral("confext zzc duplexkeep"));
 		typeLine(dialog.findChild<QLineEdit *>(QStringLiteral("userKeywords")), QStringLiteral("duplexword"));
 		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
@@ -2026,8 +2051,23 @@ inline void extKeyDuplexStage(QMainWindow &window)
 	check(xml.count("duplexword") == 1, "the edited keyword landed exactly once");
 	check(xml.contains("name=\"CPP\""), "the foreign duplicate lexer row is never lost");
 	check(xml.contains("nosuchlexer"), "the unknown lexer row is never lost");
+	check(xml.count("fontStyle=\"7\"") == 1, "the toggled fontStyle persisted as decimal seven — every hex bit preserved");
+	check(xml.contains("desc=\"NoName\""), "the nameless lexer element is never deleted");
 	check(Languages::detect(QStringLiteral("x.duplexkeep")) == IDM_LANG_CPP, "the active row binding detects after the save");
 	std::fprintf(stderr, "PASS ext keywords duplex\n");
+}
+
+inline void extKeyDuplexRestart(QMainWindow &window)
+{
+	auto &page = editor(window);
+	page.send(SCI_COLOURISE, 0, -1);
+	QApplication::processEvents();
+	check(page.send(SCI_STYLEGETBOLD, 5) == 1, "the bold bit persists after the restart");
+	check(page.send(SCI_STYLEGETUNDERLINE, 5) == 1, "the underline bit persists after the restart");
+	check(page.send(SCI_STYLEGETITALIC, 5) == 1, "the toggled italic persists after the restart");
+	check(page.send(SCI_STYLEGETSIZE, 5) == 12, "the hex font size persists after the restart");
+	check(Languages::detect(QStringLiteral("x.duplexkeep")) == IDM_LANG_CPP, "the active row binding persists after the restart");
+	std::fprintf(stderr, "PASS ext keywords duplex restart\n");
 }
 
 inline void setup(QMainWindow &window)

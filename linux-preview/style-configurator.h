@@ -534,6 +534,11 @@ private:
 		for (auto lexer = root.firstChildElement(QStringLiteral("LexerType")); !lexer.isNull(); lexer = lexer.nextSiblingElement(QStringLiteral("LexerType")))
 		{
 			const QString name = lexer.attribute(QStringLiteral("name"));
+			// An empty name is no language at all: the empty data would
+			// alias the Global Styles entry and risk writes into global
+			// rows. The element itself stays in the XML untouched.
+			if (name.isEmpty())
+				continue;
 			// Exact-name duplicates collapse to their first occurrence —
 			// the single row findLexer will edit and parseDocument will
 			// model — while case variants are different lexers entirely
@@ -734,7 +739,7 @@ private:
 			return;
 		if (parts & (editForeground | editBackground))
 		{
-			int colorStyle = element.attribute(QStringLiteral("colorStyle"), QStringLiteral("3")).toInt();
+			int colorStyle = NppStyleTheme::xmlIntAttributeOrZero(element, QStringLiteral("colorStyle"), 3);
 			if (parts & editForeground)
 			{
 				colorStyle = (colorStyle & ~1) | (_fgEnable->isChecked() ? 1 : 0);
@@ -754,8 +759,7 @@ private:
 		}
 		if (parts & editFontStyle)
 		{
-			const auto existing = element.attribute(QStringLiteral("fontStyle"));
-			int fontStyle = existing.isEmpty() ? 0 : existing.toInt();
+			int fontStyle = NppStyleTheme::xmlIntAttributeOrZero(element, QStringLiteral("fontStyle"), 0);
 			fontStyle = (fontStyle & ~NppStyleTheme::fontBold) | (_bold->isChecked() ? NppStyleTheme::fontBold : 0);
 			fontStyle = (fontStyle & ~NppStyleTheme::fontItalic) | (_italic->isChecked() ? NppStyleTheme::fontItalic : 0);
 			fontStyle = (fontStyle & ~NppStyleTheme::fontUnderline) | (_underline->isChecked() ? NppStyleTheme::fontUnderline : 0);

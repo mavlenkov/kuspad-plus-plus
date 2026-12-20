@@ -1769,6 +1769,13 @@ extra = ('<LexerType name="CPP" desc="C++ copy" ext="shadowext">\n'
          '        ')
 data = data[:cpp_start] + extra + data[cpp_start:]
 data = data.replace('<LexerType name="java" desc="Java" ext=""', '<LexerType name="java" desc="Java" ext="udlconfext"', 1)
+# Hex numeric attributes on a live stock row and a nameless lexer element.
+# The row exists in several lexers — anchor the replacement inside cpp.
+cpp_row_at = data.index('<WordsStyle name="INSTRUCTION WORD" styleID="5" fgColor="0000FF" bgColor="FFFFFF" fontName="" fontStyle="1" fontSize="" keywordClass="instre1" />', cpp_start)
+cpp_row_end = cpp_row_at + len('<WordsStyle name="INSTRUCTION WORD" styleID="5" fgColor="0000FF" bgColor="FFFFFF" fontName="" fontStyle="1" fontSize="" keywordClass="instre1" />')
+data = data[:cpp_row_at] + '<WordsStyle name="INSTRUCTION WORD" styleID="5" fgColor="0000FF" bgColor="FFFFFF" fontName="" fontStyle="0x5" fontSize="0xC" colorStyle="0x3" keywordClass="instre1" />' + data[cpp_row_end:]
+data = data.replace('        <LexerType name="java"',
+                    '<LexerType name="" desc="NoName" ext="nonameext"><WordsStyle name="NONAME" styleID="1" fgColor="000000" bgColor="FFFFFF" fontStyle="0" /></LexerType>\n        <LexerType name="java"', 1)
 path.write_text(data, encoding="utf-8")
 PYORDER
         cat > "$okcfg/kuspad-plus-plus/userDefineLang.xml" <<'UDLORDER'
@@ -1780,6 +1787,8 @@ UDLORDER
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$okcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=ext-keyorder2 \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$okcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=ext-keyduplex \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$okcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=ext-keyduplex2 \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
     done
     exit 0

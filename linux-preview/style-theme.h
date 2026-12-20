@@ -178,11 +178,8 @@ inline QString normalized(const QString &name)
 // reads a digit-less value ("abc", "0x", "-") as zero, which for styleID is
 // the DEFAULT row of the lexer. Garbage here parses as ABSENT instead, so a
 // malformed hand-written theme can never rewrite style 0.
-inline int xmlIntAttribute(const QDomElement &element, const QString &name, int fallback)
+inline int xmlIntAttributeImpl(const QByteArray &raw, int digitless)
 {
-	if (!element.hasAttribute(name))
-		return fallback;
-	const QByteArray raw = element.attribute(name).toUtf8().trimmed();
 	int pos = (raw.startsWith('+') || raw.startsWith('-')) ? 1 : 0;
 	const bool negative = pos == 1 && raw.startsWith('-');
 	int base = 10;
@@ -219,11 +216,29 @@ inline int xmlIntAttribute(const QDomElement &element, const QString &name, int 
 		}
 	}
 	if (!digits)
-		return fallback;
-	const int result = static_cast<int>(negative ? -value : value);
+		return digitless;
 	// -0 is 0; negative INT_MIN exactly is representable through the unsigned
 	// mirror of the original — the clamp above already bounded the magnitude.
-	return result;
+	return static_cast<int>(negative ? -value : value);
+}
+
+inline int xmlIntAttribute(const QDomElement &element, const QString &name, int fallback)
+{
+	if (!element.hasAttribute(name))
+		return fallback;
+	return xmlIntAttributeImpl(element.attribute(name).toUtf8().trimmed(), fallback);
+}
+
+// Same pugixml numeric semantics for the non-destructive numeric fields
+// (colorStyle/fontStyle/fontSize): there a present-but-nonnumeric value —
+// empty text included — is the real ZERO of the original, never the
+// fallback, because zero only switches features off instead of rewriting an
+// unrelated row the way a zero styleID would.
+inline int xmlIntAttributeOrZero(const QDomElement &element, const QString &name, int fallback)
+{
+	if (!element.hasAttribute(name))
+		return fallback;
+	return xmlIntAttributeImpl(element.attribute(name).toUtf8().trimmed(), 0);
 }
 
 // The keyword payload of a WordsStyle is the value of its FIRST text-type
@@ -250,12 +265,12 @@ inline void readStyle(XmlStyle &style, const QDomElement &element)
 {
 	style.name = element.attribute(QStringLiteral("name"));
 	style.id = xmlIntAttribute(element, QStringLiteral("styleID"), -1);
-	style.colorStyle = element.attribute(QStringLiteral("colorStyle"), QStringLiteral("3")).toInt();
+	style.colorStyle = xmlIntAttributeOrZero(element, QStringLiteral("colorStyle"), 3);
 	// A present but empty numeric attribute parses as zero in the original;
 	// only a missing attribute is STYLE_NOT_USED (-1). Zero is meaningful for
 	// fontStyle: it explicitly clears bold/italic/underline after STYLE_CLEARALL.
-	style.fontStyle = element.hasAttribute(QStringLiteral("fontStyle")) ? element.attribute(QStringLiteral("fontStyle")).toInt() : -1;
-	style.fontSize = element.hasAttribute(QStringLiteral("fontSize")) ? element.attribute(QStringLiteral("fontSize")).toInt() : -1;
+	style.fontStyle = xmlIntAttributeOrZero(element, QStringLiteral("fontStyle"), -1);
+	style.fontSize = xmlIntAttributeOrZero(element, QStringLiteral("fontSize"), -1);
 	style.fontName = element.attribute(QStringLiteral("fontName"));
 	style.fontEnabled = element.hasAttribute(QStringLiteral("fontName"));
 	style.keywordClass = keywordClassIndex(element.attribute(QStringLiteral("keywordClass")));
