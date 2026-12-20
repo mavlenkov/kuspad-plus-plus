@@ -6,6 +6,8 @@
 #include <QStyleOptionTab>
 #include <QTabBar>
 
+#include "print-support.h"
+#include "style-theme.h"
 #include "upstream-menu.h"
 
 class TabColours final : public QProxyStyle
@@ -30,6 +32,15 @@ public:
 		return id >= 0 && id < 5 ? QColor::fromRgb(themeFor(bar).backgrounds[id]) : QColor();
 	}
 
+	// Style-configurator apply of the original redraws every open tab bar and
+	// recomputes the swatch icons of the View menu — the cached pixmaps are
+	// the only part a plain repaint cannot refresh by itself.
+	void refreshTheme()
+	{
+		updateMenuIcons();
+		_bar.update();
+	}
+
 	void drawControl(ControlElement element, const QStyleOption *option, QPainter *painter, const QWidget *widget) const override
 	{
 		const auto *tab = qstyleoption_cast<const QStyleOptionTab *>(option);
@@ -38,12 +49,22 @@ public:
 			QProxyStyle::drawControl(element, option, painter, widget);
 			return;
 		}
-		const auto &theme = themeFor(_bar);
+		const auto theme = themeFor(_bar);
 		const int id = colourId(_bar, tab->tabIndex);
 		const bool coloured = id >= 0 && id < 5;
 		if (tab->state & State_Selected)
 		{
-			QProxyStyle::drawControl(element, option, painter, widget);
+			// TabBarPlus activeText of the original: the WidgetStyle "Active
+			// tab text" recolours the label of the selected tab. With no
+			// styled colour the system default of the base style is kept.
+			auto copy = *tab;
+			if (theme.hasActiveText)
+			{
+				const auto ink = QColor::fromRgb(theme.activeText);
+				copy.palette.setColor(QPalette::WindowText, ink);
+				copy.palette.setColor(QPalette::ButtonText, ink);
+			}
+			QProxyStyle::drawControl(element, &copy, painter, widget);
 			if (_bar.property("nppDrawTabTopBar").toBool())
 			{
 				const bool focused = !_bar.property("nppInactiveView").toBool();
@@ -77,17 +98,57 @@ protected:
 	}
 
 private:
-	struct Theme { QRgb backgrounds[5], focused, unfocused, inactiveBackground, inactiveText; };
+	struct Theme { QRgb backgrounds[5], focused, unfocused, inactiveBackground, inactiveText, activeText = 0; bool hasActiveText = false; };
 	QTabBar &_bar;
 	UpstreamMenu &_menus;
 
 	bool dark() const { return _bar.palette().color(QPalette::Base).lightness() < 128; }
-	static const Theme &themeFor(const QTabBar &bar)
+	// drawTabbarColoursFromStylerArray of the original: the WidgetStyle rows
+	// of the active XML theme replace the compiled-in defaults wherever the
+	// styled channel is set — the -1 sentinel keeps the default. Resolution
+	// runs at paint time, so preview/cancel of the style configurator and a
+	// theme switch never need an invalidation pass beyond a plain repaint.
+	static Theme themeFor(const QTabBar &bar)
 	{
 		static constexpr Theme themes[]{
 #include "tab-colours.inc"
 		};
-		return themes[bar.palette().color(QPalette::Base).lightness() < 128];
+		const bool darkBank = bar.palette().color(QPalette::Base).lightness() < 128;
+		Theme theme = themes[darkBank];
+		const auto &store = NppStyleTheme::Store::instance();
+		const auto apply = [](const NppStyleTheme::XmlStyle *style, bool foreground, QRgb &out) {
+			if (!style)
+				return;
+			const int value = foreground ? style->foreground : style->background;
+			if (value != -1)
+				out = static_cast<QRgb>(NppPrint::sciColour(value).rgb());
+		};
+		// initIndividualTabColour-like half of the original: the light bank
+		// follows the plain rows, the dark bank the "dark mode" twins.
+		for (int i = 0; i < 5; ++i)
+			apply(store.global(QStringLiteral("Tab color ") + (darkBank ? QStringLiteral("dark mode ") : QString()) + QString::number(i + 1)),
+				false, theme.backgrounds[i]);
+		apply(store.global(QStringLiteral("Active tab focused indicator")), true, theme.focused);
+		apply(store.global(QStringLiteral("Active tab unfocused indicator")), true, theme.unfocused);
+		// TabBarPlus::drawItem of the original: dark mode without the hidden
+		// useTabTheme advanced option substitutes the desktop dark colors for
+		// the inactive background/text and the active text — only the stripes
+		// and the individual tab colors follow the theme there. The Linux
+		// preview implements no useTabTheme option, so the gate is fixed.
+		if (!darkBank)
+		{
+			if (const auto *inactive = store.global(QStringLiteral("Inactive tabs")))
+			{
+				apply(inactive, true, theme.inactiveText);
+				apply(inactive, false, theme.inactiveBackground);
+			}
+			if (const auto *style = store.global(QStringLiteral("Active tab text")); style && style->foreground != -1)
+			{
+				theme.activeText = static_cast<QRgb>(NppPrint::sciColour(style->foreground).rgb());
+				theme.hasActiveText = true;
+			}
+		}
+		return theme;
 	}
 
 	QColor swatch(int id) const

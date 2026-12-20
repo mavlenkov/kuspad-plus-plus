@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <initializer_list>
@@ -33,7 +34,52 @@
 
 #include "../PowerEditor/src/ScintillaComponent/FindReplaceDlg_rc.h"
 #include "find-history.h"
+#include "mute-sounds.h"
+#include "print-support.h"
+#include "style-theme.h"
 #include "ui-language.h"
+
+// FindStatus of the original FindReplaceDlg.h: the status line of the dialog
+// is owner-drawn in exactly these colour categories. The WidgetStyle rows
+// "Find status: *" of the active XML theme override the hardcoded defaults
+// red/blue/darkGreen; the warning orange has no row upstream either. Dark
+// mode applies the HLSColour::toRGB4DarkMod transform — lightness +50/240,
+// saturation -20/240 — to whichever colour the category resolved to.
+namespace NppFindStatus
+{
+enum Tone { None, NotFound, Message, EndReached, Warning };
+inline int toneForId(const char *statusId)
+{
+	if (!statusId || !*statusId)
+		return None;
+	if (NppMuteSounds::findNotFound(statusId))
+		return NotFound;
+	if (NppMuteSounds::findWrapped(statusId))
+		return EndReached;
+	return Message;
+}
+inline QColor colour(int tone, bool dark)
+{
+	if (tone == None)
+		return {};
+	const char *row = tone == NotFound ? "Find status: Not found" :
+		tone == EndReached ? "Find status: Search end reached" : "Find status: Message";
+	// findDlgStatusMessageColor defaults of Parameters.h: red, blue,
+	// darkGreen — and the fixed warning orange without a WidgetStyle row.
+	const QColor fallback = tone == NotFound ? QColor(0xFF, 0, 0) :
+		tone == EndReached ? QColor(0, 0x80, 0) :
+		tone == Warning ? QColor(0xFF, 0x80, 0) : QColor(0, 0, 0xFF);
+	QColor resolved = fallback;
+	if (tone != Warning)
+		if (const auto *style = NppStyleTheme::Store::instance().global(QString::fromLatin1(row)); style && style->foreground != -1)
+			resolved = NppPrint::sciColour(style->foreground);
+	if (!dark)
+		return resolved;
+	const auto lightness = std::min(1.0f, resolved.lightnessF() + 50.0f / 240);
+	const auto saturation = std::max(0.0f, resolved.hslSaturationF() - 20.0f / 240);
+	return QColor::fromHslF(resolved.hslHueF(), saturation, lightness);
+}
+}
 
 class FindDialog : public QDialog
 {
@@ -47,7 +93,7 @@ public:
 	// the search-parameter sequence — menu commands (F3 repeats, select-and-
 	// find) are already captured as type-2 menu steps upstream and must never
 	// be recorded twice.
-	using Handler = std::function<QString(Action, Mode, unsigned, const QString &, const QString &, QString &hint, bool &markSucceeded, bool dialogInitiated)>;
+	using Handler = std::function<QString(Action, Mode, unsigned, const QString &, const QString &, QString &hint, int &tone, bool dialogInitiated)>;
 	struct FileRequest
 	{
 		QString pattern, replacement, filters, directory;
@@ -91,6 +137,7 @@ public:
 	void projectPanelsChanged() { refreshProjectChecks(); }
 	void repeat(bool backwards, Query query = Query::Field);
 	void findSelection(const QString &pattern, bool backwards, bool setFindText);
+	void applyStatusColour();
 
 protected:
 	void reject() override;
@@ -157,6 +204,7 @@ private:
 	QRadioButton *_always;
 	QSlider *_opacity = nullptr;
 	QLabel *_status;
+	int _statusTone = NppFindStatus::None;
 
 	FindHistoryField *makeField(const QString &caption, const char *name, FindHistoryField::History history);
 	void addFileControls();
@@ -179,7 +227,7 @@ private:
 	void cyclePage(int direction);
 	void updateMode();
 	void updateSelection(bool activated = false);
-	void setStatus(const QString &message = {}, const QString &hint = {}, std::optional<bool> markSucceeded = {});
+	void setStatus(const QString &message = {}, const QString &hint = {}, int tone = NppFindStatus::None);
 	void applyMonospacedFont();
 	void updateOpacity();
 	void findByDirection();
@@ -996,18 +1044,25 @@ inline void FindDialog::updateSelection(bool activated)
 		_scopeLost = true;
 }
 
-inline void FindDialog::setStatus(const QString &message, const QString &hint, std::optional<bool> markSucceeded)
+inline void FindDialog::setStatus(const QString &message, const QString &hint, int tone)
 {
-	auto colors = palette();
-	if (markSucceeded.has_value() && !message.isEmpty())
-	{
-		const bool dark = colors.color(QPalette::Window).lightness() < 128;
-		colors.setColor(QPalette::WindowText, *markSucceeded ? (dark ? QColor(116, 174, 255) : QColor(Qt::blue))
-			: (dark ? QColor(255, 137, 137) : QColor(180, 0, 0)));
-	}
-	_status->setPalette(colors);
+	_statusTone = message.isEmpty() ? NppFindStatus::None : tone;
+	applyStatusColour();
 	_status->setText(message);
 	_status->setToolTip(hint);
+}
+// drawStatusBarItem of the original reads the themed colour at draw time, so
+// a theme switch repaints even the already written status — the Qt label
+// keeps its palette until the next write, hence this explicit re-resolution.
+inline void FindDialog::applyStatusColour()
+{
+	auto colors = palette();
+	if (_statusTone != NppFindStatus::None)
+	{
+		const bool dark = colors.color(QPalette::Window).lightness() < 128;
+		colors.setColor(QPalette::WindowText, NppFindStatus::colour(_statusTone, dark));
+	}
+	_status->setPalette(colors);
 }
 
 inline void FindDialog::applyMonospacedFont()
@@ -1134,10 +1189,10 @@ inline void FindDialog::findSelection(const QString &pattern, bool backwards, bo
 		_find->lineEdit()->selectAll();
 	}
 	QString hint;
-	bool markSucceeded = false;
+	int tone = NppFindStatus::None;
 	const auto result = _handler(backwards ? Action::Previous : Action::Next, Mode::Normal,
-		setFindText ? literalFlags() : Wrap, pattern, {}, hint, markSucceeded, false);
-	setStatus(result, hint);
+		setFindText ? literalFlags() : Wrap, pattern, {}, hint, tone, false);
+	setStatus(result, hint, tone);
 	updateSelection();
 }
 
@@ -1189,7 +1244,7 @@ inline void FindDialog::run(Action action, Query query)
 				_inSelection->setChecked(false);
 			_scopeLost = false;
 			setStatus(NppUiLanguage::message("FindAutoChangeOfInSelectionWarning", "message",
-				"The \"In selection\" checkbox state has changed. Check the search options before repeating this action."));
+				"The \"In selection\" checkbox state has changed. Check the search options before repeating this action."), {}, NppFindStatus::Warning);
 			return;
 		}
 		if (_inSelection->isChecked() && _inSelection->isEnabled())
@@ -1202,9 +1257,9 @@ inline void FindDialog::run(Action action, Query query)
 	else if (action == Action::ReplaceAllOpen)
 		saveInMacroLike(IDC_REPLACE_OPENEDFILES, 2 | 8); // FR_OP_REPLACE + FR_OP_GLOBAL
 	QString hint;
-	bool markSucceeded = false;
-	const auto message = _handler(action, mode, flags, pattern, replacement, hint, markSucceeded, query == Query::Field);
+	int tone = NppFindStatus::None;
+	const auto message = _handler(action, mode, flags, pattern, replacement, hint, tone, query == Query::Field);
 	if (action != Action::CopyMarked)
-		setStatus(message, hint, action == Action::MarkAll ? std::optional{markSucceeded} : std::nullopt);
+		setStatus(message, hint, tone);
 	updateSelection();
 }

@@ -4,6 +4,7 @@
 #include "menuCmdID.h"
 #include "../port-languages.h"
 #include "../style-configurator.h"
+#include "../tab-colours.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -15,6 +16,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMainWindow>
@@ -26,6 +28,7 @@
 #include <QGraphicsOpacityEffect>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTest>
 #include <QThread>
@@ -3466,4 +3469,187 @@ inline void verify(QMainWindow &window)
 		"theme lexer keywords persist after restart");
 	std::puts("PASS style configurator restart: persisted user XML theme reapplied to editor, document map and lexer keywords");
 }
+// --- 83: WidgetStyle colours reach the Qt widgets ---
+inline int countPixels(const QImage &image, const QRect &area, const QColor &colour)
+{
+	int count = 0;
+	for (int y = std::max(0, area.top()); y <= area.bottom() && y < image.height(); ++y)
+		for (int x = std::max(0, area.left()); x <= area.right() && x < image.width(); ++x)
+			if (image.pixelColor(x, y) == colour)
+				++count;
+	return count;
+}
+inline int countPixels(const QImage &image, const QRect &area, const std::function<bool(const QColor &)> &match)
+{
+	int count = 0;
+	for (int y = std::max(0, area.top()); y <= area.bottom() && y < image.height(); ++y)
+		for (int x = std::max(0, area.left()); x <= area.right() && x < image.width(); ++x)
+			if (match(image.pixelColor(x, y)))
+				++count;
+	return count;
+}
+inline QImage grabBar(QTabBar *bar)
+{
+	bar->update();
+	QApplication::processEvents();
+	return bar->grab().toImage();
+}
+inline void widgetThemeStage(QMainWindow &window)
+{
+	auto &page = editor(window);
+	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	check(tabs, "main document tabs exist");
+	auto *bar = tabs->tabBar();
+	// 1. Bank resolution: the light bank follows the plain rows of the active
+	// user stylers.xml, the dark bank its "dark mode" twins — proven on a
+	// throwaway dark-palette bar because the probe desktop is light.
+	check(TabColours::background(*bar, 0) == QColor(0x12, 0x34, 0x56),
+		"light individual tab bank follows Tab color 1 bgColor of the theme, got " + TabColours::background(*bar, 0).name());
+	QTabBar fakeDark;
+	QPalette darkPalette;
+	darkPalette.setColor(QPalette::Base, QColor(24, 24, 24));
+	fakeDark.setPalette(darkPalette);
+	check(TabColours::background(fakeDark, 0) == QColor(0x65, 0x43, 0x21),
+		"dark individual tab bank follows Tab color dark mode 1 bgColor, got " + TabColours::background(fakeDark, 0).name());
+	// 2. Real painting: stripe, inactive fill and both text colours.
+	command(window, IDM_FILE_NEW)->trigger();
+	QApplication::processEvents();
+	check(tabs->count() == 2, "a second tab exists");
+	check(tabs->currentIndex() == 1, "the new tab is active");
+	auto image = grabBar(bar);
+	const auto activeRect = bar->tabRect(1), inactiveRect = bar->tabRect(0);
+	const QRect stripe(activeRect.left() + 4, activeRect.top() + 1, activeRect.width() - 8, 2);
+	check(countPixels(image, stripe, QColor(0xE6, 0, 0xE6)) > stripe.width(),
+		"the active tab top stripe is painted with the themed focused indicator");
+	check(countPixels(image, inactiveRect, QColor(0x33, 0x33, 0x33)) > 20,
+		"the inactive tab fill follows the themed Inactive tabs bgColor");
+	// Antialiased text has no pure core pixels at this size — the proof is
+	// channel dominance, not an exact match.
+	check(countPixels(image, activeRect, [](const QColor &c) { return c.red() > 150 && c.green() < 120 && c.blue() < 120; }) >= 2,
+		"the active tab text is painted with the themed Active tab text colour");
+	check(countPixels(image, inactiveRect, [](const QColor &c) { return c.green() > 100 && c.red() < 100 && c.blue() < 100; }) >= 2,
+		"the inactive tab text is painted with the themed Inactive tabs fgColor");
+	// 3. An individually coloured inactive tab fills with the theme bank.
+	command(window, IDM_VIEW_TAB_COLOUR_1)->trigger();
+	QApplication::processEvents();
+	check(TabColours::colourId(*bar, 1) == 0, "the colour command tagged the current tab");
+	image = grabBar(bar);
+	check(countPixels(image, bar->tabRect(1), QColor(0x12, 0x34, 0x56)) <= 20,
+		"the coloured active tab keeps the selection fill — upstream fills only the inactive ones");
+	tabs->setCurrentIndex(0);
+	QApplication::processEvents();
+	image = grabBar(bar);
+	check(countPixels(image, bar->tabRect(1), QColor(0x12, 0x34, 0x56)) > 20,
+		"the coloured inactive tab fills with the themed Tab color 1 bank entry");
+	// 4. Find dialog status: not-found, count and wrap colours of the theme.
+	command(window, IDM_SEARCH_FIND)->trigger();
+	QApplication::processEvents();
+	auto *dialog = window.findChild<QDialog *>(QStringLiteral("findDialog"));
+	check(dialog, "the find dialog opens");
+	auto *field = dialog->findChild<QComboBox *>(QStringLiteral("findWhat"));
+	auto *next = dialog->findChild<QPushButton *>(QStringLiteral("findNext"));
+	auto *status = dialog->findChild<QLabel *>(QStringLiteral("findStatus"));
+	check(field && next && status, "find dialog controls exist");
+	field->setEditText(QStringLiteral("zzz-absent-zzz"));
+	next->click();
+	QApplication::processEvents();
+	check(status->palette().color(QPalette::WindowText) == QColor(0xC0, 0, 0xFF),
+		"the not-found status is painted with the themed Find status: Not found colour, got " + status->palette().color(QPalette::WindowText).name());
+	field->setEditText(QStringLiteral("int"));
+	dialog->findChild<QPushButton *>(QStringLiteral("countAll"))->click();
+	QApplication::processEvents();
+	check(status->palette().color(QPalette::WindowText) == QColor(0, 0xC0, 0xFF),
+		"the count status is painted with the themed Find status: Message colour, got " + status->palette().color(QPalette::WindowText).name());
+	auto *wrap = dialog->findChild<QCheckBox *>(QStringLiteral("wrapAround"));
+	check(wrap, "wrap checkbox exists");
+	if (!wrap->isChecked())
+		wrap->click();
+	page.send(SCI_SETCURRENTPOS, page.send(SCI_GETLENGTH));
+	QApplication::processEvents();
+	next->click();
+	QApplication::processEvents();
+	check(status->text().length() > 0, "the wrap search wrote a status");
+	check(status->palette().color(QPalette::WindowText) == QColor(0, 0xFF, 0x80),
+		"the end-reached status is painted with the themed Find status: Search end reached colour, got " + status->palette().color(QPalette::WindowText).name());
+	// 5. Two views: the inactive view paints the unfocused indicator of the
+	// theme — drawTabbarColoursFromStylerArray distinguishes the pair.
+	auto *clone = command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	check(clone, "clone-to-other-view command exists");
+	dialog->close();
+	QApplication::processEvents();
+	tabs->setCurrentIndex(0);
+	clone->trigger();
+	QApplication::processEvents();
+	image = grabBar(bar);
+	const auto mainActive = bar->tabRect(bar->currentIndex());
+	const QRect mainStripe(mainActive.left() + 4, mainActive.top() + 1, mainActive.width() - 8, 2);
+	check(countPixels(image, mainStripe, QColor(0, 0xE6, 0xE6)) > mainStripe.width(),
+		"the inactive view paints the themed unfocused indicator stripe");
+	std::puts("PASS widget theme: tab stripes, inactive/active tab text, coloured tab banks, find status colours and the unfocused stripe follow the XML theme");
+}
+inline void widgetThemeCfgStage(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	check(tabs, "main document tabs exist");
+	auto *bar = tabs->tabBar();
+	const auto stripeColour = [bar] {
+		const auto image = grabBar(bar);
+		const auto rect = bar->tabRect(bar->currentIndex());
+		const QRect stripe(rect.left() + 4, rect.top() + 1, rect.width() - 8, 2);
+		for (const QColor &candidate : {QColor(0xFA, 0xAA, 0x3C), QColor(0x12, 0x31, 0x23), QColor(0xFE, 0x01, 0x02)})
+			if (countPixels(image, stripe, candidate) > stripe.width())
+				return candidate;
+		return QColor();
+	};
+	const QString userTheme = profileDir() + QStringLiteral("/themes/Виджеты QA.xml");
+	const QByteArray seededBytes = fileBytes(userTheme);
+	check(seededBytes.contains("123123"), "the seeded user theme carries the customized indicator");
+	check(stripeColour() == QColor(0xFA, 0xAA, 0x3C), "the fixture starts on the stock focused indicator");
+	// Live preview of a theme switch recolours the stripe without any save;
+	// cancel restores the original, a repeated choice plus Save & Close keeps it.
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Виджеты QA"));
+		QApplication::processEvents();
+		check(stripeColour() == QColor(0x12, 0x31, 0x23), "the dialog theme preview recolours the tab stripe live");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	QApplication::processEvents();
+	check(stripeColour() == QColor(0xFA, 0xAA, 0x3C), "cancel restores the original stripe colour");
+	check(fileBytes(userTheme) == seededBytes, "cancel never rewrites the user theme bytes");
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Виджеты QA"));
+		QApplication::processEvents();
+		// A direct WidgetStyle edit on top of the preview: the colour button of
+		// the dialog drives the same live path a QColorDialog choice would.
+		chooseStyle(dialog, QString(), QStringLiteral("Active tab focused indicator"));
+		if (auto *button = dialog.findChild<QPushButton *>(QStringLiteral("foregroundColor")))
+		{
+			static_cast<NppStyleConfigurator::ColourButton *>(button)->setColour(QColor(0xFE, 0x01, 0x02));
+			QApplication::processEvents();
+			check(stripeColour() == QColor(0xFE, 0x01, 0x02), "a WidgetStyle colour edit recolours the stripe in the live preview");
+		}
+		else
+			check(false, "the foreground colour button exists");
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+	});
+	QApplication::processEvents();
+	check(stripeColour() == QColor(0xFE, 0x01, 0x02), "the edited stripe colour survives Save & Close");
+	check(fileBytes(userTheme).contains("FE0102"), "the edited indicator colour is written into the user copy of the theme");
+	std::puts("PASS widget theme configurator: live preview, cancel restore, direct WidgetStyle edit and Save & Close reach the tab bar");
+}
+inline void widgetThemeCfgRestart(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	check(tabs, "main document tabs exist");
+	auto *bar = tabs->tabBar();
+	const auto image = grabBar(bar);
+	const auto rect = bar->tabRect(bar->currentIndex());
+	const QRect stripe(rect.left() + 4, rect.top() + 1, rect.width() - 8, 2);
+	check(countPixels(image, stripe, QColor(0xFE, 0x01, 0x02)) > stripe.width(),
+		"the edited WidgetStyle indicator colour is painted already at startup after the restart");
+	check(TabColours::background(*bar, 0) == QColor(0xA1, 0xA2, 0xA3),
+		"the edited individual tab bank persists after the restart, got " + TabColours::background(*bar, 0).name());
+	std::puts("PASS widget theme restart: saved WidgetStyle colours reach the tab bar at startup");
+}
+
 }

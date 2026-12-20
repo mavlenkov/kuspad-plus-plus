@@ -1503,6 +1503,7 @@ private:
 	SearchResults *_results;
 	FindDialog *_findDialog = nullptr;
 	DocumentList *_documentList = nullptr;
+	QVector<TabColours *> _tabColourStyles;
 	DocumentMapPanel *_documentMap = nullptr;
 	DocumentPeeker *_peeker = nullptr;
 	NppFunctionList::FunctionListPanel *_functionList = nullptr;
@@ -5349,6 +5350,15 @@ void PreviewWindow::applyStyleTheme()
 		setDocumentLanguage(page, page->doc->language, true);
 	if (_documentMap)
 		_documentMap->refreshTheme();
+	// drawTabbarColoursFromStylerArray of the original: both tab bars pick up
+	// the WidgetStyle colours of the new theme, and the cached swatch pixmaps
+	// of the View menu are recomputed. The document list repaints the tab
+	// colour of every row with the new banks.
+	for (auto *colours : _tabColourStyles)
+		colours->refreshTheme();
+	if (_findDialog)
+		_findDialog->applyStatusColour();
+	queueDocumentListRefresh();
 }
 
 void PreviewWindow::captureSystemPalette()
@@ -13940,7 +13950,7 @@ void PreviewWindow::addSearchMenu()
 	onCommand(IDM_SEARCH_GOTONEXTFOUND, [this] { _results->nextHit(false); })->setEnabled(false);
 	onCommand(IDM_SEARCH_GOTOPREVFOUND, [this] { _results->nextHit(true); })->setEnabled(false);
 	auto run = [this](FindDialog::Action action, FindDialog::Mode mode, unsigned flags,
-		const QString &pattern, const QString &replacement, QString &hint, bool &markSucceeded, bool dialogInitiated) {
+		const QString &pattern, const QString &replacement, QString &hint, int &tone, bool dialogInitiated) {
 		const auto needle = pattern.toUtf8();
 		const auto insert = replacement.toUtf8();
 		// saveInMacro of the original: the in-document dialog actions record
@@ -14045,16 +14055,24 @@ void PreviewWindow::addSearchMenu()
 		if (action == FindDialog::Action::ClearMarks)
 			NppMark::clear(*currentDocument(), flags & FindDialog::InSelection, flags & FindDialog::BookmarkLine);
 		else if (action == FindDialog::Action::MarkAll)
-			message = markAll(needle, static_cast<unsigned>(mode), flags, hint, markSucceeded);
+		{
+			// setFindStatus of the original: an engine failure is FSNotFound,
+			// the count of the operation is FSMessage — zero matches included.
+			bool succeeded = false;
+			message = markAll(needle, static_cast<unsigned>(mode), flags, hint, succeeded);
+			tone = succeeded ? NppFindStatus::Message : NppFindStatus::NotFound;
+		}
 		else if (action == FindDialog::Action::FindAllCurrent || action == FindDialog::Action::FindAllOpen)
 		{
 			message = findAll(needle, static_cast<unsigned>(mode), flags, action == FindDialog::Action::FindAllOpen);
+			tone = NppFindStatus::Message;
 		}
 		else if (action == FindDialog::Action::ReplaceAllOpen)
 		{
 			intptr_t replaced = 0;
 			message = replaceAllInOpenedDocs(needle, insert, static_cast<unsigned>(mode), flags, &replaced);
 			count = replaced;
+			tone = NppFindStatus::Message;
 		}
 		else
 		{
@@ -14062,6 +14080,9 @@ void PreviewWindow::addSearchMenu()
 				static_cast<unsigned>(mode), flags, needle.constData(), insert.constData(), &count);
 			findStatusFeedback(result);
 			message = NppSearchMessages::text(result);
+			// _statusbarFindStatus of the original: the message id already
+			// discriminates not-found, wrap and count outcomes.
+			tone = NppFindStatus::toneForId(result);
 		}
 		message.replace("$INT_REPLACE$", QString::number(count)).replace("$STR_REPLACE$", pattern);
 		statusBar()->showMessage(message);
@@ -14641,7 +14662,7 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 				other->setPinned(peer, pinned);
 			queueSnapshot();
 		};
-		new TabColours(*view->tabBar(), _menus);
+		_tabColourStyles.append(new TabColours(*view->tabBar(), _menus));
 	}
 	_splitter->showViews(true, false);
 	_tabPreferences = std::make_unique<TabPreferences>(_preferences, *_views[0], _views[1]);

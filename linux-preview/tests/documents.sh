@@ -1860,6 +1860,63 @@ PYMERGE
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$mdcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=model-merge2 \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+        # 83: WidgetStyle colours of the theme reach the Qt widgets. The first
+        # profile seeds a user stylers.xml with distinctive widget rows; the
+        # second seeds a customized bank theme copy for the configurator
+        # preview/cancel/save/restart path.
+        wtcfg="$case_dir/stylecfg-widget-$language"
+        mkdir -p "$wtcfg/kuspad-plus-plus"
+        cp -- "$preview/work/stylers.xml" "$wtcfg/kuspad-plus-plus/stylers.xml"
+        python3 - "$wtcfg/kuspad-plus-plus/stylers.xml" <<'PYWIDGET'
+import re, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+data = path.read_text(encoding="utf-8")
+def recolor(data, name, attr, value):
+    row_at = data.index('<WidgetStyle name="%s"' % name)
+    row_end = data.index('/>', row_at)
+    row = data[row_at:row_end]
+    if attr + 'Color="' in row:
+        row = re.sub(attr + 'Color="[0-9A-Fa-f]*"', attr + 'Color="' + value + '"', row, count=1)
+    else:
+        row += ' ' + attr + 'Color="' + value + '"'
+    return data[:row_at] + row + data[row_end:]
+data = recolor(data, 'Active tab focused indicator', 'fg', 'E600E6')
+data = recolor(data, 'Active tab unfocused indicator', 'fg', '00E6E6')
+data = recolor(data, 'Active tab text', 'fg', 'E60000')
+data = recolor(data, 'Inactive tabs', 'fg', '00E600')
+data = recolor(data, 'Inactive tabs', 'bg', '333333')
+data = recolor(data, 'Tab color 1', 'bg', '123456')
+data = recolor(data, 'Tab color dark mode 1', 'bg', '654321')
+data = recolor(data, 'Find status: Not found', 'fg', 'C000FF')
+data = recolor(data, 'Find status: Message', 'fg', '00C0FF')
+data = recolor(data, 'Find status: Search end reached', 'fg', '00FF80')
+path.write_text(data, encoding="utf-8")
+PYWIDGET
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$wtcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=widget-theme \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+        wccfg="$case_dir/stylecfg-widgetcfg-$language"
+        mkdir -p "$wccfg/kuspad-plus-plus/themes"
+        cp -- "$preview/work/themes/Obsidian.xml" "$wccfg/kuspad-plus-plus/themes/Виджеты QA.xml"
+        python3 - "$wccfg/kuspad-plus-plus/themes/Виджеты QA.xml" <<'PYWCFG'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+data = path.read_text(encoding="utf-8")
+row_at = data.index('<WidgetStyle name="Active tab focused indicator"')
+row_end = data.index('/>', row_at)
+row = data[row_at:row_end].replace('fgColor="FAAA3C"', 'fgColor="123123"', 1)
+data = data[:row_at] + row + data[row_end:]
+row_at = data.index('<WidgetStyle name="Tab color 1"')
+row_end = data.index('/>', row_at)
+row = data[row_at:row_end].replace('bgColor="F3F0CB"', 'bgColor="A1A2A3"', 1)
+data = data[:row_at] + row + data[row_end:]
+path.write_text(data, encoding="utf-8")
+PYWCFG
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$wccfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=widget-theme-cfg \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$wccfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=widget-theme-cfg2 \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
     done
     exit 0
 fi

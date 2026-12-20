@@ -87,6 +87,12 @@ void schedule()
 					StyleProbe::modelMergeStage(*window);
 				else if (stage == "model-merge2")
 					StyleProbe::modelMergeRestart(*window);
+				else if (stage == "widget-theme")
+					StyleProbe::widgetThemeStage(*window);
+				else if (stage == "widget-theme-cfg")
+					StyleProbe::widgetThemeCfgStage(*window);
+				else if (stage == "widget-theme-cfg2")
+					StyleProbe::widgetThemeCfgRestart(*window);
 				else if (stage == "transparency")
 					StyleProbe::transparencyStage(*window);
 				else if (stage == "transparency-desktop")
