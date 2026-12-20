@@ -302,30 +302,41 @@ def scenario(root, tag, probe_so, grabber):
               abs(smed - expected_200) < 0.12 and (s95 - s05) < 0.22 and abs(s05 - expected_200) < 0.2 and smed < med - 0.15,
               trans_summary((s05, smed, s95)))
 
-        # Dedicated measurement of the style list viewport — the probe
-        # reports its live global rectangle, the nested session maps 1:1
-        # onto the outer X capture. The exact defect of the acceptance:
-        # this region stayed opaque while the rest of the dialog faded.
+        # Dedicated measurement of the style list viewport. The exact
+        # defect of the acceptance: this region stayed opaque while the
+        # rest of the dialog faded. The anchor is platform-specific:
+        #  * xcb — the probe's real GLOBAL viewport coordinates, because
+        #    an X11 client knows its position and the capture is the very
+        #    X server it lives on. The diff-bbox anchor is WRONG here:
+        #    the whole window including frame and titlebar fades under
+        #    _NET_WM_WINDOW_OPACITY, so the bbox is wider than the client
+        #    area by exactly the decoration — a systematic offset.
+        #  * wayland — global coordinates are meaningless to the client
+        #    (measured: mapToGlobal returned garbage and the rect landed
+        #    on the server-side titlebar), so the probe reports the rect
+        #    RELATIVE to the dialog client origin and the client area is
+        #    located in the capture by the state-diff bbox, which there
+        #    is exactly the client area: the server-side decoration never
+        #    changes on wayland.
         listrect_file = sync / "listrect"
         check("%s style list geometry reported" % tag, listrect_file.exists(), "")
         if listrect_file.exists():
-            rx, ry, lw, lh = (int(v) for v in listrect_file.read_text().split())
-            # The probe rect is relative to the dialog client origin — on
-            # wayland the client cannot know its compositor-chosen position.
-            # The client area IS the state-diff bounding box: the server-side
-            # titlebar never changes, every client pixel does.
             from PIL import Image, ImageChops
-            dbbox = ImageChops.difference(
-                Image.open(captures["transparent"]).convert("RGB"),
-                Image.open(captures["opaque"]).convert("RGB")).convert("L").point(lambda v: 255 if v > 12 else 0).getbbox()
-            check("%s dialog client area located in capture" % tag, dbbox is not None, "")
-            if dbbox is None:
-                return
-            lx, ly = dbbox[0] + rx, dbbox[1] + ry
+            if tag == "x11":
+                gx, gy, lw, lh = (int(v) for v in (sync / "listrect-global").read_text().split())
+                lx, ly = gx, gy
+            else:
+                rx, ry, lw, lh = (int(v) for v in listrect_file.read_text().split())
+                dbbox = ImageChops.difference(
+                    Image.open(captures["transparent"]).convert("RGB"),
+                    Image.open(captures["opaque"]).convert("RGB")).convert("L").point(lambda v: 255 if v > 12 else 0).getbbox()
+                check("%s dialog client area located in capture" % tag, dbbox is not None, "")
+                if dbbox is None:
+                    return
+                lx, ly = dbbox[0] + rx, dbbox[1] + ry
             # inner 60% of the viewport: no frame edge, pure list surface
             mx, my = int(lw * 0.2), int(lh * 0.2)
             clip = (lx + mx, ly + my, lx + lw - mx, ly + lh - my)
-            from PIL import Image
             base_img = Image.open(captures["opaque"]).convert("L")
             bp = base_img.load()
             bright = [bp[x, y] for y in range(clip[1], clip[3], 2) for x in range(clip[0], clip[2], 2)]
@@ -336,9 +347,14 @@ def scenario(root, tag, probe_so, grabber):
                                                 ("weak", expected_20, "20"),
                                                 ("strong", expected_200, "200")):
                 l05, lmed, l95 = surface_transmittance(captures[phase_name], captures["opaque"], clip)
-                check("%s style list viewport fades like the rest at slider %s: median %.2f (expected %.2f)"
+                # BOTH tails of the viewport distribution, at every level,
+                # and the spread between them — an escaped subregion sits
+                # in the low tail exactly like the acceptance defect did,
+                # and no pixel is ever discarded for being unchanged.
+                check("%s style list viewport fades like the rest at slider %s: median %.2f (expected %.2f), both tails and spread"
                       % (tag, label, lmed, expected),
-                      abs(lmed - expected) < 0.12 and abs(l05 - expected) < 0.2,
+                      abs(lmed - expected) < 0.12 and abs(l05 - expected) < 0.2
+                      and abs(l95 - expected) < 0.2 and (l95 - l05) < 0.22,
                       trans_summary((l05, lmed, l95)))
         # Directional proof, not just a difference: the probe painted the
         # editor behind the dialog near-black, so real compositing must pull

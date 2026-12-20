@@ -2293,6 +2293,16 @@ inline void transparencyDesktopStage(QMainWindow &window)
 			+ QByteArray::number(listRel.y()) + ' '
 			+ QByteArray::number(list->viewport()->width()) + ' '
 			+ QByteArray::number(list->viewport()->height()));
+		// The xcb capture is the X server root itself and X11 clients know
+		// their real global position — there the harness uses these
+		// coordinates directly instead of the diff-bbox anchor, because on
+		// xcb the frame and titlebar fade together with the client area and
+		// the bbox is wider than the client area by exactly the decoration.
+		const QPoint listGlobal = list->viewport()->mapToGlobal(QPoint(0, 0));
+		writeFile(sync + QStringLiteral("/listrect-global"), QByteArray::number(listGlobal.x()) + ' '
+			+ QByteArray::number(listGlobal.y()) + ' '
+			+ QByteArray::number(list->viewport()->width()) + ' '
+			+ QByteArray::number(list->viewport()->height()));
 		// The transparency toggle must happen on an ALREADY-PAINTED dialog:
 		// clicking inside the same event cycle as the initial show would make
 		// the very first flush carry the effect and hide the entire class of
