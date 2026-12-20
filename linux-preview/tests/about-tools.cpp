@@ -5,6 +5,7 @@
 #include <cstdlib>
 
 #include <QApplication>
+#include <QColor>
 #include <QComboBox>
 #include <QDialog>
 #include <QClipboard>
@@ -21,6 +22,7 @@
 #include <QTextBrowser>
 #include <QProcess>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QTabWidget>
 #include <QTimer>
 #include <QTest>
@@ -535,9 +537,45 @@ void liveRetranslate(QMainWindow &window)
 	command(window, IDM_ABOUT);
 	expectDialogs(targetLang, "reopened");
 
-	// Switch back with the dialogs open: the original language returns in place.
+	// Switch back with the dialogs open: the original language returns in place,
+	// with the very same state-preservation control in this direction too.
 	switchLanguage(QString::fromLatin1(language));
 	expectDialogs(language, "switched-back");
+	check(helpEdit->verticalScrollBar()->value() == scrollBefore, "help scroll preserved on the way back");
+	check(helpEdit->toPlainText() == helpBefore, "help text byte-identical on the way back");
+	check(inside<QPlainTextEdit>(shownDialog(window, "DebugInfoDlg"), "debugInfoText")->toPlainText() == debugBefore,
+		"debug info text untouched on the way back");
+	check(QApplication::clipboard()->text() == clipboardBefore, "clipboard untouched on the way back");
+
+	// Hidden-window variant: the created instances are CLOSED across the
+	// switch — reopening must present the new language, never the language of
+	// their construction.
+	for (const char *name : {"CmdLineArgsDlg", "DebugInfoDlg", "AboutDlg"})
+	{
+		inside<QPushButton>(shownDialog(window, name), "okButton")->click();
+		QApplication::processEvents();
+		check(shownDialog(window, name) == nullptr, qPrintable(QLatin1String(name) + QStringLiteral(" closed for the hidden switch")));
+	}
+	switchLanguage(target);
+	command(window, IDM_CMDLINEARGUMENTS);
+	command(window, IDM_DEBUGINFO);
+	command(window, IDM_ABOUT);
+	expectDialogs(targetLang, "hidden-switch-reopened");
+	check(inside<QPlainTextEdit>(shownDialog(window, "CmdLineArgsDlg"), "cmdLineArgsText")->toPlainText() == helpBefore,
+		"help text byte-identical after the hidden switch");
+	check(inside<QPlainTextEdit>(shownDialog(window, "DebugInfoDlg"), "debugInfoText")->toPlainText() == debugBefore,
+		"debug info text untouched after the hidden switch");
+	// …and back, again with every dialog closed.
+	for (const char *name : {"CmdLineArgsDlg", "DebugInfoDlg", "AboutDlg"})
+	{
+		inside<QPushButton>(shownDialog(window, name), "okButton")->click();
+		QApplication::processEvents();
+	}
+	switchLanguage(QString::fromLatin1(language));
+	command(window, IDM_CMDLINEARGUMENTS);
+	command(window, IDM_DEBUGINFO);
+	command(window, IDM_ABOUT);
+	expectDialogs(language, "hidden-switch-back-reopened");
 
 	// Leave the dialogs closed for the remaining scenarios.
 	for (const char *name : {"CmdLineArgsDlg", "DebugInfoDlg", "AboutDlg"})
@@ -545,6 +583,86 @@ void liveRetranslate(QMainWindow &window)
 		inside<QPushButton>(shownDialog(window, name), "okButton")->click();
 		QApplication::processEvents();
 	}
+}
+
+// The readable link colour keys on the live window brightness: flipping the
+// dark/light mode without any language switch must repaint the links of the
+// already created About dialog — open or re-shown — while captions, anchors
+// and targets stay identical.
+void linkColorFollowsPalette(QMainWindow &window)
+{
+	const QString darkHex = QColor(150, 195, 255).name();
+	const QString lightHex = QColor(20, 60, 160).name();
+
+	auto flipMode = [&window](const char *radio) {
+		const QString section = NppUiLanguage::attribute("Preference/DarkMode", "title");
+		QTimer::singleShot(0, [section, radio] {
+			auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			check(dialog != nullptr, "preferences opened for the mode flip");
+			auto *list = dialog->findChild<QListWidget *>();
+			check(list != nullptr, "category list");
+			const auto matches = list->findItems(section, Qt::MatchExactly);
+			check(matches.size() == 1, "Dark Mode category present exactly once");
+			list->setCurrentItem(matches.first());
+			QApplication::processEvents();
+			auto *button = dialog->findChild<QRadioButton *>(QLatin1String(radio));
+			check(button != nullptr, "mode radio present");
+			button->click();
+			pump(150);
+			dialog->accept();
+		});
+		command(window, IDM_SETTING_PREFERENCE);
+		QApplication::processEvents();
+		pump(80);
+	};
+	auto linksOf = [&window](QString *html, QString *captions) {
+		auto *about = shownDialog(window, "AboutDlg");
+		check(about != nullptr, "about open for the colour check");
+		auto *links = inside<QLabel>(about, "linksLabel");
+		*html = links->text();
+		QRegularExpression anchor(QStringLiteral("<a href=\"([^\"]+)\"[^>]*>([^<]+)</a>"));
+		QStringList pairs;
+		auto it = anchor.globalMatch(*html);
+		while (it.hasNext())
+		{
+			const auto match = it.next();
+			pairs << match.captured(1) + u'=' + match.captured(2);
+		}
+		*captions = pairs.join(u'|');
+	};
+
+	editor(window)->send(SCI_SETSEL, 0, 0);
+	command(window, IDM_ABOUT);
+	QString beforeHtml, beforeCaptions;
+	linksOf(&beforeHtml, &beforeCaptions);
+	const bool startedDark = beforeHtml.contains(darkHex);
+	const QString startHex = startedDark ? darkHex : lightHex;
+	const QString flipHex = startedDark ? lightHex : darkHex;
+	check(beforeHtml.contains(startHex) && !beforeHtml.contains(flipHex),
+		qPrintable(QStringLiteral("exactly the start colour %1 present").arg(startHex)));
+
+	flipMode(startedDark ? "darkModeLight" : "darkModeDark");
+	QString flippedHtml, flippedCaptions;
+	linksOf(&flippedHtml, &flippedCaptions);
+	check(flippedHtml.contains(flipHex) && !flippedHtml.contains(startHex),
+		qPrintable(QStringLiteral("open dialog recoloured to %1").arg(flipHex)));
+	check(flippedCaptions == beforeCaptions, "anchors and captions byte-identical across the flip");
+
+	// Close and re-show: the same instance presents the flipped palette too.
+	inside<QPushButton>(shownDialog(window, "AboutDlg"), "okButton")->click();
+	QApplication::processEvents();
+	command(window, IDM_ABOUT);
+	QString reshownHtml, reshownCaptions;
+	linksOf(&reshownHtml, &reshownCaptions);
+	check(reshownHtml.contains(flipHex) && !reshownHtml.contains(startHex), "re-shown dialog keeps the flipped colour");
+
+	// Restore the start mode — the passes share the profile with later probes.
+	flipMode(startedDark ? "darkModeDark" : "darkModeLight");
+	QString restoredHtml, restoredCaptions;
+	linksOf(&restoredHtml, &restoredCaptions);
+	check(restoredHtml.contains(startHex) && !restoredHtml.contains(flipHex), "colour restored with the start mode");
+	inside<QPushButton>(shownDialog(window, "AboutDlg"), "okButton")->click();
+	QApplication::processEvents();
 }
 
 void verify()
@@ -578,6 +696,7 @@ void verify()
 	aboutF1(*window, *page);
 	easterEgg(*window, *page);
 	liveRetranslate(*window);
+	linkColorFollowsPalette(*window);
 
 	// Leave no modified documents behind, so the window closes without prompting.
 	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));

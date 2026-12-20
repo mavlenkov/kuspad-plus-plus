@@ -2530,9 +2530,11 @@ void PreviewWindow::retranslateUi()
 	qApp->setLayoutDirection(language.value("rtl").toBool() ? Qt::RightToLeft : Qt::LeftToRight);
 	if (_trayMenu)
 		populateTrayMenu();
-	// changeDlgLang-on-created of the original (Notepad_plus.cpp:7561): the
-	// already created dialog instances — open or hidden — follow the new
-	// catalog in place instead of keeping the language of their construction.
+	// The original applies changeDlgLang to the created DebugInfo only
+	// (Notepad_plus.cpp:7561); extending the same treatment to CmdLineArgs and
+	// About is a Linux-port extension: the already created dialog instances —
+	// open or hidden — follow the new catalog in place instead of keeping the
+	// language of their construction.
 	if (_cmdLineArgsDialog)
 		_cmdLineArgsDialog->retranslate();
 	if (_debugInfoDialog)

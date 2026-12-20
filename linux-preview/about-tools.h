@@ -206,10 +206,24 @@ public:
 		resize(560, 560);
 	}
 
-	// Live language switch: window title, the port-specific statement lines,
-	// the link captions including the team anchor and the OK button are the
-	// port's own strings — they follow the new catalog in place. The licence
-	// text is upstream legal text, not a catalog string, and is never rewritten.
+	// The readable link colour is computed inline in the HTML from the window
+	// brightness, so a dark/light flip of the application palette reaches the
+	// already created dialog only through this refresh — captions, anchors and
+	// link targets are not otherwise touched.
+	void changeEvent(QEvent *event) override
+	{
+		if (event->type() == QEvent::PaletteChange)
+			if (auto *links = findChild<QLabel *>(QStringLiteral("linksLabel")))
+				links->setText(linksHtml());
+		QDialog::changeEvent(event);
+	}
+
+	// Live language switch, a Linux-port extension (upstream retranslates only
+	// DebugInfo of these three): window title, the port-specific statement
+	// lines, the link captions including the team anchor and the OK button are
+	// the port's own strings — they follow the new catalog in place. The
+	// licence text is upstream legal text, not a catalog string, and is never
+	// rewritten.
 	void retranslate()
 	{
 		setWindowTitle(NppUiLanguage::commandCaption(_commandId));
@@ -295,7 +309,8 @@ public:
 		resize(560, 360);
 	}
 
-	// The same live-switch retranslation: title and the two buttons follow the
+	// The live-switch retranslation of the original's changeDlgLang for
+	// DebugInfo (Notepad_plus.cpp:7561): title and the two buttons follow the
 	// catalog; the diagnostic text itself is facts about the running build,
 	// not localized content, and stays exactly as copied.
 	void retranslate()
@@ -347,8 +362,9 @@ public:
 		resize(620, 480);
 	}
 
-	// changeDlgLang-on-created of the original: a live language switch retitles
-	// the already created dialog and retranslates its button. The help text is
+	// Linux-port extension in the spirit of the original's changeDlgLang of
+	// Notepad_plus.cpp:7561 — upstream retranslates only DebugInfo among these
+	// dialogs, and this dialog itself exists only in the port. The help text is
 	// compiled syntax documentation, not a catalog string — deliberately not
 	// rewritten, so the scroll position and selection survive untouched.
 	void retranslate()
