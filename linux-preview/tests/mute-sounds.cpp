@@ -17,6 +17,7 @@
 #include <QComboBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QTimer>
@@ -325,6 +326,27 @@ void stageFind(QMainWindow &window)
 	check(clickSearch(*dialog, QStringLiteral("["), "findAllCurrent") == 1, "unmuted: an invalid regex rings once on Find All in the current document");
 	check(clickSearch(*dialog, QStringLiteral("["), "findAllOpened") == 1, "unmuted: an invalid regex rings once on Find All in the opened documents");
 	check(!findStatusText(*dialog).isEmpty(), "the invalid-regex status of Find All is visible");
+	// Notepad_plus.cpp:2386-2389/2174-2179 of the original: the file scans report
+	// the invalid expression through the very same setStatusbarMessageWithRegExprErr
+	// — exactly one ring per operation, never one per file.
+	findControl<QComboBox>(*dialog, "findDirectory").setEditText(QStringLiteral("."));
+	findControl<QComboBox>(*dialog, "findFilters").setEditText(QStringLiteral("*.txt"));
+	QCoreApplication::processEvents();
+	check(clickSearch(*dialog, QStringLiteral("["), "findFilesAll") == 1, "unmuted: an invalid regex rings once on Find in Files");
+	QTimer confirm;
+	confirm.setInterval(60);
+	QObject::connect(&confirm, &QTimer::timeout, [&confirm] {
+		if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+			if (box->objectName() == QLatin1String("replaceInFilesConfirm"))
+			{
+				box->button(QMessageBox::Ok)->click();
+				confirm.stop();
+			}
+	});
+	confirm.start();
+	const int replaceRing = clickSearch(*dialog, QStringLiteral("["), "replaceInFiles");
+	confirm.stop();
+	check(replaceRing == 1, "unmuted: an invalid regex rings once on Replace in Files");
 	findControl<QRadioButton>(*dialog, "searchModeNormal").setChecked(true);
 
 	// A replace missing its text rings once; a replace that did replace but
@@ -427,6 +449,12 @@ void stageFind(QMainWindow &window)
 	findControl<QRadioButton>(*dialog, "searchModeRegex").setChecked(true);
 	check(clickSearch(*dialog, QStringLiteral("["), "findNext") == 0, "muted: the invalid regex is silent");
 	check(clickSearch(*dialog, QStringLiteral("["), "findAllCurrent") == 0, "muted: the Find All invalid regex is silent");
+	// The directory and filter survive the dialog reuse — re-seeded explicitly so
+	// the scan really reaches a non-empty file and the silence means muting.
+	findControl<QComboBox>(*dialog, "findDirectory").setEditText(QStringLiteral("."));
+	findControl<QComboBox>(*dialog, "findFilters").setEditText(QStringLiteral("*.txt"));
+	QCoreApplication::processEvents();
+	check(clickSearch(*dialog, QStringLiteral("["), "findFilesAll") == 0, "muted: the Find in Files invalid regex is silent");
 	check(!findStatusText(*dialog).isEmpty(), "muted: the Find All invalid-regex status is still visible");
 	findControl<QRadioButton>(*dialog, "searchModeNormal").setChecked(true);
 	clickSearch(*dialog, QStringLiteral("zzabsent"), "findNext");

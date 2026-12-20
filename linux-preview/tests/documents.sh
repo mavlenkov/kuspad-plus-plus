@@ -1111,6 +1111,11 @@ if [[ $probe == searching ]]; then
         ini_env "$tonecfg"
         run_probe "$tonecfg" status-tone "$language" sample.txt
     done
+    # The invalid regex of a file scan keeps its zero-hit group with the full
+    # planned file count, the previous results and a visible dialog.
+    grpcfg="$case_dir/search-grpcfg"
+    ini_env "$grpcfg"
+    run_probe "$grpcfg" files-regex-group english sample.txt
     # Two views with independent files: the error header counts the main view.
     twoviewcfg="$case_dir/search-twoviewcfg"
     ini_env "$twoviewcfg"
@@ -2846,6 +2851,11 @@ Mode=0
 DarkThemeName=stylers.xml
 INI
     rundm "$flipcfg" findflip english
+    # The close/pin icon geometry keys on the real mode, never the palette:
+    # customized light tone in dark mode, round trips and the safe click.
+    btnscfg=$(freshdm)
+    printf '[DarkMode]\nMode=0\n' > "$btnscfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+    rundm "$btnscfg" tabbuttons english
     # Migration: a pre-page profile with a user theme keeps it across mode
     # round trips — the light slot inherits the choice exactly once.
     migcfg=$(freshdm)

@@ -1761,7 +1761,7 @@ private:
 	bool isSessionFile(const QString &path) const;
 	bool saveReplacedFile(ScintillaEditBase &editor, const QString &path, DocumentInfo &info,
 		const QString &approved, QString *failureReason, NppFileStatus::Observation *written = nullptr);
-	QString finishFindAll(qsizetype filesSearched);
+	QString finishFindAll(qsizetype filesSearched, bool allowHide = true);
 	void showFindFiles(const QString &directory = {});
 	QString markAll(const QByteArray &needle, unsigned mode, unsigned flags, QString &hint, bool &succeeded);
 	void addTabMenu();
@@ -5545,6 +5545,13 @@ void PreviewWindow::applyDarkMode()
 	// — refresh them here, without any new search or document rewriting.
 	for (auto *colours : _tabColourStyles)
 		colours->refreshTheme();
+	// The close/pin buttons key their icon set, their 16/11 pixel size and the
+	// inter-button gap on the real mode (NppDarkMode::isEnabled() of TabBar.cpp)
+	// — a flip keeping the very same palette sends no PaletteChange, so the
+	// rebuild is explicit here. The click handlers survive the reinstall.
+	for (auto *view : _views)
+		if (view)
+			view->reinstallAllButtons();
 	if (_findDialog)
 		_findDialog->applyStatusColour();
 	applyToolBarVisuals(true);
@@ -13514,12 +13521,12 @@ QString PreviewWindow::findAll(const QByteArray &needle, unsigned mode, unsigned
 	return finishFindAll(files.size());
 }
 
-QString PreviewWindow::finishFindAll(qsizetype filesSearched)
+QString PreviewWindow::finishFindAll(qsizetype filesSearched, bool allowHide)
 {
 	const auto count = _results->finishSearch(filesSearched);
 	for (int id : {IDM_FOCUS_ON_FOUND_RESULTS, IDM_SEARCH_GOTONEXTFOUND, IDM_SEARCH_GOTOPREVFOUND})
 		_menus.command(id)->setEnabled(true);
-	if (count && !_preferences.value(keepFindDialog, false).toBool())
+	if (allowHide && count && !_preferences.value(keepFindDialog, false).toBool())
 	{
 		_findDialog->hide();
 		activateWindow();
@@ -13659,9 +13666,20 @@ QString PreviewWindow::findFiles(const FindDialog::FileRequest &request, const c
 		if (const auto *error = _matches(&scratch, static_cast<unsigned>(request.mode), flags,
 			needle.constData(), MatchDetails::LineExcerpt, _results, &SearchResults::receive))
 		{
-			_results->discardSearch();
+			// findInFilelist of the original (Notepad_plus.cpp:2370-2391): the invalid
+			// regular expression still runs finishFilesSearch/putFindResult — the zero or
+			// partial group lands in the panel with the FULL planned file count, older
+			// groups stay intact — and only then does the error status report red; the
+			// display(false) of the success path is unreachable, so the dialog never
+			// hides on this path. Every other failure rolls the group back instead:
+			// no false header for a scan that never completed.
+			if (NppFindAllError::keepsGroup(error))
+				finishFindAll(files->files.size(), false);
+			else
+				_results->discardSearch();
 			if (statusIdOut)
 				*statusIdOut = error;
+			findStatusFeedback(error);
 			return NppSearchMessages::text(error);
 		}
 	}
@@ -13822,6 +13840,10 @@ QString PreviewWindow::replaceFiles(const FindDialog::FileRequest &request, cons
 			progress.hide();
 			if (statusIdOut)
 				*statusIdOut = error;
+			// setStatusbarMessageWithRegExprErr of the original: the one sound (muted
+			// by the preference) and the one flash of the whole batch — exactly once
+			// per operation, never per file, since the scan stops at the error.
+			findStatusFeedback(error);
 			return NppSearchMessages::text(error);
 		}
 		if (!replaced)

@@ -9,6 +9,7 @@
 #include "style-theme.h"
 #include "ui-language.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QComboBox>
 #include <QColorDialog>
@@ -22,6 +23,7 @@
 #include <QRadioButton>
 #include <QSettings>
 #include <QStyleHints>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
 #include <QToolButton>
@@ -625,6 +627,85 @@ void stageBothViews()
 	pass("both-views: distinct tab widgets, one shared document, both restyle, bytes and undo shared");
 }
 
+
+// ---------- tab buttons: the mode, not the palette, owns the icon geometry ----------
+// NppDarkMode::isEnabled() of TabBar.cpp:529/579 — the close/pin icon set, the
+// 16/11 pixel size of NppConstants.h:373-376 and the inter-button gap key on the
+// real dark MODE. A customized light tone inside the active dark mode makes the
+// palette light — the buttons still take the dark geometry, exactly like upstream.
+void stageTabButtons()
+{
+	auto &win = window();
+	auto *tabs = win.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	check(tabs, "main tabs present");
+	command(win, IDM_FILE_NEW);
+	pump(150);
+	check(tabs->count() == 2, "two tabs for the close-click check");
+	const auto buttons = [tabs](int index, const char *name) -> QAbstractButton * {
+		auto *container = tabs->tabBar()->tabButton(index, QTabBar::RightSide);
+		return container ? container->findChild<QAbstractButton *>(name) : nullptr;
+	};
+	const auto geometry = [&buttons](int index, int &width, int &gap) {
+		auto *close = buttons(index, "tabCloseButton");
+		auto *pin = buttons(index, "tabPinButton");
+		check(close && pin, "close and pin buttons present");
+		width = close->width();
+		gap = close->x() - pin->width();
+	};
+	int width = 0, gap = 0;
+	geometry(0, width, gap);
+	std::printf("FACT light geometry width=%d gap=%d\n", width, gap);
+	check(width == 11 && gap == 8, "light mode starts at the 11 pixel icons with the 8 pixel gap");
+	// Dark mode with the customized tone and a LIGHT content colour: the palette
+	// base is light, the mode is dark — the buttons must follow the mode.
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeDark"))->click();
+		pump(150);
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeToneCustomized"))->click();
+	});
+	pump(250);
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		auto *picker = dialog->findChild<QPushButton *>(QStringLiteral("darkModeColor1"));
+		check(picker && picker->isEnabled(), "the content background swatch is enabled under customized");
+		QTimer::singleShot(0, [] {
+			auto *chooser = qobject_cast<QColorDialog *>(QApplication::activeModalWidget());
+			check(chooser, "the colour dialog opens");
+			chooser->setCurrentColor(QColor(0xF0, 0xF0, 0xF0));
+			chooser->accept();
+		});
+		picker->click();
+		pump(250);
+	});
+	pump(250);
+	check(qApp->palette().color(QPalette::Base).lightness() >= 128, "trap confirmed: light palette base inside the dark mode");
+	check(NppDarkMode::runtimeDark(), "the mode in effect is dark");
+	geometry(0, width, gap);
+	std::printf("FACT dark-lighttone geometry width=%d gap=%d\n", width, gap);
+	check(width == 16, "the dark mode takes the 16 pixel icons even with the light customized base");
+	check(gap == 4, "the dark mode takes the 4 pixel gap even with the light customized base");
+	// The round trip: light shrinks back, dark re-expands — the explicit reinstall
+	// covers the flip that keeps the very same palette and sends no PaletteChange.
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeLight"))->click();
+	});
+	pump(300);
+	geometry(0, width, gap);
+	check(width == 11 && gap == 8, "the flip back to light restores the small geometry");
+	openPreferencesAtDarkMode(win, [](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(QStringLiteral("darkModeDark"))->click();
+	});
+	pump(300);
+	geometry(0, width, gap);
+	check(width == 16 && gap == 4, "the repeated flip rebuilds the dark geometry again");
+	// The safe click after all the rebuilds: the close button still closes its tab.
+	auto *close = buttons(1, "tabCloseButton");
+	check(close && close->isEnabled(), "the rebuilt close button is live");
+	close->click();
+	pump(200);
+	check(tabs->count() == 1, "the rebuilt close button still closes its tab");
+	pass("tabbuttons: mode-owned icon geometry under a light customized tone, round trips, safe click");
+}
+
 // ---------- darkstyle: a dark Qt style cannot make Light unreadable ----------
 
 void stageDarkStyle()
@@ -907,6 +988,8 @@ void schedule()
 			stageTabSeeded();
 		else if (stage == "tabcustom")
 			stageTabCustom();
+		else if (stage == "tabbuttons")
+			stageTabButtons();
 		else if (stage == "findflip")
 			stageFindFlip();
 		else if (stage == "migration")

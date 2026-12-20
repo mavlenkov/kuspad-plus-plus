@@ -23,11 +23,22 @@
 #include <QWheelEvent>
 
 #include "../PowerEditor/src/menuCmdID.h"
+#include "dark-mode.h"
 #include "ui-language.h"
 
 class DocumentTabs : public QTabWidget
 {
 public:
+	// The explicit counterpart of the PaletteChange hook: flipping the dark mode
+	// can keep the very same palette (a customized light tone inside the active
+	// dark mode), so no PaletteChange arrives — yet the icon set, the 16/11 size
+	// and the gap all key on the mode and must be rebuilt. The click handlers are
+	// re-established by installButtons; the dying buttons are deleteLater-ed.
+	void reinstallAllButtons()
+	{
+		for (int i = 0; i < count(); ++i)
+			installButtons(i);
+	}
 	explicit DocumentTabs(QWidget *parent = nullptr) : QTabWidget(parent), _switcher(new QListWidget(this))
 	{
 		_switcher->hide();
@@ -587,7 +598,11 @@ private:
 		}
 
 	private:
-		bool dark() const { return _tabs.palette().color(QPalette::Base).lightness() < 128; }
+		// NppDarkMode::isEnabled() of TabBar.cpp:529/579 — the icon set and the
+		// 16/11 pixel size key on the real dark MODE, never on the palette: a
+		// customized light tone inside an active dark mode still takes the dark
+		// resources, exactly like upstream.
+		bool dark() const { return NppDarkMode::runtimeDark(); }
 		DocumentTabs &_tabs;
 		QPointer<QWidget> _page;
 		bool _pin;
@@ -605,7 +620,7 @@ private:
 			buttons->setObjectName("tabButtons");
 			auto *pin = _pinEnabled ? new TabButton(*this, page, true, buttons) : nullptr;
 			auto *close = _closeEnabled ? new TabButton(*this, page, false, buttons) : nullptr;
-			const int gap = palette().color(QPalette::Base).lightness() < 128 ? 4 : 8;
+			const int gap = NppDarkMode::runtimeDark() ? 4 : 8;
 			const int closeX = pin && close ? pin->width() + gap : 0;
 			if (pin)
 				connect(pin, &QAbstractButton::clicked, this, [this, page] {

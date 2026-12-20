@@ -448,6 +448,12 @@ def build_report():
                   ", ".join(ref_ids) if ref_ids else "—", len(port_features)))
 
     gaps = [row for row in rows if row["status"] == "no-handler"]
+    # The summary counter collapses every family to one unit (units()), while the
+    # list below names only the individual non-family commands row by row: a family
+    # unit's coverage is reported once in the families section. The header states
+    # both numbers so the difference is never read as a generator defect.
+    untested_units = [row for row in units_list if row["status"] == "logic-only"]
+    untested_family_units = [row for row in untested_units if row["family"]]
     untested = [row for row in rows if row["status"] == "logic-only" and not row["family"]]
     deferred = [row for row in rows if row["status"] == "deferred"]
     out.append(f"\n## Согласованное отложенное поведение первого выпуска ({len(deferred)})\n")
@@ -462,7 +468,10 @@ def build_report():
     out.append("| --- | --- | --- | --- |")
     for row in sorted(gaps, key=lambda r: (r["path"], r["label"])):
         out.append(f"| {row['id']} | {row['path']} | {row['label']} | {row['hint']} |")
-    out.append(f"\n## Ссылка в логике без именующего теста ({len(untested)})\n")
+    out.append(f"\n## Ссылка в логике без именующего теста ({len(untested)} отдельных команд, без семейств)\n")
+    out.append(f"Сводный счётчик выше считает единицами: всего logic-only единиц {len(untested_units)} — "
+               f"{len(untested)} отдельных команд (перечислены ниже) и {len(untested_family_units)} сгруппированных "
+               f"семейств по одной единице каждое, чьё покрытие отчитано разделом «Семейства», а не построчно.\n")
     out.append("| Команда | Меню | Строка ресурса | Связь |")
     out.append("| --- | --- | --- | --- |")
     for row in sorted(untested, key=lambda r: (r["path"], r["label"])):

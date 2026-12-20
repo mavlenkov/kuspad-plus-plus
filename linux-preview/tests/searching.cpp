@@ -1250,6 +1250,90 @@ void stageStatusTone(QMainWindow &window)
 	std::puts("PASS status tone of Find All and Replace All follows the real outcome");
 }
 
+
+// findInFilelist of the original (Notepad_plus.cpp:2370-2391): the invalid regex of
+// a file scan still runs finishFilesSearch/putFindResult — the zero-hit group lands
+// in the panel on top of the previous results with the FULL planned file count,
+// older groups stay navigable and the dialog is never hidden for the error. Only
+// the invalid regex keeps the group; the rollback of every other failure stands.
+void stageFilesRegexGroup(QMainWindow &window)
+{
+	auto &page = editor(window);
+	resetEditor(page, "alpha one\nalpha two\n");
+	openFind(window);
+	auto &dialog = findDialog(window);
+	auto *find = dialog.findChild<QComboBox *>("findWhat");
+	auto *regex = dialog.findChild<QRadioButton *>("searchModeRegex");
+	auto *normal = dialog.findChild<QRadioButton *>("searchModeNormal");
+	auto *dir = dialog.findChild<QComboBox *>("findDirectory");
+	auto *filters = dialog.findChild<QComboBox *>("findFilters");
+	auto *filesAll = dialog.findChild<QPushButton *>("findFilesAll");
+	auto *status = dialog.findChild<QLabel *>("findStatus");
+	check(find && regex && normal && dir && filters && filesAll && status, "file group stage controls present");
+	QDir().mkpath(QStringLiteral("groupscan"));
+	const auto writeSeed = [](const QString &path, const QByteArray &bytes) {
+		QFile seed(path);
+		check(seed.open(QIODevice::WriteOnly), "seed writable");
+		seed.write(bytes);
+		seed.close();
+	};
+	writeSeed(QStringLiteral("groupscan/one.txt"), "alpha file\n");
+	writeSeed(QStringLiteral("groupscan/two.txt"), "second alpha\n");
+	dir->setEditText(QStringLiteral("groupscan"));
+	filters->setEditText(QStringLiteral("*.txt"));
+	QApplication::processEvents();
+	const auto put = [find](const QString &text) {
+		find->setEditText(text);
+		QApplication::processEvents();
+	};
+	auto *dock = window.findChild<QWidget *>("searchResults");
+	check(dock, "results dock present");
+	auto *tree = dock->findChild<QTreeView *>();
+	check(tree, "results tree present");
+	// The completed scan first: exactly one group whose header counts both planned files.
+	put(QStringLiteral("alpha"));
+	filesAll->click();
+	settle(400);
+	const auto model = tree->model();
+	check(model && model->rowCount() == 1, "one group after the good file scan");
+	const QString goodTitle = model->data(model->index(0, 0)).toString();
+	std::printf("FACT goodtitle=[%s]\n", goodTitle.toUtf8().constData());
+	check(goodTitle.contains(QStringLiteral("of 2 searched")), "the completed scan counts both planned files");
+	// The invalid regex: a new zero-hit group lands ON TOP, the header carries the
+	// full planned count — not the number of files reached before the error — the
+	// previous group stays intact and the dialog is never hidden.
+	// The completed scan hid the dialog like the original display(false) does —
+	// bring it back so the error path proves it never hides it on its own.
+	dialog.show();
+	dialog.raise();
+	settle(200);
+	check(dialog.isVisible(), "the dialog is back before the error scan");
+	regex->setChecked(true);
+	QApplication::processEvents();
+	put(QStringLiteral("("));
+	filesAll->click();
+	settle(400);
+	check(model->rowCount() == 2, "the regex error prepends its own group instead of discarding it");
+	const QString errorTitle = model->data(model->index(0, 0)).toString();
+	std::printf("FACT errortitle=[%s]\n", errorTitle.toUtf8().constData());
+	check(errorTitle.contains(QStringLiteral("(")), "the error group names the broken pattern");
+	check(errorTitle.contains(QStringLiteral("0 hits")), "the error group admits the zero count");
+	check(errorTitle.contains(QStringLiteral("of 2 searched")), "the error header carries the FULL planned file count");
+	check(model->rowCount(model->index(0, 0)) == 0, "no file node under the zero-hit error group");
+	const QString elderTitle = model->data(model->index(1, 0)).toString();
+	check(elderTitle == goodTitle, "the previous results group survives the error scan intact");
+	check(dialog.isVisible(), "the error never hides the find dialog");
+	check(!status->text().isEmpty(), "the regex-error status is written");
+	const auto tone = status->palette().color(QPalette::WindowText);
+	std::printf("FACT filegroup-tone=[%d,%d,%d]\n", tone.red(), tone.green(), tone.blue());
+	check(tone == QColor(0xFF, 0, 0), "the file-scan regex error is not-found red");
+	// The seeds are byte-identical: a find scan never writes.
+	QFile seed(QStringLiteral("groupscan/one.txt"));
+	check(seed.open(QIODevice::ReadOnly) && seed.readAll() == "alpha file\n", "the scan preserves the file bytes");
+	closeFind(window);
+	std::puts("PASS file-scan regex error keeps the zero group, the planned count and the previous results");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -1270,6 +1354,7 @@ void verify(QMainWindow &window)
 	else if (stage == "results-scroll") stageResultsScroll(window);
 	else if (stage == "results-regex-error") stageResultsRegexError(window);
 	else if (stage == "status-tone") stageStatusTone(window);
+	else if (stage == "files-regex-group") stageFilesRegexGroup(window);
 	else if (stage == "results-regex-twoview") stageResultsRegexTwoView(window);
 	else if (stage == "results-error-decisions") stageErrorDecisions(window);
 	else if (stage == "results-regex-asym") stageResultsRegexAsym(window);
