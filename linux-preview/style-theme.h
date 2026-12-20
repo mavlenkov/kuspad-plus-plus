@@ -1670,17 +1670,30 @@ inline void applyGlobalFrame(ScintillaEditBase &editor, bool clearAll = true)
 		forced.colorStyle = 3;
 		mergeGlobalOverride(forced, STYLE_DEFAULT, frameOverride);
 		applyStyle(STYLE_DEFAULT, &forced);
-		// drawAutocompleteColoursFromTheme of Notepad_plus.cpp:6724 followed by
-		// AutoCompletion::drawAutocomplete — at startup (Notepad_plus.cpp:489)
-		// and on every WM_UPDATESCINTILLAS (NppBigSwitch.cpp:2670) of the
-		// original, both of which funnel into this very routine in the port.
-		// The RAW theme row is read, never the override-merged one, exactly
-		// like the original reads the styler array; the Style constructor
-		// defaults (black on white) cover rows missing a channel.
-		const unsigned fg = defaultStyle->foreground >= 0 ? static_cast<unsigned>(defaultStyle->foreground) : 0u;
-		const unsigned bg = defaultStyle->background >= 0 ? static_cast<unsigned>(defaultStyle->background) : 0xffffffu;
-		NppAutocompleteColours::apply(editor, fg, bg);
 	}
+	// drawAutocompleteColoursFromTheme of Notepad_plus.cpp:6724 followed by
+	// AutoCompletion::drawAutocomplete — at startup (Notepad_plus.cpp:489)
+	// and on every WM_UPDATESCINTILLAS (NppBigSwitch.cpp:2670) of the
+	// original, both of which funnel into this very routine in the port.
+	// findByID(STYLE_DEFAULT) of the original is an ID lookup, not a name
+	// lookup: the first global row with styleID 32 is used even when a theme
+	// renames it, and a missing row skips the whole application (the colours
+	// then stay whatever they were — exactly like upstream). The channels go
+	// RAW, never merged with the global override and never substituted:
+	// upstream keeps STYLE_NOT_USED (0xffffffff) for an attribute missing in
+	// the XML, so a missing bg does NOT take the white system branch but the
+	// arithmetic one — 0xffffffff != 0x00ffffff — yielding the darkened
+	// RGB(235,235,235) list background. The row is deliberately NOT the
+	// "Default Style" name lookup of the styling logic above.
+	const XmlStyle *defaultRow = nullptr;
+	for (auto it = store.active.globals.constBegin(); it != store.active.globals.constEnd(); ++it)
+		if (it.value().id == STYLE_DEFAULT)
+		{
+			defaultRow = &it.value();
+			break;
+		}
+	if (defaultRow)
+		NppAutocompleteColours::apply(editor, static_cast<unsigned>(defaultRow->foreground), static_cast<unsigned>(defaultRow->background));
 	if (clearAll)
 		editor.send(SCI_STYLECLEARALL);
 	applyStyle(STYLE_LINENUMBER, store.global(QStringLiteral("Line number margin")));

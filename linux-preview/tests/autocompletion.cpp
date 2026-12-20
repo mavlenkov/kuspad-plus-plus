@@ -21,6 +21,7 @@
 #include <QComboBox>
 #include <QPushButton>
 #include <QImage>
+#include <QRegularExpression>
 #include <functional>
 #include <cstdio>
 
@@ -868,10 +869,15 @@ void verifySystemList(ScintillaEditBase &page, const char *phase)
 	check(list != nullptr, qPrintable(QStringLiteral("%1: completion list exists").arg(phase)));
 	// The white branch of the original is the SYSTEM colour set: the widget
 	// carries no residue of a themed override and follows the live palette.
-	check(list->palette().color(QPalette::Base) == qApp->palette().color(QPalette::Base),
-		qPrintable(QStringLiteral("%1: list background is the system palette without an override").arg(phase)));
-	check(list->palette().color(QPalette::Highlight) == qApp->palette().color(QPalette::Highlight),
-		qPrintable(QStringLiteral("%1: list selection is the system palette without an override").arg(phase)));
+	const QVariant captured = qApp->property("nppSystemPalette");
+	check(captured.isValid() && captured.canConvert<QPalette>(), "the window publishes the desktop palette");
+	const QPalette desktop = captured.value<QPalette>();
+	check(list->palette().color(QPalette::Base) == desktop.color(QPalette::Base),
+		qPrintable(QStringLiteral("%1: list background is the DESKTOP palette colour").arg(phase)));
+	check(list->palette().color(QPalette::Highlight) == desktop.color(QPalette::Highlight),
+		qPrintable(QStringLiteral("%1: list selection is the DESKTOP palette colour").arg(phase)));
+	check(list->palette().color(QPalette::Text) == desktop.color(QPalette::Text),
+		qPrintable(QStringLiteral("%1: list text is the DESKTOP palette colour").arg(phase)));
 	const QImage image = grabList(*list);
 	check(countNear(image, acBack, 1) == 0 && countNear(image, acSelectedBack, 1) == 0,
 		qPrintable(QStringLiteral("%1: no pixel residue of the themed colours").arg(phase)));
@@ -1101,6 +1107,158 @@ void themeColours(QMainWindow &window, ScintillaEditBase &page)
 		verifySystemList(page, "dark mode restored");
 		closeList(page);
 	}
+
+	// 8. A visible list loses the themed colours IN PLACE when the preview
+	// returns to white — the return leg of the residue proof.
+	configurator(window, [&page](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("DarkModeDefault"));
+		page.send(SCI_AUTOCSHOW, 0, reinterpret_cast<sptr_t>("alpha alphabet beta"));
+		QCoreApplication::processEvents();
+		auto *list = acListWidget();
+		check(list != nullptr, "list visible for the in-place repaint check");
+		verifyThemedListPixels("visible before the white return");
+		chooseTheme(dialog, QStringLiteral("Default (stylers.xml)"));
+		QCoreApplication::processEvents();
+		// The SAME widget — still visible — already repaints into the desktop
+		// system colours, without a trace of the darkened theme.
+		check(countNear(grabList(*list), acBack, 1) == 0,
+			"the visible list drops the themed background in place on the white return");
+		const QVariant captured = qApp->property("nppSystemPalette");
+		const QPalette desktop = captured.value<QPalette>();
+		check(countNear(grabList(*list), desktop.color(QPalette::Base), 1) > 100,
+			"the visible list repaints into the desktop colour in place");
+		page.send(SCI_AUTOCCANCEL);
+		QApplication::processEvents();
+		clickButton(dialog, QStringLiteral("cancel"));
+	});
+
+	// 9. findByID(STYLE_DEFAULT) of the original: a theme RENAMING the row
+	// still drives the colours through styleID 32. Fixture themes are real
+	// user-bank copies written into the isolated profile.
+	const QString profileDir = QFileInfo(QSettings(QSettings::IniFormat, QSettings::UserScope,
+		QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus")).fileName()).absolutePath();
+	const QString themeDir = profileDir + QStringLiteral("/themes");
+	QDir().mkpath(themeDir);
+	const QString sourcePath = QCoreApplication::applicationDirPath() + QStringLiteral("/themes/DarkModeDefault.xml");
+	QFile source(sourcePath);
+	check(source.open(QIODevice::ReadOnly), "installed DarkModeDefault readable");
+	const QString originalXml = QString::fromUtf8(source.readAll());
+	source.close();
+	check(originalXml.contains(QStringLiteral("name=\"Default Style\" styleID=\"32\"")), "fixture source carries the Default Style row");
+	const auto writeTheme = [&themeDir](const QString &name, const QString &xml) {
+		QFile out(themeDir + QLatin1Char('/') + name);
+		check(out.open(QIODevice::WriteOnly), "fixture theme writable");
+		out.write(xml.toUtf8());
+		out.close();
+	};
+	writeTheme(QStringLiteral("Renamed.xml"), QString(originalXml).replace(
+		QStringLiteral("name=\"Default Style\" styleID=\"32\""), QStringLiteral("name=\"Renamed Default\" styleID=\"32\"")));
+	configurator(window, [&page](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Renamed"));
+		clickButton(dialog, QStringLiteral("saveClose"));
+	});
+	focusEditor(window, page);
+	check((page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_BACK) & 0xffffff) == 0x2B2B2B,
+		"the renamed styleID-32 row drives the list colours");
+	openThemedWordList(window, page);
+	verifyThemedListPixels("renamed Default Style row");
+	closeList(page);
+
+	// 10. STYLE_NOT_USED channels of the original: a missing bgColor attribute
+	// is NOT the white system branch — 0xffffffff != 0x00ffffff — but the
+	// arithmetic one, darkening to RGB(235,235,235); a missing fgColor yields
+	// the same lightened/darkened channels for text.
+	QString noBg = QString(originalXml);
+	{
+		QRegularExpression bgAttr(QStringLiteral("(name=\"Default Style\" styleID=\"32\" fgColor=\"DCDCCC\" )bgColor=\"3F3F3F\""));
+		noBg.replace(bgAttr, QStringLiteral("\\1"));
+		check(!noBg.contains(QStringLiteral("bgColor=\"3F3F3F\"")) || noBg != originalXml, "bg attribute removed in the fixture");
+	}
+	writeTheme(QStringLiteral("NoBg.xml"), noBg);
+	configurator(window, [&page](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("NoBg"));
+		clickButton(dialog, QStringLiteral("saveClose"));
+	});
+	focusEditor(window, page);
+	check((page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_BACK) & 0xffffff) == 0xEBEBEB,
+		"missing bgColor takes the arithmetic branch with RGB(235,235,235)");
+	openThemedWordList(window, page);
+	{
+		auto *list = acListWidget();
+		check(list != nullptr, "list exists for the missing-bg theme");
+		const QImage image = grabList(*list);
+		check(countNear(image, QColor(0xEB, 0xEB, 0xEB), 1) > image.width() * image.height() / 4,
+			"missing bg really paints RGB(235,235,235), not the system branch");
+		check(countNear(image, QColor(0xFF, 0xFF, 0xFF), 1) > 20,
+			"the raw missing bg paints the selected row white");
+	}
+	closeList(page);
+	QString noFg = QString(originalXml);
+	{
+		QRegularExpression fgAttr(QStringLiteral("(name=\"Default Style\" styleID=\"32\" )fgColor=\"DCDCCC\" "));
+		noFg.replace(fgAttr, QStringLiteral("\\1"));
+		check(noFg != originalXml, "fg attribute removed in the fixture");
+	}
+	writeTheme(QStringLiteral("NoFg.xml"), noFg);
+	configurator(window, [&page](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("NoFg"));
+		clickButton(dialog, QStringLiteral("saveClose"));
+	});
+	focusEditor(window, page);
+	check((page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST) & 0xffffff) == 0xEBEBEB,
+		"missing fgColor darkens the text channel to RGB(235,235,235)");
+	check((page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_SELECTED) & 0xffffff) == 0xFFFFFF,
+		"the raw missing fg paints the selected text white");
+	// Back to the default white theme for the divergence proof.
+	configurator(window, [](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Default (stylers.xml)"));
+		clickButton(dialog, QStringLiteral("saveClose"));
+	});
+	focusEditor(window, page);
+
+	// 11. Desktop vs forced application tone: dark mode with the WHITE theme
+	// bound to the dark slot — the list must follow the DESKTOP palette, not
+	// the substituted dark application palette of the forced mode.
+	flipMode(QStringLiteral("darkModeDark"));
+	focusEditor(window, page);
+	configurator(window, [&page](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Default (stylers.xml)"));
+		clickButton(dialog, QStringLiteral("saveClose"));
+	});
+	focusEditor(window, page);
+	{
+		const QVariant captured = qApp->property("nppSystemPalette");
+		const QPalette desktop = captured.value<QPalette>();
+		const QColor appBase = qApp->palette().color(QPalette::Base);
+		const QColor deskBase = desktop.color(QPalette::Base);
+		check(appBase != deskBase, "the forced dark mode really diverges the application palette from the desktop");
+		openThemedWordList(window, page);
+		auto *list = acListWidget();
+		check(list != nullptr, "list exists in the diverged palette state");
+		const QImage image = grabList(*list);
+		check(countNear(image, deskBase, 1) > image.width() * image.height() / 4,
+			"forced dark mode + white theme: the list really renders the DESKTOP colours");
+		check(countNear(image, appBase, 1) == 0,
+			"no leak of the substituted application tone into the system branch");
+		closeList(page);
+	}
+	// Restore both slots and the mode: dark slot back to its default theme,
+	// mode back to the initial radio, light slot already white from above.
+	configurator(window, [&page](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("DarkModeDefault"));
+		clickButton(dialog, QStringLiteral("saveClose"));
+	});
+	if (initialRadio != QStringLiteral("darkModeDark"))
+		flipMode(initialRadio);
+	focusEditor(window, page);
+	configurator(window, [](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Default (stylers.xml)"));
+		clickButton(dialog, QStringLiteral("saveClose"));
+	});
+	focusEditor(window, page);
+	openThemedWordList(window, page);
+	verifySystemList(page, "final restored state");
+	closeList(page);
 }
 
 }

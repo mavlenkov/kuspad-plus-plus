@@ -29,9 +29,10 @@ namespace NppAutocompleteColours {
 
 struct Colours
 {
-	// themed=false is the white branch: the list keeps the system palette
-	// (no override — which is exactly what makes the return to white
-	// residue-free) and the calltip takes the fixed triple of the original.
+	// themed=false is the white branch: the list takes the DESKTOP system
+	// colours exactly like GetSysColor of the original — never the
+	// application palette, which the forced dark/light mode substitutes —
+	// and the calltip takes the fixed triple of the original.
 	bool themed = false;
 	unsigned listText = 0, listBack = 0xffffff, listSelectedText = 0xffffff, listSelectedBack = 0;
 	unsigned calltipBack = 0xffffff, calltipText = 0x808080, calltipHighlight = 0x800000;
@@ -57,15 +58,28 @@ inline unsigned shift(unsigned colour, int (*op)(int))
 	return static_cast<unsigned>(op(colour & 0xff) | (op((colour >> 8) & 0xff) << 8) | (op((colour >> 16) & 0xff) << 16));
 }
 
+// The desktop palette captured by the window BEFORE any dark/light override
+// (nppSystemPalette of window.cpp, the same source editor-toolbar.h reads) —
+// GetSysColor of the original knows nothing about the application-owned tone
+// either. The fallback covers the paths running before the window exists.
+inline QPalette desktopPalette()
+{
+	const QVariant captured = qApp->property("nppSystemPalette");
+	if (captured.isValid() && captured.canConvert<QPalette>())
+		return captured.value<QPalette>();
+	return qApp->palette();
+}
+
 inline Colours compute(unsigned fg, unsigned bg)
 {
 	Colours out;
 	if (bg == 0xffffff)
 	{
 		// GetSysColor(COLOR_WINDOW/HIGHLIGHT/WINDOWTEXT/HIGHLIGHTTEXT) of the
-		// original — the closest Qt roles of the LIVE application palette, so
-		// a desktop dark/light flip is honoured the way the system branch is.
-		const auto palette = qApp->palette();
+		// original — the closest Qt roles of the DESKTOP palette, so a forced
+		// application tone never leaks into the system branch, while a real
+		// desktop dark/light flip is honoured the way the system branch is.
+		const auto palette = desktopPalette();
 		out.listBack = colorref(palette.color(QPalette::Base));
 		out.listSelectedBack = colorref(palette.color(QPalette::Highlight));
 		out.listText = colorref(palette.color(QPalette::Text));
@@ -103,9 +117,11 @@ inline Colours &current()
 
 inline void paintList(QListWidget &list)
 {
+	// Both branches of the original are EXPLICIT colour sets, so the override
+	// is applied in the system branch as well: a forced application tone must
+	// not leak in, and a widget created under a coloured theme loses the old
+	// colours in place on the way back to white — no residue by construction.
 	const auto &colours = current();
-	if (!colours.themed)
-		return; // system branch: an untainted widget already renders the palette
 	QPalette palette = list.palette();
 	// setColor(role, colour) writes every group — the popup is never disabled,
 	// and inactive is identical to active like the owner-drawn original.
@@ -143,9 +159,8 @@ inline void ensureHook()
 }
 
 // A theme change while a list is visible: existing widgets are repainted in
-// place (their palette override is rewritten); in the white branch a visible
-// widget keeps the last themed override until it is recreated — the same
-// transient upstream exposes, since its colours change only on redraw.
+// place — the palette override is rewritten with the new colours of either
+// branch, including the white return.
 inline void repaintVisibleLists()
 {
 	for (auto *widget : QApplication::topLevelWidgets())
