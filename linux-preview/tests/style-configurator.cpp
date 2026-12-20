@@ -83,6 +83,10 @@ void schedule()
 					StyleProbe::extKeyDuplexStage(*window);
 				else if (stage == "ext-keyduplex2")
 					StyleProbe::extKeyDuplexRestart(*window);
+				else if (stage == "transparency")
+					StyleProbe::transparencyStage(*window);
+				else if (stage == "transparency-desktop")
+					StyleProbe::transparencyDesktopStage(*window);
 				else
 					StyleProbe::setup(*window);
 				QApplication::processEvents();

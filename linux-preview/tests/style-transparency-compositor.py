@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""Real-compositor verification of the Style Configurator transparency
+(stage 81) on private KWin instances — X11 (Xvfb + kwin_x11) and nested
+Wayland (kwin_wayland rendering into its own outer Xvfb, exactly like the
+document-peeker harness). The editor runs the self-driving
+transparency-desktop probe stage; the harness — a process the editor knows
+nothing about — captures the real composited pixels of the X server root
+window at each synchronised phase and compares them offline:
+
+  * transparent vs opaque must differ over a large region — the compositor
+    really blended the dialog with what is behind it (on Wayland a bare
+    setWindowOpacity would leave the two captures pixel-identical, which is
+    exactly the trap this test exists to catch);
+  * transparent vs transparent-again must be nearly identical — the effect
+    is controlled and reproducible, not capture noise or flicker.
+
+Everything private: own Xvfb, own socket, activation-free private bus, own
+profiles. Every child is reaped by handle in finally.
+"""
+
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import private_desktop
+
+preview = Path(__file__).resolve().parent.parent
+work = preview / "work"
+
+failures = []
+
+
+def check(label, ok, detail=""):
+    print(("PASS" if ok else "FAIL"), label, detail, flush=True)
+    if not ok:
+        failures.append(label)
+
+
+def compile_tools(root):
+    probe_so = root / "test.so"
+    repo = preview.parent
+    widgets_flags = (work / "qt-widgets.flags").read_text().split()
+    pkg = subprocess.run(["pkg-config", "--cflags", "--libs", "Qt6Test"],
+                         capture_output=True, text=True, check=True,
+                         env=dict(os.environ, PKG_CONFIG_PATH=os.environ.get("PKG_CONFIG_PATH", ""))).stdout.split()
+    subprocess.run(["c++", "-std=c++17", "-fPIC", "-shared", "-O1", "-DSCINTILLA_QT=1",
+                    "-I" + str(repo / "scintilla/qt/ScintillaEditBase"), "-I" + str(repo / "scintilla/include"),
+                    "-I" + str(repo / "scintilla/src"), "-I" + str(repo / "lexilla/include"),
+                    "-I" + str(repo / "lexilla/lexlib"), "-I" + str(repo / "PowerEditor/src"),
+                    "-I" + str(preview), "-I" + str(work),
+                    str(preview / "tests/style-configurator.cpp"), *widgets_flags, *pkg,
+                    "-o", str(probe_so)], check=True)
+    grabber = root / "x11-screen-grab"
+    subprocess.run(["c++", "-std=c++17", "-O1", "-fPIC",
+                    str(preview / "tests/x11-screen-grab.cpp"), *widgets_flags,
+                    "-o", str(grabber)], check=True)
+    return probe_so, grabber
+
+
+def start_xvfb(env, procs, root, tag):
+    for _attempt in range(4):
+        candidate = str(private_desktop.free_display_base())
+        with (root / ("xvfb-%s.log" % tag)).open("w+b") as log:
+            proc = private_desktop.spawn(
+                ["Xvfb", ":" + candidate, "-displayfd", "1", "-screen", "0", "1280x800x24",
+                 "-nolisten", "tcp", "-noreset"],
+                stdout=subprocess.PIPE, stderr=log, env=env)
+        try:
+            ready = select.select([proc.stdout], [], [], 10)[0]
+            number = private_desktop.valid_display_number(proc.stdout.readline()) if ready else None
+            if number is None:
+                raise RuntimeError("no usable nonzero display on displayfd")
+            display = ":" + number
+            if display in (":0", ":0.0"):
+                raise RuntimeError("refusing zero X display target " + display)
+            procs.append(proc)
+            return display
+        except BaseException:
+            private_desktop.stop(proc)
+            raise
+
+
+def grab(env, grabber, display, out):
+    subprocess.run([str(grabber), str(out)], check=True, timeout=20,
+                   env=dict(env, DISPLAY=display, QT_QPA_PLATFORM="xcb"),
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def image_diff(path_a, path_b):
+    from PIL import Image, ImageChops
+    ia = Image.open(path_a).convert("RGB")
+    ib = Image.open(path_b).convert("RGB")
+    if ia.size != ib.size:
+        return 1.0
+    diff = ImageChops.difference(ia, ib)
+    histogram = diff.convert("L").point(lambda v: 255 if v > 12 else 0).histogram()
+    total = ia.size[0] * ia.size[1]
+    return histogram[255] / total if total else 1.0
+
+
+def run_client(env, procs, root, tag, probe_so, sync):
+    profile = root / ("profile-%s" % tag)
+    (profile / "kuspad-plus-plus").mkdir(parents=True)
+    fixture = root / ("fixture-%s" % tag)
+    fixture.mkdir()
+    (fixture / "sample.cpp").write_text("int answer = 42;\n")
+    client_env = dict(env)
+    client_env.update(
+        XDG_CONFIG_HOME=str(profile),
+        XDG_DATA_HOME=str(profile / "data"),
+        TMPDIR=str(root),
+        LD_PRELOAD=str(probe_so),
+        PREVIEW_STYLE_STAGE="transparency-desktop",
+        NPP_TRANS_SYNC=str(sync),
+        NPP_UI_LANGUAGE="english",
+        QT_QPA_PLATFORMTHEME="generic",
+        HOME=str(profile),
+    )
+    log = (root / ("client-%s.log" % tag)).open("w+b")
+    client = private_desktop.spawn(
+        [str(work / "kuspad-plus-plus"), "-nosession", str(fixture / "sample.cpp")],
+        env=client_env, cwd=fixture, stdout=log, stderr=subprocess.STDOUT)
+    procs.append(client)
+    return client, log
+
+
+def drive_and_capture(env, grabber, display, sync, root, tag, client, log):
+    """Synchronised phase dance with the probe: wait for each ready file,
+    let the compositor settle, capture real pixels, ack."""
+    captures = {}
+    deadline = time.monotonic() + 90
+    for phase, ready, ack in (("transparent", "transparent-ready", "captured-transparent"),
+                              ("opaque", "opaque-ready", "captured-opaque"),
+                              ("again", "again-ready", "captured-again")):
+        while not (sync / ready).exists():
+            if client.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError("client never reached phase %s (%s)" % (phase, tag))
+            time.sleep(0.05)
+        time.sleep(1.6)  # compositor settle: the alpha must be presented, not just submitted
+        out = root / ("%s-%s.png" % (tag, phase))
+        grab(env, grabber, display, out)
+        captures[phase] = out
+        (sync / ack).write_text("1")
+    return captures
+
+
+def scenario(root, tag, probe_so, grabber):
+    print("== transparency compositor scenario: %s ==" % tag, flush=True)
+    procs = []
+    bus = None
+    runtime = None
+    try:
+        env, runtime, bus = private_desktop.prepare(root / ("env-%s" % tag))
+        env.update(QT_QUICK_BACKEND="software", LIBGL_ALWAYS_SOFTWARE="1",
+                   GALLIUM_DRIVER="llvmpipe", GVFS_DISABLE_FUSE="1", NO_AT_BRIDGE="1",
+                   XDG_CURRENT_DESKTOP="KDE")
+        display = start_xvfb(env, procs, root, tag)
+        env["DISPLAY"] = display
+
+        if tag == "x11":
+            kwin_log = (root / "kwin-x11.log").open("w+b")
+            kwin = private_desktop.spawn(["kwin_x11", "--no-kactivities"], env=env,
+                                         stdout=kwin_log, stderr=subprocess.STDOUT)
+            procs.append(kwin)
+            time.sleep(6)
+            if kwin.poll() is not None:
+                raise RuntimeError("kwin_x11 died at startup")
+            client_env = dict(env, QT_QPA_PLATFORM="xcb")
+        else:
+            socket_name = private_desktop.unique_socket_name("npp-trans-wl")
+            # Qpainter compositing of the nested instance — the wayland harness
+            # recipe; kwin_x11 must NOT see this variable (it hard-fails on it).
+            kwin_env = dict(env, DISPLAY=display, WAYLAND_DISPLAY=socket_name, KWIN_COMPOSE="Q")
+            kwin_log = (root / "kwin-wayland.log").open("w+b")
+            kwin = private_desktop.spawn(
+                ["kwin_wayland", "--x11-display", display, "--width", "1280", "--height", "800",
+                 "--no-lockscreen", "--no-global-shortcuts", "--no-kactivities", "--socket", socket_name],
+                env=kwin_env, stdout=kwin_log, stderr=subprocess.STDOUT)
+            procs.append(kwin)
+            deadline = time.monotonic() + 15
+            while not (runtime / socket_name).is_socket():
+                if kwin.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError("nested kwin_wayland did not create its socket")
+                time.sleep(0.04)
+            client_env = dict(env, QT_QPA_PLATFORM="wayland", WAYLAND_DISPLAY=socket_name,
+                              XDG_SESSION_TYPE="wayland")
+
+        sync = root / ("sync-%s" % tag)
+        sync.mkdir()
+        client, log = run_client(client_env, procs, root, tag, probe_so, sync)
+        try:
+            captures = drive_and_capture(env, grabber, display, sync, root, tag, client, log)
+            rc = client.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            private_desktop.stop(client)
+            rc = "timeout"
+        procs.remove(client)
+        log.close()
+        log_text = (root / ("client-%s.log" % tag)).read_text(errors="replace")
+        check("%s client probe completed" % tag, rc == 0 and "PASS transparency desktop sync sequence" in log_text,
+              "rc=%s tail=%s" % (rc, log_text[-160:].replace("\n", " | ")))
+        if rc != 0:
+            return
+
+        change = image_diff(captures["transparent"], captures["opaque"])
+        noise = image_diff(captures["transparent"], captures["again"])
+        # Directional proof, not just a difference: the probe painted the
+        # editor behind the dialog near-black, so real compositing must pull
+        # the dialog region's luminance DOWN in the transparent capture. A
+        # no-op Wayland setWindowOpacity would leave both means identical.
+        def luminance(path):
+            from PIL import Image
+            im = Image.open(path).convert("L")
+            return sum(im.histogram()[i] * i for i in range(256)) / (im.size[0] * im.size[1])
+        lum_transparent = luminance(captures["transparent"])
+        lum_opaque = luminance(captures["opaque"])
+        check("%s transparency really composited: transparent capture differs from opaque over %.1f%% of pixels"
+              % (tag, change * 100), change > 0.10,
+              "diff %.3f captures %s" % (change, str(root)))
+        check("%s blending direction correct: transparency darkens the dialog toward the black behind (%.1f < %.1f)"
+              % (tag, lum_transparent, lum_opaque), lum_transparent < lum_opaque - 2.0,
+              "luminance transparent %.1f opaque %.1f" % (lum_transparent, lum_opaque))
+        check("%s effect controlled and reversible: repeated transparent capture matches within %.1f%% noise"
+              % (tag, noise * 100), noise < 0.03,
+              "noise %.3f (states reproducible, difference above is blending)" % noise)
+    finally:
+        for proc in reversed(procs):
+            private_desktop.stop(proc)
+        if bus is not None:
+            private_desktop.stop(bus)
+        private_desktop.release(runtime)
+
+
+def main():
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM, signal.SIGINT})
+    root = Path(tempfile.mkdtemp(prefix="style-transparency.", dir=work / "tmp" if (work / "tmp").is_dir() else None))
+    keep = os.environ.get("NPP_TRANS_KEEP")
+    try:
+        probe_so, grabber = compile_tools(root)
+        for tag in ("x11", "wayland"):
+            scenario(root, tag, probe_so, grabber)
+        if failures:
+            print("TRANSPARENCY COMPOSITOR FAILURES: " + ", ".join(failures), file=sys.stderr)
+            return 1
+        print("TRANSPARENCY COMPOSITOR PASS both platforms", flush=True)
+        return 0
+    finally:
+        if keep:
+            print("kept evidence at", root, flush=True)
+        else:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

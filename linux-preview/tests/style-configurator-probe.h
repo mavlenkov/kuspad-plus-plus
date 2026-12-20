@@ -22,6 +22,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
+#include <QSlider>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <QTabWidget>
@@ -2068,6 +2069,197 @@ inline void extKeyDuplexRestart(QMainWindow &window)
 	check(page.send(SCI_STYLEGETSIZE, 5) == 12, "the hex font size persists after the restart");
 	check(Languages::detect(QStringLiteral("x.duplexkeep")) == IDM_LANG_CPP, "the active row binding persists after the restart");
 	std::fprintf(stderr, "PASS ext keywords duplex restart\n");
+}
+
+inline void transparencyStage(QMainWindow &window)
+{
+	const bool russian = qEnvironmentVariable("NPP_UI_LANGUAGE") == QByteArrayLiteral("russian");
+	// Dirty-neutrality baseline: every XML under the profile hashed before the
+	// dialog — a theme write of any kind would change exactly these files.
+	const auto snapshot = [] {
+		QMap<QString, QByteArray> files;
+		const QString base = profileDir();
+		QStringList pending{base};
+		while (!pending.isEmpty())
+		{
+			const QString dir = pending.takeFirst();
+			for (const auto &entry : QDir(dir).entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot))
+				if (entry.isDir())
+					pending.append(entry.absoluteFilePath());
+				else if (entry.suffix().compare(QStringLiteral("xml"), Qt::CaseInsensitive) == 0)
+					files.insert(entry.absoluteFilePath().mid(base.size()), fileBytes(entry.absoluteFilePath()));
+		}
+		return files;
+	};
+	const auto before = snapshot();
+
+	withDialog(window, [&](QDialog &dialog) {
+		auto *box = dialog.findChild<QCheckBox *>(QStringLiteral("transparencyEnabled"));
+		auto *slider = dialog.findChild<QSlider *>(QStringLiteral("transparencyPercent"));
+		check(box && slider, "transparency checkbox and slider exist");
+		const QString expected = russian ? QStringLiteral("Прозрачность") : QStringLiteral("Transparency");
+		check(box->text().remove(QLatin1Char('&')) == expected,
+			"localized transparency caption, got: " + box->text());
+		check(slider->minimum() == 20 && slider->maximum() == 200, "slider range is the original 20..200");
+		check(slider->value() == 150, "slider default position is the original 150");
+		check(!box->isChecked(), "a fresh process starts opaque");
+		check(!slider->isEnabled(), "slider is disabled while the checkbox is off");
+
+		box->setChecked(true);
+		QApplication::processEvents();
+		check(slider->isEnabled(), "slider enabled by the checkbox");
+		auto *languageCombo = dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"));
+		const auto fadedSurfaceAlpha = [&]() -> int {
+			// The palette-alpha implementation is verified directly here: the
+			// language combo is a solid surface control of the dialog, its
+			// Button/Window role must carry the slider's alpha byte while the
+			// caption text roles must stay fully opaque. The pixel truth of
+			// the compositor blending belongs to the real-compositor harness.
+			return languageCombo->palette().color(QPalette::Active, QPalette::Button).alpha();
+		};
+		const auto effectOpacity = [&](int expected) {
+			if (QGuiApplication::platformName() == QStringLiteral("xcb"))
+			{
+				check(qAbs(dialog.windowOpacity() - expected / 255.0) < 0.01,
+					QStringLiteral("xcb window opacity follows the slider, got %1").arg(dialog.windowOpacity()));
+				return;
+			}
+			check(dialog.windowOpacity() > 0.99, "wayland path never relies on the no-op windowOpacity");
+			check(qAbs(fadedSurfaceAlpha() - expected) <= 2,
+				QStringLiteral("surface palette alpha follows the slider, got %1 want %2").arg(fadedSurfaceAlpha()).arg(expected));
+			check(languageCombo->palette().color(QPalette::Active, QPalette::ButtonText).alpha() == 255,
+				"caption text stays fully opaque and readable");
+		};
+		effectOpacity(150);
+
+		slider->setValue(60);
+		QApplication::processEvents();
+		effectOpacity(60);
+
+		// Dirty-neutrality, the exact upstream meaning: with only transparency
+		// touched the dialog is NOT modified, so switching themes must not
+		// raise the SwitchUnsavedThemeWarning of the original. A modal warning
+		// would steal activeModalWidget from the dialog — and the driver would
+		// die on the timeout instead of reaching the checks.
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		check(QApplication::activeModalWidget() == &dialog,
+			"transparency alone never marks the theme modified — no unsaved-changes warning on theme switch");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	const auto after = snapshot();
+	if (after != before)
+	{
+		for (auto it = after.begin(); it != after.end(); ++it)
+			if (!before.contains(it.key()))
+				std::fprintf(stderr, "DEBUG xml appeared: %s\n", qPrintable(it.key()));
+			else if (before.value(it.key()) != it.value())
+				std::fprintf(stderr, "DEBUG xml changed: %s\n", qPrintable(it.key()));
+		for (auto it = before.begin(); it != before.end(); ++it)
+			if (!after.contains(it.key()))
+				std::fprintf(stderr, "DEBUG xml vanished: %s\n", qPrintable(it.key()));
+	}
+	check(after == before, "theme switching after transparency and cancel write no XML");
+
+	withDialog(window, [&](QDialog &dialog) {
+		auto *box = dialog.findChild<QCheckBox *>(QStringLiteral("transparencyEnabled"));
+		auto *slider = dialog.findChild<QSlider *>(QStringLiteral("transparencyPercent"));
+		check(box->isChecked(), "reopened dialog keeps the session checkbox like the persistent original");
+		check(slider->value() == 60, "reopened dialog keeps the session slider position");
+		check(slider->isEnabled(), "reopened slider state consistent");
+		check((QGuiApplication::platformName() == QStringLiteral("xcb") && dialog.windowOpacity() < 0.99)
+			|| qAbs(dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"))->palette().color(QPalette::Active, QPalette::Button).alpha() - 60) <= 2,
+			"transparency reapplies on reopening without any user action");
+
+		// Accessibility while transparent: the editing controls keep working —
+		// language switching, style selection, font checkboxes all react.
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+		auto *bold = dialog.findChild<QCheckBox *>(QStringLiteral("bold"));
+		check(bold, "bold checkbox exists");
+		const bool wasBold = bold->isChecked();
+		bold->setChecked(!wasBold);
+		QApplication::processEvents();
+		check(bold->isChecked() != wasBold, "font checkbox toggles while transparent");
+		bold->setChecked(wasBold);
+		QApplication::processEvents();
+		check(dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"))->palette().color(QPalette::Active, QPalette::Button).alpha() < 250
+			|| dialog.windowOpacity() < 0.99,
+			"transparency survives interacting with the editing controls");
+
+		// Return to opaque: a plain repaint, nothing of the interface lost.
+		box->setChecked(false);
+		QApplication::processEvents();
+		check(!slider->isEnabled(), "slider disabled again with the checkbox off");
+		check(dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"))->palette().color(QPalette::Active, QPalette::Button).alpha() == 255
+			&& dialog.windowOpacity() > 0.99,
+			"unchecking restores fully opaque original palettes verbatim");
+		check(dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->isEnabled()
+			&& dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"))->isEnabled()
+			&& dialog.findChild<QListWidget *>(QStringLiteral("styleList"))->count() > 0,
+			"the interface is fully present after the opaque restore");
+		// And back on once more — the round trip is repeatable.
+		box->setChecked(true);
+		QApplication::processEvents();
+		check(dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"))->palette().color(QPalette::Active, QPalette::Button).alpha() < 250
+			|| dialog.windowOpacity() < 0.99,
+			"transparency re-enables after the opaque restore");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	std::puts("PASS style configurator transparency controls, alpha rendering, session memory, opaque restore");
+}
+
+// Compositor-driven stage: the dialog is cycled through transparent/opaque
+// states synchronised with the OUTSIDE observer through files in
+// NPP_TRANS_SYNC — the harness captures real composited pixels in between.
+inline void transparencyDesktopStage(QMainWindow &window)
+{
+	const QString sync = QString::fromUtf8(qgetenv("NPP_TRANS_SYNC"));
+	check(!sync.isEmpty(), "NPP_TRANS_SYNC sync directory given");
+	// Contrast fixture for the outside observer: a plain black window is
+	// stacked over the editor and UNDER the dialog (creation order), so a
+	// genuinely blended translucent dialog darkens measurably against its own
+	// opaque capture wherever the two overlap. The white editor fixture would
+	// blend white-over-white and prove nothing either way — and Scintilla
+	// colours are unusable because the dialog's own live theme preview keeps
+	// restyling them back.
+	// Wayland window stacking is NOT creation-ordered — a separate black
+	// top-level ended up UNDER the editor window and the white-over-white
+	// blend proved nothing (measured). A child widget of the main window
+	// instead, raised over every sibling: widget-tree ordering is absolute,
+	// so the surface directly behind the dialog is black for certain.
+	auto *backing = new QWidget(&window);
+	backing->setObjectName(QStringLiteral("transparencyTestBacking"));
+	QPalette blackPalette;
+	blackPalette.setColor(QPalette::Window, QColor(0, 0, 0));
+	backing->setPalette(blackPalette);
+	backing->setAutoFillBackground(true);
+	backing->resize(window.size());
+	backing->move(0, 0);
+	backing->show();
+	backing->raise();
+	withDialog(window, [&](QDialog &dialog) {
+		auto *box = dialog.findChild<QCheckBox *>(QStringLiteral("transparencyEnabled"));
+		auto *slider = dialog.findChild<QSlider *>(QStringLiteral("transparencyPercent"));
+		check(box && slider, "desktop transparency controls exist");
+		const auto phase = [&](const QString &ready, const QString &ack, const std::function<void()> &action) {
+			action();
+			QApplication::processEvents();
+			writeFile(sync + QLatin1Char('/') + ready, QByteArrayLiteral("1"));
+			waitUntil([&] { return QFileInfo::exists(sync + QLatin1Char('/') + ack); }, "harness ack " + ack);
+		};
+		phase(QStringLiteral("transparent-ready"), QStringLiteral("captured-transparent"), [&] {
+			slider->setValue(100);
+			box->setChecked(true);
+		});
+		phase(QStringLiteral("opaque-ready"), QStringLiteral("captured-opaque"), [&] {
+			box->setChecked(false);
+		});
+		phase(QStringLiteral("again-ready"), QStringLiteral("captured-again"), [&] {
+			box->setChecked(true);
+		});
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	delete backing;
+	std::puts("PASS transparency desktop sync sequence");
 }
 
 inline void setup(QMainWindow &window)

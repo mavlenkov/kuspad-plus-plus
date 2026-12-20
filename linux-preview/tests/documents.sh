@@ -1790,6 +1790,14 @@ UDLORDER
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$okcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=ext-keyduplex2 \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # Transparency (stage 81): own profile, one launch — control identity,
+        # localized captions, real alpha rendering, session memory across
+        # reopening, dirty-neutrality and the lossless opaque restore.
+        transcfg="$case_dir/stylecfg-trans-$language"
+        mkdir -p "$transcfg"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$transcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=transparency \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
     done
     exit 0
 fi

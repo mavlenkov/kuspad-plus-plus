@@ -13,13 +13,17 @@
 #include <QFileDialog>
 #include <QFontComboBox>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QGroupBox>
+#include <QHash>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QLockFile>
+#include <QPainter>
 #include <QPushButton>
+#include <QSlider>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 
@@ -273,6 +277,30 @@ public:
 		layout->addWidget(_keywordsBox);
 		_keywordsBox->hide();
 
+		// The transparency row of the original (IDC_SC_TRANSPARENT_CHECK and
+		// IDC_SC_PERCENTAGE_SLIDER of WordStyleDlg.rc): runtime-only
+		// translucency of this dialog window — the theme, the profile and the
+		// dirty state are never touched, exactly like the Windows layered-
+		// window original. The original dialog object lives for the whole
+		// application session, so its checkbox and slider survive closing and
+		// reopening; the port keeps the same session memory in statics while
+		// the dialog itself is constructed per opening. A fresh process
+		// always starts opaque.
+		auto *transparencyRow = new QHBoxLayout;
+		_transparent = new QCheckBox(NppUiLanguage::dialog("StyleConfig", 2303, QStringLiteral("Transparency")), this);
+		_transparent->setObjectName(QStringLiteral("transparencyEnabled"));
+		_opacity = new QSlider(Qt::Horizontal, this);
+		_opacity->setObjectName(QStringLiteral("transparencyPercent"));
+		// TBM_SETRANGE(20, 200)/TBM_SETPOS 150 of the original create(): the
+		// value is passed verbatim as the layered-window alpha byte.
+		_opacity->setRange(20, 200);
+		_opacity->setValue(sessionPercent);
+		_opacity->setAccessibleName(NppUiLanguage::plainCaption(_transparent->text()));
+		_opacity->setToolTip(_transparent->text());
+		transparencyRow->addWidget(_transparent);
+		transparencyRow->addWidget(_opacity, 1);
+		layout->addLayout(transparencyRow);
+
 		auto *buttons = new QDialogButtonBox(this);
 		_save = buttons->addButton(NppUiLanguage::dialog("StyleConfig", 2301, QStringLiteral("Save && Close")), QDialogButtonBox::AcceptRole);
 		_save->setObjectName(QStringLiteral("saveClose"));
@@ -327,6 +355,23 @@ public:
 		connect(_overrideUnderline, &QCheckBox::toggled, this, [this, overrideToggled](bool checked) { overrideToggled(&NppStyleTheme::GlobalOverride::underline, checked); });
 		connect(_save, &QPushButton::clicked, this, [this] { saveAndClose(); });
 		connect(_cancel, &QPushButton::clicked, this, [this] { cancel(); });
+		// BN_CLICKED of IDC_SC_TRANSPARENT_CHECK plus WM_HSCROLL of the
+		// original: both only re-apply the window translucency. Neither is a
+		// theme edit — notifyDataModified is deliberately absent, so the
+		// dialog is not marked modified and nothing can be written.
+		connect(_transparent, &QCheckBox::toggled, this, [this](bool) { updateTransparency(); });
+		connect(_opacity, &QSlider::valueChanged, this, [this](int) { updateTransparency(); });
+		// Per-pixel translucency must be decided before the window exists:
+		// switching WA_TranslucentBackground on an already-realised window
+		// recreates the platform surface and can flicker or drop the xdg
+		// state. On wayland (and the offscreen test platform) the alpha is
+		// carried by the client buffer itself — the compositor blends what
+		// the application painted, so the effect is a real render property
+		// rather than a compositor hint. On xcb the uniform layered-window
+		// effect of the original is what _NET_WM_WINDOW_OPACITY exists for,
+		// and KWin composites it; the buffer stays opaque there.
+		if (QGuiApplication::platformName() != QStringLiteral("xcb"))
+			setAttribute(Qt::WA_TranslucentBackground);
 		connect(_userExt, &QLineEdit::textEdited, this, [this](const QString &text) {
 			if (_loading)
 				return;
@@ -393,6 +438,8 @@ public:
 					break;
 				}
 		}
+		_transparent->setChecked(sessionTransparent);
+		updateTransparency();
 		resize(720, 560);
 	}
 
@@ -944,6 +991,108 @@ private:
 		QDialog::reject();
 	}
 
+	// SetLayeredWindowAttributes/removeTransparent of the original for the
+	// dialog window itself. Runtime-only: the checkbox and the slider are
+	// remembered for the session exactly because the original dialog object
+	// is never recreated, but nothing is persisted anywhere and the dirty
+	// flag of theme editing is never set by this control.
+	void updateTransparency()
+	{
+		if (!_transparent || !_opacity)
+			return;
+		const bool on = _transparent->isChecked();
+		_opacity->setEnabled(on);
+		sessionTransparent = on;
+		sessionPercent = _opacity->value();
+		if (QGuiApplication::platformName() == QStringLiteral("xcb"))
+		{
+			// X11 compositors honour the opacity property with a uniform
+			// fade of the whole window — the visual match of the Windows
+			// layered window. Without a compositor the property is simply
+			// inert; the interface stays fully usable either way.
+			setWindowOpacity(on ? sessionPercent / 255.0 : 1.0);
+		}
+		else
+		{
+			// Wayland has no client window-opacity request in this Qt build
+			// at all — verified: libQt6WaylandClient carries no alpha-modifier
+			// support, so setWindowOpacity is silently a no-op there. The
+			// client-side translucency with a guaranteed effect is per-pixel
+			// alpha inside the submitted buffer, which every compositor must
+			// blend by protocol. The alpha is applied through the PALETTE of
+			// the dialog and every child: background roles (Window/Base/
+			// Button and friends) are faded, text roles keep their full
+			// opacity — a deliberate, documented divergence from the uniform
+			// Windows fade that keeps every caption and every typed character
+			// readable at any setting, while the surfaces behind them
+			// see-through. Original palettes are restored verbatim when the
+			// checkbox goes off, so the opaque state is returned without a
+			// single leftover — the widget tree itself never changes.
+			setWindowOpacity(1.0);
+			applyPaletteAlpha(on ? sessionPercent : -1);
+		}
+		update();
+	}
+
+	// The background roles a window surface is drawn from. Foreground roles
+	// (text of labels, edits, list rows, button captions) are never faded.
+	void applyPaletteAlpha(int percent)
+	{
+		static const QPalette::ColorRole roles[] = {
+			QPalette::Window, QPalette::Base, QPalette::Button,
+			QPalette::AlternateBase, QPalette::ToolTipBase,
+			QPalette::Light, QPalette::Midlight, QPalette::Mid,
+		};
+		if (percent >= 0)
+		{
+			const double factor = percent / 255.0;
+			const auto fade = [&](QPalette palette) {
+				for (const auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled})
+					for (const auto role : roles)
+					{
+						QColor colour = palette.color(group, role);
+						colour.setAlpha(qRound(colour.alpha() * factor));
+						palette.setColor(group, role, colour);
+					}
+				return palette;
+			};
+			for (auto *widget : findChildren<QWidget *>())
+			{
+				if (!_savedPalettes.contains(widget))
+					_savedPalettes.insert(widget, widget->palette());
+				widget->setPalette(fade(_savedPalettes.value(widget)));
+			}
+			if (!_savedPalettes.contains(this))
+				_savedPalettes.insert(this, palette());
+			setPalette(fade(_savedPalettes.value(this)));
+		}
+		else if (!_savedPalettes.isEmpty())
+		{
+			for (auto it = _savedPalettes.begin(); it != _savedPalettes.end(); ++it)
+				if (it.key())
+					it.key()->setPalette(it.value());
+			_savedPalettes.clear();
+		}
+	}
+
+protected:
+	void paintEvent(QPaintEvent *event) override
+	{
+		if (testAttribute(Qt::WA_TranslucentBackground))
+		{
+			// The opaque base of the translucent window: with the background
+			// auto-fill disabled, the dialog owes its own window colour —
+			// fully opaque HERE on purpose, because this paint chain is the
+			// source the opacity effect captures and fades as a whole. Child
+			// controls paint afterwards on top of this fill, exactly like in
+			// the opaque window.
+			QPainter painter(this);
+			painter.fillRect(rect(), palette().color(QPalette::Window));
+		}
+		QDialog::paintEvent(event);
+	}
+
+private:
 	QString _preselectGlobalStyle;
 	QComboBox *_theme = nullptr, *_languages = nullptr, *_fontSize = nullptr;
 	QListWidget *_styles = nullptr;
@@ -953,6 +1102,11 @@ private:
 	QLineEdit *_defExt = nullptr, *_userExt = nullptr, *_defKeywords = nullptr, *_userKeywords = nullptr;
 	QWidget *_extBox = nullptr, *_keywordsBox = nullptr;
 	QPushButton *_save = nullptr, *_cancel = nullptr;
+	QCheckBox *_transparent = nullptr;
+	QSlider *_opacity = nullptr;
+	QHash<QWidget *, QPalette> _savedPalettes;
+	inline static bool sessionTransparent = false;
+	inline static int sessionPercent = 150;
 	QWidget *_overrideBox = nullptr;
 	QCheckBox *_overrideFg = nullptr, *_overrideBg = nullptr, *_overrideFont = nullptr, *_overrideFontSize = nullptr;
 	QCheckBox *_overrideBold = nullptr, *_overrideItalic = nullptr, *_overrideUnderline = nullptr;
