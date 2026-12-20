@@ -184,7 +184,11 @@ def referenced_keys():
         # The qualifier is mandatory here: a bare dialog( first-token pattern is
         # indistinguishable from local variable construction (QFileDialog dialog(this…)),
         # while every computed-section lookup in the sources is written qualified.
-        for match in re.finditer(r'NppUiLanguage::(?:dialog|combo)\(\s*(?!")(\w+)\s*,', text):
+        # A computed first argument is not always a bare variable: hash-tools.h
+        # passes section.constData() — the optional member-call suffix is part of
+        # the recognized shape. The count is a count of RECOGNIZED PATTERN MATCHES,
+        # not a guarantee of covering every dynamic call form.
+        for match in re.finditer(r'NppUiLanguage::(?:dialog|combo)\(\s*(?!")(\w+(?:\.\w+\(\))?)\s*,', text):
             unresolved_dialog += 1
         for match in re.finditer(r'(?:NppUiLanguage::)?\battribute\(' + literal + r'\s*,\s*' + literal, text):
             keys["dialog"].add("dialog/" + unescape(match[1]) + "/@" + unescape(match[2]))
@@ -477,9 +481,10 @@ def report(data):
                "этого охвата дефектов не выявлено. Это НЕ доказательство отсутствия дефектов переноса вообще: статический охват частичен — "
                f"{data['unresolved_dialog']} обращений dialog()/combo() с неразрешённой СЕКЦИЕЙ или id контроля (вычисляемая переменная "
                "или нестандартный аргумент — напр. file-status-preferences.h передаёт общую section) regex-скан не разрешает числом, их ключи "
-               "вне кандидатского множества; счётчик охватывает лишь распознанные сканером формы вызовов (квалифицированные "
-               "NppUiLanguage::-обращения и литеральные первые аргументы), а не весь C++, динамическая сборка "
-               "ключей не анализируется, поведенческая проверка UI — за пределами аудита данных.\n")
+               "вне кандидатского множества. Это количество СОВПАДЕНИЙ РАСПОЗНАННЫХ ШАБЛОНОВ (квалифицированные NppUiLanguage::-обращения "
+               "с вычисляемым первым аргументом — включая форму section.constData() из hash-tools.h — плюс литеральные вызовы с "
+               "неразрешимой константой контроля), а не гарантия охвата всех динамических вызовов: прочие формы обхода сканера возможны, "
+               "весь C++ не анализируется, динамическая сборка ключей не разрешается, поведенческая проверка UI — за пределами аудита данных.\n")
     outside = data["outside_baseline"]
     out.append(f"\nЛитеральные и разрешённые обращения исходников ВНЕ базовой линии english.xml: **{len(outside)}** "
                + ("(нет — все разрешимы в upstream english.xml)" if not outside else
