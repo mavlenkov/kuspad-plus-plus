@@ -12,9 +12,10 @@ What is verified (FAIL = a port-side defect, the test exits non-zero):
   * the supplements exist exactly for english and russian, their port/ key sets
     are identical (185 keys), no value is empty, the $TOKENS$/%1 parameters of
     every russian port/ value match the english one of the same key as multisets,
-    and every message/ entry of both supplements keeps the parameter multiset of
-    the upstream english.xml original — including the entries currently dormant
-    behind nativeLang text;
+    and every passthrough entry (message/, dialog/, misc/... full catalog paths)
+    of both supplements is known to upstream english.xml and keeps the parameter
+    multiset of its original — including the entries currently dormant behind
+    nativeLang text;
   * every port/ key statically referenced from the linux-preview sources exists
     in both supplements — a missing one would surface as a visibly empty caption;
   * the placeholder filter invariant holds in the final generated artifacts of
@@ -22,8 +23,8 @@ What is verified (FAIL = a port-side defect, the test exits non-zero):
   * the generated artifacts are reproducible — a fresh generate() in a temporary
     directory is byte-identical with work/ui-languages/*.json, so the shipped
     catalogs really are what this tree produces;
-  * russian specifically: the message/ overrides of the supplement fill keys the
-    upstream russian.xml does not translate, never shadow upstream text.
+  * russian specifically: the passthrough overrides of the supplement fill keys
+    the upstream russian.xml does not translate, never shadow upstream text.
 
 What is only REPORTED (upstream incompleteness, never a test failure):
   * keys a language XML does not carry at all (absent) or carries with an empty
@@ -233,8 +234,10 @@ def audit():
         supplements[path.stem] = json.loads(path.read_text(encoding="utf-8"))
     if set(supplements) != {"english", "russian"}:
         fail(f"unexpected supplement files: {sorted(supplements)}")
-    en_port = {k if k.startswith("message/") else "port/" + k: v for k, v in supplements["english"].items()}
-    ru_port = {k if k.startswith("message/") else "port/" + k: v for k, v in supplements["russian"].items()}
+    # The mapping mirrors ui-language-data.py exactly: identifiers containing "/"
+    # are full catalog paths (gap fills), bare words become port/ keys.
+    en_port = {k if "/" in k else "port/" + k: v for k, v in supplements["english"].items()}
+    ru_port = {k if "/" in k else "port/" + k: v for k, v in supplements["russian"].items()}
     en_port_only = {k: v for k, v in en_port.items() if k.startswith("port/")}
     ru_port_only = {k: v for k, v in ru_port.items() if k.startswith("port/")}
     if set(en_port_only) != set(ru_port_only):
@@ -246,22 +249,22 @@ def audit():
         for key, value in table.items():
             if not value.strip():
                 fail(f"empty or whitespace-only value {key} in {language} supplement")
-            if key.startswith("message/") and key not in baseline:
-                fail(f"{language} supplement message/ entry {key} is unknown to upstream english.xml — it could never display")
+            if not key.startswith("port/") and key not in baseline:
+                fail(f"{language} supplement passthrough entry {key} is unknown to upstream english.xml — it could never display")
     for key in en_port_only:
         if tokens(en_port_only[key]) != tokens(ru_port_only[key]):
             fail(f"placeholder mismatch between english and russian port values of {key}: "
                  f"{tokens(en_port_only[key])} vs {tokens(ru_port_only[key])}")
-    # The message/ entries of the supplements — active gap fills AND dormant mirrors
-    # alike — must keep the exact parameter multiset of the upstream english.xml
-    # original of the same key: these strings carry counts and user input, and a
-    # broken or missing token would corrupt the formatting in either language
-    # regardless of whether the entry currently wins the merge.
+    # The passthrough entries of the supplements — active gap fills AND dormant
+    # mirrors alike — must keep the exact parameter multiset of the upstream
+    # english.xml original of the same key: these strings carry counts and user
+    # input, and a broken or missing token would corrupt the formatting in either
+    # language regardless of whether the entry currently wins the merge.
     for language, table in (("english", en_port), ("russian", ru_port)):
         for key, value in table.items():
             # Unknown keys never reach this line silently: the emptiness/unknown-key
             # validation above already failed the audit for them.
-            if not key.startswith("message/"):
+            if key.startswith("port/"):
                 continue
             if tokens(value) != tokens(english_xml[key]):
                 fail(f"placeholder multiset mismatch in {language} supplement {key}: "
@@ -362,12 +365,12 @@ def audit():
             }
 
     # The merge order prefers nativeLang (port_strings | catalog — the catalog wins):
-    # a supplement message/ entry can never shadow upstream text, it either fills an
+    # a supplement passthrough entry can never shadow upstream text, it either fills an
     # upstream gap or rests dormant. Both are legitimate; the only defect class is an
     # override unknown to upstream english.xml altogether — it could never display.
     ru_xml = catalogs["russian"]["xml"]
     fills, dormant = [], []
-    for key in sorted(k for k in ru_port if k.startswith("message/")):
+    for key in sorted(k for k in ru_port if not k.startswith("port/")):
         if key not in baseline:
             fail(f"russian supplement override {key} is unknown to upstream english.xml")
         (dormant if key in ru_xml else fills).append(key)
@@ -463,9 +466,11 @@ def report(data):
     out.append(f"Кандидаты английской подстановки из единого множества ({data['candidates']} ключей), не обслуживаемые финальным "
                f"русским каталогом: "
                + (", ".join(f"`{k}`" for k in ru["refmissing"]) if ru["refmissing"] else "ни одного по этой оценке")
-               + ". Независимая приёмка на установленном редакторе подтвердила реальный английский `prefs/wordWrapByDefault` "
-               "(чекбокс переноса строк в Настройках) у всех языков включая RU — согласуется с кандидатом "
-               "`dialog/Preference/Scintillas/6280`; остальное требует поведенческой проверки, оценка сама по себе не доказательство.\n")
+               + ". `dialog/Preference/Scintillas/6280` — реально используемая строка порта: чекбокс `wordWrapByDefault` страницы "
+               "Editing настроек читает её через `dialog(\"Preference/Scintillas\", id)` с вычисляемым id; ранее подтверждённая "
+               "английская подпись у RU теперь закрыта заполнением supplement'а. Остальные четыре заполнения "
+               "(NetworkPathWarning/6 и три misc/-подсказки) — запасные строки неперенесённых upstream-веток: живых читателей "
+               "в порте у них сегодня нет. Прочие кандидаты требуют поведенческой проверки, оценка сама по себе не доказательство.\n")
     out.append("## Причины расхождений\n")
     out.append("1. **Неполнота upstream-переводов** — подавляющее большинство расхождений: XML языка не содержит части строк "
                "(или содержит пустые оболочки). Перенос эти строки не добавляет и не удаляет.\n"

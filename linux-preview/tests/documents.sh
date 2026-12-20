@@ -1300,6 +1300,9 @@ if [[ $probe == about-tools ]]; then
     for run in "$NPP_UI_LANGUAGE" english; do
         timeout 30s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/kuspad-plus-plus" -nosession second.txt
     done
+    # German upstream carries both a mnemonic and an ellipsis in 47010:
+    # the title-only pass proves both are stripped outside EN/RU too.
+    timeout 30s "${probe_env[@]}" PREVIEW_ABOUT_PROBE=title-only NPP_UI_LANGUAGE=german         "$preview/work/kuspad-plus-plus" -nosession second.txt
     exit 0
 fi
 if [[ $probe == run ]]; then

@@ -168,7 +168,9 @@ def port_strings(language):
     for identifier, value in json.loads(extra.read_text(encoding="utf-8")).items():
         if not isinstance(value, str) or not value:
             raise ValueError(f"Invalid translation {identifier} in {extra}")
-        key = identifier if identifier.startswith("message/") else "port/" + identifier
+        # Identifiers containing "/" are full catalog paths passed through verbatim
+        # (gap fills of upstream-missing keys); bare words stay port-specific.
+        key = identifier if "/" in identifier else "port/" + identifier
         result[key] = value
     return result
 

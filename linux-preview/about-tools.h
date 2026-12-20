@@ -22,6 +22,7 @@
 #include <QSysInfo>
 #include <QRegularExpression>
 
+#include "upstream-menu.h"
 #include "ui-language.h"
 #include "quotes-data.inc"
 #include "about-licence.inc"
@@ -277,7 +278,16 @@ public:
 	explicit CmdLineArgsDialog(QWidget *parent) : QDialog(parent)
 	{
 		setObjectName(QStringLiteral("CmdLineArgsDlg"));
-		setWindowTitle(NppUiLanguage::attribute("CommandLineArgs", "title", QStringLiteral("Command Line Arguments")));
+		// A dedicated dialog/CommandLineArgs/@title wins the moment any catalog
+		// carries one; no upstream XML has it today, so the caption derives from
+		// the menu command itself — mnemonic and trailing ellipsis stripped by
+		// commandCaption — and every locale gets its own text.
+		auto title = NppUiLanguage::attribute("CommandLineArgs", "title");
+		if (title.isEmpty())
+			title = NppUiLanguage::commandCaption(IDM_CMDLINEARGUMENTS);
+		if (title.isEmpty())
+			title = QStringLiteral("Command Line Arguments");
+		setWindowTitle(title);
 		auto *layout = new QVBoxLayout(this);
 		auto *text = new QPlainTextEdit(helpText(), this);
 		text->setObjectName(QStringLiteral("cmdLineArgsText"));

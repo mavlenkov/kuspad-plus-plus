@@ -155,9 +155,10 @@ void stageUi(QMainWindow &window)
 		exact("scrollBeyondLastLine", QStringLiteral("Enable scrolling beyond last line"), QStringLiteral("Прокрутка за пределы последней строки документа"));
 		exact("disableAdvancedScrolling", QStringLiteral("Disable advanced scrolling feature due to touchpad issue"), QStringLiteral("Отключить расширенные функции прокрутки при проблеме с Тачпадом"));
 		exact("disableSelectedTextDragDrop", QStringLiteral("Disable selected text drag-and-drop"), QStringLiteral("Отключить перетаскивание выделенного текста"));
-		// 6280 is absent from the upstream russian.xml: the Russian page keeps
-		// the English caption exactly like the original localization fallback.
-		exact("wordWrapByDefault", QStringLiteral("Enable word wrap by default for each document"), QString());
+		// 6280 is absent from the upstream russian.xml: the supplement fills it,
+		// upstream text would win again the day nativeLang catches up.
+		exact("wordWrapByDefault", QStringLiteral("Enable word wrap by default for each document"),
+			QString::fromUtf8("\u0412\u043a\u043b\u044e\u0447\u0430\u0442\u044c \u043f\u0435\u0440\u0435\u043d\u043e\u0441 \u0441\u043b\u043e\u0432 \u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e \u0434\u043b\u044f \u043a\u0430\u0436\u0434\u043e\u0433\u043e \u0434\u043e\u043a\u0443\u043c\u0435\u043d\u0442\u0430"));
 		// Factory ScintillaViewParams/NppGUI values.
 		check(combo.currentIndex() == 1, "factory caret width 1");
 		check(control<QSlider>(dialog, "caretBlinkRateSlider").value() == 600, "factory blink rate 600");

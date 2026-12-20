@@ -145,6 +145,18 @@ void cmdLineArgsDialog(QMainWindow &window)
 {
 	command(window, IDM_CMDLINEARGUMENTS);
 	auto *dialog = requireDialog(window, "CmdLineArgsDlg");
+	// The title derives from the menu caption of 47010 with the mnemonic and the
+	// ellipsis stripped — exact per-language text, never the compiled fallback.
+	const QByteArray language = qgetenv("NPP_UI_LANGUAGE");
+	QString expectedTitle = QStringLiteral("Command Line Arguments");
+	if (language == "russian")
+		expectedTitle = QString::fromUtf8("\u041f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u044b \u043a\u043e\u043c\u0430\u043d\u0434\u043d\u043e\u0439 \u0441\u0442\u0440\u043e\u043a\u0438");
+	else if (language == "german")
+		expectedTitle = QStringLiteral("Kommandozeilenparameter");
+	check(dialog->windowTitle() == expectedTitle, qPrintable(QStringLiteral("exact cmdline title: %1").arg(dialog->windowTitle())));
+	check(!dialog->windowTitle().contains(u'&'), "menu mnemonic stripped from the title");
+	check(!dialog->windowTitle().endsWith(QStringLiteral("...")) && !dialog->windowTitle().endsWith(u'\u2026'),
+		"menu ellipsis stripped from the title");
 	auto *text = inside<QPlainTextEdit>(dialog, "cmdLineArgsText");
 	check(text->isReadOnly(), "cmdline text read-only");
 	check(text->toPlainText() == NppAbout::helpText(), "dialog matches the --help text");
@@ -363,6 +375,15 @@ void verify()
 	const QByteArray russianEnv = qgetenv("NPP_UI_LANGUAGE");
 	const bool russian = russianEnv != "english";
 
+	if (qgetenv("PREVIEW_ABOUT_PROBE") == "title-only")
+	{
+		// The german pass of the harness: only the menu-derived dialog title is
+		// under test here — the other probes hold russian/english expectations.
+		cmdLineArgsDialog(*window);
+		printf("PASS cmdline arguments dialog: german menu caption drives the title, mnemonic and ellipsis stripped\n");
+		qApp->quit();
+		return;
+	}
 	urlCommands(*window);
 	cmdLineArgsDialog(*window);
 	debugInfoDialog(*window, russian);
