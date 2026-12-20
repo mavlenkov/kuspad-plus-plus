@@ -17,6 +17,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QLockFile>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
@@ -600,28 +601,69 @@ private:
 	void saveAndClose()
 	{
 		liveApply();
-		// The flags and the theme are one user intent: neither store may keep
-		// a partially accepted edit. The exact pre-save ini state — presence
-		// of every key included — is captured first; the flags are written
-		// with byte-level verification, and ANY later failure restores that
-		// state, so a conflicted theme never leaves the flags behind and a
-		// refused write never resurrects from the QSettings cache.
-		const auto priorIni = NppStyleTheme::captureGlobalOverrideIni();
-		const bool flagsDirty = !(NppStyleTheme::liveGlobalOverride() == priorIni.values);
+		// Only the keys the user ACTUALLY changed inside this dialog — the diff
+		// against the dialog's own opening snapshot, never against the disk.
+		// Values a parallel instance committed in keys the user did not touch
+		// are not ours to write in either direction: they survive intact.
+		const auto &live = NppStyleTheme::liveGlobalOverride();
+		const auto mask = NppStyleTheme::globalOverrideDiffMask(live, _originalOverride);
+		const bool flagsDirty = NppStyleTheme::globalOverrideMaskAny(mask);
+		auto &store = NppStyleTheme::Store::instance();
+
+		// ONE critical section for the whole user intent: the conflict
+		// preflight, the flag write with its verification, the theme publish
+		// and any rollback — serialized against every other writer by the
+		// single profile lock. saveActiveLocked inside never re-acquires it
+		// (QLockFile fails even in-process re-entry), and the lock is always
+		// released BEFORE any user-facing message.
+		QLockFile lock(store.lockFilePath());
+		if (!lock.tryLock(500))
+		{
+			const bool permission = lock.error() == QLockFile::PermissionError;
+			const auto kind = permission ? NppStyleTheme::Store::SaveFailure::write : NppStyleTheme::Store::SaveFailure::locked;
+			showSaveFailure(this, _theme->currentText(), permission
+				? QStringLiteral("theme profile is not writable")
+				: QStringLiteral("another style theme writer is active"), kind);
+			return;
+		}
+
+		QString error;
+		NppStyleTheme::Store::SaveFailure failure = NppStyleTheme::Store::SaveFailure::none;
+		// The conflict preflight runs before the ini is touched AT ALL: a
+		// refused publication leaves the profile byte-identical — including
+		// foreign boolean spellings a rewrite could never reproduce — and no
+		// rollback is ever needed.
+		if (!store.checkSaveBaseline(_theme->currentText(), &error, &failure))
+		{
+			lock.unlock();
+			showSaveFailure(this, _theme->currentText(), error, failure);
+			return;
+		}
+
+		NppStyleTheme::GlobalOverrideIniState priorIni;
 		bool flagsPersisted = false;
-		const auto rollbackFlags = [&] {
-			if (flagsPersisted || flagsDirty)
-				NppStyleTheme::restoreGlobalOverrideIni(priorIni);
+		const auto rollbackError = [this] {
+			QString text = NppUiLanguage::port("style.override-rollback-error");
+			if (text.isEmpty())
+				text = QStringLiteral("The save failed and the override flags could not be rolled back completely. The profile may hold a partially accepted edit.");
+			QMessageBox::warning(this, NppUiLanguage::message("FileLockedWarning", "title", QStringLiteral("Save failed")), text);
 		};
 		if (flagsDirty)
 		{
-			if (!NppStyleTheme::writeGlobalOverrideFlags(NppStyleTheme::liveGlobalOverride())
-				|| !NppStyleTheme::verifyGlobalOverrideOnDisk(NppStyleTheme::liveGlobalOverride()))
+			priorIni = NppStyleTheme::captureGlobalOverrideIni();
+			if (!NppStyleTheme::writeGlobalOverrideKeys(live, mask)
+				|| !NppStyleTheme::verifyGlobalOverrideOnDisk(live, mask))
 			{
 				// The disk proof failed even if the status claimed otherwise:
-				// rollback the cache now — the next flush of anything else
-				// must serialize the prior state, not the rejected values.
-				NppStyleTheme::restoreGlobalOverrideIni(priorIni);
+				// rollback now — the next flush of anything else must serialize
+				// the prior state, not the rejected values.
+				const bool rollbackOk = NppStyleTheme::restoreGlobalOverrideKeys(priorIni, mask);
+				lock.unlock();
+				if (!rollbackOk)
+				{
+					rollbackError();
+					return;
+				}
 				const QSettings probe(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 				QString text = NppUiLanguage::port("style.override-write-error").arg(probe.fileName());
 				if (text.isEmpty() || text == probe.fileName())
@@ -631,18 +673,24 @@ private:
 			}
 			flagsPersisted = true;
 		}
-		QString error;
-		auto &store = NppStyleTheme::Store::instance();
-		NppStyleTheme::Store::SaveFailure failure = NppStyleTheme::Store::SaveFailure::none;
-		if (!store.saveActive(_theme->currentText(), &error, &failure))
+		if (!store.saveActiveLocked(_theme->currentText(), &error, &failure))
 		{
 			// The theme half refused: the user intent is aborted as a whole,
 			// so the flags return to the exact pre-save state as well —
 			// Cancel afterwards owes nothing and undoes nothing foreign.
-			rollbackFlags();
+			bool rollbackOk = true;
+			if (flagsPersisted)
+				rollbackOk = NppStyleTheme::restoreGlobalOverrideKeys(priorIni, mask);
+			lock.unlock();
+			if (!rollbackOk)
+			{
+				rollbackError();
+				return;
+			}
 			showSaveFailure(this, _theme->currentText(), error, failure);
 			return;
 		}
+		lock.unlock();
 		_dirty = false;
 		accept();
 	}

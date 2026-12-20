@@ -1840,6 +1840,11 @@ private:
 	// palette-change notifications the follow logic listens to.
 	bool _systemPaletteDark = false;
 	bool _darkModeGuard = false;
+	// A modal Style Configurator owns the theme state while it previews: a
+	// desktop palette flip must still move the palette, but the theme slots
+	// and the active theme are the dialog's business until it closes.
+	bool _styleConfiguratorModal = false;
+	bool _themeReapplyDeferred = false;
 	bool _darkModeReapplyPending = false;
 	QPalette _systemPalette;
 	QPalette _lastAppliedPalette;
@@ -5408,6 +5413,17 @@ void PreviewWindow::recordActiveThemeForMode(bool force)
 
 void PreviewWindow::applyDarkModeTheme(bool dark)
 {
+	// While the modal Style Configurator is open the active theme may be its
+	// live preview — replacing it from a desktop palette flip would destroy
+	// an unsaved user choice under their eyes (the editor silently reverted
+	// to the slot theme while the dialog still showed the previewed one).
+	// The reapplication is deferred and re-resolved after the dialog closes,
+	// when Save or Cancel has settled what the theme state actually is.
+	if (_styleConfiguratorModal)
+	{
+		_themeReapplyDeferred = true;
+		return;
+	}
 	auto &store = NppStyleTheme::Store::instance();
 	// Migration seeding of profiles that predate the page: neither slot was
 	// ever written, but the user may already have a theme choice — the slot
@@ -5739,8 +5755,20 @@ void PreviewWindow::showStyleConfigurator(const QString &preselectGlobalStyle)
 	// The slot binding is written exactly once — when the dialog accepted a
 	// real save; cancel and every refused save leave the profile untouched.
 	NppStyleConfigurator::Dialog dialog(this, [this] { applyStyleTheme(); }, preselectGlobalStyle);
-	if (dialog.exec() == QDialog::Accepted)
+	_styleConfiguratorModal = true;
+	const int result = dialog.exec();
+	_styleConfiguratorModal = false;
+	if (result == QDialog::Accepted)
 		recordActiveThemeForMode();
+	// The desktop mode may have flipped while the dialog owned the theme
+	// state. Re-resolve it now — against whatever Save or Cancel settled:
+	// a saved theme is its mode slot already, a cancelled one reverts to the
+	// pre-dialog state, and a real mode change applies on top of either.
+	if (_themeReapplyDeferred)
+	{
+		_themeReapplyDeferred = false;
+		applyDarkMode();
+	}
 }
 
 // menuShouldBeHidden of the port: the bar is user-hidden by the preference

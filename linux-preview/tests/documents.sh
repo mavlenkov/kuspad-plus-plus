@@ -1560,7 +1560,7 @@ MINIUDL
         # actually reaching the document is the regression proof.
         slcfg="$case_dir/stylecfg-slotlight-$language"
         mkdir -p "$slcfg/kuspad-plus-plus"
-        printf '[DarkMode]\nLightThemeName=Obsidian.xml\n' > "$slcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+        printf '[DarkMode]\nMode=0\nLightThemeName=Obsidian.xml\n' > "$slcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$slcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=slot-light \
             "$preview/work/kuspad-plus-plus" -multiInst -nosession sample.cpp
         sdcfg="$case_dir/stylecfg-slotdark-$language"
@@ -1577,6 +1577,55 @@ MINIUDL
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$tscfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=theme-slots2 \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 79d defect 1: a parallel instance's committed flags survive the
+        # save of a dialog whose user never touched the override group.
+        fpcfg="$case_dir/stylecfg-flagspar-$language"
+        mkdir -p "$fpcfg"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$fpcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=flags-parallel \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 79d defect 2: pre-seeded foreign boolean spelling italic=1 — the
+        # conflicted save leaves the profile byte-identical end to end.
+        fccfg="$case_dir/stylecfg-flagscfl-$language"
+        mkdir -p "$fccfg/kuspad-plus-plus"
+        printf '[Style]\nGlobalOverride\\italic=1\n' > "$fccfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$fccfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=flags-conflict-bytes \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 79d defect 3: pinned Light, live preview, simulated desktop palette
+        # flip — the preview must survive while the modal dialog is open.
+        pdcfg="$case_dir/stylecfg-paldefer-$language"
+        mkdir -p "$pdcfg/kuspad-plus-plus"
+        printf '[DarkMode]\nMode=0\n' > "$pdcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$pdcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=palette-defer \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 79d session regression: seed a normal session, inject the exact
+        # slot mismatch into the ini, restore — themed documents, no crash.
+        sscfg="$case_dir/stylecfg-slotssn-$language"
+        mkdir -p "$sscfg"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$sscfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=slot-session-seed \
+            "$preview/work/kuspad-plus-plus" sample.cpp
+        python3 - "$sscfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<'MISMATCHEOF'
+import re, sys
+path = sys.argv[1]
+text = open(path, encoding='utf-8').read()
+# The exact acceptance mismatch: the light slot names a theme while the
+# selection key is absent entirely.
+text = re.sub(r'(?m)^ThemeFile=.*\n', '', text)
+if 'LightThemeName=' in text:
+    text = re.sub(r'(?m)^LightThemeName=.*$', 'LightThemeName=Obsidian.xml', text)
+elif '[DarkMode]' in text:
+    text = text.replace('[DarkMode]\n', '[DarkMode]\nMode=0\nLightThemeName=Obsidian.xml\n', 1)
+else:
+    text = '[DarkMode]\nMode=0\nLightThemeName=Obsidian.xml\n\n' + text
+if 'Mode=' not in text.split('[DarkMode]')[-1].split('[')[0]:
+    text = text.replace('LightThemeName=Obsidian.xml', 'Mode=0\nLightThemeName=Obsidian.xml', 1)
+open(path, 'w', encoding='utf-8').write(text)
+MISMATCHEOF
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$sscfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=slot-session \
+            "$preview/work/kuspad-plus-plus"
     done
     exit 0
 fi

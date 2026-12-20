@@ -37,6 +37,16 @@ void schedule()
 					StyleProbe::themeSlotsStage(*window);
 				else if (stage == "theme-slots2")
 					StyleProbe::themeSlotsRestart(*window);
+				else if (stage == "flags-parallel")
+					StyleProbe::flagsParallelStage(*window);
+				else if (stage == "flags-conflict-bytes")
+					StyleProbe::flagsConflictBytesStage(*window);
+				else if (stage == "palette-defer")
+					StyleProbe::paletteDeferStage(*window);
+				else if (stage == "slot-session-seed")
+					StyleProbe::slotSessionSeed(*window);
+				else if (stage == "slot-session")
+					StyleProbe::slotSessionVerify(*window);
 				else
 					StyleProbe::setup(*window);
 				QApplication::processEvents();

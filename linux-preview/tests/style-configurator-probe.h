@@ -953,6 +953,185 @@ inline void themeSlotsRestart(QMainWindow &window)
 	std::fprintf(stderr, "PASS theme slot restart\n");
 }
 
+// --- 79d: parallel instances and the exact write discipline ---
+
+// Insert keys into the [Style] section of the ini bytes the way a parallel
+// instance's commit would land them — preserving everything already there.
+inline void seedIniStyleKeys(const QString &path, const QByteArray &keys)
+{
+	QByteArray bytes;
+	{
+		QFile file(path);
+		if (file.open(QIODevice::ReadOnly))
+			bytes = file.readAll();
+	}
+	if (bytes.contains("[Style]"))
+		bytes.replace("[Style]\n", QByteArray("[Style]\n") + keys);
+	else
+		bytes.append("[Style]\n" + keys);
+	writeFile(path, bytes);
+	// Qt detects external modifications through the file metadata — give the
+	// mtime a chance to differ from the writer the test emulates.
+	QThread::msleep(60);
+}
+
+inline void waitEvents(int ms)
+{
+	QEventLoop loop;
+	QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+	loop.exec();
+	QApplication::processEvents();
+}
+
+// Defect 1: the user never touched the flags — a parallel instance's
+// committed fg/bg must survive this instance's Save byte-for-byte.
+inline void flagsParallelStage(QMainWindow &window)
+{
+	auto &page = editor(window);
+	const QString iniPath = styleIniPath();
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		QApplication::processEvents();
+		check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("FFCD22"), "the previewed Obsidian is live");
+		// Instance B commits both flags while this dialog is open. The user
+		// here never toggled anything — the opening snapshot equals the live
+		// state, so not one flag key may be written by the save below.
+		seedIniStyleKeys(iniPath, "GlobalOverride\\fg=true\nGlobalOverride\\bg=true\n");
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(!dialog.isVisible(), "the clean save succeeds with the parallel commit present");
+	});
+	QApplication::processEvents();
+	flushSettings();
+	const QByteArray ini = fileBytes(iniPath);
+	check(ini.contains("GlobalOverride\\fg=true") && ini.contains("GlobalOverride\\bg=true"),
+		"the parallel instance's fg/bg survive the untouched-flag save");
+	check(!ini.contains("GlobalOverride\\fg=false") && !ini.contains("GlobalOverride\\bold"),
+		"no untouched key was ever serialized — neither clobbered false nor invented presence");
+	check(ini.contains("Obsidian.xml"), "the theme selection itself persisted normally");
+	std::fprintf(stderr, "PASS parallel flags preserved\n");
+}
+
+// Defect 2: a conflicted save leaves the ini BYTE-IDENTICAL — including the
+// foreign boolean spelling italic=1, which a rewrite could never reproduce.
+inline void flagsConflictBytesStage(QMainWindow &window)
+{
+	const QString iniPath = styleIniPath();
+	flushSettings();
+	waitEvents(100);
+	flushSettings();
+	const QByteArray iniBefore = fileBytes(iniPath);
+	check(iniBefore.contains("GlobalOverride\\italic=1"), "the fixture carries the foreign italic=1 spelling");
+	const QString foreignPath = QFileInfo(iniPath).absolutePath() + QStringLiteral("/stylers.xml");
+	QByteArray foreignBytes;
+	{
+		QFile installed(QCoreApplication::applicationDirPath() + QStringLiteral("/stylers.xml"));
+		check(installed.open(QIODevice::ReadOnly), "read installed default theme for the foreign fixture");
+		foreignBytes = installed.readAll() + "\n<!-- foreign -->\n";
+	}
+	bool refusalSeen = false;
+	withDialog(window, [&](QDialog &dialog) {
+		chooseStyle(dialog, QString(), QStringLiteral("Global override"));
+		dialog.findChild<QCheckBox *>(QStringLiteral("overrideForceForeground"))->setChecked(true);
+		QApplication::processEvents();
+		writeFile(foreignPath, foreignBytes);
+		QTimer::singleShot(120, [&] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			check(box, "the conflicted save shows its refusal");
+			box->button(QMessageBox::Ok)->click();
+			refusalSeen = true;
+		});
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(refusalSeen, "the conflict warning was answered");
+		check(dialog.isVisible(), "the refused save keeps the dialog open");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	QApplication::processEvents();
+	const QByteArray iniAfter = fileBytes(iniPath);
+	check(iniAfter == iniBefore, "the conflicted save never touched the ini at all — byte-identical profile");
+	check(fileBytes(foreignPath) == foreignBytes, "the foreign XML is byte-identical after Cancel");
+	std::fprintf(stderr, "PASS conflict leaves ini byte-identical\n");
+}
+
+// Defect 3: a desktop palette flip must not destroy the live theme preview
+// of the modal configurator — the editor keeps the previewed theme while
+// the dialog is open, and the deferred mode reapplication resolves after.
+inline QPalette darkDesktopPalette()
+{
+	QPalette palette;
+	palette.setColor(QPalette::Window, QColor(0x11, 0x11, 0x11));
+	palette.setColor(QPalette::WindowText, Qt::white);
+	palette.setColor(QPalette::Base, QColor(0x19, 0x19, 0x19));
+	palette.setColor(QPalette::Text, Qt::white);
+	palette.setColor(QPalette::Button, QColor(0x11, 0x11, 0x11));
+	palette.setColor(QPalette::ButtonText, Qt::white);
+	return palette;
+}
+
+inline void paletteDeferStage(QMainWindow &window)
+{
+	auto &page = editor(window);
+	const int defaultFore = int(page.send(SCI_STYLEGETFORE, 4));
+	check(defaultFore != xmlColour("FFCD22"), "the fixture starts on the default theme");
+	const QPalette before = qApp->palette();
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		QApplication::processEvents();
+		check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("FFCD22"), "the Obsidian preview is live");
+		// The simulated desktop flip: the palette the platform would push.
+		// The pinned Light mode answers by re-applying its light palette —
+		// but the editor theme is the dialog's preview and must NOT move.
+		qApp->setPalette(darkDesktopPalette());
+		waitEvents(500);
+		check(int(page.send(SCI_STYLEGETFORE, 4)) == xmlColour("FFCD22"),
+			"the preview survives the desktop palette flip — no silent revert while the dialog is open");
+		check(qApp->palette().color(QPalette::Window).lightness() >= 128,
+			"the pinned Light palette is re-applied over the dark flip — the mode machinery still answered");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	waitEvents(200);
+	check(int(page.send(SCI_STYLEGETFORE, 4)) == defaultFore, "after Cancel the deferred reapplication settles on the default theme");
+
+	// The Save half: the same flip during a preview that is then SAVED keeps
+	// the theme — the deferred reapplication finds the slot consistent.
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		QApplication::processEvents();
+		qApp->setPalette(darkDesktopPalette());
+		waitEvents(500);
+		check(int(page.send(SCI_STYLEGETFORE, 4)) == xmlColour("FFCD22"), "the preview survives the flip on the save path too");
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(!dialog.isVisible(), "the save succeeds");
+	});
+	waitEvents(200);
+	check(int(page.send(SCI_STYLEGETFORE, 4)) == xmlColour("FFCD22"), "the saved theme stays active through the deferred reapplication");
+	(void)before;
+	std::fprintf(stderr, "PASS palette flip defers under the modal configurator\n");
+}
+
+// --- 79d: session restore under the mode-slot mismatch ---
+inline void slotSessionSeed(QMainWindow &window)
+{
+	// Nothing to prove here but a clean shutdown: the session snapshot must
+	// be written by the normal exit path, so the next launch restores it.
+	auto &page = editor(window);
+	check(page.send(SCI_GETLENGTH) > 0, "the seed document is open");
+	std::fprintf(stderr, "PASS slot session seed\n");
+	QTimer::singleShot(200, &window, &QWidget::close);
+}
+
+inline void slotSessionVerify(QMainWindow &window)
+{
+	auto &page = editor(window);
+	check(page.send(SCI_GETLENGTH) > 0, "the session document was restored under the mismatched slot");
+	check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("FFCD22"),
+		QStringLiteral("the restored session document carries the light-slot Obsidian theme, got %1").arg(page.send(SCI_STYLEGETFORE, 4), 0, 16));
+	std::fprintf(stderr, "PASS slot session restore\n");
+	QTimer::singleShot(200, &window, &QWidget::close);
+}
+
 inline void setup(QMainWindow &window)
 {
 	const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";

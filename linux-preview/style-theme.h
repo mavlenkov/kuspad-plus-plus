@@ -358,7 +358,64 @@ struct Store
 
 	enum class SaveFailure { none, conflict, locked, write };
 
+	QString lockFilePath() const { return profileDir + QStringLiteral("/style-themes-write.lock"); }
+
+	// The baseline conflict half of the save, runnable on its own BEFORE any
+	// ini write happens: a conflict detected here means the whole user intent
+	// is refused with the profile still byte-identical — no rollback of the
+	// override flags is ever needed. The caller must hold the write lock.
+	bool checkSaveBaseline(const QString &themeName, QString *error = nullptr, SaveFailure *failure = nullptr)
+	{
+		const auto fail = [&](SaveFailure kind, const QString &reason) {
+			if (failure)
+				*failure = kind;
+			if (error)
+				*error = reason;
+			return false;
+		};
+		if (failure)
+			*failure = SaveFailure::none;
+		const QString target = saveTargetFor(themeName);
+		const TargetRevision current = readTargetRevision(target);
+		auto baseline = _saveRevisions.constFind(target);
+		if (baseline == _saveRevisions.constEnd())
+			return fail(SaveFailure::conflict, QStringLiteral("no trusted style theme baseline was captured"));
+		if (!sameTargetRevision(current, baseline.value()) || current.symlink ||
+			(current.exists && (!current.regular || !current.readable)))
+			return fail(SaveFailure::conflict, QStringLiteral("style theme XML changed externally; it was left unchanged"));
+		return true;
+	}
+
 	bool saveActive(const QString &themeName, QString *error = nullptr, SaveFailure *failure = nullptr)
+	{
+		// Coordinating instances serialize the small compare/write/publish
+		// critical section. An instance whose baseline was written by another
+		// instance then fails the byte comparison instead of overwriting it.
+		// The lock lives in the always-created profile root rather than beside
+		// the target: themes/ may legitimately be absent before the first save
+		// of an installed bank theme, and creating it must remain part of the
+		// protected critical section.
+		QLockFile lock(lockFilePath());
+		if (!lock.tryLock(500))
+		{
+			const bool permission = lock.error() == QLockFile::PermissionError;
+			if (failure)
+				*failure = permission ? SaveFailure::write : SaveFailure::locked;
+			if (error)
+				*error = permission ? QStringLiteral("theme profile is not writable")
+					: QStringLiteral("another style theme writer is active");
+			return false;
+		}
+		return saveActiveLocked(themeName, error, failure);
+	}
+
+	// The critical section itself. The caller serializes it — either through
+	// saveActive above or through the wider Save & Close lock of the style
+	// configurator, which spans the override-flag write, this publish and any
+	// rollback as ONE critical section. It must never re-acquire the lock:
+	// QLockFile is not re-entrant even inside one process (verified: a second
+	// tryLock in the same process fails).
+	bool saveActiveLocked(const QString &themeName, QString *error = nullptr, SaveFailure *failure = nullptr)
 	{
 		const auto fail = [&](SaveFailure kind, const QString &reason) {
 			if (failure)
@@ -371,29 +428,10 @@ struct Store
 			*failure = SaveFailure::none;
 		const QString target = saveTargetFor(themeName);
 
-		// Coordinating instances serialize the small compare/write/publish
-		// critical section. An instance whose baseline was written by another
-		// instance then fails the byte comparison instead of overwriting it.
-		// The lock lives in the always-created profile root rather than beside
-		// the target: themes/ may legitimately be absent before the first save
-		// of an installed bank theme, and creating it must remain part of the
-		// protected critical section.
-		QLockFile lock(profileDir + QStringLiteral("/style-themes-write.lock"));
-		if (!lock.tryLock(500))
-		{
-			const bool permission = lock.error() == QLockFile::PermissionError;
-			return fail(permission ? SaveFailure::write : SaveFailure::locked, permission
-				? QStringLiteral("theme profile is not writable")
-				: QStringLiteral("another style theme writer is active"));
-		}
-
-		const TargetRevision current = readTargetRevision(target);
+		if (!checkSaveBaseline(themeName, error, failure))
+			return false;
+		// The preflight just proved the baseline exists and still matches.
 		auto baseline = _saveRevisions.constFind(target);
-		if (baseline == _saveRevisions.constEnd())
-			return fail(SaveFailure::conflict, QStringLiteral("no trusted style theme baseline was captured"));
-		if (!sameTargetRevision(current, baseline.value()) || current.symlink ||
-			(current.exists && (!current.regular || !current.readable)))
-			return fail(SaveFailure::conflict, QStringLiteral("style theme XML changed externally; it was left unchanged"));
 
 		const QByteArray output = active.document.toString(2).toUtf8();
 		const QFileInfo targetInfo(target);
@@ -614,19 +652,27 @@ struct GlobalOverrideIniState
 	std::array<bool, 7> present{};
 };
 
-// The pre-save truth is parsed from the file BYTES, never the QSettings
-// cache: the cache is blind to a concurrent instance rewriting the profile,
-// and a rollback built from it would restore values that are not on the
-// disk anymore — a clobber of foreign parallel edits of its own.
-inline GlobalOverrideIniState captureGlobalOverrideIni()
+// Qt boolean semantics for ini scalars, verified empirically against
+// QSettings itself: false ONLY for an empty value, a case-insensitive
+// "false" or the exact "0" — everything else ("1", "yes", "00", arbitrary
+// text) reads back true. A hand-rolled == "true" test misreads every
+// foreign-written true as false and the rollback then DESTROYS it.
+inline bool qtIniBoolean(const QByteArray &value)
 {
-	const QSettings probe(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+	const QByteArray trimmed = value.trimmed();
+	if (trimmed.isEmpty() || trimmed == "0" || trimmed.toLower() == "false")
+		return false;
+	return true;
+}
+
+// The section-aware parser shared by capture and verification: keys are
+// matched strictly inside [Style] — a foreign section mentioning the same
+// names never counts as the real setting.
+inline GlobalOverrideIniState parseGlobalOverrideIniBytes(const QByteArray &bytes)
+{
 	GlobalOverrideIniState state;
-	QFile file(probe.fileName());
-	if (!file.open(QIODevice::ReadOnly))
-		return state;
 	bool inStyle = false;
-	const QList<QByteArray> lines = file.readAll().split('\n');
+	const QList<QByteArray> lines = bytes.split('\n');
 	for (const QByteArray &raw : lines)
 	{
 		const QByteArray line = raw.trimmed();
@@ -643,61 +689,97 @@ inline GlobalOverrideIniState captureGlobalOverrideIni()
 			if (line.startsWith(needle))
 			{
 				state.present[i] = true;
-				assignGlobalOverride(state.values, i, line.mid(needle.size()).trimmed() == "true");
+				assignGlobalOverride(state.values, i, qtIniBoolean(line.mid(needle.size())));
 			}
 		}
 	}
 	return state;
 }
 
-// Returns false when the profile refused the write — the caller must not
-// pretend the flags were saved: the original never has a silent success
-// either, its config write failure surfaces at the same point.
-inline bool writeGlobalOverrideFlags(const GlobalOverride &flags)
-{
-	QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
-	for (int i = 0; i < 7; ++i)
-		settings.setValue(globalOverrideKey(globalOverrideKeyNames[i]), globalOverrideMember(flags, i));
-	settings.sync();
-	return settings.status() == QSettings::NoError;
-}
-
-// Best-effort exact restore of a captured state: present keys go back to
-// their values, absent keys are removed again. Crucially this mutates the
-// SAME cache any later QSettings flush writes from, so values the disk
-// refused can never resurrect when the permissions come back.
-inline bool restoreGlobalOverrideIni(const GlobalOverrideIniState &state)
-{
-	QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
-	for (int i = 0; i < 7; ++i)
-	{
-		const QString key = globalOverrideKey(globalOverrideKeyNames[i]);
-		if (state.present[i])
-			settings.setValue(key, globalOverrideMember(state.values, i));
-		else
-			settings.remove(key);
-	}
-	settings.sync();
-	return settings.status() == QSettings::NoError;
-}
-
-// The honest verification reads the file bytes and parses them directly —
-// never the shared QSettings cache, which reports even values the disk
-// refused. Qt serializes the nested keys as GlobalOverride\fg=true under
-// [Style]; anything else means the write did not land.
-inline bool verifyGlobalOverrideOnDisk(const GlobalOverride &flags)
+// The pre-save truth is parsed from the file BYTES, never the QSettings
+// cache: the cache is blind to a concurrent instance rewriting the profile,
+// and a rollback built from it would restore values that are not on the
+// disk anymore — a clobber of foreign parallel edits of its own.
+inline QByteArray readSettingsBytes()
 {
 	const QSettings probe(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
 	QFile file(probe.fileName());
 	if (!file.open(QIODevice::ReadOnly))
-		return false;
-	const QByteArray bytes = file.readAll();
+		return {};
+	return file.readAll();
+}
+
+inline GlobalOverrideIniState captureGlobalOverrideIni()
+{
+	return parseGlobalOverrideIniBytes(readSettingsBytes());
+}
+
+using GlobalOverrideMask = std::array<bool, 7>;
+
+inline GlobalOverrideMask globalOverrideDiffMask(const GlobalOverride &a, const GlobalOverride &b)
+{
+	GlobalOverrideMask mask{};
 	for (int i = 0; i < 7; ++i)
-	{
-		const QByteArray needle = QByteArray("GlobalOverride\\") + globalOverrideKeyNames[i] + (globalOverrideMember(flags, i) ? "=true" : "=false");
-		if (!bytes.contains(needle))
+		mask[i] = globalOverrideMember(a, i) != globalOverrideMember(b, i);
+	return mask;
+}
+
+inline bool globalOverrideMaskAny(const GlobalOverrideMask &mask)
+{
+	for (bool bit : mask)
+		if (bit)
+			return true;
+	return false;
+}
+
+// Writes ONLY the masked keys — the ones the user actually changed inside
+// their own dialog. Untouched keys are never serialized, so values a
+// parallel instance committed meanwhile survive exactly as they are.
+// Returns false when the profile refused the write — the caller must not
+// pretend the flags were saved.
+inline bool writeGlobalOverrideKeys(const GlobalOverride &flags, const GlobalOverrideMask &mask)
+{
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+	for (int i = 0; i < 7; ++i)
+		if (mask[i])
+			settings.setValue(globalOverrideKey(globalOverrideKeyNames[i]), globalOverrideMember(flags, i));
+	settings.sync();
+	return settings.status() == QSettings::NoError;
+}
+
+// Best-effort exact restore of the masked keys of a captured state: present
+// keys go back to their values, absent keys are removed again. Crucially
+// this mutates the SAME cache any later QSettings flush writes from, so
+// values the disk refused can never resurrect when the permissions return.
+inline bool restoreGlobalOverrideKeys(const GlobalOverrideIniState &state, const GlobalOverrideMask &mask)
+{
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+	for (int i = 0; i < 7; ++i)
+		if (mask[i])
+		{
+			const QString key = globalOverrideKey(globalOverrideKeyNames[i]);
+			if (state.present[i])
+				settings.setValue(key, globalOverrideMember(state.values, i));
+			else
+				settings.remove(key);
+		}
+	settings.sync();
+	return settings.status() == QSettings::NoError;
+}
+
+// The honest verification parses the file bytes with the same section-aware
+// parser — never the shared QSettings cache, which reports even values the
+// disk refused, and never a bare substring, which a foreign section could
+// satisfy. Only the masked keys are checked.
+inline bool verifyGlobalOverrideOnDisk(const GlobalOverride &flags, const GlobalOverrideMask &mask)
+{
+	const QByteArray bytes = readSettingsBytes();
+	if (bytes.isEmpty())
+		return false;
+	const auto disk = parseGlobalOverrideIniBytes(bytes);
+	for (int i = 0; i < 7; ++i)
+		if (mask[i] && (!disk.present[i] || globalOverrideMember(disk.values, i) != globalOverrideMember(flags, i)))
 			return false;
-	}
 	return true;
 }
 
