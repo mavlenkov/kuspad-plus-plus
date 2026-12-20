@@ -1687,6 +1687,13 @@ TYPEEOF
         mkdir -p "$qrcfg/kuspad-plus-plus/themes"
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$qrcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=override-quoted-rollback \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 79i: capture honesty — unreadable refuses, empty means no keys.
+        chcfg="$case_dir/stylecfg-capture-$language"
+        mkdir -p "$chcfg/kuspad-plus-plus"
+        printf '[Style]\nprobeSeed=1\n' > "$chcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$chcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=selection-capture \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
     done
     exit 0
 fi

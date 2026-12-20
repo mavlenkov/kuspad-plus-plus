@@ -258,12 +258,24 @@ inline const QString &settingsFilePath()
 	return path;
 }
 
-inline QByteArray readSettingsBytes()
+// The ONE safe read of the real ini: the outcome is trustworthy or the
+// call fails — never a confusion of an unreadable file with an empty one.
+// An absent file is a success with empty bytes (the first save creates
+// it), and so is an empty readable one; an existing file — a dangling
+// symlink included — is owed a successful open AND a clean readAll, with
+// file.error() == NoError verified exactly like readTargetRevision.
+inline bool readSettingsBytesSafely(QByteArray *bytes)
 {
-	QFile file(settingsFilePath());
+	bytes->clear();
+	const QString path = settingsFilePath();
+	const QFileInfo info(path);
+	if (!info.exists() && !info.isSymLink())
+		return true;
+	QFile file(path);
 	if (!file.open(QIODevice::ReadOnly))
-		return {};
-	return file.readAll();
+		return false;
+	*bytes = file.readAll();
+	return file.error() == QFileDevice::NoError;
 }
 
 // The persisted theme selection owes the same honesty as the override
@@ -277,7 +289,9 @@ inline QByteArray readSettingsBytes()
 inline bool readIniValueFromDisk(const QString &key, QString *value, bool *present)
 {
 	*present = false;
-	const QByteArray bytes = readSettingsBytes();
+	QByteArray bytes;
+	if (!readSettingsBytesSafely(&bytes))
+		return false;
 	// An empty readable ini is not a read failure — it is simply a profile
 	// without any keys yet.
 	if (bytes.isEmpty())
@@ -353,17 +367,23 @@ struct ThemeSelectionIniState
 	QString value;
 };
 
-inline ThemeSelectionIniState captureThemeSelectionIni()
+// The success is returned apart from the state: when the capture itself
+// fails, the state is NOTHING — neither a present key nor a trusted
+// absence — and the caller must neither write nor roll back from it:
+// scrubbing towards a fabricated absence could delete the real ThemeFile.
+inline bool captureThemeSelectionIni(ThemeSelectionIniState *state)
 {
-	ThemeSelectionIniState state;
+	*state = ThemeSelectionIniState();
 	QString value;
 	bool present = false;
-	if (readIniValueFromDisk(QLatin1String(settingsKey), &value, &present) && present)
+	if (!readIniValueFromDisk(QLatin1String(settingsKey), &value, &present))
+		return false;
+	if (present)
 	{
-		state.present = true;
-		state.value = value;
+		state->present = true;
+		state->value = value;
 	}
-	return state;
+	return true;
 }
 
 inline bool verifyThemeSelectionOnDisk(const QString &target)
@@ -661,7 +681,15 @@ struct Store
 		// readable. Nothing else is captured because nothing else is touched:
 		// foreign keys, typed values, parallel edits all stay exactly as they
 		// are, before and after any rollback.
-		const ThemeSelectionIniState priorSelection = captureThemeSelectionIni();
+		ThemeSelectionIniState priorSelection;
+		if (!captureThemeSelectionIni(&priorSelection))
+		{
+			// The preflight proved the file readable moments ago, so the disk
+			// worsened in between. Neither the write nor a rollback of a
+			// snapshot that does not exist may happen — and the published XML
+			// is reported exactly for what it is.
+			return fail(SaveFailure::selection, QStringLiteral("the theme XML was published, but the selection could not be persisted"));
+		}
 		bool selectionOk;
 		{
 			QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
@@ -868,15 +896,9 @@ inline bool readGlobalOverrideIniState(const QByteArray &bytes, GlobalOverrideIn
 // the absence of keys. An absent or empty readable ini means no keys.
 inline bool captureGlobalOverrideIni(GlobalOverrideIniState *state)
 {
-	const QString path = settingsFilePath();
 	QByteArray bytes;
-	if (QFileInfo::exists(path))
-	{
-		QFile file(path);
-		if (!file.open(QIODevice::ReadOnly))
-			return false;
-		bytes = file.readAll();
-	}
+	if (!readSettingsBytesSafely(&bytes))
+		return false;
 	return readGlobalOverrideIniState(bytes, state);
 }
 

@@ -1561,6 +1561,92 @@ inline void overrideQuotedRollbackStage(QMainWindow &window)
 	std::fprintf(stderr, "PASS override quoted false rollback\n");
 }
 
+// --- 79i: capture honesty — a read error is never a trusted absence ---
+// The capture functions are exercised against the real profile ini in its
+// three truthful states: unreadable (the capture MUST fail — writing or
+// rolling back from it could delete the real ThemeFile), empty-but-readable
+// (a success without any keys) and populated (exact values back).
+inline void selectionCaptureStage(QMainWindow &window)
+{
+	const QString iniPath = styleIniPath();
+	flushSettings();
+	waitEvents(100);
+	flushSettings();
+	const QByteArray original = fileBytes(iniPath);
+	const auto restore = [&] {
+		QFile::setPermissions(iniPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+		QFile out(iniPath);
+		if (out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+		{
+			out.write(original);
+			out.close();
+		}
+	};
+	// 1. Unreadable in place of empty: both captures refuse.
+	check(QFile::setPermissions(iniPath, QFileDevice::Permissions()), "make the ini unreadable");
+	{
+		NppStyleTheme::ThemeSelectionIniState selection;
+		selection.present = true; // poison: a refused capture must not confirm anything
+		check(!NppStyleTheme::captureThemeSelectionIni(&selection),
+			"the selection capture REFUSES an unreadable ini — never a fabricated absence");
+		check(!selection.present && selection.value.isEmpty(), "the refused capture state is nothing");
+		NppStyleTheme::GlobalOverrideIniState flags;
+		check(!NppStyleTheme::captureGlobalOverrideIni(&flags),
+			"the override capture REFUSES an unreadable ini too");
+	}
+	// 2. Empty but readable: success, and no keys exist.
+	restore();
+	{
+		QFile out(iniPath);
+		check(out.open(QIODevice::WriteOnly | QIODevice::Truncate), "truncate the ini to empty");
+		out.close();
+	}
+	{
+		NppStyleTheme::ThemeSelectionIniState selection;
+		check(NppStyleTheme::captureThemeSelectionIni(&selection), "an empty readable ini captures successfully");
+		check(!selection.present, "an empty readable ini means NO selection key — absence is honest here");
+		NppStyleTheme::GlobalOverrideIniState flags;
+		check(NppStyleTheme::captureGlobalOverrideIni(&flags), "an empty readable ini captures the flags successfully");
+		bool any = false;
+		for (bool bit : flags.present)
+			any = any || bit;
+		check(!any, "an empty readable ini means NO override keys");
+	}
+	// 3. Populated: exact values back through Qt semantics.
+	{
+		QFile out(iniPath);
+		check(out.open(QIODevice::WriteOnly | QIODevice::Truncate), "open the ini for the populated fixture");
+		out.write("[Style]\nThemeFile=/tmp/x.xml\nGlobalOverride\\fg=false\n");
+		out.close();
+	}
+	{
+		NppStyleTheme::ThemeSelectionIniState selection;
+		check(NppStyleTheme::captureThemeSelectionIni(&selection) && selection.present
+			&& selection.value == QStringLiteral("/tmp/x.xml"), "the populated selection captures exactly");
+		NppStyleTheme::GlobalOverrideIniState flags;
+		check(NppStyleTheme::captureGlobalOverrideIni(&flags) && flags.present[0]
+			&& !NppStyleTheme::globalOverrideMember(flags.values, 0), "the populated flag captures as present false");
+	}
+	restore();
+	// 4. End-to-end on the empty available ini: the save succeeds through it.
+	{
+		QFile out(iniPath);
+		check(out.open(QIODevice::WriteOnly | QIODevice::Truncate), "truncate the ini for the end-to-end save");
+		out.close();
+	}
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		QApplication::processEvents();
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(!dialog.isVisible(), "the save succeeds through the empty available ini");
+	});
+	QApplication::processEvents();
+	flushSettings();
+	check(fileBytes(iniPath).contains("Obsidian.xml"), "the selection persisted into the empty available ini");
+	std::fprintf(stderr, "PASS selection capture honesty\n");
+}
+
 inline void setup(QMainWindow &window)
 {
 	const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";
