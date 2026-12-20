@@ -437,11 +437,20 @@ def main(exercise=exercise, probe_source=preview / "tests/sessions.cpp", scratch
         subprocess.run([preview / "run.sh", "--build-only"], env=env, check=True)
         scintilla = preview.parent / "scintilla"
         probe = root / "libsession-probe.so"
+        test_flags = subprocess.run(["pkg-config", "--cflags", "--libs", "Qt6Test"],
+                                    capture_output=True, text=True, check=True, env=env).stdout.split()
         subprocess.run(["c++", "-std=c++17", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
                         "-I" + str(scintilla / "qt/ScintillaEditBase"), "-I" + str(scintilla / "include"),
                         "-I" + str(scintilla / "src"), "-I" + str(preview.parent / "lexilla/include"),
+                        "-I" + str(preview.parent / "lexilla/lexlib"),
                         "-I" + str(preview.parent / "PowerEditor/src"),
-                        probe_source, "@" + str(work / "qt-widgets.flags"),
+                        # Probe sources that pull the style-configurator chain
+                        # reach generated headers (language-data.inc & co) in
+                        # work/ and the bridge headers in preview/, and the
+                        # probe header uses QTest — exactly the include and
+                        # library set documents.sh compiles probes with.
+                        "-I" + str(preview), "-I" + str(work),
+                        probe_source, "@" + str(work / "qt-widgets.flags"), *test_flags,
                         "-o", probe], env=env, check=True)
         display = None
         try:

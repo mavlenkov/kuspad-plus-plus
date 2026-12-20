@@ -1134,6 +1134,7 @@ def main():
         subprocess.run(["c++", "-std=c++17", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
                         "-I" + str(scintilla / "qt/ScintillaEditBase"), "-I" + str(scintilla / "include"),
                         "-I" + str(scintilla / "src"), "-I" + str(preview.parent / "lexilla/include"),
+                        "-I" + str(preview.parent / "lexilla/lexlib"),
                         "-I" + str(preview.parent / "PowerEditor/src"),
                         str(preview / "tests/multi-instance.cpp"), "@" + str(work / "qt-widgets.flags"),
                         "-o", probe], env=env, check=True)

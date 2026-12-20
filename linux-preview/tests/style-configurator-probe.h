@@ -2278,31 +2278,7 @@ inline void transparencyDesktopStage(QMainWindow &window)
 		};
 		// The harness measures the style list viewport region separately —
 		// the acceptance failure of the first attempt was exactly that
-		// viewport staying opaque while everything else faded. Coordinates
-		// are reported RELATIVE to the dialog client origin, never global:
-		// on wayland the client fundamentally cannot know where the
-		// compositor placed its window (mapToGlobal measures garbage —
-		// verified: the captured pixels at the "global" rect were the
-		// server-side titlebar). The harness locates the client area in
-		// the capture itself from the state-diff bounding box and applies
-		// this relative offset.
-		auto *list = dialog.findChild<QListWidget *>(QStringLiteral("styleList"));
-		check(list, "desktop style list exists");
-		const QPoint listRel = list->viewport()->mapTo(&dialog, QPoint(0, 0));
-		writeFile(sync + QStringLiteral("/listrect"), QByteArray::number(listRel.x()) + ' '
-			+ QByteArray::number(listRel.y()) + ' '
-			+ QByteArray::number(list->viewport()->width()) + ' '
-			+ QByteArray::number(list->viewport()->height()));
-		// The xcb capture is the X server root itself and X11 clients know
-		// their real global position — there the harness uses these
-		// coordinates directly instead of the diff-bbox anchor, because on
-		// xcb the frame and titlebar fade together with the client area and
-		// the bbox is wider than the client area by exactly the decoration.
-		const QPoint listGlobal = list->viewport()->mapToGlobal(QPoint(0, 0));
-		writeFile(sync + QStringLiteral("/listrect-global"), QByteArray::number(listGlobal.x()) + ' '
-			+ QByteArray::number(listGlobal.y()) + ' '
-			+ QByteArray::number(list->viewport()->width()) + ' '
-			+ QByteArray::number(list->viewport()->height()));
+		// viewport staying opaque while everything else faded.
 		// The transparency toggle must happen on an ALREADY-PAINTED dialog:
 		// clicking inside the same event cycle as the initial show would make
 		// the very first flush carry the effect and hide the entire class of
@@ -2310,6 +2286,28 @@ inline void transparencyDesktopStage(QMainWindow &window)
 		// read the dialog first and click the checkbox seconds later.
 		QTest::qWait(700);
 		QApplication::processEvents();
+		// Geometry is reported only now — after the window has actually
+		// stabilized in its final compositor position, right before the
+		// first capture. Reporting earlier would bake in the pre-layout
+		// placement. The xcb capture is the X server root itself and X11
+		// clients know their real global position — there the harness uses
+		// the global coordinates directly instead of the diff-bbox anchor,
+		// because on xcb the frame and titlebar fade together with the
+		// client area and the bbox is wider than the client area by exactly
+		// the decoration. Wayland clients cannot know their position, so
+		// the dialog-relative rect is the only meaningful one there.
+		auto *list = dialog.findChild<QListWidget *>(QStringLiteral("styleList"));
+		check(list, "desktop style list exists");
+		const QPoint listRel = list->viewport()->mapTo(&dialog, QPoint(0, 0));
+		writeFile(sync + QStringLiteral("/listrect"), QByteArray::number(listRel.x()) + ' '
+			+ QByteArray::number(listRel.y()) + ' '
+			+ QByteArray::number(list->viewport()->width()) + ' '
+			+ QByteArray::number(list->viewport()->height()));
+		const QPoint listGlobal = list->viewport()->mapToGlobal(QPoint(0, 0));
+		writeFile(sync + QStringLiteral("/listrect-global"), QByteArray::number(listGlobal.x()) + ' '
+			+ QByteArray::number(listGlobal.y()) + ' '
+			+ QByteArray::number(list->viewport()->width()) + ' '
+			+ QByteArray::number(list->viewport()->height()));
 		phase(QStringLiteral("transparent-ready"), QStringLiteral("captured-transparent"), [&] {
 			slider->setValue(100);
 			box->setChecked(true);

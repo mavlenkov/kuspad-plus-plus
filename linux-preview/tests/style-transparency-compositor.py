@@ -287,19 +287,21 @@ def scenario(root, tag, probe_so, grabber):
               % (tag, med, expected_100), abs(med - expected_100) < 0.12,
               trans_summary((p05, med, p95)))
         check("%s fade uniform in both tails: spread p95-p05 %.2f narrow" % (tag, p95 - p05),
-              (p95 - p05) < 0.22 and abs(p05 - expected_100) < 0.2,
+              (p95 - p05) < 0.22 and abs(p05 - expected_100) < 0.2 and abs(p95 - expected_100) < 0.2,
               trans_summary((p05, med, p95)))
         w05, wmed, w95 = surface_transmittance(captures["weak"], captures["opaque"])
         expected_20 = 1.0 - 20.0 / 255.0
         check("%s fade level correct at slider 20: transmittance median %.2f (expected %.2f), uniform in both tails"
               % (tag, wmed, expected_20),
-              abs(wmed - expected_20) < 0.12 and (w95 - w05) < 0.22 and abs(w05 - expected_20) < 0.2 and wmed > med + 0.15,
+              abs(wmed - expected_20) < 0.12 and (w95 - w05) < 0.22 and abs(w05 - expected_20) < 0.2
+              and abs(w95 - expected_20) < 0.2 and wmed > med + 0.15,
               trans_summary((w05, wmed, w95)))
         s05, smed, s95 = surface_transmittance(captures["strong"], captures["opaque"])
         expected_200 = 1.0 - 200.0 / 255.0
         check("%s fade level correct at slider 200: transmittance median %.2f (expected %.2f), uniform in both tails"
               % (tag, smed, expected_200),
-              abs(smed - expected_200) < 0.12 and (s95 - s05) < 0.22 and abs(s05 - expected_200) < 0.2 and smed < med - 0.15,
+              abs(smed - expected_200) < 0.12 and (s95 - s05) < 0.22 and abs(s05 - expected_200) < 0.2
+              and abs(s95 - expected_200) < 0.2 and smed < med - 0.15,
               trans_summary((s05, smed, s95)))
 
         # Dedicated measurement of the style list viewport. The exact
@@ -323,7 +325,11 @@ def scenario(root, tag, probe_so, grabber):
         if listrect_file.exists():
             from PIL import Image, ImageChops
             if tag == "x11":
-                gx, gy, lw, lh = (int(v) for v in (sync / "listrect-global").read_text().split())
+                global_file = sync / "listrect-global"
+                check("x11 style list global geometry reported", global_file.exists(), "")
+                if not global_file.exists():
+                    return
+                gx, gy, lw, lh = (int(v) for v in global_file.read_text().split())
                 lx, ly = gx, gy
             else:
                 rx, ry, lw, lh = (int(v) for v in listrect_file.read_text().split())
@@ -338,6 +344,10 @@ def scenario(root, tag, probe_so, grabber):
             mx, my = int(lw * 0.2), int(lh * 0.2)
             clip = (lx + mx, ly + my, lx + lw - mx, ly + lh - my)
             base_img = Image.open(captures["opaque"]).convert("L")
+            cw, ch = base_img.size
+            check("%s style list rect inside the capture bounds" % tag,
+                  0 <= clip[0] < clip[2] <= cw and 0 <= clip[1] < clip[3] <= ch,
+                  "clip %s capture %dx%d" % (clip, cw, ch))
             bp = base_img.load()
             bright = [bp[x, y] for y in range(clip[1], clip[3], 2) for x in range(clip[0], clip[2], 2)]
             check("%s style list region actually bright in opaque capture (sanity of the rect)"
