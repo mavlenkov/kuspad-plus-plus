@@ -23,9 +23,11 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QSlider>
+#include <QGraphicsOpacityEffect>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <QTabWidget>
+#include <QTest>
 #include <QThread>
 #include <QTimer>
 
@@ -2109,14 +2111,8 @@ inline void transparencyStage(QMainWindow &window)
 		QApplication::processEvents();
 		check(slider->isEnabled(), "slider enabled by the checkbox");
 		auto *languageCombo = dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"));
-		const auto fadedSurfaceAlpha = [&]() -> int {
-			// The palette-alpha implementation is verified directly here: the
-			// language combo is a solid surface control of the dialog, its
-			// Button/Window role must carry the slider's alpha byte while the
-			// caption text roles must stay fully opaque. The pixel truth of
-			// the compositor blending belongs to the real-compositor harness.
-			return languageCombo->palette().color(QPalette::Active, QPalette::Button).alpha();
-		};
+		auto *content = dialog.findChild<QWidget *>(QStringLiteral("styleConfiguratorContent"));
+		check(content, "the single content container exists");
 		const auto effectOpacity = [&](int expected) {
 			if (QGuiApplication::platformName() == QStringLiteral("xcb"))
 			{
@@ -2125,10 +2121,14 @@ inline void transparencyStage(QMainWindow &window)
 				return;
 			}
 			check(dialog.windowOpacity() > 0.99, "wayland path never relies on the no-op windowOpacity");
-			check(qAbs(fadedSurfaceAlpha() - expected) <= 2,
-				QStringLiteral("surface palette alpha follows the slider, got %1 want %2").arg(fadedSurfaceAlpha()).arg(expected));
-			check(languageCombo->palette().color(QPalette::Active, QPalette::ButtonText).alpha() == 255,
-				"caption text stays fully opaque and readable");
+			auto *effect = qobject_cast<QGraphicsOpacityEffect *>(content->graphicsEffect());
+			check(effect, "the uniform fade is one opacity effect on the content container");
+			check(qAbs(effect->opacity() - expected / 255.0) < 0.01,
+				QStringLiteral("effect opacity follows the slider byte, got %1 want %2").arg(effect->opacity()).arg(expected / 255.0));
+			// No palette mutation anywhere: the uniform fade must not touch
+			// per-widget colours — inheritance and child modals stay exact.
+			check(languageCombo->palette().color(QPalette::Active, QPalette::Button).alpha() == 255,
+				"no per-widget palette is mutated by the transparency");
 		};
 		effectOpacity(150);
 
@@ -2166,8 +2166,10 @@ inline void transparencyStage(QMainWindow &window)
 		check(box->isChecked(), "reopened dialog keeps the session checkbox like the persistent original");
 		check(slider->value() == 60, "reopened dialog keeps the session slider position");
 		check(slider->isEnabled(), "reopened slider state consistent");
+		auto *content2 = dialog.findChild<QWidget *>(QStringLiteral("styleConfiguratorContent"));
+		auto *effect2 = content2 ? qobject_cast<QGraphicsOpacityEffect *>(content2->graphicsEffect()) : nullptr;
 		check((QGuiApplication::platformName() == QStringLiteral("xcb") && dialog.windowOpacity() < 0.99)
-			|| qAbs(dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"))->palette().color(QPalette::Active, QPalette::Button).alpha() - 60) <= 2,
+			|| (effect2 && qAbs(effect2->opacity() - 60.0 / 255.0) < 0.01),
 			"transparency reapplies on reopening without any user action");
 
 		// Accessibility while transparent: the editing controls keep working —
@@ -2181,17 +2183,46 @@ inline void transparencyStage(QMainWindow &window)
 		check(bold->isChecked() != wasBold, "font checkbox toggles while transparent");
 		bold->setChecked(wasBold);
 		QApplication::processEvents();
-		check(dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"))->palette().color(QPalette::Active, QPalette::Button).alpha() < 250
-			|| dialog.windowOpacity() < 0.99,
+		auto *content3 = dialog.findChild<QWidget *>(QStringLiteral("styleConfiguratorContent"));
+		check((content3 && content3->graphicsEffect()) || dialog.windowOpacity() < 0.99,
 			"transparency survives interacting with the editing controls");
+
+		// Input while transparent: real key events land in the line edit.
+		auto *ext = dialog.findChild<QLineEdit *>(QStringLiteral("userExt"));
+		check(ext, "user ext edit exists");
+		ext->setFocus();
+		const QString before = ext->text();
+		QTest::keyClicks(ext, QStringLiteral("zz"));
+		check(ext->text().startsWith(before) && ext->text().endsWith(QStringLiteral("zz")),
+			"keyboard input reaches the edit while transparent");
+		for (int i = 0; i < 2; ++i)
+			QTest::keyClick(ext, Qt::Key_Backspace);
+		check(ext->text() == before, "edit restored after the input check");
+
+		// Combo popups and child modals are separate windows of their own:
+		// the dialog fade must never reach them.
+		auto *combo = dialog.findChild<QComboBox *>(QStringLiteral("themeSelect"));
+		combo->showPopup();
+		QApplication::processEvents();
+		QWidget *popup = nullptr;
+		for (auto *top : QApplication::topLevelWidgets())
+			if (top != &dialog && top->isVisible() && top->windowType() == Qt::Popup)
+				popup = top;
+		check(popup, "combo popup opens while transparent");
+		if (popup)
+		{
+			check(!popup->graphicsEffect() && popup->windowOpacity() > 0.99,
+				"the popup window itself is never faded");
+			combo->hidePopup();
+			QApplication::processEvents();
+		}
 
 		// Return to opaque: a plain repaint, nothing of the interface lost.
 		box->setChecked(false);
 		QApplication::processEvents();
 		check(!slider->isEnabled(), "slider disabled again with the checkbox off");
-		check(dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"))->palette().color(QPalette::Active, QPalette::Button).alpha() == 255
-			&& dialog.windowOpacity() > 0.99,
-			"unchecking restores fully opaque original palettes verbatim");
+		check(content3 && !content3->graphicsEffect() && dialog.windowOpacity() > 0.99,
+			"unchecking removes the effect entirely — opaque with no leftover state");
 		check(dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->isEnabled()
 			&& dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"))->isEnabled()
 			&& dialog.findChild<QListWidget *>(QStringLiteral("styleList"))->count() > 0,
@@ -2199,8 +2230,7 @@ inline void transparencyStage(QMainWindow &window)
 		// And back on once more — the round trip is repeatable.
 		box->setChecked(true);
 		QApplication::processEvents();
-		check(dialog.findChild<QComboBox *>(QStringLiteral("languageSelect"))->palette().color(QPalette::Active, QPalette::Button).alpha() < 250
-			|| dialog.windowOpacity() < 0.99,
+		check((content3 && content3->graphicsEffect()) || dialog.windowOpacity() < 0.99,
 			"transparency re-enables after the opaque restore");
 		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
 	});
@@ -2255,6 +2285,11 @@ inline void transparencyDesktopStage(QMainWindow &window)
 		});
 		phase(QStringLiteral("again-ready"), QStringLiteral("captured-again"), [&] {
 			box->setChecked(true);
+		});
+		// Level variability proof: the same dialog at the other end of the
+		// scale must measure measurably MORE opaque in the composited pixels.
+		phase(QStringLiteral("strong-ready"), QStringLiteral("captured-strong"), [&] {
+			slider->setValue(200);
 		});
 		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
 	});

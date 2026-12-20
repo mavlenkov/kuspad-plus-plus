@@ -65,9 +65,15 @@ def compile_tools(root):
 
 
 def start_xvfb(env, procs, root, tag):
-    for _attempt in range(4):
+    """Real retry on transient startup failure: every failed candidate is
+    reaped by its own handle before the next attempt, the isolation violation
+    of a zero display is never retried (it is a refusal, not a transient
+    error), and the final failure carries the actual cause instead of hiding
+    it behind the attempt loop."""
+    last_error = None
+    for attempt in range(4):
         candidate = str(private_desktop.free_display_base())
-        with (root / ("xvfb-%s.log" % tag)).open("w+b") as log:
+        with (root / ("xvfb-%s-%d.log" % (tag, attempt))).open("w+b") as log:
             proc = private_desktop.spawn(
                 ["Xvfb", ":" + candidate, "-displayfd", "1", "-screen", "0", "1280x800x24",
                  "-nolisten", "tcp", "-noreset"],
@@ -79,12 +85,17 @@ def start_xvfb(env, procs, root, tag):
                 raise RuntimeError("no usable nonzero display on displayfd")
             display = ":" + number
             if display in (":0", ":0.0"):
+                private_desktop.stop(proc)
                 raise RuntimeError("refusing zero X display target " + display)
             procs.append(proc)
             return display
-        except BaseException:
+        except RuntimeError as exc:
             private_desktop.stop(proc)
-            raise
+            if "refusing zero" in str(exc):
+                raise
+            last_error = exc
+            continue
+    raise RuntimeError("private Xvfb failed on every attempt, last: %s" % last_error)
 
 
 def grab(env, grabber, display, out):
@@ -138,7 +149,8 @@ def drive_and_capture(env, grabber, display, sync, root, tag, client, log):
     deadline = time.monotonic() + 90
     for phase, ready, ack in (("transparent", "transparent-ready", "captured-transparent"),
                               ("opaque", "opaque-ready", "captured-opaque"),
-                              ("again", "again-ready", "captured-again")):
+                              ("again", "again-ready", "captured-again"),
+                              ("strong", "strong-ready", "captured-strong")):
         while not (sync / ready).exists():
             if client.poll() is not None or time.monotonic() > deadline:
                 raise RuntimeError("client never reached phase %s (%s)" % (phase, tag))
@@ -211,6 +223,55 @@ def scenario(root, tag, probe_so, grabber):
 
         change = image_diff(captures["transparent"], captures["opaque"])
         noise = image_diff(captures["transparent"], captures["again"])
+
+        def surface_transmittance(strong_path, base_path):
+            """Per-pixel transmittance of the bright dialog surfaces toward
+            the black backing: ratio 1 - lum(strong)/lum(base) over the
+            pixels that are bright surfaces in the opaque capture, inside the
+            inner 60% of the state-diff bounding box (the dialog body, never
+            the frame). Returns (median, p75, p95)."""
+            from PIL import Image, ImageChops
+            it = Image.open(strong_path).convert("L")
+            io = Image.open(base_path).convert("L")
+            diff = ImageChops.difference(
+                Image.open(strong_path).convert("RGB"),
+                Image.open(base_path).convert("RGB")).convert("L").point(lambda v: 255 if v > 12 else 0)
+            bbox = diff.getbbox()
+            if not bbox:
+                return 0.0, 0.0, 0.0
+            x0, y0, x1, y1 = bbox
+            mx, my = int((x1 - x0) * 0.2), int((y1 - y0) * 0.2)
+            x0, y0, x1, y1 = x0 + mx, y0 + my, x1 - mx, y1 - my
+            pt, po = it.load(), io.load()
+            ratios = []
+            for y in range(y0, y1, 2):
+                for x in range(x0, x1, 2):
+                    base = po[x, y]
+                    if base > 200:  # bright surfaces only — text/lines excluded
+                        trans = pt[x, y]
+                        ratios.append(1.0 - trans / max(base, 1))
+            ratios.sort()
+            if not ratios:
+                return 0.0, 0.0, 0.0
+            n = len(ratios)
+            return ratios[n // 2], ratios[int(n * 0.75)], ratios[int(n * 0.95)]
+
+        med, p75, p95 = surface_transmittance(captures["transparent"], captures["opaque"])
+        # At slider 100 the alpha byte is 100/255: the surface transmittance
+        # toward the black backing must center on 1 - 100/255 = 0.61 — and be
+        # UNIFORM: the acceptance failure of the palette attempt was exactly
+        # a wide spread of these percentiles.
+        expected_100 = 1.0 - 100.0 / 255.0
+        check("%s fade level correct: surface transmittance median %.2f at slider 100 (expected %.2f)"
+              % (tag, med, expected_100), abs(med - expected_100) < 0.12,
+              "p50 %.2f p75 %.2f p95 %.2f" % (med, p75, p95))
+        check("%s fade uniform: transmittance spread p95-p50 %.2f narrow" % (tag, p95 - med),
+              (p95 - med) < 0.22, "p50 %.2f p75 %.2f p95 %.2f" % (med, p75, p95))
+        meds, _, _ = surface_transmittance(captures["strong"], captures["opaque"])
+        expected_200 = 1.0 - 200.0 / 255.0
+        check("%s fade level follows the slider: at 200 transmittance %.2f (expected %.2f), clearly below the 100 setting"
+              % (tag, meds, expected_200), abs(meds - expected_200) < 0.12 and meds < med - 0.15,
+              "median at 200: %.2f vs at 100: %.2f" % (meds, med))
         # Directional proof, not just a difference: the probe painted the
         # editor behind the dialog near-black, so real compositing must pull
         # the dialog region's luminance DOWN in the transparent capture. A

@@ -12,16 +12,15 @@
 #include <QSet>
 #include <QFileDialog>
 #include <QFontComboBox>
+#include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QGroupBox>
-#include <QHash>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QLockFile>
-#include <QPainter>
 #include <QPushButton>
 #include <QSlider>
 #include <QSignalBlocker>
@@ -106,10 +105,25 @@ public:
 		if (_working.isNull() && store.active.valid)
 			_working.setContent(_originalXml);
 
-		auto *layout = new QVBoxLayout(this);
+		// All visible content lives inside ONE inner widget: the uniform-fade
+		// translucency of the non-xcb path is a QGraphicsOpacityEffect on
+		// exactly this container — measured proof: the effect's source
+		// capture includes every descendant and the backingstore alpha comes
+		// out uniform at the slider's byte value, which a top-level effect
+		// never achieves (children repaint past it). autoFillBackground gives
+		// the container its opaque window colour inside the otherwise
+		// transparent top-level window, so no custom paintEvent fill exists.
+		auto *hostLayout = new QVBoxLayout(this);
+		hostLayout->setContentsMargins(0, 0, 0, 0);
+		hostLayout->setSpacing(0);
+		_content = new QWidget(_content);
+		_content->setObjectName(QStringLiteral("styleConfiguratorContent"));
+		_content->setAutoFillBackground(true);
+		hostLayout->addWidget(_content);
+		auto *layout = new QVBoxLayout(_content);
 		auto *themeRow = new QGridLayout;
-		auto *themeLabel = new QLabel(NppUiLanguage::dialog("StyleConfig", 2306, QStringLiteral("Select theme:")), this);
-		_theme = new QComboBox(this);
+		auto *themeLabel = new QLabel(NppUiLanguage::dialog("StyleConfig", 2306, QStringLiteral("Select theme:")), _content);
+		_theme = new QComboBox(_content);
 		_theme->setObjectName(QStringLiteral("themeSelect"));
 		themeLabel->setBuddy(_theme);
 		themeRow->addWidget(themeLabel, 0, 0);
@@ -118,20 +132,20 @@ public:
 
 		auto *split = new QGridLayout;
 		layout->addLayout(split, 1);
-		auto *languageLabel = new QLabel(NppUiLanguage::dialog("StyleConfig/SubDialog", 2225, QStringLiteral("Language:")), this);
-		_languages = new QComboBox(this);
+		auto *languageLabel = new QLabel(NppUiLanguage::dialog("StyleConfig/SubDialog", 2225, QStringLiteral("Language:")), _content);
+		_languages = new QComboBox(_content);
 		_languages->setObjectName(QStringLiteral("languageSelect"));
 		languageLabel->setBuddy(_languages);
 		split->addWidget(languageLabel, 0, 0);
 		split->addWidget(_languages, 1, 0);
-		auto *styleLabel = new QLabel(NppUiLanguage::dialog("StyleConfig/SubDialog", 2211, QStringLiteral("Style:")), this);
-		_styles = new QListWidget(this);
+		auto *styleLabel = new QLabel(NppUiLanguage::dialog("StyleConfig/SubDialog", 2211, QStringLiteral("Style:")), _content);
+		_styles = new QListWidget(_content);
 		_styles->setObjectName(QStringLiteral("styleList"));
 		styleLabel->setBuddy(_styles);
 		split->addWidget(styleLabel, 0, 1);
 		split->addWidget(_styles, 1, 1);
 
-		auto *colourGroup = new QGroupBox(NppUiLanguage::dialog("StyleConfig/SubDialog", 2212, QStringLiteral("Color Style")), this);
+		auto *colourGroup = new QGroupBox(NppUiLanguage::dialog("StyleConfig/SubDialog", 2212, QStringLiteral("Color Style")), _content);
 		auto *colours = new QGridLayout(colourGroup);
 		_fgEnable = new QCheckBox(NppUiLanguage::dialog("StyleConfig/SubDialog", 2206, QStringLiteral("Foreground color")), colourGroup);
 		_fgEnable->setObjectName(QStringLiteral("foregroundEnabled"));
@@ -147,7 +161,7 @@ public:
 		colours->addWidget(_bg, 1, 1);
 		layout->addWidget(colourGroup);
 
-		auto *fontGroup = new QGroupBox(NppUiLanguage::dialog("StyleConfig/SubDialog", 2213, QStringLiteral("Font Style")), this);
+		auto *fontGroup = new QGroupBox(NppUiLanguage::dialog("StyleConfig/SubDialog", 2213, QStringLiteral("Font Style")), _content);
 		auto *fonts = new QGridLayout(fontGroup);
 		auto *fontNameLabel = new QLabel(NppUiLanguage::dialog("StyleConfig/SubDialog", 2208, QStringLiteral("Font name:")), fontGroup);
 		_fontName = new QFontComboBox(fontGroup);
@@ -187,7 +201,7 @@ public:
 		// seven independent force checkboxes plus the "What is Global
 		// override?" help link. Like the original they exist only for the one
 		// style row they belong to — visibility follows the list selection.
-		_overrideBox = new QWidget(this);
+		_overrideBox = new QWidget(_content);
 		_overrideBox->setObjectName(QStringLiteral("overrideBox"));
 		auto *overrideGrid = new QGridLayout(_overrideBox);
 		overrideGrid->setContentsMargins(0, 0, 0, 0);
@@ -228,7 +242,7 @@ public:
 		// read-only, the user list is the editable ext attribute of the
 		// LexerType — both visible only for a real language, never for
 		// Global Styles (IDC_DEF_EXT/IDC_USER_EXT show exactly then).
-		_extBox = new QWidget(this);
+		_extBox = new QWidget(_content);
 		_extBox->setObjectName(QStringLiteral("extBox"));
 		auto *extGrid = new QGridLayout(_extBox);
 		extGrid->setContentsMargins(0, 0, 0, 0);
@@ -254,7 +268,7 @@ public:
 		// The keyword row: default list read-only from the immutable language
 		// table, user keywords editable as the WordsStyle element text — both
 		// visible only for a style row carrying a keywordClass.
-		_keywordsBox = new QWidget(this);
+		_keywordsBox = new QWidget(_content);
 		_keywordsBox->setObjectName(QStringLiteral("keywordsBox"));
 		auto *keywordsGrid = new QGridLayout(_keywordsBox);
 		keywordsGrid->setContentsMargins(0, 0, 0, 0);
@@ -287,9 +301,9 @@ public:
 		// the dialog itself is constructed per opening. A fresh process
 		// always starts opaque.
 		auto *transparencyRow = new QHBoxLayout;
-		_transparent = new QCheckBox(NppUiLanguage::dialog("StyleConfig", 2303, QStringLiteral("Transparency")), this);
+		_transparent = new QCheckBox(NppUiLanguage::dialog("StyleConfig", 2303, QStringLiteral("Transparency")), _content);
 		_transparent->setObjectName(QStringLiteral("transparencyEnabled"));
-		_opacity = new QSlider(Qt::Horizontal, this);
+		_opacity = new QSlider(Qt::Horizontal, _content);
 		_opacity->setObjectName(QStringLiteral("transparencyPercent"));
 		// TBM_SETRANGE(20, 200)/TBM_SETPOS 150 of the original create(): the
 		// value is passed verbatim as the layered-window alpha byte.
@@ -301,7 +315,7 @@ public:
 		transparencyRow->addWidget(_opacity, 1);
 		layout->addLayout(transparencyRow);
 
-		auto *buttons = new QDialogButtonBox(this);
+		auto *buttons = new QDialogButtonBox(_content);
 		_save = buttons->addButton(NppUiLanguage::dialog("StyleConfig", 2301, QStringLiteral("Save && Close")), QDialogButtonBox::AcceptRole);
 		_save->setObjectName(QStringLiteral("saveClose"));
 		_cancel = buttons->addButton(NppUiLanguage::dialog("StyleConfig", 2, QStringLiteral("Cancel")), QDialogButtonBox::RejectRole);
@@ -1017,79 +1031,35 @@ private:
 			// Wayland has no client window-opacity request in this Qt build
 			// at all — verified: libQt6WaylandClient carries no alpha-modifier
 			// support, so setWindowOpacity is silently a no-op there. The
-			// client-side translucency with a guaranteed effect is per-pixel
-			// alpha inside the submitted buffer, which every compositor must
-			// blend by protocol. The alpha is applied through the PALETTE of
-			// the dialog and every child: background roles (Window/Base/
-			// Button and friends) are faded, text roles keep their full
-			// opacity — a deliberate, documented divergence from the uniform
-			// Windows fade that keeps every caption and every typed character
-			// readable at any setting, while the surfaces behind them
-			// see-through. Original palettes are restored verbatim when the
-			// checkbox goes off, so the opaque state is returned without a
-			// single leftover — the widget tree itself never changes.
+			// uniform fade is instead real per-pixel alpha of the submitted
+			// buffer: ONE QGraphicsOpacityEffect on the single content
+			// container. Measured proof of the mechanism: the effect source
+			// capture covers every descendant and the composited alpha comes
+			// out uniform at the slider byte, while a top-level effect lets
+			// children repaint past it and a per-widget palette fade can
+			// never be uniform. Text and controls fade together with the
+			// surfaces — the visual match of the Windows layered window.
+			// Removing the effect restores the opaque rendering with no
+			// leftover state: no palettes are ever mutated, no raw widget
+			// pointers are retained, child popups and modal dialogs are
+			// separate windows and stay fully opaque either way.
 			setWindowOpacity(1.0);
-			applyPaletteAlpha(on ? sessionPercent : -1);
+			if (on)
+			{
+				if (!_opacityEffect)
+				{
+					_opacityEffect = new QGraphicsOpacityEffect(_content);
+					_content->setGraphicsEffect(_opacityEffect);
+				}
+				_opacityEffect->setOpacity(sessionPercent / 255.0);
+			}
+			else if (_opacityEffect)
+			{
+				delete _opacityEffect;
+				_opacityEffect = nullptr;
+			}
 		}
 		update();
-	}
-
-	// The background roles a window surface is drawn from. Foreground roles
-	// (text of labels, edits, list rows, button captions) are never faded.
-	void applyPaletteAlpha(int percent)
-	{
-		static const QPalette::ColorRole roles[] = {
-			QPalette::Window, QPalette::Base, QPalette::Button,
-			QPalette::AlternateBase, QPalette::ToolTipBase,
-			QPalette::Light, QPalette::Midlight, QPalette::Mid,
-		};
-		if (percent >= 0)
-		{
-			const double factor = percent / 255.0;
-			const auto fade = [&](QPalette palette) {
-				for (const auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled})
-					for (const auto role : roles)
-					{
-						QColor colour = palette.color(group, role);
-						colour.setAlpha(qRound(colour.alpha() * factor));
-						palette.setColor(group, role, colour);
-					}
-				return palette;
-			};
-			for (auto *widget : findChildren<QWidget *>())
-			{
-				if (!_savedPalettes.contains(widget))
-					_savedPalettes.insert(widget, widget->palette());
-				widget->setPalette(fade(_savedPalettes.value(widget)));
-			}
-			if (!_savedPalettes.contains(this))
-				_savedPalettes.insert(this, palette());
-			setPalette(fade(_savedPalettes.value(this)));
-		}
-		else if (!_savedPalettes.isEmpty())
-		{
-			for (auto it = _savedPalettes.begin(); it != _savedPalettes.end(); ++it)
-				if (it.key())
-					it.key()->setPalette(it.value());
-			_savedPalettes.clear();
-		}
-	}
-
-protected:
-	void paintEvent(QPaintEvent *event) override
-	{
-		if (testAttribute(Qt::WA_TranslucentBackground))
-		{
-			// The opaque base of the translucent window: with the background
-			// auto-fill disabled, the dialog owes its own window colour —
-			// fully opaque HERE on purpose, because this paint chain is the
-			// source the opacity effect captures and fades as a whole. Child
-			// controls paint afterwards on top of this fill, exactly like in
-			// the opaque window.
-			QPainter painter(this);
-			painter.fillRect(rect(), palette().color(QPalette::Window));
-		}
-		QDialog::paintEvent(event);
 	}
 
 private:
@@ -1102,9 +1072,10 @@ private:
 	QLineEdit *_defExt = nullptr, *_userExt = nullptr, *_defKeywords = nullptr, *_userKeywords = nullptr;
 	QWidget *_extBox = nullptr, *_keywordsBox = nullptr;
 	QPushButton *_save = nullptr, *_cancel = nullptr;
+	QWidget *_content = nullptr;
 	QCheckBox *_transparent = nullptr;
 	QSlider *_opacity = nullptr;
-	QHash<QWidget *, QPalette> _savedPalettes;
+	QGraphicsOpacityEffect *_opacityEffect = nullptr;
 	inline static bool sessionTransparent = false;
 	inline static int sessionPercent = 150;
 	QWidget *_overrideBox = nullptr;
