@@ -2599,6 +2599,84 @@ inline void modelMergeUnits()
 		check(!NppStyleTheme::isValidModelDocument(broken3), "foreign XML is rejected");
 		check(!NppStyleTheme::isValidModelDocument(empty), "an empty document is rejected");
 	}
+
+	// --- 82b: zero is a valid numeric twin --------------------------------
+	// The review reproduction: bash DEFAULT spelt styleID="0x0" meets the
+	// decimal model row 0 — no clone, the user colour is never shadowed.
+	{
+		QDomDocument user, model;
+		makeDocs(user, model,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles><LexerType name=\"bash\" desc=\"Bash\" ext=\"\"><WordsStyle name=\"DEFAULT\" styleID=\"0x0\" fgColor=\"157391\" bgColor=\"FFFFFF\" /></LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>",
+			"<NotepadPlus modelDate=\"20261117\"><LexerStyles><LexerType name=\"bash\" desc=\"Bash\" ext=\"\"><WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" fontSize=\"\" /></LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>");
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		const auto rows = user.documentElement().firstChildElement(QStringLiteral("LexerStyles")).firstChildElement(QStringLiteral("LexerType")).elementsByTagName(QStringLiteral("WordsStyle"));
+		check(rows.size() == 1, "no decimal clone next to the user hex ZERO row — 0 is a valid numeric twin");
+		const auto row = rows.at(0).toElement();
+		check(row.attribute(QStringLiteral("styleID")) == QStringLiteral("0x0"), "the user hex zero spelling survives");
+		check(row.attribute(QStringLiteral("fgColor")) == QStringLiteral("157391"), "the user colour of the zero row is never shadowed by the model decimal");
+		check(row.hasAttribute(QStringLiteral("fontSize")) && row.hasAttribute(QStringLiteral("fontStyle")), "the zero twin gains the missing model attributes");
+	}
+	// Every valid zero spelling twins: "00" decimal-multi-zero included.
+	{
+		QDomDocument user, model;
+		makeDocs(user, model,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles><LexerType name=\"bash\" desc=\"Bash\" ext=\"\"><WordsStyle name=\"DEFAULT\" styleID=\"00\" fgColor=\"157391\" bgColor=\"FFFFFF\" /></LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>",
+			"<NotepadPlus modelDate=\"20261117\"><LexerStyles><LexerType name=\"bash\" desc=\"Bash\" ext=\"\"><WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" /></LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>");
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		const auto rows = user.documentElement().firstChildElement(QStringLiteral("LexerStyles")).firstChildElement(QStringLiteral("LexerType")).elementsByTagName(QStringLiteral("WordsStyle"));
+		check(rows.size() == 1 && rows.at(0).toElement().attribute(QStringLiteral("fgColor")) == QStringLiteral("157391"),
+			"the 00 spelling twins the decimal zero too");
+	}
+	// Garbage never occupies the zero slot: an "abc" row does NOT block the
+	// legitimate decimal model row, even with a valid zero row beside it.
+	{
+		QDomDocument user, model;
+		makeDocs(user, model,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles><LexerType name=\"bash\" desc=\"Bash\" ext=\"\"><WordsStyle name=\"WEIRD\" styleID=\"abc\" fgColor=\"123456\" bgColor=\"FFFFFF\" /><WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"157391\" bgColor=\"FFFFFF\" /></LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>",
+			"<NotepadPlus modelDate=\"20261117\"><LexerStyles><LexerType name=\"bash\" desc=\"Bash\" ext=\"\"><WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" /><WordsStyle name=\"ERROR\" styleID=\"1\" fgColor=\"000000\" bgColor=\"FFA448\" /></LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>");
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		const auto rows = user.documentElement().firstChildElement(QStringLiteral("LexerStyles")).firstChildElement(QStringLiteral("LexerType")).elementsByTagName(QStringLiteral("WordsStyle"));
+		// string-key hit on the valid zero — no clone for it; the garbage
+		// row simply coexists; only the ERROR row is cloned.
+		check(rows.size() == 3, "garbage beside a valid zero: no zero-clone, no garbage loss, only genuinely missing rows cloned");
+		check(rows.at(1).toElement().attribute(QStringLiteral("fgColor")) == QStringLiteral("157391"), "the valid zero keeps the user colour with garbage present");
+		// And without the valid zero the decimal model row IS cloned —
+		// garbage must not reserve the number.
+		QDomDocument user2, model2;
+		makeDocs(user2, model2,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles><LexerType name=\"bash\" desc=\"Bash\" ext=\"\"><WordsStyle name=\"WEIRD\" styleID=\"abc\" fgColor=\"123456\" bgColor=\"FFFFFF\" /></LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>",
+			"<NotepadPlus modelDate=\"20261117\"><LexerStyles><LexerType name=\"bash\" desc=\"Bash\" ext=\"\"><WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" /></LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>");
+		mergeModelStylesXml(user2, model2, QStringLiteral("/tmp/x/stylers.xml"));
+		const auto rows2 = user2.documentElement().firstChildElement(QStringLiteral("LexerStyles")).firstChildElement(QStringLiteral("LexerType")).elementsByTagName(QStringLiteral("WordsStyle"));
+		check(rows2.size() == 2, "garbage never reserves the zero slot — the decimal model row still clones");
+		check(rows2.at(1).toElement().attribute(QStringLiteral("styleID")) == QStringLiteral("0"), "the cloned decimal zero is the model row");
+	}
+	// Digitless-after-prefix is garbage too: "0x" alone must not twin zero.
+	{
+		QDomDocument user, model;
+		makeDocs(user, model,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles><LexerType name=\"bash\" desc=\"Bash\" ext=\"\"><WordsStyle name=\"WEIRD\" styleID=\"0x\" fgColor=\"123456\" bgColor=\"FFFFFF\" /></LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>",
+			"<NotepadPlus modelDate=\"20261117\"><LexerStyles><LexerType name=\"bash\" desc=\"Bash\" ext=\"\"><WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" /></LexerType></LexerStyles><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /></GlobalStyles></NotepadPlus>");
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		const auto rows = user.documentElement().firstChildElement(QStringLiteral("LexerStyles")).firstChildElement(QStringLiteral("LexerType")).elementsByTagName(QStringLiteral("WordsStyle"));
+		check(rows.size() == 2, "a digitless 0x spelling never twins the zero row");
+	}
+	// The WidgetStyle zero rule is untouched: styleID="0" widgets key by
+	// NAME — two different zero widgets of the model both meet their twins
+	// and neither is duplicated.
+	{
+		QDomDocument user, model;
+		makeDocs(user, model,
+			"<NotepadPlus modelDate=\"20200101\"><LexerStyles /><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /><WidgetStyle name=\"Caret colour\" styleID=\"0\" fgColor=\"111111\" /></GlobalStyles></NotepadPlus>",
+			"<NotepadPlus modelDate=\"20261117\"><LexerStyles /><GlobalStyles><WidgetStyle name=\"Default Style\" styleID=\"32\" /><WidgetStyle name=\"Caret colour\" styleID=\"0\" fgColor=\"000000\" fontStyle=\"0\" /><WidgetStyle name=\"Edge colour\" styleID=\"0\" fgColor=\"222222\" /></GlobalStyles></NotepadPlus>");
+		mergeModelStylesXml(user, model, QStringLiteral("/tmp/x/stylers.xml"));
+		int caretCount = 0;
+		const auto gs = user.documentElement().firstChildElement(QStringLiteral("GlobalStyles"));
+		for (auto widget = gs.firstChildElement(QStringLiteral("WidgetStyle")); !widget.isNull(); widget = widget.nextSiblingElement(QStringLiteral("WidgetStyle")))
+			if (widget.attribute(QStringLiteral("name")) == QStringLiteral("Caret colour"))
+				++caretCount;
+		check(caretCount == 1, "a zero-id widget keys by name — never duplicated");
+	}
 	std::fprintf(stderr, "PASS model merge unit matrix\n");
 }
 
@@ -2730,6 +2808,42 @@ inline void modelMergeStage(QMainWindow &window)
 			if (widget.attribute(QStringLiteral("name")) == QStringLiteral("Default Style"))
 				++defaultCount;
 		check(defaultCount == 1, "no duplicate Default Style after the merge of a hex-spelt copy");
+	}
+
+
+	// 4f. The exact 82b review reproduction through the real entry point:
+	// an old copy with bash DEFAULT spelt styleID="0x0" and a custom colour
+	// must survive the merge without a decimal zero clone shadowing it.
+	{
+		QByteArray bytes = modelBytes;
+		bytes.replace("modelDate=\"20261117\"", "modelDate=\"20200101\"");
+		const QByteArray bashRow = "<WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontName=\"\" fontStyle=\"0\" fontSize=\"\" />";
+		const int bashAt = bytes.indexOf("<LexerType name=\"bash\"");
+		check(bashAt > 0, "the real model has the bash lexer");
+		const int rowAt = bytes.indexOf(bashRow, bashAt);
+		check(rowAt > bashAt, "the real model has the stock bash DEFAULT row");
+		bytes.replace(rowAt, bashRow.size(), QByteArray("<WordsStyle name=\"DEFAULT\" styleID=\"0x0\" fgColor=\"157391\" bgColor=\"FFFFFF\" fontName=\"\" fontStyle=\"0\" fontSize=\"\" />"));
+		writeFile(scratch + QStringLiteral("/ZeroHex.xml"), bytes);
+		NppStyleTheme::Theme theme;
+		check(NppStyleTheme::loadFile(scratch + QStringLiteral("/ZeroHex.xml"), theme), "the zero-hex copy loads");
+		QDomElement bash;
+		for (auto lexer = theme.document.documentElement().firstChildElement(QStringLiteral("LexerStyles")).firstChildElement(QStringLiteral("LexerType")); !lexer.isNull(); lexer = lexer.nextSiblingElement(QStringLiteral("LexerType")))
+			if (lexer.attribute(QStringLiteral("name")) == QStringLiteral("bash"))
+				bash = lexer;
+		check(!bash.isNull(), "the bash lexer exists in the loaded theme");
+		int zeroRows = 0;
+		QString zeroFg;
+		for (auto row = bash.firstChildElement(QStringLiteral("WordsStyle")); !row.isNull(); row = row.nextSiblingElement(QStringLiteral("WordsStyle")))
+		{
+			int numeric = 0;
+			if (NppStyleTheme::xmlIntAttributeValid(row, QStringLiteral("styleID"), numeric) && numeric == 0)
+			{
+				++zeroRows;
+				zeroFg = row.attribute(QStringLiteral("fgColor"));
+			}
+		}
+		check(zeroRows == 1, "exactly one numeric-zero row after the merge — no decimal clone");
+		check(zeroFg == QStringLiteral("157391"), "the user zero colour survives the real-model merge");
 	}
 
 	// 5. The dialog: the merged language is listed; cancel keeps memory

@@ -178,7 +178,7 @@ inline QString normalized(const QString &name)
 // reads a digit-less value ("abc", "0x", "-") as zero, which for styleID is
 // the DEFAULT row of the lexer. Garbage here parses as ABSENT instead, so a
 // malformed hand-written theme can never rewrite style 0.
-inline int xmlIntAttributeImpl(const QByteArray &raw, int digitless)
+inline int xmlIntAttributeImpl(const QByteArray &raw, int digitless, int *digitsOut = nullptr)
 {
 	int pos = (raw.startsWith('+') || raw.startsWith('-')) ? 1 : 0;
 	const bool negative = pos == 1 && raw.startsWith('-');
@@ -215,6 +215,8 @@ inline int xmlIntAttributeImpl(const QByteArray &raw, int digitless)
 			}
 		}
 	}
+	if (digitsOut)
+		*digitsOut = digits;
 	if (!digits)
 		return digitless;
 	// -0 is 0; negative INT_MIN exactly is representable through the unsigned
@@ -227,6 +229,25 @@ inline int xmlIntAttribute(const QDomElement &element, const QString &name, int 
 	if (!element.hasAttribute(name))
 		return fallback;
 	return xmlIntAttributeImpl(element.attribute(name).toUtf8().trimmed(), fallback);
+}
+
+// Validity-exposing variant for the numeric-twin guard of the model merge:
+// styleID 0 IS a legitimate WordsStyle key (71 lexers of the real model
+// carry styleID="0" rows), so every numerically valid zero spelling —
+// "0", "00", "0x0", signed zeros — must meet the decimal model row like
+// any other number. Garbage, empty and digitless-after-prefix spellings
+// ("abc", "", "0x") yield no digits in the pugixml scan and must never
+// occupy the zero slot.
+inline bool xmlIntAttributeValid(const QDomElement &element, const QString &name, int &value)
+{
+	if (!element.hasAttribute(name))
+		return false;
+	int digits = 0;
+	const int parsed = xmlIntAttributeImpl(element.attribute(name).toUtf8().trimmed(), 0, &digits);
+	if (!digits)
+		return false;
+	value = parsed;
+	return true;
 }
 
 // Same pugixml numeric semantics for the non-destructive numeric fields
@@ -630,7 +651,9 @@ inline void mergeModelStylesXml(QDomDocument &userDocument, const QDomDocument &
 			if (!id.isEmpty())
 			{
 				userRows.insert(id, row);  // upstream last-write-wins
-				userRowsNumeric.insert(xmlIntAttribute(row, QStringLiteral("styleID"), 0), row);
+				int numeric = 0;
+				if (xmlIntAttributeValid(row, QStringLiteral("styleID"), numeric))
+					userRowsNumeric.insert(numeric, row);  // valid zeros included, garbage never
 			}
 		}
 		for (auto modelRow = modelLexer.firstChildElement(QStringLiteral("WordsStyle")); !modelRow.isNull(); modelRow = modelRow.nextSiblingElement(QStringLiteral("WordsStyle")))
@@ -647,8 +670,9 @@ inline void mergeModelStylesXml(QDomDocument &userDocument, const QDomDocument &
 				// application order. A numeric twin is therefore treated as
 				// the existing row: it gains the missing attributes and no
 				// clone is ever made for it.
-				const int modelNumeric = xmlIntAttribute(modelRow, QStringLiteral("styleID"), 0);
-				const auto numericTwin = modelNumeric > 0 ? userRowsNumeric.constFind(modelNumeric) : userRowsNumeric.constEnd();
+				int modelNumeric = 0;
+				const auto numericTwin = xmlIntAttributeValid(modelRow, QStringLiteral("styleID"), modelNumeric)
+					? userRowsNumeric.constFind(modelNumeric) : userRowsNumeric.constEnd();
 				if (numericTwin != userRowsNumeric.constEnd())
 					rowFound = userRows.constFind(numericTwin.value().attribute(QStringLiteral("styleID")));
 			}
