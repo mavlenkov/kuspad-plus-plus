@@ -10,8 +10,11 @@ What is verified (FAIL = a port-side defect, the test exits non-zero):
     port/ key — the fallback chain can never end in an empty string for a key
     the application actually resolves through the catalogs;
   * the supplements exist exactly for english and russian, their port/ key sets
-    are identical (185 keys), no value is empty, and the $TOKENS$/%1 parameters
-    of every russian value match the english original of the same key;
+    are identical (185 keys), no value is empty, the $TOKENS$/%1 parameters of
+    every russian port/ value match the english one of the same key as multisets,
+    and every message/ entry of both supplements keeps the parameter multiset of
+    the upstream english.xml original — including the entries currently dormant
+    behind nativeLang text;
   * every port/ key statically referenced from the linux-preview sources exists
     in both supplements — a missing one would surface as a visibly empty caption;
   * the placeholder filter invariant holds in the final generated artifacts of
@@ -128,7 +131,8 @@ def referenced_keys():
                 except Exception:
                     pass
 
-    keys = {"port": set(), "misc": set(), "message": set(), "dialog": set(), "panel": set(), "menu_commands": set()}
+    keys = {"port": set(), "misc": set(), "message": set(), "dialog": set(), "panel": set(), "menu_commands": set(),
+            "combo_prefixes": set()}
     unresolved_dialog = 0
     sources = [p for p in PREVIEW.glob("*.cpp")] + [p for p in PREVIEW.glob("*.h")]
     literal = r'"((?:[^"\\]|\\.)*)"'
@@ -146,7 +150,7 @@ def referenced_keys():
             keys["message"].add("message/" + unescape(match[1]) + "/" + unescape(match[2]))
         for match in re.finditer(r'(?:NppUiLanguage::)?\bpanel\(' + literal + r'\s*,\s*' + literal, text):
             keys["panel"].add("panel/" + unescape(match[1]) + "/" + unescape(match[2]))
-        for match in re.finditer(r'(?:NppUiLanguage::)?\b(?:dialog|combo)\(' + literal + r'\s*,\s*(\w+)', text):
+        for match in re.finditer(r'(?:NppUiLanguage::)?\bdialog\(' + literal + r'\s*,\s*(\w+)', text):
             section, control = unescape(match[1]), match[2]
             number = values.get(control)
             if number is None and control.isdigit():
@@ -155,6 +159,26 @@ def referenced_keys():
                 unresolved_dialog += 1
             else:
                 keys["dialog"].add(f"dialog/{section}/{number}")
+        # combo(section, id, index) resolves dialog/section/id/INDEX at runtime
+        # (ui-language.h): extracting it as a bare dialog key would invent a
+        # phantom. A literal index gives the exact key; a computed index (loop
+        # variable, count) is expanded over the element variants that really
+        # exist in the english baseline — never over invented numbers.
+        for match in re.finditer(r'(?:NppUiLanguage::)?\bcombo\(' + literal + r'\s*,\s*(\w+)\s*,\s*([^),\s]+)', text):
+            section, control, index = unescape(match[1]), match[2], match[3]
+            number = values.get(control)
+            if number is None and control.isdigit():
+                number = int(control)
+            if number is None:
+                unresolved_dialog += 1
+            elif index.isdigit():
+                keys["dialog"].add(f"dialog/{section}/{number}/{int(index)}")
+            else:
+                keys["combo_prefixes"].add(f"dialog/{section}/{number}/")
+        # A combo whose SECTION is computed (not a literal) is invisible to the
+        # literal scan entirely: count it as unresolved rather than guessing.
+        for match in re.finditer(r'(?:NppUiLanguage::)?\bcombo\(\s*(?!")(\w+)\s*,', text):
+            unresolved_dialog += 1
         for match in re.finditer(r'(?:NppUiLanguage::)?\battribute\(' + literal + r'\s*,\s*' + literal, text):
             keys["dialog"].add("dialog/" + unescape(match[1]) + "/@" + unescape(match[2]))
         for match in re.finditer(r'\bcommandCaption\((\w+)\)', text):
@@ -215,6 +239,18 @@ def audit():
         if tokens(en_port_only[key]) != tokens(ru_port_only[key]):
             fail(f"placeholder mismatch between english and russian port values of {key}: "
                  f"{tokens(en_port_only[key])} vs {tokens(ru_port_only[key])}")
+    # The message/ entries of the supplements — active gap fills AND dormant mirrors
+    # alike — must keep the exact parameter multiset of the upstream english.xml
+    # original of the same key: these strings carry counts and user input, and a
+    # broken or missing token would corrupt the formatting in either language
+    # regardless of whether the entry currently wins the merge.
+    for language, table in (("english", en_port), ("russian", ru_port)):
+        for key, value in table.items():
+            if not key.startswith("message/") or key not in baseline:
+                continue
+            if tokens(value) != tokens(english_xml[key]):
+                fail(f"placeholder multiset mismatch in {language} supplement {key}: "
+                     f"{tokens(value)} vs english.xml {tokens(english_xml[key])}")
 
     refs, unresolved_dialog = referenced_keys()
     missing_port_refs = sorted(k for k in refs["port"] if "port/" + k not in en_port_only)
@@ -244,7 +280,13 @@ def audit():
     # and intersected with the english baseline — every per-language count and the
     # summary derive from this single set. Three channels of increasing uncertainty:
     # exact literal lookups, wholesale menu keys and cross-section numeric id matching.
-    literal_candidates = (refs["misc"] | refs["message"] | refs["dialog"] | refs["panel"] | refs["menu_commands"]) & baseline
+    # Dynamic-index combo lookups expand over the element variants that really
+    # exist in the english baseline — the loop creating them iterates exactly
+    # those entries, so the expansion neither invents keys nor misses real ones.
+    combo_expanded = {k for k in baseline
+                      if any(k.startswith(prefix) for prefix in refs["combo_prefixes"])}
+    literal_candidates = (refs["misc"] | refs["message"] | refs["dialog"] | refs["panel"] | refs["menu_commands"]
+                          | combo_expanded) & baseline
     menu_candidates = {k for k in baseline if k.startswith("menu/")}
     id_candidates = {k for k in baseline
                      if k.startswith("dialog/") and not k.endswith(("/@title",))
@@ -370,8 +412,10 @@ def report(data):
                "включает лишние и port/ ключи, поэтому само по себе не мера качества перевода.\n"
                "* **Кандидаты англ. подстановки** — ОЦЕНКА, а не граница: пересечение единого кандидатского множества с ключами, "
                "отсутствующими в финальном каталоге языка. Множество собрано один раз из трёх каналов с заведомыми ограничениями: "
-               "(1) литеральные lookup'ы misc/message/dialog/panel и commandCaption из исходников — точные, но не видят динамически "
-               "собираемые ключи; (2) ВСЕ ключи menu/ базовой линии — допущение полного зеркалирования меню завышает оценку там, "
+               "(1) литеральные lookup'ы misc/message/dialog/panel, commandCaption и combo() из исходников — точные, но не видят "
+               "динамически собираемые ключи; combo() с литеральным индексом даёт точный ключ dialog/Section/id/index, с вычисляемым "
+               "индексом — разворачивается только по вариантам Element, реально существующим в english.xml (цикл их и перебирает — "
+               "фиктивные ключи не создаются); (2) ВСЕ ключи menu/ базовой линии — допущение полного зеркалирования меню завышает оценку там, "
                "где строки обслуживаются динамически или ветка не перенесена; (3) контрольные id caption-фабрик, сопоставленные по "
                "числу вне секции, — возможны как ложные срабатывания (совпадение числа в чужой секции), так и пропуски (динамические "
                "lookup'ы вне охвата regex-скана). Ноль в колонке не доказывает полноту, ненулевое число не доказывает дефект.\n")
