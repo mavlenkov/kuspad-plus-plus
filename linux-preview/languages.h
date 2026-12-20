@@ -264,21 +264,27 @@ inline int detect(const QString &path, const QByteArray &firstLine = {})
 		// language — and an unknown lexer name still claims the extension,
 		// returning plain text like getLangIDFromStr instead of falling
 		// through.
+		// getLangFromExt of the original: the user lists claim the extension
+		// BEFORE every stock association. A known lexer name returns its
+		// language at once; an unknown one yields L_TEXT there — the stock
+		// extension table is skipped — but detection continues below exactly
+		// like any other plain-text candidate: exact file names and the
+		// first-line/shebang refinement of Buffer.cpp still apply.
+		bool claimedByUnknownLexer = false;
 		const QString userLexer = NppStyleTheme::Store::instance().lexerForUserExt(extension);
 		if (!userLexer.isEmpty())
 		{
+			claimedByUnknownLexer = true;
 			for (const auto &language : Detail::definitions)
 				if (userLexer == QLatin1String(language.name))
 					return language.command;
-			// getLangIDFromStr of the original RETURNS whatever the lookup
-			// produced — a user extension of a lexer the compile-time table
-			// does not know (hand-written theme rows) is L_TEXT, never a
-			// fall-through to the stock associations below.
-			return IDM_LANG_TEXT;
 		}
-		const auto command = Detail::extensions().value(extension, IDM_LANG_TEXT);
-		if (command != IDM_LANG_TEXT)
-			return command;
+		if (!claimedByUnknownLexer)
+		{
+			const auto command = Detail::extensions().value(extension, IDM_LANG_TEXT);
+			if (command != IDM_LANG_TEXT)
+				return command;
+		}
 	}
 	for (const auto &rule : Detail::fileNames)
 		if (name == QLatin1String(rule.pattern))

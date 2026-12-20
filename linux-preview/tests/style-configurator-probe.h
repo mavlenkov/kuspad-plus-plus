@@ -1943,22 +1943,51 @@ inline void extKeyDuplexStage(QMainWindow &window)
 	check(udlCommand != 0, "the crafted UDL is loaded");
 	check(Languages::detect(QStringLiteral("x.udlconfext")) == udlCommand,
 		"the UDL association keeps priority over the lexer user ext");
-	// The shadowed case-variant row drives no detection at all.
+	// The case-variant row is unknown to the language table: it still
+	// claims its extension (no stock fall-through) yet refines nothing.
 	check(Languages::detect(QStringLiteral("x.shadowext")) == IDM_LANG_TEXT,
-		"the shadowed duplicate row never associates");
-	// Duplicate styleID merge: the later row overrides only what it applies.
+		"the foreign case-variant lexer claims its extension without associating a language");
+	// ...but the refinement of Buffer.cpp continues past the unknown claim:
+	// a claimed extension still yields to the first-line/shebang detection.
+	check(Languages::detect(QStringLiteral("script.cs"), "#!/usr/bin/env python\n") == IDM_LANG_PYTHON,
+		"the shebang refinement applies even when an unknown lexer claims the extension");
+	// The real cpp is intact: detection, colours and keywords never moved
+	// into the foreign row.
+	check(Languages::detect(QStringLiteral("x.cpp")) == IDM_LANG_CPP, "the real cpp keeps its stock detection");
+	const int instre1b = NppStyleTheme::keywordClassIndex(QStringLiteral("instre1"));
+	check(NppStyleTheme::Store::instance().lexerKeywords(QStringLiteral("cpp"), instre1b) == QStringLiteral("ordersecond"),
+		"the real cpp keywords are not absorbed by the foreign case-variant row");
+	// Duplicate styleID merge: the later row overrides exactly the channels
+	// it applies. MERGETWO carries colorStyle=2 — its foreground bit is OFF,
+	// so the earlier red survives its presence; the background bit is on,
+	// so green wins; fontStyle=0 is a real clear of the earlier bold.
 	auto &page = editor(window);
 	page.send(SCI_COLOURISE, 0, -1);
 	QApplication::processEvents();
 	check(page.send(SCI_STYLEGETFORE, 23) == xmlColour("FF0000"),
-		QStringLiteral("the earlier row foreground survives — the later row never erases it with absence, got %1").arg(page.send(SCI_STYLEGETFORE, 23), 0, 16));
+		QStringLiteral("a colour bit OFF in the later row keeps the earlier colour, got %1").arg(page.send(SCI_STYLEGETFORE, 23), 0, 16));
 	check(page.send(SCI_STYLEGETBACK, 23) == xmlColour("00FF00"),
 		QStringLiteral("the later row background wins, got %1").arg(page.send(SCI_STYLEGETBACK, 23), 0, 16));
 	check(page.send(SCI_STYLEGETBOLD, 23) == 0, "the later explicit fontStyle=0 clears the earlier bold");
-	// styleID="abc" parses as absent — never as zero: the DEFAULT row keeps
-	// its own colour instead of the malformed magenta.
-	check(page.send(SCI_STYLEGETFORE, 0) != xmlColour("FF00FF"),
-		"a malformed styleID never corrupts style 0");
+	// The bit decides alone, the value never does: MERGEFG2 has no fgColor
+	// at all yet its default colorStyle keeps both bits — exactly like
+	// setSpecialStyle the merged foreground is the raw -1 sentinel,
+	// replacing the earlier red rather than preserving it.
+	const auto *merged25 = NppStyleTheme::Store::instance().lexer(QStringLiteral("cpp"), 25);
+	check(merged25 && merged25->foreground == -1,
+		"a set colour bit applies even the absent raw colour like the original — no half-preservation");
+	check(merged25 && (merged25->colorStyle & 1), "the merged row keeps the applying bit");
+	// Strict id parsing at the model level (application iterates the
+	// compile-time style table, so parse correctness is what the rows prove):
+	// hex per pugixml, leading-zero decimal, garbage absent, overflow clamped
+	// dead — never truncated into the live styles 0 or 5.
+	const auto lexerRow = [](int id) { return NppStyleTheme::Store::instance().lexer(QStringLiteral("cpp"), id); };
+	check(lexerRow(24) && lexerRow(24)->foreground == xmlColour("123456"), "hex styleID 0x18 parses per pugixml");
+	check(lexerRow(8) && lexerRow(8)->foreground == xmlColour("234567"), "leading-zero styleID 08 stays decimal eight");
+	check(!lexerRow(0), "a malformed styleID never materialises as a style 0 row — cpp has none in the model");
+	check(lexerRow(5) && lexerRow(5)->foreground != xmlColour("FF00FF"),
+		"an overflowing styleID clamps dead instead of truncating into style 5");
+	check(lexerRow(INT_MAX) != nullptr, "the overflowing styleID clamps to INT_MAX — a dead row, not a truncation");
 	// The dialog lists exactly one active row per lexer name.
 	bool saved = false;
 	withDialog(window, [&](QDialog &dialog) {
@@ -1977,7 +2006,7 @@ inline void extKeyDuplexStage(QMainWindow &window)
 				emptyItemListed = true;
 		}
 		check(cppRows == 1, "exactly one active cpp row is listed");
-		check(!caseVariantListed, "the shadowed case-variant row is never listed");
+		check(caseVariantListed, "the case-variant row is a DISTINCT lexer of the original wcscmp identity — listed, never shadowing");
 		check(!emptyItemListed, "no empty language item is listed");
 		// Edits land in the ACTIVE row only: type a further user ext and a
 		// keyword, save, then verify the shadowed row is byte-untouched.

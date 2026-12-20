@@ -1745,22 +1745,29 @@ crafted = ('<WordsStyle name="CRAFTED FIRST" styleID="18" fgColor="0000FF" bgCol
            '            <WordsStyle name="DUPROW" styleID="20" fgColor="0000FF" bgColor="FFFFFF" fontStyle="0" keywordClass="instre2">dupfirst</WordsStyle>\n'
            '            <WordsStyle name="DUPROW" styleID="21" fgColor="0000FF" bgColor="FFFFFF" fontStyle="0" keywordClass="instre2">dupsecond</WordsStyle>\n'
            '            <WordsStyle name="MIXEDROW" styleID="22" fgColor="0000FF" bgColor="FFFFFF" fontStyle="0" keywordClass="instre2"><!--mixed-comment--><ForeignStyle keep="yes">foreignpayload</ForeignStyle><![CDATA[mixedcdata]]>shadowedtext</WordsStyle>\n'
-           '            <WordsStyle name="MERGEONE" styleID="23" fgColor="FF0000" fontStyle="1" />\n'
-           '            <WordsStyle name="MERGETWO" styleID="23" bgColor="00FF00" fontStyle="0" />\n'
+           '            <WordsStyle name="MERGEONE" styleID="23" fgColor="FF0000" bgColor="111111" fontStyle="1" colorStyle="3" />\n'
+           '            <WordsStyle name="MERGETWO" styleID="23" bgColor="00FF00" fontStyle="0" colorStyle="2" />\n'
+           '            <WordsStyle name="MERGEFG1" styleID="25" fgColor="FF0000" colorStyle="3" />\n'
+           '            <WordsStyle name="MERGEFG2" styleID="25" fontStyle="0" />\n'
            '            <WordsStyle name="BADID" styleID="abc" fgColor="FF00FF" fontStyle="0" />\n'
+           '            <WordsStyle name="HEXROW" styleID="0x18" fgColor="123456" fontStyle="0" />\n'
+           '            <WordsStyle name="ZEROROW" styleID="08" fgColor="234567" fontStyle="0" />\n'
+           '            <WordsStyle name="OVERFLOWROW" styleID="4294967296" fgColor="FF00FF" fontStyle="0" />\n'
+           '            <WordsStyle name="TRUNCROW" styleID="4294967301" fgColor="FF00FF" fontStyle="0" />\n'
            '        </LexerType>')
 cpp_end = data.index('</LexerType>', cpp_start)
 data = data[:cpp_end] + crafted + data[cpp_end + len('</LexerType>'):]
-# A shadowed case-variant duplicate, an unknown lexer claiming the stock
-# cs, and java naming udlconfext for the UDL priority check.
+# A case-variant foreign lexer ahead of the real cpp exactly like the
+# acceptance repro, an unknown lexer claiming the stock cs, and java naming
+# udlconfext for the UDL priority check.
 extra = ('<LexerType name="CPP" desc="C++ copy" ext="shadowext">\n'
          '            <WordsStyle name="SHADOWROW" styleID="30" fgColor="123456" bgColor="FFFFFF" fontStyle="0" keywordClass="instre1">shadowword</WordsStyle>\n'
          '        </LexerType>\n'
          '        <LexerType name="nosuchlexer" desc="NoSuchLexer" ext="cs">\n'
          '            <WordsStyle name="NOSTYLE" styleID="1" fgColor="000000" bgColor="FFFFFF" fontStyle="0" />\n'
          '        </LexerType>\n'
-         '    </LexerStyles>')
-data = data.replace('    </LexerStyles>', extra, 1)
+         '        ')
+data = data[:cpp_start] + extra + data[cpp_start:]
 data = data.replace('<LexerType name="java" desc="Java" ext=""', '<LexerType name="java" desc="Java" ext="udlconfext"', 1)
 path.write_text(data, encoding="utf-8")
 PYORDER

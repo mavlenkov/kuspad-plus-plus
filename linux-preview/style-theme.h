@@ -20,6 +20,7 @@
 #include <array>
 
 #include <cerrno>
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <unistd.h>
@@ -168,19 +169,61 @@ inline QString normalized(const QString &name)
 	return name.trimmed().toCaseFolded();
 }
 
-// pugixml as_int semantics of the original NppXml::intAttribute: a numeric
-// prefix parses, and a value without ANY digits falls back to the default —
-// it is never silently read as zero. QString::toInt() would return 0 for
-// styleID="abc", which is the DEFAULT style row: a malformed hand-written
-// theme must never corrupt it.
+// pugixml string_to_integer semantics of the original NppXml::intAttribute:
+// leading whitespace and sign, a 0x prefix selects hex, leading zeros stay
+// decimal ("08" is eight, never an octal error), overflow CLAMPS to the int
+// range instead of truncating (4294967296 becomes INT_MAX, never the 0 a
+// narrowing cast would produce — a dead huge row, not a corrupted DEFAULT).
+// One deliberate divergence, because upstream's is data corruption: pugixml
+// reads a digit-less value ("abc", "0x", "-") as zero, which for styleID is
+// the DEFAULT row of the lexer. Garbage here parses as ABSENT instead, so a
+// malformed hand-written theme can never rewrite style 0.
 inline int xmlIntAttribute(const QDomElement &element, const QString &name, int fallback)
 {
 	if (!element.hasAttribute(name))
 		return fallback;
-	const QByteArray raw = element.attribute(name).toUtf8();
-	char *end = nullptr;
-	const long value = std::strtol(raw.constData(), &end, 10);
-	return end == raw.constData() ? fallback : static_cast<int>(value);
+	const QByteArray raw = element.attribute(name).toUtf8().trimmed();
+	int pos = (raw.startsWith('+') || raw.startsWith('-')) ? 1 : 0;
+	const bool negative = pos == 1 && raw.startsWith('-');
+	int base = 10;
+	if (raw.mid(pos).startsWith("0x") || raw.mid(pos).startsWith("0X"))
+	{
+		base = 16;
+		pos += 2;
+	}
+	int digits = 0;
+	qint64 value = 0;
+	const qint64 limit = negative ? qint64(1) + INT_MAX : qint64(INT_MAX);
+	bool clamped = false;
+	for (int i = pos; i < raw.size(); ++i)
+	{
+		const char c = raw.at(i);
+		int digit = -1;
+		if (c >= '0' && c <= '9')
+			digit = c - '0';
+		else if (base == 16 && c >= 'a' && c <= 'f')
+			digit = c - 'a' + 10;
+		else if (base == 16 && c >= 'A' && c <= 'F')
+			digit = c - 'A' + 10;
+		if (digit < 0 || digit >= base)
+			break;
+		++digits;
+		if (!clamped)
+		{
+			value = value * base + digit;
+			if (value > limit)
+			{
+				value = limit;
+				clamped = true;
+			}
+		}
+	}
+	if (!digits)
+		return fallback;
+	const int result = static_cast<int>(negative ? -value : value);
+	// -0 is 0; negative INT_MIN exactly is representable through the unsigned
+	// mirror of the original — the clamp above already bounded the magnitude.
+	return result;
 }
 
 // The keyword payload of a WordsStyle is the value of its FIRST text-type
@@ -234,12 +277,15 @@ inline void readStyle(XmlStyle &style, const QDomElement &element)
 // does not apply stay exactly where the earlier rows put them.
 inline void mergeStyleRow(XmlStyle &accumulated, const XmlStyle &later)
 {
-	if (later.foreground != -1 && (later.colorStyle & 1))
+	// setSpecialStyle of the original sends the colour whenever the bit is
+	// set — the raw -1 sentinel included — so the bit alone decides whether
+	// the row applies the channel, never the value.
+	if (later.colorStyle & 1)
 	{
 		accumulated.foreground = later.foreground;
 		accumulated.colorStyle |= 1;
 	}
-	if (later.background != -1 && (later.colorStyle & 2))
+	if (later.colorStyle & 2)
 	{
 		accumulated.background = later.background;
 		accumulated.colorStyle |= 2;
@@ -277,15 +323,15 @@ inline bool parseDocument(const QDomDocument &document, Theme &theme)
 		const auto lexerName = lexer.attribute(QStringLiteral("name"));
 		if (lexerName.isEmpty())
 			continue;
-		// One lexer row is ACTIVE per name, compared case-insensitively like
-		// the findLexer the dialog edits through: the first occurrence. Later
-		// duplicates or case variants stay in the XML untouched — they are
-		// foreign data, never lost — but they drive neither detection nor the
-		// dialog, because editing them could never produce a visible effect.
-		const auto lexerKey = lexerName.toCaseFolded();
-		if (seenLexers.contains(lexerKey))
+		// One lexer row is ACTIVE per EXACT name — getLexerStylerByName of
+		// the original compares with wcscmp, so "CPP" is a different lexer
+		// from "cpp", never its shadow. Only exact-name duplicates collapse
+		// to the first occurrence; such rows stay in the XML untouched — they
+		// are foreign data, never lost — but they drive nothing, because
+		// editing them could never produce a visible effect.
+		if (seenLexers.contains(lexerName))
 			continue;
-		seenLexers.insert(lexerKey);
+		seenLexers.insert(lexerName);
 		theme.lexerExts.insert(lexerName, lexer.attribute(QStringLiteral("ext")));
 		theme.lexerDescs.insert(lexerName, lexer.attribute(QStringLiteral("desc")));
 		auto &styles = theme.lexers[lexerName];
@@ -558,7 +604,7 @@ struct Store
 		const auto group = active.document.documentElement().firstChildElement(QStringLiteral("LexerStyles"));
 		QDomElement lexer;
 		for (auto candidate = group.firstChildElement(QStringLiteral("LexerType")); !candidate.isNull(); candidate = candidate.nextSiblingElement(QStringLiteral("LexerType")))
-			if (!candidate.attribute(QStringLiteral("name")).compare(language, Qt::CaseInsensitive))
+			if (candidate.attribute(QStringLiteral("name")) == language)
 			{
 				lexer = candidate;
 				break;

@@ -64,10 +64,13 @@ private:
 
 inline QDomElement findLexer(QDomDocument &document, const QString &name)
 {
+	// wcscmp of the original getLexerStylerByName: lexer identity is EXACT.
+	// "CPP" is a different lexer from "cpp" — casefolding here once made a
+	// foreign case-variant row absorb the real language's edits and colours.
 	const auto root = document.documentElement();
 	const auto group = root.firstChildElement(QStringLiteral("LexerStyles"));
 	for (auto lexer = group.firstChildElement(QStringLiteral("LexerType")); !lexer.isNull(); lexer = lexer.nextSiblingElement(QStringLiteral("LexerType")))
-		if (lexer.attribute(QStringLiteral("name")).compare(name, Qt::CaseInsensitive) == 0)
+		if (lexer.attribute(QStringLiteral("name")) == name)
 			return lexer;
 	return {};
 }
@@ -531,15 +534,14 @@ private:
 		for (auto lexer = root.firstChildElement(QStringLiteral("LexerType")); !lexer.isNull(); lexer = lexer.nextSiblingElement(QStringLiteral("LexerType")))
 		{
 			const QString name = lexer.attribute(QStringLiteral("name"));
-			// Only the ACTIVE row of each lexer name is listed — the first
-			// occurrence, case-insensitively, exactly the row findLexer will
-			// edit and parseDocument will model. Later duplicates/case
-			// variants stay in the XML unharmed but are never shown: editing
-			// them could have no effect, so listing them would only write
-			// into a row the user did not effectively select.
-			if (seenLexers.contains(name.toCaseFolded()))
+			// Exact-name duplicates collapse to their first occurrence —
+			// the single row findLexer will edit and parseDocument will
+			// model — while case variants are different lexers entirely
+			// (wcscmp identity of the original) and keep their own listing.
+			// Shadowed exact duplicates stay in the XML unharmed.
+			if (seenLexers.contains(name))
 				continue;
-			seenLexers.insert(name.toCaseFolded());
+			seenLexers.insert(name);
 			QString description = lexer.attribute(QStringLiteral("desc"));
 			if (description.isEmpty())
 				description = name;
