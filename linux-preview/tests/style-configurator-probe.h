@@ -1132,6 +1132,79 @@ inline void slotSessionVerify(QMainWindow &window)
 	QTimer::singleShot(200, &window, &QWidget::close);
 }
 
+// --- 79e: the selection write is part of the save, honestly ---
+// The ini path is blocked alone — replaced by an empty directory while the
+// profile directory stays writable, so the theme XML itself publishes fine.
+// The save must NOT pretend success, the published user XML is never
+// destroyed, and the rejected selection never resurrects later.
+
+inline void selectionRefuseStage(QMainWindow &window)
+{
+	auto &page = editor(window);
+	const QString iniPath = styleIniPath();
+	const QString iniBackup = iniPath + QStringLiteral(".probe-backup");
+	flushSettings();
+	waitEvents(100);
+	flushSettings();
+	const QByteArray iniBefore = fileBytes(iniPath);
+	check(!iniBefore.contains("ThemeFile"), "the fixture starts without any persisted selection");
+	const QString userTheme = QFileInfo(iniPath).absolutePath() + QStringLiteral("/themes/Obsidian.xml");
+	bool refusalSeen = false;
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		QApplication::processEvents();
+		check(page.send(SCI_STYLEGETFORE, 4) == xmlColour("FFCD22"), "the Obsidian preview is live");
+		// Block exactly the ini: it becomes an empty directory, the profile
+		// directory itself stays writable — the XML half is unaffected.
+		check(QFile::rename(iniPath, iniBackup), "move the ini aside for the refusal fixture");
+		check(QDir().mkpath(iniPath), "an empty directory blocks the ini path");
+		QTimer::singleShot(120, [&] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			check(box, "the selection refusal is reported — no false success");
+			if (box)
+				check(box->text().contains(QStringLiteral("selection")) || box->text().contains(QStringLiteral("выбор")),
+					"the refusal text explains the selection could not be persisted: " + box->text());
+			box->button(QMessageBox::Ok)->click();
+			refusalSeen = true;
+		});
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(refusalSeen, "the refusal warning was answered");
+		check(dialog.isVisible(), "the late refusal keeps the dialog open — no false success");
+		// The user's XML work is already published and is never destroyed by
+		// the late refusal — the consequences are distinguished by design.
+		check(QFileInfo::exists(userTheme) && fileBytes(userTheme).contains("Obsidian"),
+			"the published theme XML survives the late refusal — user work is not the victim");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	QApplication::processEvents();
+	// Restore access and prove the rejected selection never resurrects: the
+	// cache was scrubbed to the exact prior absence, so even a forced flush
+	// of something unrelated must not write it.
+	check(QFile::exists(iniPath) && QFileInfo(iniPath).isDir(), "the ini blocker is still in place");
+	check(QDir(iniPath).removeRecursively() || QDir().rmdir(iniPath), "remove the blocking directory");
+	check(QFile::rename(iniBackup, iniPath), "restore the real ini");
+	{
+		QSettings unrelated(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+		unrelated.setValue(QStringLiteral("Style/probeResurrect"), 1);
+		unrelated.sync();
+	}
+	const QByteArray iniRestored = fileBytes(iniPath);
+	check(!iniRestored.contains("ThemeFile"), "the rejected selection never resurrects after access returns — the prior absence is preserved");
+	// The retry path: same choice again, access healthy — persists cleanly.
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		QApplication::processEvents();
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(!dialog.isVisible(), "the retry after restoring access succeeds");
+	});
+	QApplication::processEvents();
+	flushSettings();
+	check(fileBytes(iniPath).contains("Obsidian.xml"), "the retried save persists the selection honestly");
+	std::fprintf(stderr, "PASS selection refusal honesty\n");
+}
+
 inline void setup(QMainWindow &window)
 {
 	const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";

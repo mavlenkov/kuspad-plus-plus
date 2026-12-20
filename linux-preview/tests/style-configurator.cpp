@@ -47,6 +47,8 @@ void schedule()
 					StyleProbe::slotSessionSeed(*window);
 				else if (stage == "slot-session")
 					StyleProbe::slotSessionVerify(*window);
+				else if (stage == "selection-refuse")
+					StyleProbe::selectionRefuseStage(*window);
 				else
 					StyleProbe::setup(*window);
 				QApplication::processEvents();

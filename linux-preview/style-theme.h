@@ -243,6 +243,77 @@ inline QDomElement firstElement(QDomDocument &document, const QString &rootName,
 	return group.firstChildElement(elementName);
 }
 
+inline QByteArray readSettingsBytes()
+{
+	const QSettings probe(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+	QFile file(probe.fileName());
+	if (!file.open(QIODevice::ReadOnly))
+		return {};
+	return file.readAll();
+}
+
+// The persisted theme selection owes the same honesty as the override
+// flags: presence and exact prior value are captured from the file bytes —
+// a refused write owes the profile the prior state, absence included, and
+// the shared cache must be scrubbed so the rejected value cannot resurrect
+// when the ini path becomes writable again.
+struct ThemeSelectionIniState
+{
+	bool present = false;
+	QByteArray value;
+};
+
+inline ThemeSelectionIniState captureThemeSelectionIni()
+{
+	ThemeSelectionIniState state;
+	bool inStyle = false;
+	const QList<QByteArray> lines = readSettingsBytes().split('\n');
+	for (const QByteArray &raw : lines)
+	{
+		const QByteArray line = raw.trimmed();
+		if (line.startsWith('['))
+		{
+			inStyle = line == "[Style]";
+			continue;
+		}
+		if (!inStyle)
+			continue;
+		if (line.startsWith("ThemeFile="))
+		{
+			state.present = true;
+			state.value = line.mid(QByteArray("ThemeFile=").size());
+		}
+	}
+	return state;
+}
+
+// Qt serializes string values verbatim (verified: spaces and Cyrillic are
+// written raw, no quoting), so the byte comparison against the section-aware
+// parsed value is exact for any realistic theme path.
+inline bool verifyThemeSelectionOnDisk(const QString &target)
+{
+	const QByteArray bytes = readSettingsBytes();
+	if (bytes.isEmpty())
+		return false;
+	bool inStyle = false;
+	const QList<QByteArray> lines = bytes.split('\n');
+	for (const QByteArray &raw : lines)
+	{
+		const QByteArray line = raw.trimmed();
+		if (line.startsWith('['))
+		{
+			inStyle = line == "[Style]";
+			continue;
+		}
+		if (!inStyle)
+			continue;
+		if (line.startsWith("ThemeFile="))
+			return line.mid(QByteArray("ThemeFile=").size()) == target.toUtf8();
+	}
+	return false;
+}
+
+
 struct Store
 {
 	QString profileDir, appDir;
@@ -356,7 +427,7 @@ struct Store
 		_saveRevisions.insert(target, readTargetRevision(target));
 	}
 
-	enum class SaveFailure { none, conflict, locked, write };
+	enum class SaveFailure { none, conflict, locked, write, selection };
 
 	QString lockFilePath() const { return profileDir + QStringLiteral("/style-themes-write.lock"); }
 
@@ -509,9 +580,36 @@ struct Store
 
 		active.path = target;
 		active.name = themeName;
-		QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
-		settings.setValue(QLatin1String(settingsKey), target);
-		return true;
+		// The selection write is a first-class part of the save, not a silent
+		// afterthought: sync is forced, the status is checked and the bytes on
+		// disk are verified. A refusal here is LATE — the user's theme XML is
+		// already published and stays (it is their work, not this save's
+		// victim) — but there is no false success either: the failure is
+		// reported for what it is, the cache is scrubbed back to the exact
+		// prior state so the rejected value cannot land later when the ini
+		// path becomes writable again, and the caller keeps the dialog open.
+		const ThemeSelectionIniState priorSelection = captureThemeSelectionIni();
+		bool selectionOk;
+		{
+			QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+			settings.setValue(QLatin1String(settingsKey), target);
+			settings.sync();
+			selectionOk = settings.status() == QSettings::NoError && verifyThemeSelectionOnDisk(target);
+		}
+		if (selectionOk)
+			return true;
+		// Scrub the cache: either the prior value or the prior absence —
+		// anything else would be a delayed write the user was told did not
+		// happen. The disk side is a best-effort mirror of the same state.
+		{
+			QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+			if (priorSelection.present)
+				settings.setValue(QLatin1String(settingsKey), QString::fromUtf8(priorSelection.value));
+			else
+				settings.remove(QLatin1String(settingsKey));
+			settings.sync();
+		}
+		return fail(SaveFailure::selection, QStringLiteral("the theme XML was published, but the selection could not be persisted"));
 	}
 
 private:
@@ -700,15 +798,6 @@ inline GlobalOverrideIniState parseGlobalOverrideIniBytes(const QByteArray &byte
 // cache: the cache is blind to a concurrent instance rewriting the profile,
 // and a rollback built from it would restore values that are not on the
 // disk anymore — a clobber of foreign parallel edits of its own.
-inline QByteArray readSettingsBytes()
-{
-	const QSettings probe(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
-	QFile file(probe.fileName());
-	if (!file.open(QIODevice::ReadOnly))
-		return {};
-	return file.readAll();
-}
-
 inline GlobalOverrideIniState captureGlobalOverrideIni()
 {
 	return parseGlobalOverrideIniBytes(readSettingsBytes());

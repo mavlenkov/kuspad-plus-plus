@@ -310,7 +310,9 @@ private:
 		const auto &store = NppStyleTheme::Store::instance();
 		const QString target = store.saveTargetFor(themeName);
 		QString text;
-		if (failure == NppStyleTheme::Store::SaveFailure::conflict)
+		if (failure == NppStyleTheme::Store::SaveFailure::selection)
+			text = NppUiLanguage::port("style.write-selection-message").arg(target);
+		else if (failure == NppStyleTheme::Store::SaveFailure::conflict)
 			text = NppUiLanguage::port("style.write-refusal-message").arg(target);
 		else if (failure == NppStyleTheme::Store::SaveFailure::locked)
 			text = NppUiLanguage::port("style.write-locked-message").arg(target);
@@ -678,8 +680,14 @@ private:
 			// The theme half refused: the user intent is aborted as a whole,
 			// so the flags return to the exact pre-save state as well —
 			// Cancel afterwards owes nothing and undoes nothing foreign.
+			// The LATE selection refusal is the deliberate exception: the
+			// theme XML is already published — it is the user's work and is
+			// never destroyed — and the flags belong with it exactly as
+			// written. What is missing is only the restart selection, and the
+			// error says so.
+			const bool lateSelection = failure == NppStyleTheme::Store::SaveFailure::selection;
 			bool rollbackOk = true;
-			if (flagsPersisted)
+			if (flagsPersisted && !lateSelection)
 				rollbackOk = NppStyleTheme::restoreGlobalOverrideKeys(priorIni, mask);
 			lock.unlock();
 			if (!rollbackOk)

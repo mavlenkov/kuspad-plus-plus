@@ -1626,6 +1626,13 @@ open(path, 'w', encoding='utf-8').write(text)
 MISMATCHEOF
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$sscfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=slot-session \
             "$preview/work/kuspad-plus-plus"
+
+        # 79e: only the ini blocked (empty directory at its path), profile
+        # writable — no false success, published XML survives, no resurrection.
+        srcfg="$case_dir/stylecfg-selrefuse-$language"
+        mkdir -p "$srcfg"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$srcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=selection-refuse \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
     done
     exit 0
 fi
