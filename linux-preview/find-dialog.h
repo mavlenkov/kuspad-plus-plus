@@ -33,6 +33,7 @@
 #include <QToolButton>
 
 #include "../PowerEditor/src/ScintillaComponent/FindReplaceDlg_rc.h"
+#include "dark-mode.h"
 #include "find-history.h"
 #include "mute-sounds.h"
 #include "print-support.h"
@@ -75,6 +76,11 @@ inline QColor colour(int tone, bool dark)
 			resolved = NppPrint::sciColour(style->foreground);
 	if (!dark)
 		return resolved;
+	// Upstream computes the shift in unsigned WORD arithmetic: a near-gray
+	// color with saturation below 20/240 wraps the subtraction into a huge
+	// saturation and ColorHLSToRGB answers uncontrolled garbage. The port
+	// clamps at zero instead — a gray stays a gray — the documented
+	// adaptation of toRGB4DarkMod, not a copy of the overflow.
 	const auto lightness = std::min(1.0f, resolved.lightnessF() + 50.0f / 240);
 	const auto saturation = std::max(0.0f, resolved.hslSaturationF() - 20.0f / 240);
 	return QColor::fromHslF(resolved.hslHueF(), saturation, lightness);
@@ -1059,8 +1065,11 @@ inline void FindDialog::applyStatusColour()
 	auto colors = palette();
 	if (_statusTone != NppFindStatus::None)
 	{
-		const bool dark = colors.color(QPalette::Window).lightness() < 128;
-		colors.setColor(QPalette::WindowText, NppFindStatus::colour(_statusTone, dark));
+		// drawStatusBarItem of the original applies the dark transform when
+		// the dark MODE is enabled — not when the surface happens to be
+		// dark: a customized light tone inside an active dark mode still
+		// transforms, exactly like upstream.
+		colors.setColor(QPalette::WindowText, NppFindStatus::colour(_statusTone, NppDarkMode::runtimeDark()));
 	}
 	_status->setPalette(colors);
 }
@@ -1085,6 +1094,13 @@ inline void FindDialog::updateOpacity()
 inline void FindDialog::changeEvent(QEvent *event)
 {
 	QDialog::changeEvent(event);
+	// A light/dark flip with the same theme file in both mode slots never
+	// re-applies the style theme, yet the already written status keeps the
+	// color resolved against the OLD mode — the owner-drawn original
+	// repaints at draw time, the Qt label needs the explicit re-resolution.
+	// No new search is run: only the stored tone is repainted.
+	if (event->type() == QEvent::PaletteChange)
+		applyStatusColour();
 	if (event->type() == QEvent::ActivationChange && _opacity)
 	{
 		updateOpacity();

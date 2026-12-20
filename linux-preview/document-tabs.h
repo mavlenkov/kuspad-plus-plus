@@ -770,12 +770,17 @@ private:
 			_pressPoint = pos;
 			_previousSwap = -1;
 			_dragging = false;
+			tabBar()->setProperty("nppTabDragging", false);
 		}
 		else if (mouse->type() == QEvent::MouseMove && mouse->buttons().testFlag(Qt::LeftButton) && _pressed && isMovable())
 		{
 			if (!_dragging && (pos - _pressPoint).manhattanLength() < QApplication::startDragDistance())
 				return true;
 			_dragging = true;
+			// TabBar.cpp:1619 of the original suppresses the hover lightening
+			// while dragging — the colour proxy style reads the state off
+			// this property, it has no other channel into the drag machine.
+			tabBar()->setProperty("nppTabDragging", true);
 			setCurrentWidget(_pressed);
 			if (_peer && transferRequested)
 			{
@@ -807,6 +812,7 @@ private:
 				if (_dragging && _pressed)
 					dropOutside(_pressed, mouse->globalPosition().toPoint(), mouse->modifiers().testFlag(Qt::ControlModifier));
 				_dragging = false;
+				tabBar()->setProperty("nppTabDragging", false);
 				_pressed.clear();
 				tabBar()->unsetCursor();
 			}

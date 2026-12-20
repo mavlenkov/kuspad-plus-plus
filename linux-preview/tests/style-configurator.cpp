@@ -89,6 +89,8 @@ void schedule()
 					StyleProbe::modelMergeRestart(*window);
 				else if (stage == "widget-theme")
 					StyleProbe::widgetThemeStage(*window);
+				else if (stage == "widget-theme-invalid")
+					StyleProbe::widgetThemeInvalidStage(*window);
 				else if (stage == "widget-theme-cfg")
 					StyleProbe::widgetThemeCfgStage(*window);
 				else if (stage == "widget-theme-cfg2")

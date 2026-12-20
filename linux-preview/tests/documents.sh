@@ -1895,6 +1895,29 @@ path.write_text(data, encoding="utf-8")
 PYWIDGET
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$wtcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=widget-theme \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+        # 83a: invalid hex colors collapse to the -1 sentinel exactly like a
+        # missing attribute — the compiled fallbacks keep ownership, the
+        # white artifact of the unguarded upstream paths is not copied.
+        wicfg="$case_dir/stylecfg-widgetinv-$language"
+        mkdir -p "$wicfg/kuspad-plus-plus"
+        cp -- "$preview/work/stylers.xml" "$wicfg/kuspad-plus-plus/stylers.xml"
+        python3 - "$wicfg/kuspad-plus-plus/stylers.xml" <<'PYWINV'
+import re, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+data = path.read_text(encoding="utf-8")
+def corrupt(data, name, attr):
+    row_at = data.index('<WidgetStyle name="%s"' % name)
+    row_end = data.index('/>', row_at)
+    row = re.sub(attr + 'Color="[0-9A-Fa-f]*"', attr + 'Color="ZZZZ"', data[row_at:row_end], count=1)
+    return data[:row_at] + row + data[row_end:]
+data = corrupt(data, 'Active tab unfocused indicator', 'fg')
+data = corrupt(data, 'Tab color 1', 'bg')
+data = corrupt(data, 'Find status: Not found', 'fg')
+path.write_text(data, encoding="utf-8")
+PYWINV
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$wicfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=widget-theme-invalid \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
         wccfg="$case_dir/stylecfg-widgetcfg-$language"
         mkdir -p "$wccfg/kuspad-plus-plus/themes"
         cp -- "$preview/work/themes/Obsidian.xml" "$wccfg/kuspad-plus-plus/themes/Виджеты QA.xml"
@@ -2758,6 +2781,64 @@ INI
 Mode=0
 INI
     rundm "$darkstylecfg" darkstyle english
+    # Stage 83a: live tone ownership of the tab channels, the hidden
+    # darkTabUseTheme key and the dark bank fills — one live session.
+    rundm "$(freshdm)" tabtheme english
+    # The decisive channel ownership: a seeded dark slot theme with
+    # unmistakable row colors — red active text, blue inactive fill.
+    seedcfg=$(freshdm)
+    mkdir -p "$seedcfg/kuspad-plus-plus/themes"
+    cp -- "$preview/work/themes/DarkModeDefault.xml" "$seedcfg/kuspad-plus-plus/themes/TabQA.xml"
+    python3 - "$seedcfg/kuspad-plus-plus/themes/TabQA.xml" <<'PYTABQA'
+import re, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+data = path.read_text(encoding="utf-8")
+def recolor(data, name, attr, value):
+    row_at = data.index('<WidgetStyle name="%s"' % name)
+    row_end = data.index('/>', row_at)
+    row = re.sub(attr + 'Color="[0-9A-Fa-f]*"', attr + 'Color="' + value + '"', data[row_at:row_end], count=1)
+    return data[:row_at] + row + data[row_end:]
+data = recolor(data, 'Active tab text', 'fg', 'FF0000')
+data = recolor(data, 'Inactive tabs', 'bg', '0000FF')
+path.write_text(data, encoding="utf-8")
+PYTABQA
+    cat > "$seedcfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<'INI'
+[DarkMode]
+Mode=1
+DarkThemeName=TabQA.xml
+INI
+    rundm "$seedcfg" tabseeded english
+    # The customized-light-background corner: dark mode active with light
+    # tone colors — the banks follow the real mode, not the palette.
+    tabcfg=$(freshdm)
+    cat > "$tabcfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<'INI'
+[DarkMode]
+Mode=1
+ColorTone=32
+CustomColorMain=14803425
+CustomColorActive=3684408
+CustomColorMenuHotTrack=4539717
+CustomColorTop=2105376
+CustomColorError=11534336
+CustomColorText=14737632
+CustomColorDarkText=12632256
+CustomColorDisabledText=8421504
+CustomColorLinkText=16776960
+CustomColorEdge=6579300
+CustomColorHotEdge=10197915
+CustomColorDisabledEdge=4737096
+INI
+    rundm "$tabcfg" tabcustom english
+    # The written find status re-resolves across light/dark flips when both
+    # mode slots carry the same theme file — no new search, both directions.
+    flipcfg=$(freshdm)
+    cat > "$flipcfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<'INI'
+[DarkMode]
+Mode=0
+DarkThemeName=stylers.xml
+INI
+    rundm "$flipcfg" findflip english
     # Migration: a pre-page profile with a user theme keeps it across mode
     # round trips — the light slot inherits the choice exactly once.
     migcfg=$(freshdm)

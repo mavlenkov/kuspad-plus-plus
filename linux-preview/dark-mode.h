@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QGuiApplication>
+#include <QVariant>
 #include <QPalette>
 #include <QSettings>
 #include <QStyleHints>
@@ -211,6 +212,50 @@ inline bool effectiveDark(const QSettings &settings, bool startupPaletteDark)
 	if (choice == lightMode)
 		return false;
 	return systemDark(startupPaletteDark);
+}
+
+// The hidden darkTabUseTheme advanced option of the original
+// (Parameters.cpp reads the darkTabUseTheme attribute of the GUIConfig
+// DarkMode element, NppDarkMode.cpp:663 gates the tab colour substitution
+// on it). There is no checkbox upstream either — the original exposes it
+// only through the XML config — so the port mirrors it as a plain ini key
+// of the same section, without inventing a GUI. When set, the WidgetStyle
+// rows of the active theme own the inactive/active tab text and the
+// inactive fill even in dark mode; when absent or false the dark tone
+// colors substitute them, exactly like the original. The light twin
+// lightTabUseTheme of the original is behaviorally dead upstream (the
+// substitution it gates only ever runs in dark mode) and is not mirrored.
+inline constexpr auto tabUseThemeKey = "DarkMode/DarkTabUseTheme";
+inline bool tabUseTheme(const QSettings &settings)
+{
+	return settings.value(QLatin1String(tabUseThemeKey), false).toBool();
+}
+// The mode in effect RIGHT NOW as the running application resolved it,
+// published by PreviewWindow::applyDarkMode on every resolution. Paint-time
+// consumers (tab colours, find status) must follow the real mode — not a
+// palette lightness heuristic, which a customized tone with light colors
+// in an active dark mode deliberately breaks. Outside the window machinery
+// (bare widget probes) the property is absent and the palette heuristic is
+// the fallback, matching what those probes actually construct.
+inline bool runtimeDark()
+{
+	if (!qApp)
+		return false;
+	const QVariant published = qApp->property("nppEffectiveDark");
+	if (published.isValid())
+		return published.toBool();
+	return qApp->palette().color(QPalette::Base).lightness() < 128;
+}
+// Tone channels the tab bar resolves live in dark mode — getBackgroundColor,
+// getTextColor, getDarkerTextColor of the original. Published as plain RGB
+// integers on the application by the mode machinery; the fallback is the
+// black tone table, the same values the compile-time defaults carry.
+inline QRgb toneChannel(const char *property, QRgb blackToneValue)
+{
+	if (!qApp)
+		return blackToneValue;
+	const QVariant published = qApp->property(property);
+	return published.isValid() ? static_cast<QRgb>(published.toUInt()) : blackToneValue;
 }
 
 inline QColor rgb(int color)

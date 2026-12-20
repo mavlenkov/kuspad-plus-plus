@@ -3505,12 +3505,14 @@ inline void widgetThemeStage(QMainWindow &window)
 	// throwaway dark-palette bar because the probe desktop is light.
 	check(TabColours::background(*bar, 0) == QColor(0x12, 0x34, 0x56),
 		"light individual tab bank follows Tab color 1 bgColor of the theme, got " + TabColours::background(*bar, 0).name());
+	// The bank decision follows the REAL mode bit, never a surface color —
+	// the probe drives it through the same publication the mode machinery
+	// writes, since no preferences round trip is involved here.
+	qApp->setProperty("nppEffectiveDark", true);
 	QTabBar fakeDark;
-	QPalette darkPalette;
-	darkPalette.setColor(QPalette::Base, QColor(24, 24, 24));
-	fakeDark.setPalette(darkPalette);
 	check(TabColours::background(fakeDark, 0) == QColor(0x65, 0x43, 0x21),
 		"dark individual tab bank follows Tab color dark mode 1 bgColor, got " + TabColours::background(fakeDark, 0).name());
+	qApp->setProperty("nppEffectiveDark", false);
 	// 2. Real painting: stripe, inactive fill and both text colours.
 	command(window, IDM_FILE_NEW)->trigger();
 	QApplication::processEvents();
@@ -3586,6 +3588,60 @@ inline void widgetThemeStage(QMainWindow &window)
 	check(countPixels(image, mainStripe, QColor(0, 0xE6, 0xE6)) > mainStripe.width(),
 		"the inactive view paints the themed unfocused indicator stripe");
 	std::puts("PASS widget theme: tab stripes, inactive/active tab text, coloured tab banks, find status colours and the unfocused stripe follow the XML theme");
+}
+// The invalid-attribute semantics of the original: a color that fails the
+// hex parse collapses to the same -1 sentinel as a missing one. Upstream
+// excludes it from the tab channels through the != -1 guard of
+// drawTabbarColoursFromStylerArray, so the compiled statics keep ownership —
+// for the stripes the mode-independent RGB(250,170,60)/RGB(250,210,150)
+// pair, never the model values. For the fills and the find status upstream
+// lacks the guard and would paint white; the port deliberately does not
+// copy that artifact and keeps the defaults there too.
+inline void widgetThemeInvalidStage(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	check(tabs, "main document tabs exist");
+	auto *bar = tabs->tabBar();
+	// 1. The invalid find status color keeps the fallback red — never white.
+	command(window, IDM_SEARCH_FIND)->trigger();
+	QApplication::processEvents();
+	auto *dialog = window.findChild<QDialog *>(QStringLiteral("findDialog"));
+	check(dialog, "the find dialog opens");
+	dialog->findChild<QComboBox *>(QStringLiteral("findWhat"))->setEditText(QStringLiteral("zzz-absent-zzz"));
+	dialog->findChild<QPushButton *>(QStringLiteral("findNext"))->click();
+	QApplication::processEvents();
+	const QColor statusColour = dialog->findChild<QLabel *>(QStringLiteral("findStatus"))->palette().color(QPalette::WindowText);
+	check(statusColour == QColor(0xFF, 0, 0),
+		qPrintable(QStringLiteral("the invalid not-found row keeps the red fallback — no white artifact (%1)").arg(statusColour.name())));
+	dialog->close();
+	QApplication::processEvents();
+	// 2. The invalid fill row keeps the compiled bank entry — never white.
+	command(window, IDM_FILE_NEW)->trigger();
+	QApplication::processEvents();
+	tabs->setCurrentIndex(1);
+	command(window, IDM_VIEW_TAB_COLOUR_1)->trigger();
+	QApplication::processEvents();
+	tabs->setCurrentIndex(0);
+	QApplication::processEvents();
+	auto image = grabBar(bar);
+	check(countPixels(image, bar->tabRect(1), QColor(0xF3, 0xF0, 0xCB)) > 20,
+		"the invalid Tab color 1 bgColor keeps the compiled light bank entry — no white artifact");
+	check(countPixels(image, bar->tabRect(1), QColor(0xFF, 0xFF, 0xFF)) < 20,
+		"the white overflow of the upstream unguarded path is not copied");
+	// 3. The invalid unfocused indicator falls back to the mode-independent
+	// compiled static FAD296 — not the FFCAB0 the model theme carries.
+	auto *clone = command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	check(clone, "clone-to-other-view command exists");
+	clone->trigger();
+	QApplication::processEvents();
+	image = grabBar(bar);
+	const auto activeRect = bar->tabRect(bar->currentIndex());
+	const QRect stripe(activeRect.left() + 4, activeRect.top() + 1, activeRect.width() - 8, 2);
+	check(countPixels(image, stripe, QColor(0xFA, 0xD2, 0x96)) > stripe.width(),
+		"the invalid unfocused indicator falls back to the compiled static of TabBar.cpp:49");
+	check(countPixels(image, stripe, QColor(0xFF, 0xCA, 0xB0)) == 0,
+		"the model unfocused value never surfaces without a valid row — the statics are not the model");
+	std::puts("PASS widget invalid: missing/invalid colors keep the compiled fallbacks — statics for stripes, no white artifact anywhere");
 }
 inline void widgetThemeCfgStage(QMainWindow &window)
 {

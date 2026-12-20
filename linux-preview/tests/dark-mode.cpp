@@ -10,6 +10,7 @@
 #include "ui-language.h"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QColorDialog>
 #include <QDialog>
 #include <QGroupBox>
@@ -660,6 +661,225 @@ void stageDarkStyle()
 	pass("darkstyle: pinned light readable at startup and round trips on a dark Qt style");
 }
 
+// ---------- stage 83a: tab tones, useTabTheme, find status sync ----------
+int countPixels(const QImage &image, const QRect &area, const std::function<bool(const QColor &)> &accept)
+{
+	int total = 0;
+	const QRect clipped = area.intersected(image.rect());
+	for (int y = clipped.top(); y <= clipped.bottom(); ++y)
+		for (int x = clipped.left(); x <= clipped.right(); ++x)
+			if (accept(image.pixelColor(x, y)))
+				++total;
+	return total;
+}
+int countExact(const QImage &image, const QRect &area, const QColor &colour)
+{
+	return countPixels(image, area, [&](const QColor &c) { return c == colour; });
+}
+QImage grabBar(QTabBar *bar)
+{
+	bar->update();
+	QCoreApplication::processEvents();
+	return bar->grab().toImage();
+}
+QTabBar *barOf(QMainWindow &win)
+{
+	auto *tabs = mainTabs(win);
+	return tabs ? tabs->tabBar() : nullptr;
+}
+void flipDarkMode(QMainWindow &win, bool dark)
+{
+	openPreferencesAtDarkMode(win, [dark](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(dark ? QStringLiteral("darkModeDark") : QStringLiteral("darkModeLight"))->click();
+	});
+	pump(350);
+}
+void clickTone(QMainWindow &win, const char *radio)
+{
+	openPreferencesAtDarkMode(win, [radio](QDialog *dialog) {
+		dialog->findChild<QRadioButton *>(QString::fromLatin1(radio))->click();
+	});
+	pump(300);
+}
+// Live dark-mode ownership of the tab colours: without darkTabUseTheme the
+// inactive fill and both texts are the LIVE tone colors — the theme rows of
+// the same channels are substituted away — while stripes and individual
+// fills still follow the theme. The tone switch proves the liveness, the
+// hidden ini key hands the channels back to the theme.
+void stageTabTheme()
+{
+	auto &win = window();
+	auto *tabs = mainTabs(win);
+	check(tabs, "main document tabs exist");
+	auto *bar = barOf(win);
+	command(win, IDM_FILE_NEW);
+	pump(120);
+	check(tabs->count() == 2, "a second tab exists");
+	// unicode.txt keeps the active seat: its long name spreads the ink over
+	// most of the tab width. The status/close decorations keep their own
+	// constant light pixels in both compared states, so the before/after
+	// ratio of the count decides — never a brittle absolute position.
+	tabs->setCurrentIndex(0);
+	pump(80);
+	flipDarkMode(win, true);
+	check(qApp->property("nppEffectiveDark").toBool(), "the effective dark bit is published for paint-time consumers");
+	check(qApp->palette().color(QPalette::Base).rgb() == 0xFF202020, "the black tone palette is in effect");
+	const auto inactiveRect = bar->tabRect(1), activeRect = bar->tabRect(0);
+	auto image = grabBar(bar);
+	check(countExact(image, inactiveRect, QColor(0x20, 0x20, 0x20)) > 200,
+		"dark inactive fill is the LIVE tone background — the C0C0C0 row of DarkModeDefault is substituted away");
+	check(countExact(image, inactiveRect, QColor(0xC0, 0xC0, 0xC0)) < 100,
+		"the themed inactive bgColor never owns the fill without darkTabUseTheme — only the darkerText of the tone paints in that gray");
+	check(countExact(image, QRect(activeRect.left() + 4, activeRect.top() + 1, activeRect.width() - 8, 2), QColor(0x80, 0xD4, 0xB2)) > 10,
+		"the focused stripe still follows the theme row — stripes have no dark substitution upstream");
+	// The tone switch re-owns the fill live, without any restart.
+	clickTone(win, "darkModeTone1");
+	check(qApp->palette().color(QPalette::Base).rgb() == 0xFF302020, "the red tone is in effect");
+	image = grabBar(bar);
+	check(countExact(image, inactiveRect, QColor(0x30, 0x20, 0x20)) > 200,
+		"the inactive fill follows the tone switch live — nothing compiled in");
+	check(countExact(image, inactiveRect, QColor(0x20, 0x20, 0x20)) == 0,
+		"the black tone fill is gone after the switch");
+	// The hidden advanced option: write the ini key, re-resolve through a
+	// tone click, and the theme rows own the channels exactly like upstream
+	// useTabTheme — including the light-gray inactive fill of DarkModeDefault.
+	QSettings ini = settings();
+	ini.setValue(QLatin1String(NppDarkMode::tabUseThemeKey), true);
+	ini.sync();
+	clickTone(win, "darkModeTone0");
+	image = grabBar(bar);
+	check(countExact(image, inactiveRect, QColor(0xC0, 0xC0, 0xC0)) > 100,
+		"darkTabUseTheme hands the inactive fill back to the theme row, got tone-substituted otherwise");
+	check(countExact(image, QRect(activeRect.left() + 4, activeRect.top() + 1, activeRect.width() - 8, 2), QColor(0x80, 0xD4, 0xB2)) > 10,
+		"the stripe still follows the theme — useTabTheme never touches stripes");
+	// Individual fills come from the dark bank of the theme in both variants.
+	ini.remove(QLatin1String(NppDarkMode::tabUseThemeKey));
+	ini.sync();
+	clickTone(win, "darkModeTone1");
+	tabs->setCurrentIndex(1);
+	pump(80);
+	command(win, IDM_VIEW_TAB_COLOUR_1);
+	pump(100);
+	tabs->setCurrentIndex(0);
+	pump(100);
+	image = grabBar(bar);
+	check(countExact(image, bar->tabRect(1), QColor(0x80, 0x78, 0x48)) > 30,
+		"the coloured inactive tab fills with the dark-mode twin bank entry of the theme");
+	pass("tabtheme: live tone ownership of tab channels, tone switching, darkTabUseTheme, dark bank fills");
+}
+// The decisive text-channel check: a seeded user theme carries unmistakable
+// channel colors — red active text, blue inactive fill — so presence rather
+// than absence decides. Without the option the tones substitute every one of
+// them; with darkTabUseTheme the theme owns the channels exactly like the
+// original useTabTheme.
+void stageTabSeeded()
+{
+	auto &win = window();
+	auto *tabs = mainTabs(win);
+	check(tabs, "main document tabs exist");
+	auto *bar = barOf(win);
+	check(qApp->property("nppEffectiveDark").toBool(), "the seeded profile starts dark");
+	check(NppStyleTheme::Store::instance().active.path.endsWith(QStringLiteral("TabQA.xml")),
+		"the seeded dark slot theme is active");
+	command(win, IDM_FILE_NEW);
+	pump(120);
+	tabs->setCurrentIndex(0);
+	pump(100);
+	const auto inactiveRect = bar->tabRect(1), activeRect = bar->tabRect(0);
+	const auto redInk = [](const QColor &c) { return c.red() > 180 && c.green() < 80 && c.blue() < 80; };
+	auto image = grabBar(bar);
+	check(countExact(image, inactiveRect, QColor(0x20, 0x20, 0x20)) > 200,
+		"without the option the inactive fill is the tone background — the blue theme row is substituted away");
+	check(countExact(image, inactiveRect, QColor(0, 0, 0xFF)) == 0,
+		"no blue pixel of the theme fill surfaces without darkTabUseTheme");
+	// The status pin and the close button keep their own constant brownish
+	// decoration pixels — the scan is restricted to the text band between
+	// the leading icon and the decorations, where only the label ink lives.
+	const QRect textBand(activeRect.left() + 8, activeRect.top() + 8, activeRect.width() / 2, activeRect.height() - 8);
+	check(countPixels(image, textBand, redInk) == 0,
+		"the active text is the tone ink — no red of the theme row without the option");
+	QSettings ini = settings();
+	ini.setValue(QLatin1String(NppDarkMode::tabUseThemeKey), true);
+	ini.sync();
+	clickTone(win, "darkModeTone1");
+	image = grabBar(bar);
+	check(countExact(image, inactiveRect, QColor(0, 0, 0xFF)) > 100,
+		"darkTabUseTheme hands the inactive fill to the blue theme row");
+	check(countPixels(image, textBand, redInk) >= 2,
+		"the active tab text is the red theme row under useTabTheme");
+	pass("tabseeded: decisive channel ownership — tones without the option, theme rows with darkTabUseTheme");
+}
+// The customized-light-background acceptance corner: dark mode ACTIVE with a
+// deliberately light customized tone — every mode decision must still follow
+// the real mode, never the palette lightness.
+void stageTabCustom()
+{
+	auto &win = window();
+	auto *tabs = mainTabs(win);
+	check(tabs, "main document tabs exist");
+	auto *bar = barOf(win);
+	check(qApp->property("nppEffectiveDark").toBool(), "dark mode is in effect despite the light tone colors");
+	check(qApp->palette().color(QPalette::Base).lightness() >= 128, "the customized light background owns the palette — the trap condition");
+	command(win, IDM_FILE_NEW);
+	pump(100);
+	command(win, IDM_FILE_NEW);
+	pump(100);
+	check(tabs->count() == 3, "three tabs exist — active, coloured inactive and plain inactive");
+	// tab2 (current) takes the individual colour, tab0 stays active, tab1 is
+	// the plain inactive whose fill must be the live tone background.
+	command(win, IDM_VIEW_TAB_COLOUR_1);
+	pump(80);
+	tabs->setCurrentIndex(0);
+	pump(100);
+	auto image = grabBar(bar);
+	check(countExact(image, bar->tabRect(2), QColor(0x80, 0x78, 0x48)) > 30,
+		"the individual fill comes from the DARK bank with a light palette — the mode decides, not the colors");
+	check(countExact(image, bar->tabRect(1), QColor(0xE1, 0xE1, 0xE1)) > 200,
+		"the inactive fill is the customized light tone background — tone colors rule live even when light");
+	pass("tabcustom: light customized tone inside active dark mode — banks and channels follow the real mode");
+}
+// The find status keeps no color of its own upstream — the owner-drawn strip
+// repaints at draw time. The Qt label caches the resolved color in its
+// palette, so a mode flip with the SAME theme file in both slots used to
+// leave the already written status frozen. The flip must re-resolve without
+// any new search, in both directions.
+void stageFindFlip()
+{
+	auto &win = window();
+	command(win, IDM_SEARCH_FIND);
+	pump(200);
+	auto *dialog = win.findChild<QDialog *>(QStringLiteral("findDialog"));
+	check(dialog, "the find dialog opens");
+	auto *field = dialog->findChild<QComboBox *>(QStringLiteral("findWhat"));
+	auto *next = dialog->findChild<QPushButton *>(QStringLiteral("findNext"));
+	auto *status = dialog->findChild<QLabel *>(QStringLiteral("findStatus"));
+	check(field && next && status, "find dialog controls exist");
+	field->setEditText(QStringLiteral("zzz-absent-zzz"));
+	next->click();
+	pump(120);
+	const QColor lightColour = status->palette().color(QPalette::WindowText);
+	check(lightColour == QColor(0xFF, 0, 0), qPrintable(QStringLiteral("the light not-found status is the themed red (%1)").arg(lightColour.name())));
+	const QString written = status->text();
+	check(!written.isEmpty(), "a status is written");
+	const QString themeBeforeFlip = NppStyleTheme::Store::instance().active.path;
+	flipDarkMode(win, true);
+	check(NppStyleTheme::Store::instance().active.path == themeBeforeFlip,
+		"both mode slots resolve to the same theme file — the defect condition: no theme reload happens");
+	const QColor darkColour = status->palette().color(QPalette::WindowText);
+	check(status->text() == written, "the status text is untouched — no new search ran");
+	// The independent recomputation of the upstream transform: lightness
+	// +50/240, saturation -20/240 in HLS — near-gray safety included.
+	const auto expected = QColor::fromHslF(lightColour.hslHueF(),
+		std::max(0.0f, lightColour.hslSaturationF() - 20.0f / 240), std::min(1.0f, lightColour.lightnessF() + 50.0f / 240));
+	check(darkColour != lightColour, "the already written status re-resolves on the dark flip without a new search");
+	check(darkColour == expected,
+		qPrintable(QStringLiteral("the dark status is the toRGB4DarkMod transform of the light one (%1 vs %2)").arg(darkColour.name(), expected.name())));
+	flipDarkMode(win, false);
+	check(status->palette().color(QPalette::WindowText) == lightColour, "the light flip restores the original color — sync in both directions");
+	check(status->text() == written, "the status text still untouched after the round trip");
+	dialog->close();
+	pass("findflip: the written find status re-resolves across light/dark flips with the same theme path, both directions");
+}
 void schedule()
 {
 	QTimer::singleShot(2200, [] {
@@ -681,6 +901,14 @@ void schedule()
 			stagePin();
 		else if (stage == "enablement")
 			stageEnablement();
+		else if (stage == "tabtheme")
+			stageTabTheme();
+		else if (stage == "tabseeded")
+			stageTabSeeded();
+		else if (stage == "tabcustom")
+			stageTabCustom();
+		else if (stage == "findflip")
+			stageFindFlip();
 		else if (stage == "migration")
 			stageMigration();
 		else if (stage == "both-views")

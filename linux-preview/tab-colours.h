@@ -6,6 +6,7 @@
 #include <QStyleOptionTab>
 #include <QTabBar>
 
+#include "dark-mode.h"
 #include "print-support.h"
 #include "style-theme.h"
 #include "upstream-menu.h"
@@ -70,6 +71,11 @@ public:
 				const bool focused = !_bar.property("nppInactiveView").toBool();
 				const auto stripe = coloured ? (focused ? swatch(id) : QColor::fromRgb(theme.backgrounds[id])) :
 					QColor::fromRgb(focused ? theme.focused : theme.unfocused);
+				// Upstream scales the stripe as _dpiManager.scale(4) — four
+				// LOGICAL pixels at 96 dpi grown by the monitor dpi. Qt
+				// widget geometry is already in device-independent pixels,
+				// so the literal 4 IS the scaled logical size and applying
+				// any factor here would double-scale on HiDPI.
 				painter->fillRect(QRect(tab->rect.topLeft(), QSize(tab->rect.width(), 4)), stripe);
 			}
 			return;
@@ -79,7 +85,10 @@ public:
 			fill = QColor::fromRgb(theme.backgrounds[id]);
 		else if (_bar.property("nppDrawInactiveTab").toBool())
 			fill = QColor::fromRgb(theme.inactiveBackground);
-		if ((tab->state & State_MouseOver) && fill != option->palette.color(QPalette::Window))
+		// TabBar.cpp:1619 of the original: the hover lightening is suppressed
+		// while a tab is being dragged — the drag state arrives as a dynamic
+		// property the document tab bar publishes on its own bar.
+		if ((tab->state & State_MouseOver) && !_bar.property("nppTabDragging").toBool() && fill != option->palette.color(QPalette::Window))
 			fill = QColor::fromHslF(fill.hslHueF(), fill.hslSaturationF(), std::min(1.0f, fill.lightnessF() + 15.0f / 240));
 		painter->fillRect(tab->rect.adjusted(0, 1, -1, 0), fill);
 		auto label = *tab;
@@ -102,7 +111,11 @@ private:
 	QTabBar &_bar;
 	UpstreamMenu &_menus;
 
-	bool dark() const { return _bar.palette().color(QPalette::Base).lightness() < 128; }
+	// The mode decisions of the original follow the REAL dark mode bit
+	// (NppDarkMode::isEnabled), never the colors — a customized tone may
+	// paint a light background inside an active dark mode and the banks,
+	// swatches and substitutions still follow the mode.
+	bool dark() const { return NppDarkMode::runtimeDark(); }
 	// drawTabbarColoursFromStylerArray of the original: the WidgetStyle rows
 	// of the active XML theme replace the compiled-in defaults wherever the
 	// styled channel is set — the -1 sentinel keeps the default. Resolution
@@ -113,9 +126,19 @@ private:
 		static constexpr Theme themes[]{
 #include "tab-colours.inc"
 		};
-		const bool darkBank = bar.palette().color(QPalette::Base).lightness() < 128;
+		const bool darkBank = NppDarkMode::runtimeDark();
 		Theme theme = themes[darkBank];
 		const auto &store = NppStyleTheme::Store::instance();
+		// drawTabbarColoursFromStylerArray of the original applies a styled
+		// channel only when the parsed color is not -1 — a missing attribute
+		// stays STYLE_NOT_USED and an invalid hex string collapses to the
+		// same 0xFFFFFFFF sentinel through hexStrVal, so BOTH are excluded
+		// upstream and the compiled default keeps ownership. The individual
+		// fills (initIndividualTabColour) and the find status rows lack that
+		// guard upstream and would turn white on the same input; the port
+		// deliberately does not copy that artifact — treating -1 as absent
+		// is the documented adaptation, confined to hand-broken XML because
+		// the model merge fills every legitimate row.
 		const auto apply = [](const NppStyleTheme::XmlStyle *style, bool foreground, QRgb &out) {
 			if (!style)
 				return;
@@ -128,15 +151,34 @@ private:
 		for (int i = 0; i < 5; ++i)
 			apply(store.global(QStringLiteral("Tab color ") + (darkBank ? QStringLiteral("dark mode ") : QString()) + QString::number(i + 1)),
 				false, theme.backgrounds[i]);
+		// The stripes have no dark substitution anywhere upstream — the
+		// theme rows own them in both modes — and their fallback when a row
+		// is absent or -1 is the mode-INDEPENDENT compiled pair of
+		// TabBar.cpp:49, RGB(250,170,60)/RGB(250,210,150), not the model
+		// theme values (the model's FFCAB0 unfocused differs from the
+		// compiled FAD296 and only ever shows through the row itself).
+		theme.focused = 0xFAAA3C;
+		theme.unfocused = 0xFAD296;
 		apply(store.global(QStringLiteral("Active tab focused indicator")), true, theme.focused);
 		apply(store.global(QStringLiteral("Active tab unfocused indicator")), true, theme.unfocused);
 		// TabBarPlus::drawItem of the original: dark mode without the hidden
-		// useTabTheme advanced option substitutes the desktop dark colors for
-		// the inactive background/text and the active text — only the stripes
-		// and the individual tab colors follow the theme there. The Linux
-		// preview implements no useTabTheme option, so the gate is fixed.
-		if (!darkBank)
+		// darkTabUseTheme advanced option substitutes the LIVE dark tone
+		// colors for the inactive background/text and the active text —
+		// getBackgroundColor/getDarkerTextColor/getTextColor follow every
+		// tone switch, so nothing of these channels may be compiled in.
+		// Only the stripes and the individual tab colors follow the theme
+		// there. With the option set the theme rows own the channels exactly
+		// like in light mode.
+		const bool useTheme = darkBank && qApp && qApp->property("nppDarkTabUseTheme").toBool();
+		if (!darkBank || useTheme)
 		{
+			// Light-mode fallbacks are the compiled statics of the original:
+			// inactive fill RGB(192,192,192), inactive text grey — and the
+			// active text falls back to the system default, i.e. no
+			// recolouring at all. The statics are mode-independent upstream,
+			// so the useTheme-in-dark path starts from the same pair.
+			theme.inactiveBackground = 0xC0C0C0;
+			theme.inactiveText = 0x808080;
 			if (const auto *inactive = store.global(QStringLiteral("Inactive tabs")))
 			{
 				apply(inactive, true, theme.inactiveText);
@@ -147,6 +189,13 @@ private:
 				theme.activeText = static_cast<QRgb>(NppPrint::sciColour(style->foreground).rgb());
 				theme.hasActiveText = true;
 			}
+		}
+		else
+		{
+			theme.inactiveBackground = NppDarkMode::toneChannel("nppDarkToneBackground", 0x202020);
+			theme.inactiveText = NppDarkMode::toneChannel("nppDarkToneDarkerText", 0xC0C0C0);
+			theme.activeText = NppDarkMode::toneChannel("nppDarkToneText", 0xE0E0E0);
+			theme.hasActiveText = true;
 		}
 		return theme;
 	}

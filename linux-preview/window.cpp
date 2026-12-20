@@ -5477,10 +5477,20 @@ void PreviewWindow::applyDarkMode()
 		return;
 	_darkModeGuard = true;
 	const bool dark = effectiveDarkMode();
+	// The live publication the paint-time consumers read: the REAL mode —
+	// never a palette lightness heuristic, which a customized light tone in
+	// an active dark mode deliberately breaks — the tone channels the tab
+	// bar resolves per upstream getBackgroundColor/getTextColor/
+	// getDarkerTextColor, and the hidden darkTabUseTheme advanced option.
+	qApp->setProperty("nppEffectiveDark", dark);
+	qApp->setProperty("nppDarkTabUseTheme", NppDarkMode::tabUseTheme(_preferences));
 	QPalette target;
 	if (dark)
 	{
 		const auto colors = NppDarkMode::effectiveColors(_preferences, NppDarkMode::tone(_preferences));
+		qApp->setProperty("nppDarkToneBackground", static_cast<quint32>(colors.background & 0xFFFFFF));
+		qApp->setProperty("nppDarkToneText", static_cast<quint32>(colors.text & 0xFFFFFF));
+		qApp->setProperty("nppDarkToneDarkerText", static_cast<quint32>(colors.darkerText & 0xFFFFFF));
 		target = NppDarkMode::darkPalette(colors);
 		// The error surface channel: no Qt palette role exists for it, so the
 		// one error feedback the port owns — the incremental search not-found
@@ -5528,6 +5538,15 @@ void PreviewWindow::applyDarkMode()
 	// the target would misread every own echo as a desktop change.
 	_lastAppliedPalette = qApp->palette();
 	applyDarkModeTheme(dark);
+	// A mode flip with the SAME theme file in both slots never reaches
+	// applyStyleTheme, yet the mode owns half of the widget colours: the
+	// tab banks and stripes re-resolve at paint time, but the cached View
+	// menu swatches and the already written find status are frozen copies
+	// — refresh them here, without any new search or document rewriting.
+	for (auto *colours : _tabColourStyles)
+		colours->refreshTheme();
+	if (_findDialog)
+		_findDialog->applyStatusColour();
 	applyToolBarVisuals(true);
 	refreshOpenDarkModePage();
 	if (_incrementalFind)
