@@ -113,6 +113,13 @@ struct Theme
 	// lexers must be deterministic: QHash iteration order is random per
 	// process, the original order never is.
 	QHash<QString, QString> lexerDescs;
+	// findByID(STYLE_DEFAULT) of the original is a positional scan: the FIRST
+	// WidgetStyle with styleID 32 in XML document order, raw and unmerged —
+	// even when its name is not "Default Style" and even when names or ids
+	// duplicate. Captured here at parse time because the keyed hashes below
+	// remember neither document order nor duplicate rows.
+	bool hasDefaultStyleRow = false;
+	XmlStyle defaultStyleRow;
 	bool valid = false;
 };
 
@@ -394,6 +401,13 @@ inline bool parseDocument(const QDomDocument &document, Theme &theme)
 	{
 		XmlStyle style;
 		readStyle(style, element);
+		// Positional before the keyed insert: duplicates of either the name
+		// or the id never shadow the first occurrence for this capture.
+		if (style.id == STYLE_DEFAULT && !theme.hasDefaultStyleRow)
+		{
+			theme.hasDefaultStyleRow = true;
+			theme.defaultStyleRow = style;
+		}
 		if (!theme.globals.contains(style.name))
 			theme.globals.insert(style.name, style);
 	}
@@ -1675,25 +1689,22 @@ inline void applyGlobalFrame(ScintillaEditBase &editor, bool clearAll = true)
 	// AutoCompletion::drawAutocomplete — at startup (Notepad_plus.cpp:489)
 	// and on every WM_UPDATESCINTILLAS (NppBigSwitch.cpp:2670) of the
 	// original, both of which funnel into this very routine in the port.
-	// findByID(STYLE_DEFAULT) of the original is an ID lookup, not a name
-	// lookup: the first global row with styleID 32 is used even when a theme
-	// renames it, and a missing row skips the whole application (the colours
-	// then stay whatever they were — exactly like upstream). The channels go
-	// RAW, never merged with the global override and never substituted:
-	// upstream keeps STYLE_NOT_USED (0xffffffff) for an attribute missing in
-	// the XML, so a missing bg does NOT take the white system branch but the
-	// arithmetic one — 0xffffffff != 0x00ffffff — yielding the darkened
-	// RGB(235,235,235) list background. The row is deliberately NOT the
-	// "Default Style" name lookup of the styling logic above.
-	const XmlStyle *defaultRow = nullptr;
-	for (auto it = store.active.globals.constBegin(); it != store.active.globals.constEnd(); ++it)
-		if (it.value().id == STYLE_DEFAULT)
-		{
-			defaultRow = &it.value();
-			break;
-		}
-	if (defaultRow)
-		NppAutocompleteColours::apply(editor, static_cast<unsigned>(defaultRow->foreground), static_cast<unsigned>(defaultRow->background));
+	// The row is the parse-time positional capture above — findByID of the
+	// original — deliberately NOT the "Default Style" name lookup of the
+	// styling logic. The channels go RAW, never merged with the global
+	// override and never substituted: upstream keeps STYLE_NOT_USED
+	// (0xffffffff) for an attribute missing in the XML, so a missing bg does
+	// NOT take the white system branch but the arithmetic one —
+	// 0xffffffff != 0x00ffffff — yielding RGB(235,235,235). Crucially the
+	// per-editor SEND is unconditional (AutoCompletion::drawAutocomplete is
+	// called for both views even when the theme carries no such row): a
+	// rowless theme merely skips the RECOMPUTE, so the previous colours —
+	// or the initial seven of AutoCompletion.cpp:1269-1276 on a rowless
+	// first start — reach every editor, clone and new document alike.
+	if (store.active.hasDefaultStyleRow)
+		NppAutocompleteColours::recompute(static_cast<unsigned>(store.active.defaultStyleRow.foreground),
+			static_cast<unsigned>(store.active.defaultStyleRow.background));
+	NppAutocompleteColours::sendToEditor(editor);
 	if (clearAll)
 		editor.send(SCI_STYLECLEARALL);
 	applyStyle(STYLE_LINENUMBER, store.global(QStringLiteral("Line number margin")));

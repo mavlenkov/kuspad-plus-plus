@@ -34,7 +34,11 @@ struct Colours
 	// application palette, which the forced dark/light mode substitutes —
 	// and the calltip takes the fixed triple of the original.
 	bool themed = false;
-	unsigned listText = 0, listBack = 0xffffff, listSelectedText = 0xffffff, listSelectedBack = 0;
+	// The initial seven of AutoCompletion.cpp:1269-1276 — the static members
+	// of the original before the first theme recompute: black text on white,
+	// white selected text on RGB(00,78,D7) (0xD77800 as a COLORREF), and the
+	// fixed calltip triple. They are what a rowless first start keeps.
+	unsigned listText = 0, listBack = 0xffffff, listSelectedText = 0xffffff, listSelectedBack = 0xD77800;
 	unsigned calltipBack = 0xffffff, calltipText = 0x808080, calltipHighlight = 0x800000;
 };
 
@@ -168,12 +172,22 @@ inline void repaintVisibleLists()
 			paintList(*list);
 }
 
-// AutoCompletion::drawAutocomplete of the original: every element colour is
-// written with the alpha byte set like the other port elements, the calltip
-// messages take the plain colours.
-inline void apply(ScintillaEditBase &editor, unsigned fg, unsigned bg)
+// setColour+drawAutocompleteColoursFromTheme of the original: the persistent
+// colour set is replaced wholesale — the static members of AutoCompletion
+// keep whatever they had when a theme carries no styleID-32 row, exactly
+// like upstream never resets them either.
+inline void recompute(unsigned fg, unsigned bg)
 {
 	current() = compute(fg, bg);
+}
+
+// AutoCompletion::drawAutocomplete of the original: every element colour is
+// written with the alpha byte set like the other port elements, the calltip
+// messages take the plain colours. Unconditional per editor — both views,
+// clones and documents created later — because upstream calls it for the
+// views even when the recompute was skipped.
+inline void sendToEditor(ScintillaEditBase &editor)
+{
 	const auto &colours = current();
 	const auto element = [&editor](int elementId, unsigned colour) {
 		editor.send(SCI_SETELEMENTCOLOUR, elementId, static_cast<sptr_t>(colour | 0xff000000u));

@@ -1209,6 +1209,69 @@ void themeColours(QMainWindow &window, ScintillaEditBase &page)
 		"missing fgColor darkens the text channel to RGB(235,235,235)");
 	check((page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_SELECTED) & 0xffffff) == 0xFFFFFF,
 		"the raw missing fg paints the selected text white");
+	// 10b. Positional findByID of the original: with DUPLICATE styleID-32
+	// rows the first one in XML order drives the colours — the shadow row
+	// with a red background must never win.
+	{
+		const QString shadow = QStringLiteral("<WidgetStyle name=\"Shadow\" styleID=\"32\" fgColor=\"FFFFFF\" bgColor=\"FF0000\" fontName=\"\" fontStyle=\"0\" fontSize=\"\" />");
+		QString dup = QString(originalXml);
+		const QString row = QStringLiteral("<WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"DCDCCC\" bgColor=\"3F3F3F\" fontName=\"Consolas\" fontStyle=\"0\" fontSize=\"10\" />");
+		check(dup.contains(row), "the exact Default Style row is present for the duplicate fixture");
+		dup.replace(row, row + QStringLiteral("\n        ") + shadow);
+		writeTheme(QStringLiteral("DupRow.xml"), dup);
+	}
+	configurator(window, [&page](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("DupRow"));
+		clickButton(dialog, QStringLiteral("saveClose"));
+	});
+	focusEditor(window, page);
+	check((page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_BACK) & 0xffffff) == 0x2B2B2B,
+		"the FIRST duplicate styleID-32 row in XML order drives the colours");
+
+	// 10c. A theme without any styleID-32 row skips only the RECOMPUTE of the
+	// original: the previous colours persist everywhere — and still reach
+	// editors created later, the clone included.
+	{
+		QString rowless = QString(originalXml);
+		const QString row = QStringLiteral("<WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"DCDCCC\" bgColor=\"3F3F3F\" fontName=\"Consolas\" fontStyle=\"0\" fontSize=\"10\" />");
+		check(rowless.contains(row), "the exact Default Style row is present for the rowless fixture");
+		rowless.replace(row, QString());
+		check(!rowless.contains(QStringLiteral("<WidgetStyle name=\"Default Style\" styleID=\"32\"")), "the rowless fixture carries no id-32 default row");
+		writeTheme(QStringLiteral("NoRow.xml"), rowless);
+	}
+	configurator(window, [&page](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("NoRow"));
+		clickButton(dialog, QStringLiteral("saveClose"));
+	});
+	focusEditor(window, page);
+	check((page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_BACK) & 0xffffff) == 0x2B2B2B,
+		"a rowless theme keeps the previous colours — no reset, no system branch");
+	check((page.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_SELECTED_BACK) & 0xffffff) == 0x3F3F3F,
+		"the selected-row colour persists too");
+	{
+		command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+		QCoreApplication::processEvents();
+		auto *sub = window.findChild<QTabWidget *>(QStringLiteral("subDocumentTabs"));
+		check(sub && sub->currentWidget(), "clone view exists for the persistence check");
+		auto &clone2 = *static_cast<ScintillaEditBase *>(sub->currentWidget());
+		check((clone2.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_BACK) & 0xffffff) == 0x2B2B2B,
+			"the clone of a rowless theme receives the persisting colours");
+		// A brand-new document is a fresh editor widget: the persisting
+		// colours reach it through the very first theme application. Focus the
+		// main view first — the clone commands leave the second view active,
+		// and the new-document command targets the ACTIVE view.
+		focusEditor(window, page);
+		command(window, IDM_FILE_NEW);
+		QCoreApplication::processEvents();
+		auto *mainTabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+		check(mainTabs && mainTabs->currentWidget(), "the new document exists");
+		auto &fresh = *static_cast<ScintillaEditBase *>(mainTabs->currentWidget());
+		check(&fresh != &page, "the new document is really a fresh editor");
+		check((fresh.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_BACK) & 0xffffff) == 0x2B2B2B,
+			"a document created under a rowless theme receives the persisting colours");
+		focusEditor(window, page);
+	}
+
 	// Back to the default white theme for the divergence proof.
 	configurator(window, [](QDialog &dialog) {
 		chooseTheme(dialog, QStringLiteral("Default (stylers.xml)"));
@@ -1277,6 +1340,23 @@ void verify()
 	check(page, "real document page");
 	page->setFocus();
 	const bool restart = qEnvironmentVariableIntValue("PREVIEW_AC_RESTART") != 0;
+	if (qEnvironmentVariableIntValue("PREVIEW_AC_NOROW") != 0)
+	{
+		// Rowless first start of the original: the initial seven static
+		// colours of AutoCompletion.cpp:1269-1276 reach the editors — black
+		// text on white, white selection on RGB(00,78,D7) — never recomputed.
+		check((page->send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST) & 0xffffff) == 0x000000,
+			"initial autocomplete text is black");
+		check((page->send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_BACK) & 0xffffff) == 0xFFFFFF,
+			"initial autocomplete background is white");
+		check((page->send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_SELECTED) & 0xffffff) == 0xFFFFFF,
+			"initial selected text is white");
+		check((page->send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_SELECTED_BACK) & 0xffffff) == 0xD77800,
+			"initial selected background is RGB(00,78,D7)");
+		std::puts("PASS rowless first start keeps the initial seven autocomplete colours");
+		qApp->quit();
+		return;
+	}
 	if (restart)
 		preferencesRestart(*window, *page);
 	wordCompletion(*window, *page);

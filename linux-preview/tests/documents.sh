@@ -1148,6 +1148,13 @@ if [[ $probe == autocompletion ]]; then
         timeout 120s "${probe_env[@]}" "${restart_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/kuspad-plus-plus" -nosession second.txt unicode.txt cp932ac.txt
         first=0
     done
+    # Rowless first start: a profile whose user stylers.xml never carries the
+    # styleID-32 row — the initial seven colours of the original must reach
+    # the editors untouched (stage 86b).
+    rm -rf cfg-norow && mkdir -p cfg-norow/kuspad-plus-plus
+    sed '/<WidgetStyle name="Default Style" styleID="32"/d' "$preview/work/stylers.xml" > cfg-norow/kuspad-plus-plus/stylers.xml
+    ! grep -q 'name="Default Style" styleID="32"' cfg-norow/kuspad-plus-plus/stylers.xml
+    timeout 60s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/cfg-norow" PREVIEW_AC_NOROW=1 NPP_UI_LANGUAGE=english "$preview/work/kuspad-plus-plus" -nosession second.txt unicode.txt cp932ac.txt
     exit 0
 fi
 if [[ $probe == multiselect ]]; then
