@@ -1353,7 +1353,58 @@ void verify()
 			"initial selected text is white");
 		check((page->send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_SELECTED_BACK) & 0xffffff) == 0xD77800,
 			"initial selected background is RGB(00,78,D7)");
-		std::puts("PASS rowless first start keeps the initial seven autocomplete colours");
+
+		// The remaining three of the initial seven reach the calltip — no
+		// SCI getter exists for them, so they are proven on the really painted
+		// pixels of the true tip window exactly like the themed checks above:
+		// white background, mid-grey dimmed text, dark-blue active parameter.
+		command(*window, IDM_LANG_CPP);
+		reset(*page, "int main() {\nstrchr(buf, ");
+		const qint64 tipEnd = page->send(SCI_GETLENGTH);
+		page->send(SCI_GOTOPOS, tipEnd);
+		page->send(SCI_SETSEL, tipEnd, tipEnd);
+		key(*page, Qt::Key_Space, Qt::ControlModifier | Qt::ShiftModifier);
+		check(page->send(SCI_CALLTIPACTIVE), "calltip opens at the rowless first start");
+		QCoreApplication::processEvents();
+		QWidget *tip = nullptr;
+		for (auto *widget : QApplication::topLevelWidgets())
+			if (widget->property("ScintillaScale").isValid() && !qobject_cast<QListWidget *>(widget) && widget->isVisible())
+				tip = widget;
+		check(tip != nullptr, "the calltip window exists at the rowless first start");
+		const QImage tipImage = tip->grab().toImage();
+		check(countNear(tipImage, QColor(0xFF, 0xFF, 0xFF), 1) > tipImage.width() * tipImage.height() / 2,
+			"initial calltip background really painted white");
+		check(countNear(tipImage, QColor(0x80, 0x80, 0x80), 3) > 2,
+			"initial calltip text really painted mid-grey");
+		check(countNear(tipImage, QColor(0x00, 0x00, 0x80), 3) > 0,
+			"initial calltip highlight really painted dark blue");
+		page->send(SCI_CALLTIPCANCEL);
+
+		// A clone created BEFORE the theme change: switching to a theme that
+		// DOES carry the id-32 row must recompute and reach both pre-existing
+		// views — nothing may keep the initial statics after the switch.
+		command(*window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+		QCoreApplication::processEvents();
+		auto *sub = window->findChild<QTabWidget *>(QStringLiteral("subDocumentTabs"));
+		check(sub && sub->currentWidget(), "clone view exists before the theme change");
+		auto &clone = *static_cast<ScintillaEditBase *>(sub->currentWidget());
+		check((clone.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_BACK) & 0xffffff) == 0xFFFFFF,
+			"the clone created before the switch starts from the initial colours");
+		focusEditor(*window, *page);
+		configurator(*window, [](QDialog &dialog) {
+			chooseTheme(dialog, QStringLiteral("DarkModeDefault"));
+			clickButton(dialog, QStringLiteral("saveClose"));
+		});
+		focusEditor(*window, *page);
+		check((page->send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_BACK) & 0xffffff) == 0x2B2B2B,
+			"after the switch the main view carries the recomputed darkened list background");
+		check((page->send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_SELECTED_BACK) & 0xffffff) == 0x3F3F3F,
+			"after the switch the main view carries the recomputed selected background");
+		check((clone.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_BACK) & 0xffffff) == 0x2B2B2B,
+			"after the switch the clone view carries the recomputed darkened list background");
+		check((clone.send(SCI_GETELEMENTCOLOUR, SC_ELEMENT_LIST_SELECTED_BACK) & 0xffffff) == 0x3F3F3F,
+			"after the switch the clone view carries the recomputed selected background");
+		std::puts("PASS rowless first start keeps the initial seven autocomplete colours; the pre-change clone follows the recompute in both views");
 		qApp->quit();
 		return;
 	}

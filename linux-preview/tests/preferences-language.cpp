@@ -255,10 +255,50 @@ void verify(QDialog &dialog)
 	const QDir tests = QFileInfo(QString::fromUtf8(__FILE__)).absoluteDir();
 	Pages reference;
 	readPreferences(tests, "english", reference);
-	if (language != "english")
-		readPreferences(tests, language, reference);
+	Pages native;
 	const auto english = readPortStrings(tests, "english");
 	const auto selected = readPortStrings(tests, language);
+	if (language != "english")
+	{
+		// The runtime catalogs are generated as supplement | nativeLang-XML
+		// (ui-language-data.py): the XML of the selected language wins, the
+		// project supplement fills what it does not carry, and only the rest
+		// keeps the English substitution. Mirror exactly that priority — a
+		// standalone parse decides the XML coverage because `reference`
+		// already holds the English text of every untranslated control.
+		readPreferences(tests, language, native);
+		for (auto section = native.constBegin(); section != native.constEnd(); ++section)
+		{
+			auto &page = reference[section.key()];
+			if (!section->title.isEmpty())
+				page.title = section->title;
+			for (auto item = section->items.constBegin(); item != section->items.constEnd(); ++item)
+				page.items.insert(item.key(), item.value());
+			for (auto combo = section->combos.constBegin(); combo != section->combos.constEnd(); ++combo)
+				for (auto element = combo->constBegin(); element != combo->constEnd(); ++element)
+					page.combos[combo.key()][element.key()] = element.value();
+		}
+		const auto fill = [&selected](const QString &key, bool covered, QString &target) {
+			if (covered)
+				return;
+			const auto value = selected.value(key);
+			if (value.isString())
+				target = branded(value.toString());
+		};
+		for (auto section = reference.begin(); section != reference.end(); ++section)
+		{
+			const auto nativePage = native.value(section.key());
+			const QString prefix = QStringLiteral("dialog/Preference/")
+				+ (section.key().isEmpty() ? QString() : section.key() + QLatin1Char('/'));
+			fill(prefix + QStringLiteral("@title"), !nativePage.title.isEmpty(), section->title);
+			for (auto item = section->items.begin(); item != section->items.end(); ++item)
+				fill(prefix + QString::number(item.key()), nativePage.items.contains(item.key()), item.value());
+			for (auto combo = section->combos.begin(); combo != section->combos.end(); ++combo)
+				for (auto element = combo->begin(); element != combo->end(); ++element)
+					fill(prefix + QString::number(combo.key()) + QLatin1Char('/') + QString::number(element.key()),
+						nativePage.combos.value(combo.key()).contains(element.key()), element.value());
+		}
+	}
 	const auto port = [&](const QString &key) { return selected.value(key).toString(english.value(key).toString()); };
 
 	struct Category { const char *section; QList<int> ids; };
