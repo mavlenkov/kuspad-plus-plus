@@ -67,6 +67,14 @@ void schedule()
 					StyleProbe::overrideQuotedRollbackStage(*window);
 				else if (stage == "selection-capture")
 					StyleProbe::selectionCaptureStage(*window);
+				else if (stage == "ext-keywords")
+					StyleProbe::extKeywordsStage(*window);
+				else if (stage == "ext-keywords2")
+					StyleProbe::extKeywordsRestart(*window);
+				else if (stage == "ext-keycancel")
+					StyleProbe::extKeywordsCancel(*window);
+				else if (stage == "ext-keyrefuse")
+					StyleProbe::extKeywordsRefuse(*window);
 				else
 					StyleProbe::setup(*window);
 				QApplication::processEvents();

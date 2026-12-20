@@ -257,7 +257,18 @@ inline int detect(const QString &path, const QByteArray &firstLine = {})
 	{
 		if (const QString udl = NppUdl::Store::instance().detect(path); !udl.isEmpty())
 			return NppUdl::Store::instance().commandForName(udl);
-		const auto command = Detail::extensions().value(name.mid(dot + 1), IDM_LANG_TEXT);
+		const QString extension = name.mid(dot + 1);
+		// getLangFromExt of the original: the user extension lists of the
+		// active stylers XML are consulted BEFORE every default association,
+		// so a user binding wins even over a stock extension of another
+		// language. Lexers the compile-time table does not know (Search
+		// result and friends) simply have no command to return.
+		const QString userLexer = NppStyleTheme::Store::instance().lexerForUserExt(extension);
+		if (!userLexer.isEmpty())
+			for (const auto &language : Detail::definitions)
+				if (userLexer == QLatin1String(language.name))
+					return language.command;
+		const auto command = Detail::extensions().value(extension, IDM_LANG_TEXT);
 		if (command != IDM_LANG_TEXT)
 			return command;
 	}

@@ -1694,6 +1694,26 @@ TYPEEOF
         printf '[Style]\nprobeSeed=1\n' > "$chcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$chcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=selection-capture \
             "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 80: user ext/keywords — live preview, save, restart persistence.
+        ekcfg="$case_dir/stylecfg-extkw-$language"
+        mkdir -p "$ekcfg"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$ekcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=ext-keywords \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$ekcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=ext-keywords2 \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 80: cancel rollback and the clearing round-trip.
+        eccfg="$case_dir/stylecfg-extcancel-$language"
+        mkdir -p "$eccfg"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$eccfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=ext-keycancel \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
+        # 80: the write refusal leaves nothing behind.
+        ercfg="$case_dir/stylecfg-extrefuse-$language"
+        mkdir -p "$ercfg/kuspad-plus-plus/themes"
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$ercfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=ext-keyrefuse \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
     done
     exit 0
 fi

@@ -100,6 +100,10 @@ struct Theme
 	QDomDocument document;
 	QHash<QString, XmlStyle> globals;
 	QHash<QString, QHash<int, XmlStyle>> lexers;
+	// The ext attribute of every LexerType — the USER extension list of the
+	// original LexerStyler (space separated, empty when the row never got
+	// one). It is user data of the theme XML exactly like the keywords text.
+	QHash<QString, QString> lexerExts;
 	bool valid = false;
 };
 
@@ -197,6 +201,7 @@ inline bool parseDocument(const QDomDocument &document, Theme &theme)
 			continue;
 		if (theme.lexers.contains(lexerName))
 			continue;
+		theme.lexerExts.insert(lexerName, lexer.attribute(QStringLiteral("ext")));
 		auto &styles = theme.lexers[lexerName];
 		for (auto element = lexer.firstChildElement(QStringLiteral("WordsStyle")); !element.isNull(); element = element.nextSiblingElement(QStringLiteral("WordsStyle")))
 		{
@@ -457,6 +462,29 @@ struct Store
 			if (style.keywordClass == keywordClass && !style.keywords.isEmpty())
 				result = style.keywords;
 		return result;
+	}
+
+	// getLexerUserExt of the original LexerStyler: the raw user list of this
+	// lexer — empty both when the row carries none and when the theme does
+	// not know the lexer at all (the model rows are all empty too).
+	QString lexerUserExt(const QString &language) const
+	{
+		return active.lexerExts.value(language);
+	}
+
+	// getLangFromExt of the original, user half: the user lists of EVERY
+	// lexer take priority over all default associations, and the first lexer
+	// naming the extension wins. Matching is case-insensitive like the
+	// lowercased extension the detection feeds in.
+	QString lexerForUserExt(const QString &extension) const
+	{
+		if (!active.valid || extension.isEmpty())
+			return {};
+		for (auto it = active.lexerExts.constBegin(); it != active.lexerExts.constEnd(); ++it)
+			for (const auto &word : it.value().split(QLatin1Char(' '), Qt::SkipEmptyParts))
+				if (!word.compare(extension, Qt::CaseInsensitive))
+					return it.key();
+		return {};
 	}
 
 	QList<QPair<QString, QString>> themes() const

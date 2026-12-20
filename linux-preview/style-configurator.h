@@ -22,6 +22,7 @@
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 
+#include "languages.h"
 #include "print-support.h"
 #include "style-theme.h"
 #include "ui-language.h"
@@ -215,6 +216,59 @@ public:
 		layout->addWidget(_overrideBox);
 		_overrideBox->hide();
 
+		// The extension row of the original dialog: default extensions are
+		// read-only, the user list is the editable ext attribute of the
+		// LexerType — both visible only for a real language, never for
+		// Global Styles (IDC_DEF_EXT/IDC_USER_EXT show exactly then).
+		_extBox = new QWidget(this);
+		_extBox->setObjectName(QStringLiteral("extBox"));
+		auto *extGrid = new QGridLayout(_extBox);
+		extGrid->setContentsMargins(0, 0, 0, 0);
+		auto *defExtLabel = new QLabel(NppUiLanguage::dialog("StyleConfig/SubDialog", 2214, QStringLiteral("Default ext.:")), _extBox);
+		_defExt = new QLineEdit(_extBox);
+		_defExt->setObjectName(QStringLiteral("defaultExt"));
+		_defExt->setReadOnly(true);
+		defExtLabel->setBuddy(_defExt);
+		auto *userExtLabel = new QLabel(NppUiLanguage::dialog("StyleConfig/SubDialog", 2216, QStringLiteral("User ext.:")), _extBox);
+		_userExt = new QLineEdit(_extBox);
+		_userExt->setObjectName(QStringLiteral("userExt"));
+		userExtLabel->setBuddy(_userExt);
+		extGrid->addWidget(defExtLabel, 0, 0);
+		extGrid->addWidget(_defExt, 0, 1);
+		extGrid->addWidget(new QLabel(QStringLiteral("+"), _extBox), 0, 2);
+		extGrid->addWidget(userExtLabel, 0, 3);
+		extGrid->addWidget(_userExt, 0, 4);
+		extGrid->setColumnStretch(1, 1);
+		extGrid->setColumnStretch(4, 1);
+		layout->addWidget(_extBox);
+		_extBox->hide();
+
+		// The keyword row: default list read-only from the immutable language
+		// table, user keywords editable as the WordsStyle element text — both
+		// visible only for a style row carrying a keywordClass.
+		_keywordsBox = new QWidget(this);
+		_keywordsBox->setObjectName(QStringLiteral("keywordsBox"));
+		auto *keywordsGrid = new QGridLayout(_keywordsBox);
+		keywordsGrid->setContentsMargins(0, 0, 0, 0);
+		auto *defKeywordsLabel = new QLabel(NppUiLanguage::dialog("StyleConfig/SubDialog", 2219, QStringLiteral("Default keywords")), _keywordsBox);
+		_defKeywords = new QLineEdit(_keywordsBox);
+		_defKeywords->setObjectName(QStringLiteral("defaultKeywords"));
+		_defKeywords->setReadOnly(true);
+		defKeywordsLabel->setBuddy(_defKeywords);
+		auto *userKeywordsLabel = new QLabel(NppUiLanguage::dialog("StyleConfig/SubDialog", 2221, QStringLiteral("User-defined keywords")), _keywordsBox);
+		_userKeywords = new QLineEdit(_keywordsBox);
+		_userKeywords->setObjectName(QStringLiteral("userKeywords"));
+		userKeywordsLabel->setBuddy(_userKeywords);
+		keywordsGrid->addWidget(defKeywordsLabel, 0, 0);
+		keywordsGrid->addWidget(_defKeywords, 0, 1);
+		keywordsGrid->addWidget(new QLabel(QStringLiteral("+"), _keywordsBox), 0, 2);
+		keywordsGrid->addWidget(userKeywordsLabel, 0, 3);
+		keywordsGrid->addWidget(_userKeywords, 0, 4);
+		keywordsGrid->setColumnStretch(1, 1);
+		keywordsGrid->setColumnStretch(4, 1);
+		layout->addWidget(_keywordsBox);
+		_keywordsBox->hide();
+
 		auto *buttons = new QDialogButtonBox(this);
 		_save = buttons->addButton(NppUiLanguage::dialog("StyleConfig", 2301, QStringLiteral("Save && Close")), QDialogButtonBox::AcceptRole);
 		_save->setObjectName(QStringLiteral("saveClose"));
@@ -269,6 +323,47 @@ public:
 		connect(_overrideUnderline, &QCheckBox::toggled, this, [this, overrideToggled](bool checked) { overrideToggled(&NppStyleTheme::GlobalOverride::underline, checked); });
 		connect(_save, &QPushButton::clicked, this, [this] { saveAndClose(); });
 		connect(_cancel, &QPushButton::clicked, this, [this] { cancel(); });
+		connect(_userExt, &QLineEdit::textEdited, this, [this](const QString &text) {
+			if (_loading)
+				return;
+			const QString lexerName = _languages->currentData().toString();
+			if (lexerName.isEmpty())
+				return;
+			auto lexer = findLexer(_working, lexerName);
+			if (lexer.isNull())
+				return;
+			// updateExtension of the original: the edit lands in the in-memory
+			// lexer at once — files opened during the preview already use it —
+			// but apply(NO_VISUAL_CHANGE) restyles nothing, so the active model
+			// is patched in place instead of a full liveApply.
+			lexer.setAttribute(QStringLiteral("ext"), text);
+			NppStyleTheme::Store::instance().active.lexerExts[lexerName] = text;
+			_dirty = true;
+		});
+		connect(_userKeywords, &QLineEdit::textEdited, this, [this](const QString &text) {
+			if (_loading)
+				return;
+			auto element = currentElement();
+			if (element.isNull())
+				return;
+			// updateUserKeywords of the original: the WordsStyle element text
+			// IS the user keyword list — replaced wholesale, whitespace exactly
+			// as typed, and the change is a GENERAL_CHANGE restyle of every
+			// open document at once.
+			// Every existing text node goes (the row owes exactly one text
+			// payload — the typed list); foreign child elements, should a
+			// hand-edited XML carry any, are never the keyboard row's victim.
+			QList<QDomNode> texts;
+			for (auto node = element.firstChild(); !node.isNull(); node = node.nextSibling())
+				if (node.isText())
+					texts.append(node);
+			for (const auto &node : texts)
+				element.removeChild(node);
+			if (!text.isEmpty())
+				element.appendChild(_working.createTextNode(text));
+			_dirty = true;
+			liveApply();
+		});
 
 		// _gOverride2restored of the original: the flags live in the
 		// application configuration, so Cancel owes the profile their exact
@@ -542,6 +637,45 @@ private:
 		_bold->setEnabled(value.fontEnabled);
 		_italic->setEnabled(value.fontEnabled);
 		_underline->setEnabled(value.fontEnabled);
+
+		// setStyleListFromLexer/setVisualStyle of the original: the extension
+		// row belongs to the LANGUAGE — visible for every lexer row, hidden
+		// for Global Styles — while the keyword row belongs to the STYLE and
+		// appears exactly when the row carries a keyword class.
+		const QString lexerName = _languages->currentData().toString();
+		_extBox->setVisible(!lexerName.isEmpty());
+		if (!lexerName.isEmpty())
+		{
+			QString defaults;
+			for (const auto &language : Languages::Detail::definitions)
+				if (lexerName == QLatin1String(language.name))
+				{
+					defaults = QString::fromLatin1(language.extensions);
+					break;
+				}
+			_defExt->setText(defaults);
+			_userExt->setText(findLexer(_working, lexerName).attribute(QStringLiteral("ext")));
+		}
+		const int keywordClass = NppStyleTheme::keywordClassIndex(element.attribute(QStringLiteral("keywordClass")));
+		const bool hasKeywords = keywordClass >= 0 && !lexerName.isEmpty();
+		_keywordsBox->setVisible(hasKeywords);
+		if (hasKeywords)
+		{
+			QString defaults;
+			for (const auto &language : Languages::Detail::definitions)
+				if (lexerName == QLatin1String(language.name))
+				{
+					for (const auto &list : language.keywords.in(Languages::Detail::wordLists))
+						if (NppStyleTheme::keywordClassIndex(QString::fromLatin1(list.keywordClass)) == keywordClass)
+						{
+							defaults = QString::fromLatin1(list.words);
+							break;
+						}
+					break;
+				}
+			_defKeywords->setText(defaults);
+			_userKeywords->setText(element.text());
+		}
 		_loading = false;
 	}
 
@@ -775,6 +909,8 @@ private:
 	QCheckBox *_fgEnable = nullptr, *_bgEnable = nullptr, *_bold = nullptr, *_italic = nullptr, *_underline = nullptr;
 	ColourButton *_fg = nullptr, *_bg = nullptr;
 	QFontComboBox *_fontName = nullptr;
+	QLineEdit *_defExt = nullptr, *_userExt = nullptr, *_defKeywords = nullptr, *_userKeywords = nullptr;
+	QWidget *_extBox = nullptr, *_keywordsBox = nullptr;
 	QPushButton *_save = nullptr, *_cancel = nullptr;
 	QWidget *_overrideBox = nullptr;
 	QCheckBox *_overrideFg = nullptr, *_overrideBg = nullptr, *_overrideFont = nullptr, *_overrideFontSize = nullptr;

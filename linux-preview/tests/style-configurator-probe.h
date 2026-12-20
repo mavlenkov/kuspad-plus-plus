@@ -1647,6 +1647,185 @@ inline void selectionCaptureStage(QMainWindow &window)
 	std::fprintf(stderr, "PASS selection capture honesty\n");
 }
 
+// --- 80: user extensions and user keywords of the Style Configurator ---
+inline void typeLine(QLineEdit *field, const QString &text)
+{
+	// The production handler is connected to textEdited — programmatic
+	// setText never emits it, so the edit is driven exactly like a typing
+	// user: content plus the user-input signal.
+	field->setText(text);
+	field->textEdited(text);
+	QApplication::processEvents();
+}
+
+inline sptr_t insertAndColourise(ScintillaEditBase &page, const QByteArray &word)
+{
+	const sptr_t at = page.send(SCI_GETLENGTH);
+	page.send(SCI_INSERTTEXT, at, reinterpret_cast<sptr_t>(QByteArray("\n" + word + "\n").constData()));
+	page.send(SCI_COLOURISE, 0, -1);
+	QApplication::processEvents();
+	return at + 2;
+}
+
+inline void extKeywordsStage(QMainWindow &window)
+{
+	auto &page = editor(window);
+	// The styled proof word lives in the open document: plain ASCII letters,
+	// not a stock keyword of any language.
+	const QByteArray word = "probekeyword";
+	const sptr_t pos = insertAndColourise(page, word);
+	const auto wordStyle = page.send(SCI_GETSTYLEAT, pos);
+	check(wordStyle != 5, QStringLiteral("the proof word starts unkeyword-styled, got %1").arg(wordStyle));
+	check(Languages::detect(QStringLiteral("something.myext")) == IDM_LANG_TEXT, "myext starts unassociated");
+	check(Languages::detect(QStringLiteral("something.cs")) == IDM_LANG_CS, "cs starts as C#");
+	bool saved = false;
+	withDialog(window, [&](QDialog &dialog) {
+		// Global Styles: neither row exists.
+		check(!dialog.findChild<QWidget *>(QStringLiteral("extBox"))->isVisible(), "the ext row hides for Global Styles");
+		check(!dialog.findChild<QWidget *>(QStringLiteral("keywordsBox"))->isVisible(), "the keywords row hides for Global Styles");
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("INSTRUCTION WORD"));
+		auto *defExt = dialog.findChild<QLineEdit *>(QStringLiteral("defaultExt"));
+		auto *userExt = dialog.findChild<QLineEdit *>(QStringLiteral("userExt"));
+		auto *defKeywords = dialog.findChild<QLineEdit *>(QStringLiteral("defaultKeywords"));
+		auto *userKeywords = dialog.findChild<QLineEdit *>(QStringLiteral("userKeywords"));
+		check(defExt && userExt && defKeywords && userKeywords, "all four ext/keyword fields exist");
+		check(dialog.findChild<QWidget *>(QStringLiteral("extBox"))->isVisible(), "the ext row appears for a language");
+		check(defExt->isReadOnly() && defKeywords->isReadOnly(), "the default fields are read-only like the original");
+		check(defExt->text() == QStringLiteral("cpp cxx cc h hh hpp hxx ino"), "the default ext list is the stock cpp row, got: " + defExt->text());
+		check(userExt->text().isEmpty(), "the user ext starts empty");
+		// The four captions follow nativeLang 2214/2216/2219/2221 in both languages.
+		const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";
+		const QStringList expectedCaptions = russian
+			? QStringList{QString::fromUtf8("Стандартные:"), QString::fromUtf8("Польз. расширения:"), QString::fromUtf8("Стандартные ключевые слова"), QString::fromUtf8("Пользовательские")}
+			: QStringList{QStringLiteral("Default ext.:"), QStringLiteral("User ext.:"), QStringLiteral("Default keywords"), QStringLiteral("User-defined keywords")};
+		QStringList actualCaptions;
+		for (auto *label : dialog.findChildren<QLabel *>())
+			actualCaptions.append(label->text());
+		for (const auto &caption : expectedCaptions)
+			check(actualCaptions.contains(caption), "localized ext/keywords caption present: " + caption);
+		check(dialog.findChild<QWidget *>(QStringLiteral("keywordsBox"))->isVisible(), "the keywords row appears for a keyword-class style");
+		check(defKeywords->text().contains(QStringLiteral("return")), "the default keyword list is the stock instre1 row");
+		check(userKeywords->text().isEmpty(), "the user keywords start empty");
+		// A non-class row hides the keyword fields again.
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("NUMBER"));
+		check(!dialog.findChild<QWidget *>(QStringLiteral("keywordsBox"))->isVisible(), "the keywords row hides for a classless style");
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("INSTRUCTION WORD"));
+		// User ext: a private extension AND a deliberate hijack of a stock
+		// extension of another language — the original priority.
+		typeLine(userExt, QStringLiteral("myext cs"));
+		check(Languages::detect(QStringLiteral("x.myext")) == IDM_LANG_CPP, "the previewed user ext already detects — memory semantics of the original");
+		check(Languages::detect(QStringLiteral("x.cs")) == IDM_LANG_CPP, "the user list wins over the stock cs association even in preview");
+		// User keywords: ASCII proof word plus a unicode entry — the live
+		// restyle of every open document is the GENERAL_CHANGE of the original.
+		typeLine(userKeywords, QString::fromUtf8("probekeyword \u043c\u043e\u0451\u0441\u043b\u043e\u0432\u043e"));
+		check(page.send(SCI_GETSTYLEAT, pos) == 5,
+			QStringLiteral("the user keyword restyles the OPEN document live, got %1").arg(page.send(SCI_GETSTYLEAT, pos)));
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(!dialog.isVisible(), "the ext/keywords save closes without refusal");
+		saved = true;
+	});
+	check(saved, "the save driver ran");
+	QApplication::processEvents();
+	const QByteArray xml = fileBytes(profileDir() + QStringLiteral("/stylers.xml"));
+	check(xml.contains("ext=\"myext cs\""), "the user ext persisted as the LexerType attribute");
+	check(xml.contains("probekeyword"), "the user keywords persisted as the element text");
+	check(xml.contains("\u043c\u043e\u0451\u0441\u043b\u043e\u0432\u043e"), "the unicode keyword persisted byte-exactly");
+	check(Languages::detect(QStringLiteral("x.myext")) == IDM_LANG_CPP, "the saved user ext detects after the dialog");
+	check(Languages::detect(QStringLiteral("x.cs")) == IDM_LANG_CPP, "the saved hijack priority survives the dialog");
+	check(Languages::detect(QStringLiteral("x.myext2")) == IDM_LANG_TEXT, "a near-match extension stays unassociated");
+	std::fprintf(stderr, "PASS ext keywords round-trip\n");
+}
+
+inline void extKeywordsRestart(QMainWindow &window)
+{
+	// After the restart the saved user bindings still drive detection, and
+	// the saved user keyword still styles a freshly opened document.
+	check(Languages::detect(QStringLiteral("x.myext")) == IDM_LANG_CPP, "the user ext survives the restart");
+	check(Languages::detect(QStringLiteral("x.cs")) == IDM_LANG_CPP, "the user hijack priority survives the restart");
+	auto &page = editor(window);
+	const sptr_t pos = insertAndColourise(page, "probekeyword");
+	check(page.send(SCI_GETSTYLEAT, pos) == 5,
+		QStringLiteral("the user keyword styles a fresh document after the restart, got %1").arg(page.send(SCI_GETSTYLEAT, pos)));
+	std::fprintf(stderr, "PASS ext keywords restart\n");
+}
+
+inline void extKeywordsCancel(QMainWindow &window)
+{
+	bool done = false;
+	withDialog(window, [&](QDialog &dialog) {
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("INSTRUCTION WORD"));
+		typeLine(dialog.findChild<QLineEdit *>(QStringLiteral("userExt")), QStringLiteral("cancelext"));
+		typeLine(dialog.findChild<QLineEdit *>(QStringLiteral("userKeywords")), QStringLiteral("cancelword"));
+		check(Languages::detect(QStringLiteral("x.cancelext")) == IDM_LANG_CPP, "the preview binding exists before the cancel");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+		done = true;
+	});
+	check(done, "the cancel driver ran");
+	QApplication::processEvents();
+	check(Languages::detect(QStringLiteral("x.cancelext")) == IDM_LANG_TEXT, "Cancel rolls the user ext back — nothing persists, nothing stays in memory");
+	const QString userXml = profileDir() + QStringLiteral("/stylers.xml");
+	check(!QFileInfo::exists(userXml) || !fileBytes(userXml).contains("cancelext"), "Cancel never writes the user XML");
+	// Clearing round-trip: a save with emptied lists persists the empty
+	// state exactly — not a deleted attribute, not a phantom keyword.
+	bool cleared = false;
+	withDialog(window, [&](QDialog &dialog) {
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("INSTRUCTION WORD"));
+		typeLine(dialog.findChild<QLineEdit *>(QStringLiteral("userExt")), QStringLiteral("tempclearext"));
+		typeLine(dialog.findChild<QLineEdit *>(QStringLiteral("userKeywords")), QStringLiteral("tempclearword"));
+		typeLine(dialog.findChild<QLineEdit *>(QStringLiteral("userExt")), QString());
+		typeLine(dialog.findChild<QLineEdit *>(QStringLiteral("userKeywords")), QString());
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(!dialog.isVisible(), "the clearing save closes cleanly");
+		cleared = true;
+	});
+	check(cleared, "the clearing driver ran");
+	check(Languages::detect(QStringLiteral("x.tempclearext")) == IDM_LANG_TEXT, "the cleared ext never associates");
+	const QByteArray xml = fileBytes(profileDir() + QStringLiteral("/stylers.xml"));
+	check(!xml.contains("tempclearword"), "the cleared keywords leave no text behind");
+	std::fprintf(stderr, "PASS ext keywords cancel clearing\n");
+}
+
+// The write-refusal half of 80: a refused publish leaves the user ext and
+// keywords exactly where the refusal found them — preview reverts on the
+// cancel afterwards, nothing persists, no half state.
+inline void extKeywordsRefuse(QMainWindow &window)
+{
+	const QString iniPath = styleIniPath();
+	const QString themesDir = QFileInfo(iniPath).absolutePath() + QStringLiteral("/themes");
+	const QString userXml = QFileInfo(iniPath).absolutePath() + QStringLiteral("/stylers.xml");
+	bool refusalSeen = false;
+	withDialog(window, [&](QDialog &dialog) {
+		chooseTheme(dialog, QStringLiteral("Obsidian"));
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("INSTRUCTION WORD"));
+		typeLine(dialog.findChild<QLineEdit *>(QStringLiteral("userExt")), QStringLiteral("refuseext"));
+		typeLine(dialog.findChild<QLineEdit *>(QStringLiteral("userKeywords")), QStringLiteral("refuseword"));
+		check(Languages::detect(QStringLiteral("x.refuseext")) == IDM_LANG_CPP, "the preview binding exists before the refusal");
+		check(QFile::setPermissions(themesDir, QFileDevice::ReadOwner | QFileDevice::ExeOwner),
+			"make the themes directory read-only");
+		QTimer::singleShot(150, [&] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			check(box, "the publish refusal is reported");
+			box->button(QMessageBox::Ok)->click();
+			refusalSeen = true;
+		});
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+		QApplication::processEvents();
+		check(refusalSeen, "the refusal was answered");
+		check(dialog.isVisible(), "the dialog stays open after the refused publish");
+		check(QFile::setPermissions(themesDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner),
+			"restore the themes directory permissions");
+		dialog.findChild<QPushButton *>(QStringLiteral("cancel"))->click();
+	});
+	QApplication::processEvents();
+	check(Languages::detect(QStringLiteral("x.refuseext")) == IDM_LANG_TEXT,
+		"the refused user ext never survives the cancel — the pre-dialog state is restored");
+	check(!QFileInfo::exists(themesDir + QStringLiteral("/Obsidian.xml")), "the refused publish leaves no user theme XML");
+	check(!QFileInfo::exists(userXml) || !fileBytes(userXml).contains("refuseword"), "the refused keywords never land in the profile");
+	std::fprintf(stderr, "PASS ext keywords write refusal\n");
+}
+
 inline void setup(QMainWindow &window)
 {
 	const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";
