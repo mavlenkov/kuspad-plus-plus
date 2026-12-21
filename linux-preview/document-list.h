@@ -121,6 +121,24 @@ public:
 		});
 	}
 
+	// Live language switch, a Linux-port extension: the option captions, the
+	// column headers and the accessible name re-read in place — the rows, the
+	// sort order, the column widths, the check states and the selection are
+	// user data and stay untouched.
+	void retranslate()
+	{
+		_tree->setAccessibleName(windowTitle());
+		if (auto *header = _tree->headerItem())
+		{
+			header->setText(Name, caption("ColumnName"));
+			header->setText(Extension, caption("ColumnExt"));
+			header->setText(Directory, caption("ColumnPath"));
+		}
+		_extension->setText(caption("ColumnExt"));
+		_directory->setText(caption("ColumnPath"));
+		_grouped->setText(caption("ListGroups"));
+	}
+
 	void refresh(const QList<Entry> &entries, QWidget *active)
 	{
 		const bool switched = _active != active;

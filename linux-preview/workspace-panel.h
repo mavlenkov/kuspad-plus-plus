@@ -81,6 +81,26 @@ public:
 	WorkspaceTree *tree() const { return _tree; }
 	bool addRoot(const QString &path) { return _tree->addRoot(path); }
 
+	// Live language switch, a Linux-port extension: the fixed chrome captions
+	// re-read in place — the roots, the expansion state and the selection of
+	// the tree are data and stay untouched. The context menu needs nothing:
+	// it is rebuilt from the catalog at every popup.
+	void retranslate()
+	{
+		_toolbar->setAccessibleName(windowTitle());
+		_tree->setAccessibleName(windowTitle());
+		const auto retool = [this](QAction *action, const char *key) {
+			const auto text = caption(key);
+			action->setText(text);
+			action->setToolTip(text);
+			if (auto *button = _toolbar->widgetForAction(action))
+				button->setAccessibleName(text);
+		};
+		retool(_locate, "LocateCurrentFileTip");
+		retool(_collapse, "CollapseAllFoldersTip");
+		retool(_expand, "ExpandAllFoldersTip");
+	}
+
 	void chooseRoot()
 	{
 		const auto path = QFileDialog::getExistingDirectory(window(), caption("SelectFolderFromBrowserString"), {},

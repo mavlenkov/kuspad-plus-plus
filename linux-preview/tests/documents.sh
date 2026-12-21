@@ -795,6 +795,17 @@ if [[ $probe == ui-language ]]; then
 <?xml version="1.0" encoding="UTF-8" ?>
 <NotepadPlus><UserLang name="mini" ext="mini" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">alpha</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /><WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" colorStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
 UDLMINI
+    # Seeded workspace of the stage-93 live-retranslation scenario: the probe
+    # loads it into the first project panel and renames the node in place —
+    # dirty work that must survive every language switch unsaved.
+    cat > panel-ws.nppwsp <<'WSFIXTURE'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus>
+    <Project name="Projekt-93">
+        <File name="datei.rs" />
+    </Project>
+</NotepadPlus>
+WSFIXTURE
     sha256sum "$XDG_CONFIG_HOME/kuspad-plus-plus/userDefineLangs/mini.xml" > udl-mini-before.sha
     for expected in german russian welsh arabic english; do
         case $expected in

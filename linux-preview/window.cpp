@@ -2508,17 +2508,32 @@ void PreviewWindow::retranslateUi()
 	if (auto *toolBar = findChild<QToolBar *>(QStringLiteral("editorToolBar")))
 		static_cast<EditorToolBar *>(toolBar)->refreshCaptions(); // the only object with this name
 	if (_characterPanel)
+	{
 		_characterPanel->setWindowTitle(NppUiLanguage::panel("AsciiInsertion", "PanelTitle"));
+		_characterPanel->retranslate();
+	}
 	if (_clipboardHistory)
+	{
 		_clipboardHistory->setWindowTitle(NppUiLanguage::panel("ClipboardHistory", "PanelTitle"));
+		_clipboardHistory->retranslate();
+	}
 	if (_documentList)
+	{
 		_documentList->setWindowTitle(NppUiLanguage::panel("DocList", "PanelTitle"));
+		_documentList->retranslate();
+	}
 	if (_workspace)
+	{
 		_workspace->setWindowTitle(NppUiLanguage::panel("FolderAsWorkspace", "PanelTitle"));
+		_workspace->retranslate();
+	}
 	if (_documentMap)
 		_documentMap->setWindowTitle(NppUiLanguage::panel("DocumentMap", "PanelTitle"));
 	if (_functionList)
+	{
 		_functionList->setWindowTitle(NppUiLanguage::panel("FunctionList", "PanelTitle"));
+		_functionList->retranslate();
+	}
 	if (_results)
 		_results->setWindowTitle(NppUiLanguage::misc("find-result-caption"));
 	if (_userDefineDock)
@@ -2530,7 +2545,10 @@ void PreviewWindow::retranslateUi()
 		_userDefineEditor->retranslate();
 	for (int i = 0; i < 3; ++i)
 		if (_projects[i])
+		{
 			_projects[i]->setWindowTitle(NppUiLanguage::panel("ProjectManager", "PanelTitle") + u' ' + QString::number(i + 1));
+			_projects[i]->retranslate();
+		}
 	const auto &language = NppUiLanguage::catalog().languages.value(NppUiLanguage::catalog().id).toObject();
 	qApp->setLayoutDirection(language.value("rtl").toBool() ? Qt::RightToLeft : Qt::LeftToRight);
 	if (_trayMenu)

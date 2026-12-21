@@ -745,16 +745,16 @@ public:
 		_sort->setCheckable(true);
 		_reload = _toolbar->addAction(NppUiLanguage::panel("FunctionList", "ReloadTip"));
 		_reload->setObjectName(QStringLiteral("functionListReload"));
-		auto *preferences = new QToolButton(_toolbar);
-		preferences->setObjectName(QStringLiteral("functionListPreferences"));
-		preferences->setText(NppUiLanguage::panel("FunctionList", "PreferencesTip"));
-		preferences->setPopupMode(QToolButton::InstantPopup);
-		auto *menu = new QMenu(preferences);
+		_preferences = new QToolButton(_toolbar);
+		_preferences->setObjectName(QStringLiteral("functionListPreferences"));
+		_preferences->setText(NppUiLanguage::panel("FunctionList", "PreferencesTip"));
+		_preferences->setPopupMode(QToolButton::InstantPopup);
+		auto *menu = new QMenu(_preferences);
 		_initialSort = menu->addAction(NppUiLanguage::panel("FunctionList", "PreferencesInitialSort"));
 		_initialSort->setObjectName(QStringLiteral("functionListInitialSort"));
 		_initialSort->setCheckable(true);
-		preferences->setMenu(menu);
-		_toolbar->addWidget(preferences);
+		_preferences->setMenu(menu);
+		_toolbar->addWidget(_preferences);
 		layout->addWidget(_toolbar);
 
 		_tree = new QTreeWidget(body);
@@ -794,6 +794,22 @@ public:
 			tree->installEventFilter(this);
 		}
 		_filter->installEventFilter(this);
+	}
+
+	// Live language switch, a Linux-port extension: the sort/reload/
+	// preferences chrome and the initial-sort option re-read in place — the
+	// parsed tree, the filter text, the check states and the expansion are
+	// user data and stay untouched.
+	void retranslate()
+	{
+		const auto sortText = NppUiLanguage::panel("FunctionList", "SortTip");
+		_sort->setText(sortText);
+		_sort->setToolTip(sortText);
+		const auto reloadText = NppUiLanguage::panel("FunctionList", "ReloadTip");
+		_reload->setText(reloadText);
+		_reload->setToolTip(reloadText);
+		_preferences->setText(NppUiLanguage::panel("FunctionList", "PreferencesTip"));
+		_initialSort->setText(NppUiLanguage::panel("FunctionList", "PreferencesInitialSort"));
 	}
 
 	QTreeWidget *tree() const { return _tree; }
@@ -944,6 +960,7 @@ private:
 	QToolBar *_toolbar;
 	QLineEdit *_filter;
 	QAction *_sort, *_reload, *_initialSort;
+	QToolButton *_preferences;
 	QTreeWidget *_tree, *_results;
 	QString _displayedPath;
 	sptr_t _findLine = -1, _findEndLine = -1;

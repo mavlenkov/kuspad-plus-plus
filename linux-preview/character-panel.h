@@ -76,6 +76,21 @@ public:
 		});
 	}
 
+	// Live language switch, a Linux-port extension: the six column headers
+	// re-read in place — the rows are encoding data and stay untouched.
+	void retranslate()
+	{
+		if (auto *header = _table->headerItem())
+		{
+			header->setText(0, NppUiLanguage::panel("AsciiInsertion", "ColumnVal"));
+			header->setText(1, NppUiLanguage::panel("AsciiInsertion", "ColumnHex"));
+			header->setText(2, NppUiLanguage::panel("AsciiInsertion", "ColumnChar"));
+			header->setText(3, NppUiLanguage::panel("AsciiInsertion", "ColumnHtmlName"));
+			header->setText(4, NppUiLanguage::panel("AsciiInsertion", "ColumnHtmlNumber"));
+			header->setText(5, NppUiLanguage::panel("AsciiInsertion", "ColumnHtmlHexNb"));
+		}
+	}
+
 	void setDocument(unsigned encoding, bool ansiMode)
 	{
 		// Upstream normalizes Unicode/ANSI buffers to codepage zero for this

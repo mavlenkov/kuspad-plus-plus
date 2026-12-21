@@ -2,6 +2,7 @@
 #include "ui-language.h"
 #include "navigation.h"
 #include "find-chars-in-range.h"
+#include "../project-panel.h"
 #include "ScintillaEditBase.h"
 
 #include <memory>
@@ -19,6 +20,7 @@
 #include <QMessageBox>
 #include <QToolBar>
 #include <QToolButton>
+#include <QTreeWidget>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -30,6 +32,9 @@
 #include <QTabWidget>
 #include <QStatusBar>
 #include <QTimer>
+#include <QFile>
+#include <QDir>
+#include <QThread>
 #include <cstdio>
 
 namespace {
@@ -105,6 +110,223 @@ QString highlightBits(ScintillaEditBase *editor)
 	for (sptr_t at = 0; at < length; ++at)
 		bits.append(editor->send(SCI_INDICATORVALUEAT, SCE_UNIVERSAL_FOUND_STYLE_INC, at) ? u'1' : u'0');
 	return bits;
+}
+
+// Stage 93: the live-retranslated side panels. Every row is the exact
+// catalog value of the language — german, russian and english are the three
+// languages the integrity chain really switches through.
+struct PanelExpect
+{
+	const char *language;
+	const char *workspaceTitle, *locate, *collapse, *expand;
+	const char *clipboardTitle;
+	const char *dlTitle, *dlExt, *dlPath, *dlGroups;
+	const char *aiVal, *aiHex, *aiChar, *aiHtmlName, *aiHtmlNumber, *aiHtmlHexNb;
+	const char *flSort, *flReload, *flPrefs, *flInitial;
+	const char *pmWorkspace, *pmEdit, *pmRootStub, *pmNewWs, *pmRename;
+};
+
+constexpr PanelExpect panelCases[] = {
+	{"german", "Ordner als Arbeitsbereich", "Aktuelle Datei lokalisieren", "Alle Ordner einklappen", "Alle Ordner ausklappen",
+		"Zwischenablage", "Dokumentenliste", "Erw.", "Pfad", "Nach Ansicht gruppieren",
+		"Dezimal", "Hexadezimal", "Zeichen", "HTML Name", "HTML Dezimal", "HTML Hexadezimal",
+		"Sortieren", "Aktualisieren", "Einstellungen", "Funktionen standardmäßig nach Namen sortieren",
+		"Arbeitsbereich", "Bearbeiten", "Arbeitsbereich", "Neuer Arbeitsbereich", "Umbenennen"},
+	{"russian", "Папка как Проект", "Выбрать текущий файл", "Свернуть все папки", "Развернуть все папки",
+		"История Буфера", "Список Файлов", "Расш.", "Путь", "Сгруппир. по Виду",
+		"Dec", "Hex", "Символ", "HTML Имя", "HTML Десятичная", "HTML Шестнадцат.",
+		"Упорядочить", "Обновить", "Настройки", "Сортировать функции по Имени",
+		"Проект", "Правка", "Рабочая область", "Новый проект", "Переименовать"},
+	{"english", "Folder as Workspace", "Locate current file", "Fold all", "Unfold all",
+		"Clipboard History", "Document List", "Ext.", "Path", "Group by View",
+		"Value", "Hex", "Character", "HTML Name", "HTML Decimal", "HTML Hexadecimal",
+		"Sort", "Reload", "Preferences", "Sort functions (A to Z) by default",
+		"Workspace", "Edit", "Workspace", "New Workspace", "Rename"},
+};
+
+const PanelExpect *panelExpect(const QByteArray &language)
+{
+	for (const auto &entry : panelCases)
+		if (QByteArray(entry.language) == language)
+			return &entry;
+	return nullptr;
+}
+
+void key(QWidget &target, Qt::Key code)
+{
+	QKeyEvent down(QEvent::KeyPress, code, Qt::NoModifier);
+	QApplication::sendEvent(&target, &down);
+	QKeyEvent up(QEvent::KeyRelease, code, Qt::NoModifier);
+	QApplication::sendEvent(&target, &up);
+	QApplication::processEvents();
+}
+
+void renameProjectNode(ProjectPanel &panel, const QString &name)
+{
+	auto *project = panel.tree()->root()->child(0);
+	panel.tree()->setCurrentItem(project);
+	panel.tree()->setFocus();
+	key(*panel.tree(), Qt::Key_F2);
+	for (int i = 0; i < 100 && panel.tree()->findChildren<QLineEdit *>().isEmpty(); ++i)
+	{
+		QApplication::processEvents();
+		QThread::msleep(5);
+	}
+	auto editors = panel.tree()->findChildren<QLineEdit *>();
+	check(!editors.isEmpty(), "F2 opens the inline tree editor");
+	editors.first()->setText(name);
+	editors.first()->setFocus();
+	QApplication::processEvents();
+	QFocusEvent focusOut(QEvent::FocusOut, Qt::OtherFocusReason);
+	QApplication::sendEvent(editors.first(), &focusOut);
+	panel.tree()->setFocus();
+	QApplication::processEvents();
+	for (int i = 0; i < 100 && !(project->text(0) == name && panel.isDirty()); ++i)
+	{
+		QApplication::processEvents();
+		QThread::msleep(5);
+	}
+	check(project->text(0) == name && panel.isDirty(), "inline rename marks the workspace dirty");
+}
+
+QByteArray fileBytes(const QString &path)
+{
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly))
+		return {};
+	return file.readAll();
+}
+
+// Every caption of the side-panel chrome in the given language, plus the data
+// rules: the root of the loaded workspace is its file name, the renamed node
+// keeps the typed text, panels hidden since startup retranslate too.
+void panelsCheck(QMainWindow &window, const PanelExpect &expect, const char *when)
+{
+	const auto fail = [when](const char *what) {
+		qFatal("Interface language: panels %s — %s", when, what);
+	};
+	auto *workspaceDock = window.findChild<QDockWidget *>(QStringLiteral("folderWorkspace"));
+	auto *wsToolbar = window.findChild<QToolBar *>(QStringLiteral("workspaceToolbar"));
+	auto *wsTree = window.findChild<QTreeWidget *>(QStringLiteral("workspaceTree"));
+	if (!workspaceDock || !wsToolbar || !wsTree)
+		fail("workspace panel objects");
+	if (workspaceDock->windowTitle() != QString::fromUtf8(expect.workspaceTitle) || wsToolbar->accessibleName() != QString::fromUtf8(expect.workspaceTitle)
+		|| wsTree->accessibleName() != QString::fromUtf8(expect.workspaceTitle))
+		fail("workspace title and accessible names");
+	const auto toolCheck = [&](const char *name, const char *text) {
+		for (auto *action : wsToolbar->actions())
+			if (action->objectName() == QLatin1String(name))
+			{
+				if (action->text() != QString::fromUtf8(text) || action->toolTip() != QString::fromUtf8(text))
+					fail("workspace tool caption/tooltip");
+				auto *button = wsToolbar->widgetForAction(action);
+				if (!button || button->accessibleName() != QString::fromUtf8(text))
+					fail("workspace tool accessible name");
+				return;
+			}
+		fail("workspace tool action missing");
+	};
+	toolCheck("workspaceLocate", expect.locate);
+	toolCheck("workspaceCollapse", expect.collapse);
+	toolCheck("workspaceExpand", expect.expand);
+
+	auto *entries = window.findChild<QListWidget *>(QStringLiteral("clipboardEntries"));
+	if (!entries || entries->accessibleName() != QString::fromUtf8(expect.clipboardTitle))
+		fail("clipboard list accessible name");
+
+	auto *dlTree = window.findChild<QTreeWidget *>(QStringLiteral("documentListView"));
+	if (!dlTree || !dlTree->headerItem())
+		fail("document list tree");
+	if (dlTree->headerItem()->text(1) != QString::fromUtf8(expect.dlExt) || dlTree->headerItem()->text(2) != QString::fromUtf8(expect.dlPath))
+		fail("document list column headers");
+	const auto optionCheck = [&](const char *name, const char *text) {
+		bool found = false;
+		for (auto *action : window.findChildren<QAction *>())
+			if (action->objectName() == QLatin1String(name))
+			{
+				found = true;
+				if (action->text() != QString::fromUtf8(text))
+					fail("document list option caption");
+			}
+		if (!found)
+			fail("document list option missing");
+	};
+	optionCheck("documentListExtension", expect.dlExt);
+	optionCheck("documentListPath", expect.dlPath);
+	optionCheck("documentListGroups", expect.dlGroups);
+	if (dlTree->accessibleName() != QString::fromUtf8(expect.dlTitle))
+		fail("document list accessible name");
+
+	auto *charTable = window.findChild<QTreeWidget *>(QStringLiteral("characterPanelTable"));
+	const char *aiColumns[] = {expect.aiVal, expect.aiHex, expect.aiChar, expect.aiHtmlName, expect.aiHtmlNumber, expect.aiHtmlHexNb};
+	if (!charTable || !charTable->headerItem())
+		fail("character panel table");
+	for (int column = 0; column < 6; ++column)
+		if (charTable->headerItem()->text(column) != QString::fromUtf8(aiColumns[column]))
+			fail("character panel column header");
+
+	const auto actionText = [&](const char *name, const char *text) {
+		for (auto *action : window.findChildren<QAction *>())
+			if (action->objectName() == QLatin1String(name))
+			{
+				if (action->text() != QString::fromUtf8(text) || action->toolTip() != QString::fromUtf8(text))
+					fail("function list action caption");
+				return;
+			}
+		fail("function list action missing");
+	};
+	actionText("functionListSort", expect.flSort);
+	actionText("functionListReload", expect.flReload);
+	auto *flPrefs = window.findChild<QToolButton *>(QStringLiteral("functionListPreferences"));
+	if (!flPrefs || flPrefs->text() != QString::fromUtf8(expect.flPrefs))
+		fail("function list preferences caption");
+	for (auto *action : window.findChildren<QAction *>())
+		if (action->objectName() == QLatin1String("functionListInitialSort") && action->text() != QString::fromUtf8(expect.flInitial))
+			fail("function list initial sort caption");
+
+	// All three project panels — created upfront, most of them hidden since
+	// launch — retranslate chrome in place. The data never moves.
+	for (int index = 1; index <= 3; ++index)
+	{
+		auto *dock = window.findChild<QDockWidget *>(QStringLiteral("projectPanel%1").arg(index));
+		if (!dock)
+			fail("project panel exists");
+		auto *wsButton = dock->findChild<QToolButton *>(QStringLiteral("projectWorkspaceButton"));
+		auto *editButton = dock->findChild<QToolButton *>(QStringLiteral("projectEditButton"));
+		if (!wsButton || !editButton)
+			fail("project panel buttons");
+		if (wsButton->text() != QString::fromUtf8(expect.pmWorkspace) || editButton->text() != QString::fromUtf8(expect.pmEdit))
+			fail("project panel button captions");
+		auto *wsMenu = dock->findChild<QMenu *>(QStringLiteral("projectWorkspaceMenu"));
+		auto *fileMenu = dock->findChild<QMenu *>(QStringLiteral("projectFileMenu"));
+		if (!wsMenu || !fileMenu)
+			fail("project panel menus");
+		bool wsNew = false, rename = false;
+		for (auto *action : wsMenu->actions())
+			if (action->data().toInt() == 3122 && action->text() == QString::fromUtf8(expect.pmNewWs))
+				wsNew = true;
+		for (auto *action : fileMenu->actions())
+			if (action->data().toInt() == 3111 && action->text() == QString::fromUtf8(expect.pmRename))
+				rename = true;
+		if (!wsNew || !rename)
+			fail("project menu action captions");
+		auto *panel = static_cast<ProjectPanel *>(dock);
+		auto *root = panel->tree()->root();
+		if (!root)
+			fail("project tree root");
+		if (panel->workspaceFilePath().isEmpty())
+		{
+			if (root->text(0) != QString::fromUtf8(expect.pmRootStub))
+				fail("untitled root stub retranslates");
+		}
+		else if (root->text(0) != QStringLiteral("panel-ws.nppwsp"))
+			fail("loaded root keeps the file name — data, not chrome");
+	}
+	// The typed node name is user data in every panel language.
+	auto *first = static_cast<ProjectPanel *>(window.findChild<QDockWidget *>(QStringLiteral("projectPanel1")));
+	if (first && first->tree()->root() && first->tree()->root()->childCount() > 0
+		&& first->tree()->root()->child(0)->text(0) != QStringLiteral("Draft-93"))
+		fail("typed project node name survives as data");
 }
 
 struct Stage90
@@ -341,6 +563,31 @@ void verify(QMainWindow &window, const Labels &labels)
 		check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlStyler"))->text() == QStringLiteral("Stil …"), "styler button in the startup language");
 	}
 
+	if (integrity)
+	{
+		// Stage 93 setup, still in the startup language: every side panel opens
+		// except the second and third project panels — those stay hidden since
+		// launch, the hidden case of the upfront-created panels. The first
+		// project panel loads the seeded workspace — its root becomes the file
+		// name — and a real inline rename makes it dirty unsaved work.
+		command(window, IDM_VIEW_FILEBROWSER);
+		command(window, IDM_EDIT_CLIPBOARDHISTORY_PANEL);
+		command(window, IDM_VIEW_DOCLIST);
+		command(window, IDM_EDIT_CHAR_PANEL);
+		command(window, IDM_VIEW_FUNC_LIST);
+		command(window, IDM_VIEW_PROJECT_PANEL_1);
+		auto *firstDock = window.findChild<QDockWidget *>(QStringLiteral("projectPanel1"));
+		check(firstDock && firstDock->isVisible(), "first project panel open before the switch");
+		check(window.findChild<QDockWidget *>(QStringLiteral("projectPanel2")) && !window.findChild<QDockWidget *>(QStringLiteral("projectPanel2"))->isVisible(),
+			"second project panel hidden since launch");
+		auto *first = static_cast<ProjectPanel *>(firstDock);
+		check(first->openWorkspace(QDir::current().absoluteFilePath(QStringLiteral("panel-ws.nppwsp")), true), "seeded workspace loads");
+		check(first->tree()->root() && first->tree()->root()->text(0) == QStringLiteral("panel-ws.nppwsp"), "loaded root shows the file name");
+		renameProjectNode(*first, QStringLiteral("Draft-93"));
+		check(fileBytes(QStringLiteral("panel-ws.nppwsp")).contains("Projekt-93"), "the seeded bytes still hold the original node name");
+		panelsCheck(window, *panelExpect("german"), "startup baseline");
+	}
+
 	// Snapshot of every shortcut before the switch: the retranslation must not
 	// gain, lose or alter a single binding.
 	QHash<int, QString> shortcutsBefore;
@@ -398,6 +645,10 @@ void verify(QMainWindow &window, const Labels &labels)
 			check(stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"))->currentIndex() == 0, "scratch selection survives the visible switch");
 			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlCommentLineOpen"))->accessibleName() == QLatin1String("Open"),
 				"row caption accessible name in English");
+			panelsCheck(window, *panelExpect("english"), "at the intermediate EN switch");
+			check(static_cast<ProjectPanel *>(window.findChild<QDockWidget *>(QStringLiteral("projectPanel1")))->isDirty(),
+				"project dirty flag survives the intermediate switch");
+			check(fileBytes(QStringLiteral("panel-ws.nppwsp")).contains("Projekt-93"), "the workspace file is never written by a switch");
 			// Real selection work after the switch: the stored mini language
 			// loads its own keywords, and the round trip back to the scratch
 			// row restores the uncommitted draft — no write either way.
@@ -445,6 +696,7 @@ void verify(QMainWindow &window, const Labels &labels)
 				"style table header back in German");
 			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlCommentLineOpen"))->accessibleName() == QStringLiteral("Kommentaranfang:"),
 				"row caption accessible name back in German");
+			panelsCheck(window, *panelExpect("german"), "back in German on the visible switch");
 			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"))->text() == QStringLiteral("draftword"), "keyword draft survives the second visible switch");
 			check(stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"))->currentIndex() == 0, "scratch selection survives the second visible switch");
 			check(stage90->findChars->windowTitle() == QStringLiteral("Suche nach Zeichencodes"), "FindCharsInRange back in German on the visible switch");
@@ -471,6 +723,13 @@ void verify(QMainWindow &window, const Labels &labels)
 			// button of the panel involved, so nothing is committed or written.
 			stage90->udlDock->hide();
 			check(!stage90->udlDock->isVisible(), "UDL panel hidden for the final switch");
+			// Stage 93 hidden case: the workspace panel and the character table
+			// — visible through the intermediate switches — are hidden for the
+			// final one, joining the never-shown project panels two and three.
+			window.findChild<QDockWidget *>(QStringLiteral("folderWorkspace"))->hide();
+			window.findChild<QDockWidget *>(QStringLiteral("characterPanel"))->hide();
+			check(!window.findChild<QDockWidget *>(QStringLiteral("folderWorkspace"))->isVisible()
+				&& !window.findChild<QDockWidget *>(QStringLiteral("characterPanel"))->isVisible(), "two more panels hidden for the final switch");
 			// The incremental search legitimately moved the selection; the work
 			// selection of the integrity scenario is restored before the switch.
 			editor->send(SCI_SETSEL, 0, 3);
@@ -774,6 +1033,15 @@ void verify(QMainWindow &window, const Labels &labels)
 					const QString afterUdl = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
 					check(afterUdl == editedContent, "document bytes unchanged by the UDL work after the switch");
 				}
+				// Stage 93 in the final language: every panel caption — visible or
+				// hidden through the switch — and the data rules. The workspace
+				// file bytes are still exactly the seeded ones: no switch ever
+				// wrote or reloaded them, the rename is unsaved dirty work.
+				panelsCheck(window, *panelExpect("russian"), "in the final RU language");
+				check(fileBytes(QStringLiteral("panel-ws.nppwsp")).contains("Projekt-93")
+					&& !fileBytes(QStringLiteral("panel-ws.nppwsp")).contains("Draft-93"), "workspace file untouched by every switch");
+				auto *firstRu = static_cast<ProjectPanel *>(window.findChild<QDockWidget *>(QStringLiteral("projectPanel1")));
+				check(firstRu->isDirty() && firstRu->workspaceFilePath().endsWith(QStringLiteral("panel-ws.nppwsp")), "dirty work and path survive the switches");
 				// Saving writes the file and reports in the new language.
 				command(window, IDM_FILE_SAVE);
 				check(!editor->send(SCI_GETMODIFY), "save after the switch succeeds");
@@ -876,6 +1144,7 @@ void verify(QMainWindow &window, const Labels &labels)
 						check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->isChecked(), "case flag survives the reverse switch");
 						check(stage90->udl->findChild<QTabWidget *>(QStringLiteral("udlTabs"))->currentIndex() == 1, "current UDL tab survives the reverse switch");
 						check(stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"))->currentIndex() == 0, "scratch selection survives the reverse switch");
+						panelsCheck(window, *panelExpect("english"), "back in English on the reverse switch");
 							// Reopened after the hidden switch: visible, English, and
 							// the find history still offers the earlier needle entry.
 							command(window, IDM_SEARCH_GOTOLINE);
@@ -926,7 +1195,17 @@ void verify(QMainWindow &window, const Labels &labels)
 								check(window.menuBar()->actions().first()->text() == QStringLiteral("&Файл"),
 									"third consecutive switch retranslates the menu bar");
 								check(navigation->windowTitle() == QStringLiteral("Перейти к..."), "third switch retranslates Go To back to Russian");
+								panelsCheck(window, *panelExpect("russian"), "restored to Russian at the end of the chain");
 								restore->accept();
+								// Continued work after every switch of the chain:
+								// the dirty workspace saves exactly the typed edit —
+								// the proof that retranslating never rebuilt the
+								// tree, rewired the commands or lost the draft.
+								auto *firstFinal = static_cast<ProjectPanel *>(window.findChild<QDockWidget *>(QStringLiteral("projectPanel1")));
+								check(firstFinal->saveWorkspace(), "workspace save after all the switches succeeds");
+								check(!firstFinal->isDirty(), "the save clears the dirty flag");
+								check(fileBytes(QStringLiteral("panel-ws.nppwsp")).contains("Draft-93"), "the typed edit lands in the file");
+								check(fileBytes(QStringLiteral("panel-ws.nppwsp")).contains("datei.rs"), "the original nodes survive in the written file");
 								std::printf("PASS reverse switch RU->EN: menus, toolbar, context folders, standard buttons\n");
 								qApp->quit();
 							});

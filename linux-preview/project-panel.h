@@ -216,6 +216,31 @@ public:
 	QString workspaceFilePath() const { return _workspaceFilePath; }
 	bool isDirty() const { return _dirty; }
 
+	// Live language switch, a Linux-port extension: the two toolbar buttons
+	// and every menu action re-read their captions in place — the data of the
+	// panel never moves: the tree, the base, the dirty flag, the selection
+	// and the undo chain of the editor are untouched, no file is written or
+	// reloaded. Only the untitled root stub is chrome — a never-saved
+	// workspace shows the localized placeholder — while the root of a loaded
+	// workspace is its file name and every project/folder/file node stays
+	// user data even when it coincides with the default text.
+	void retranslate()
+	{
+		_workspaceButton->setText(menuEntry(0));
+		_editButton->setText(menuEntry(1));
+		for (auto *menu : {_workspaceMenu, _projectMenu, _folderMenu, _fileMenu})
+			for (auto *action : menu->actions())
+				if (const int id = action->data().toInt())
+					action->setText(menuLabel(id));
+		if (_workspaceFilePath.isEmpty())
+			if (auto *root = _tree->root())
+			{
+				_updating = true;
+				root->setText(0, attribute("WorkspaceRootName", QStringLiteral("Workspace")));
+				_updating = false;
+			}
+	}
+
 	void focusTree()
 	{
 		show();

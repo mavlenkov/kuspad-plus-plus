@@ -43,6 +43,14 @@ public:
 		});
 	}
 
+	// Live language switch, a Linux-port extension: the accessible name of
+	// the list follows the dock caption in place; the entries are clipboard
+	// data and stay untouched.
+	void retranslate()
+	{
+		_entries->setAccessibleName(windowTitle());
+	}
+
 protected:
 	void showEvent(QShowEvent *event) override
 	{
