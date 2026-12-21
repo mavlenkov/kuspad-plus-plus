@@ -97,16 +97,23 @@ def exercise(root, env):
         os.symlink(str(source / "верх.rs"), str(kit / "файл-ссылка"))
         os.symlink(str(kit / "несуществует"), str(kit / "битая-ссылка"))
         os.mkfifo(str(kit / "канал"))
-        # Stage 95b: a second small directory for the deterministic
+        # Stage 95b/95c: a second small directory for the deterministic
         # identity-change/disappearance proof. Both trap links start valid —
         # the test itself retargets подмена-смена at the sibling directory
-        # запас and unlinks подмена-исчез exactly at the insertion moment, so
-        # the fixture asserts the FINAL state afterwards. No mounts, no real
+        # запас and unlinks подмена-исчез exactly when dataChanged names the
+        # node of THAT link (rowsInserted cannot serve — the text is empty
+        # while it fires), so the first stat of the neighbour always sees the
+        # original target whatever the readdir order; the fixture asserts the
+        # FINAL state afterwards. пустой is the empty directory of the dirty
+        # refusal proof: the picker probe deletes it at the acceptance of the
+        # dialog, before the path returns to the caller — the inaccessible
+        # root adds nothing and never sets dirty. No mounts, no real
         # profiles — everything inside the isolated tree.
         second = source / "второй"
         genuine = source / "подлинная"
         spare = source / "запас"
-        for directory in (second, genuine, spare):
+        empty = source / "пустой"
+        for directory in (second, genuine, spare, empty):
             directory.mkdir(parents=True, exist_ok=True)
         (second / "plain.rs").write_text("простой файл второго каталога\n", encoding="utf-8")
         (genuine / "один.rs").write_text("файл подлинного каталога\n", encoding="utf-8")
@@ -119,6 +126,7 @@ def exercise(root, env):
         assert (second / "plain.rs").read_text(encoding="utf-8") == "простой файл второго каталога\n", "plain file untouched"
         assert os.readlink(str(second / "подмена-смена")) == str(spare), "the retargeted link carries exactly the test swap"
         assert not (second / "подмена-исчез").exists() and not (second / "подмена-исчез").is_symlink(), "the disappearing link was unlinked by the test"
+        assert not (source / "пустой").exists(), "the empty root directory was deleted by the picker probe"
         xml_bytes = (tree.directory / "дерево.xml").read_bytes()
         assert "вложен.rs".encode() in xml_bytes and "обратно".encode() not in xml_bytes, "saved tree exact"
         print(f"PASS {language}: project tree commands end to end, hidden/cycle-safe recursive addition", flush=True)

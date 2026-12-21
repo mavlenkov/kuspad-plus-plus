@@ -1629,49 +1629,77 @@ void exerciseProjectTree(QMainWindow &window)
 	check(aliasAfter && aliasAfter->childCount() == 1 && aliasAfter->child(0)->text(0) == QStringLiteral("внутри.rs"), "alias subtree reads back");
 	check(aliasAfter->child(0)->data(0, ProjectTree::PathRole).toString().contains(QStringLiteral("внутри.rs")), "the file path survives the round trip");
 
-	// Stage 95b — deterministic proof of the entry re-verification, no timers
-	// and no races: rowsInserted fires synchronously inside the node creation,
-	// which is exactly the instant between the first stat of the child and the
-	// descent. The item text is still empty at that moment — it is set after
-	// the constructor — so the hook cannot tell which entry is being inserted;
-	// it does not need to: the directories walk ahead of the files, the first
-	// insertion of this addition is necessarily one of the traps, and swapping
-	// BOTH links there puts the swap before every recursion entry regardless
-	// of the readdir order. подмена-смена is re-pointed at a different real
-	// directory — same valid target kind, other dev/ino — and подмена-исчез is
-	// simply unlinked.
-	bool swapped = false;
-	const auto swapHook = QObject::connect(first.tree()->model(), &QAbstractItemModel::rowsInserted, qApp,
-		[&](const QModelIndex &, int, int) {
-			if (swapped)
-				return;
-			swapped = true;
-			const QByteArray changeLink = QFile::encodeName(absolute(QStringLiteral("источник/второй/подмена-смена")));
-			const QByteArray changeTarget = QFile::encodeName(absolute(QStringLiteral("источник/запас")));
-			if (::unlink(changeLink.constData()) != 0 || ::symlink(changeTarget.constData(), changeLink.constData()) != 0)
-				qFatal("stage-95b link retarget failed");
-			const QByteArray goneLink = QFile::encodeName(absolute(QStringLiteral("источник/второй/подмена-исчез")));
-			if (::unlink(goneLink.constData()) != 0)
-				qFatal("stage-95b link removal failed");
+	// Stage 95c — the dirty refusal of an inaccessible root through the REAL
+	// picker: the driver probe deletes the empty test directory at the
+	// acceptance of the dialog, before the path returns to the caller — the
+	// exact window the entry re-verification covers.
+	check(!first.isDirty(), "reopened tree is clean before the dirty probe");
+	// The directory cannot be deleted before the accept: the picker validates
+	// the typed path and simply stays open when it is gone. The deletion hooks
+	// the accepted signal instead — the validation has passed by then, the
+	// dialog closes, and the path is already gone when it returns to the
+	// caller: exactly the window the entry re-verification covers.
+	driveFileDialog({}, false, "stage-95c vanishing root picker", [](QFileDialog &dialog, QLineEdit &edit) {
+		edit.setText(absolute(QStringLiteral("источник/пустой")));
+		QApplication::processEvents();
+		QObject::connect(&dialog, &QDialog::accepted, qApp, [] {
+			if (::rmdir(QFile::encodeName(absolute(QStringLiteral("источник/пустой"))).constData()) != 0)
+				qFatal("stage-95c probe removal failed");
 		});
-	driveFileDialog(absolute(QStringLiteral("источник/второй")), false, "stage-95b recursive picker");
+		QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+		return true;
+	});
+	first.tree()->setCurrentItem(folderAfter);
+	const int beforeVanish = folderAfter->childCount();
+	projectCommand(first, "projectFolderMenu", IDM_PROJECT_ADDFILESRECUSIVELY)->trigger();
+	QApplication::processEvents();
+	waitFor([&] { return !QApplication::activeModalWidget(); }, "stage-95c vanishing root picker closed");
+	check(folderAfter->childCount() == beforeVanish, "inaccessible root adds nothing through the real picker");
+	check(!first.isDirty(), "inaccessible root never sets dirty without addition");
+
+	// Stage 95b/95c — deterministic proof of the entry re-verification, no
+	// timers and no races. The hook is dataChanged of the tree model: setText
+	// inside addNode emits it synchronously with the NAME already in place —
+	// rowsInserted cannot serve, the text is empty while it fires. Each trap
+	// link is swapped individually exactly when ITS node gets named — before
+	// the recursion of its own entry and before the OTHER entry is even
+	// stated for the first time, so the first stat of the neighbour always
+	// sees the original target whatever the readdir order. подмена-смена is
+	// re-pointed at a different real directory — same valid target kind,
+	// other dev/ino — and подмена-исчез is simply unlinked.
+	bool swappedChange = false, swappedGone = false;
+	const auto swapHook = QObject::connect(first.tree()->model(), &QAbstractItemModel::dataChanged, qApp,
+		[&](const QModelIndex &topLeft, const QModelIndex &, const QVector<int> &) {
+			const auto label = topLeft.data().toString();
+			if (label == QStringLiteral("подмена-смена") && !swappedChange)
+			{
+				swappedChange = true;
+				const QByteArray link = QFile::encodeName(absolute(QStringLiteral("источник/второй/подмена-смена")));
+				const QByteArray target = QFile::encodeName(absolute(QStringLiteral("источник/запас")));
+				if (::unlink(link.constData()) != 0 || ::symlink(target.constData(), link.constData()) != 0)
+					qFatal("stage-95c link retarget failed");
+			}
+			if (label == QStringLiteral("подмена-исчез") && !swappedGone)
+			{
+				swappedGone = true;
+				const QByteArray link = QFile::encodeName(absolute(QStringLiteral("источник/второй/подмена-исчез")));
+				if (::unlink(link.constData()) != 0)
+					qFatal("stage-95c link removal failed");
+			}
+		});
+	driveFileDialog(absolute(QStringLiteral("источник/второй")), false, "stage-95c recursive picker");
 	first.tree()->setCurrentItem(folderAfter);
 	projectCommand(first, "projectFolderMenu", IDM_PROJECT_ADDFILESRECUSIVELY)->trigger();
 	QApplication::processEvents();
-	waitFor([&] { return folderAfter->childCount() == 4; }, "stage-95b addition settles — the plain file and nothing else");
+	waitFor([&] { return folderAfter->childCount() == beforeVanish + 1; }, "stage-95c addition settles — the plain file and nothing else");
 	QObject::disconnect(swapHook);
-	check(swapped, "both test links swapped at the exact insertion moment");
+	check(swappedChange && swappedGone, "each trap link swapped exactly when its node was named");
 	QStringList swapNames;
 	for (int child = 0; child < folderAfter->childCount(); ++child)
 		swapNames << folderAfter->child(child)->text(0);
 	check(swapNames.contains(QStringLiteral("plain.rs")), "the plain file of the second directory added");
 	check(!swapNames.contains(QStringLiteral("подмена-смена")), "identity change refuses the descent — no phantom node");
 	check(!swapNames.contains(QStringLiteral("подмена-исчез")), "disappearance refuses the descent — no phantom node");
-	// Direct proof of the entry contract: a path that cannot be stated is not
-	// enumerated at all — addFilesFromDirectory keys its dirty flag on this.
-	check(!first.recursiveAddFiles(absolute(QStringLiteral("источник/нет-такого-каталога")), folderAfter),
-		"inaccessible root refuses the descent — no enumeration, no dirty");
-	check(folderAfter->childCount() == 4, "the refused descent leaves no phantom node behind");
 	// The probe addition dirtying the workspace is part of the scenario, not
 	// something to save — drop it before the clean close.
 	first.newWorkspace();

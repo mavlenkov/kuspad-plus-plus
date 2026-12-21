@@ -1249,15 +1249,10 @@ private:
 		identity.ino = st.st_ino;
 		return true;
 	}
-public:
-	// Entry point of the recursive addition — public so the regression probe
-	// can verify the refusal contract directly; returns whether the descent
-	// happened at all.
 	bool recursiveAddFiles(const QString &path, QTreeWidgetItem *parent)
 	{
 		return recursiveAddFiles(path, parent, {}, {});
 	}
-private:
 	// The entry re-stats the directory: between the first stat of a child and
 	// the actual descent — node creation included — the path may have changed
 	// identity or vanished. A failed stat or a mismatch against the selected
