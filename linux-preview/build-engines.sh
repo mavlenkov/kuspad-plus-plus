@@ -6,7 +6,7 @@ preview=$(cd -- "$(dirname -- "$0")" && pwd)
 repo=$(dirname -- "$preview")
 build="$preview/work/engines-build"
 engines="$preview/work/engines"
-mkdir -p -- "$build"/{qt,lexilla/src,lib,tmp} "$engines"
+mkdir -p -- "$build"/{lexilla/src,lib,tmp} "$engines"
 export TMPDIR="$build/tmp"
 exec 9>"$build/build.lock"
 flock 9

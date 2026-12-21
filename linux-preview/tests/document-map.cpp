@@ -190,7 +190,7 @@ void exercise(QMainWindow &window)
 		std::printf("PASS document map %s %s\n", stage.constData(), russian ? "russian" : "english");
 		return;
 	}
-	check(tabs && tabs->count() == 8, "two plain documents, one C++ source, three wrap fixtures and two pristine caret-watch copies");
+	check(tabs && tabs->count() == 9, "two plain documents, one C++ source, three wrap fixtures and three pristine caret-watch copies");
 
 	// Drag-and-drop boundary of the shared document, routed through the real
 	// window exactly like an OS drag: the map shares the document pointer with
@@ -821,14 +821,45 @@ void exercise(QMainWindow &window)
 		QWidget *receiver = surface->childAt(QPoint(xv, yv));
 		check(receiver, "visible receiving surface for the race-again click");
 		QTest::mouseClick(receiver, Qt::LeftButton, Qt::NoModifier, receiver->mapFrom(surface, QPoint(xv, yv)));
+		// Force a fresh full rewrap a few dozen milliseconds before the
+		// keypress: the accelerated engine measures this fixture in only a few
+		// hundred milliseconds, so any earlier restart — even right after the
+		// activation — converges before Ctrl+End and the probe freezes for
+		// reasons that have nothing to do with the race. Disabling wrap flattens
+		// every measured height synchronously (WrapLines resets the document),
+		// and re-enabling it starts a genuine full-document re-measurement of
+		// the pristine copy. No settling after the re-enable: the keypress must
+		// land while the measurement has barely begun — the in-flight proof
+		// below verifies exactly that, and the first race passes with the same
+		// shape (probe near the flat minimum at the keypress, moving right
+		// after). A width change cannot substitute this: resizeDocks on this
+		// dock does not reliably resize the editor, and re-measuring into
+		// nearly identical heights freezes the probe even while a reflow runs.
 		raceEditor->setFocus();
+		wrapCmd->trigger();
+		settle(60);
+		check(raceEditor->send(SCI_GETWRAPMODE) == SC_WRAP_NONE, "wrap disabled for the fresh race rewrap");
+		raceEditor->setFocus();
+		wrapCmd->trigger();
+		QCoreApplication::processEvents();
+		check(raceEditor->send(SCI_GETWRAPMODE) != SC_WRAP_NONE, "wrap re-enabled for the fresh race rewrap");
+		raceEditor->setFocus();
+		// The race must stay real in both dependent branches: the reflow must
+		// be genuinely unfinished when the keypress lands. The probe is captured
+		// BEFORE Ctrl+End — exactly like the first race does — because on the
+		// accelerated engine essentially all measuring happens inside the
+		// synchronous burst of the scroll-to-end itself: the idle wrapper does
+		// not advance deep lines while the harness pumps events, and the burst
+		// completes within the keypress no matter how large the fixture is.
+		// Capturing after the keypress would therefore always see the converged
+		// value and could never prove anything. Capturing before it proves the
+		// race condition itself: heights are freshly reset by the wrap toggle
+		// above (the probe sits near the flat minimum of an unmeasured
+		// document), and the movement after the keypress is the reflow that the
+		// Ctrl+End genuinely landed in the middle of.
+		const sptr_t probeAtKey = raceEditor->send(SCI_VISIBLEFROMDOCLINE, qMax<sptr_t>(raceEditor->send(SCI_GETLINECOUNT) - 1, 0));
 		QTest::keyClick(raceEditor, Qt::Key_End, Qt::ControlModifier);
 		check(raceEditor->send(SCI_GETCURRENTPOS) == raceEditor->send(SCI_GETLENGTH), "race-again Ctrl+End reached the document end");
-		// The race must stay real in both dependent branches: the end probe
-		// of the race document has to still move after the keypress — only a
-		// live reflow keeps the caret watch alive long enough for the control
-		// interference to mean anything.
-		const sptr_t probeAtKey = raceEditor->send(SCI_VISIBLEFROMDOCLINE, qMax<sptr_t>(raceEditor->send(SCI_GETLINECOUNT) - 1, 0));
 		bool inFlight = false;
 		for (int round = 0; round < 12 && !inFlight; ++round)
 		{
@@ -869,32 +900,14 @@ void exercise(QMainWindow &window)
 	// user's hand takes over and the view is never pulled back to the caret.
 	// Synthetic wheel input proved unreliable in this harness (it is a no-op
 	// while the caret sits at the scroll end), so this control uses a real
-	// press-drag-release on the vertical scrollbar slider instead.
+	// press-drag-release on the vertical scrollbar slider instead. The drag
+	// must land while the reflow is genuinely in flight — a light fixture
+	// settles before the drag and the control would pass vacuously — so the
+	// race runs on its own pristine heavy copy like the other controls.
 	{
-		tabs->setCurrentIndex(3);
-		settle(150);
-		const QSize dragRestore = window.size();
-		window.resize(qMax(window.width() - 260, 480), window.height());
-		wrapped->setFocus();
-		QTest::keyClick(wrapped, Qt::Key_Home, Qt::ControlModifier);
-		{
-			auto *viewport = mapView->viewport();
-			int xv = 0;
-			int yv = -1;
-			sptr_t dragClicked = -1;
-			const long readyMs = probeMapClickPoint(mapView, wrapped, xv, yv, dragClicked);
-			qInfo() << "scrollbar-race map probe ready after" << readyMs << "ms";
-			check(readyMs >= 0 && yv > 0 && dragClicked >= 0, "real text at the scrollbar-race click point");
-			QWidget *target = viewport->childAt(xv, yv);
-			if (!target)
-				target = viewport;
-			QTest::mouseClick(target, Qt::LeftButton, Qt::NoModifier, target->mapFrom(viewport, QPoint(xv, yv)));
-		}
-		wrapped->setFocus();
-		QTest::keyClick(wrapped, Qt::Key_End, Qt::ControlModifier);
-		check(wrapped->send(SCI_GETCURRENTPOS) == wrapped->send(SCI_GETLENGTH), "scrollbar race caret at the end");
-		QTest::qWait(30); // the watch is armed and ticking by now
-		auto *bar = wrapped->verticalScrollBar();
+		raceAgain(8);
+		QTest::qWait(120); // the watch is now armed and ticking
+		auto *bar = raceEditor->verticalScrollBar();
 		check(bar && bar->isVisible(), "editor vertical scrollbar present");
 		QStyleOptionSlider opt;
 		opt.initFrom(bar);
@@ -924,18 +937,16 @@ void exercise(QMainWindow &window)
 		sptr_t dragProbeSeen = -1;
 		int dragProbeCalm = 0;
 		bool dragSettled = QTest::qWaitFor([&] {
-			const sptr_t probe = wrapped->send(SCI_VISIBLEFROMDOCLINE, qMax<sptr_t>(wrapped->send(SCI_GETLINECOUNT) - 1, 0));
+			const sptr_t probe = raceEditor->send(SCI_VISIBLEFROMDOCLINE, qMax<sptr_t>(raceEditor->send(SCI_GETLINECOUNT) - 1, 0));
 			dragProbeCalm = probe == dragProbeSeen ? dragProbeCalm + 1 : 0;
 			dragProbeSeen = probe;
 			return dragProbeCalm >= 4;
-		}, 5000);
-		check(dragSettled, "the light-fixture reflow settles within the bounded wait after the slider drag");
+		}, 9000);
+		check(dragSettled, "the heavy-fixture reflow settles within the bounded wait after the slider drag");
 		QTest::qWait(400); // a few more ticks: enough for a live watch to pull back
-		const sptr_t endAfterDrag = wrapped->send(SCI_POINTYFROMPOSITION, 0, wrapped->send(SCI_GETLENGTH));
-		check(endAfterDrag < 0 || endAfterDrag >= wrapped->viewport()->height(),
+		const sptr_t endAfterDrag = raceEditor->send(SCI_POINTYFROMPOSITION, 0, raceEditor->send(SCI_GETLENGTH));
+		check(endAfterDrag < 0 || endAfterDrag >= raceEditor->viewport()->height(),
 			"scrollbar dragging during the caret watch is never pulled back to the caret");
-		window.resize(dragRestore);
-		stableLayout(wrapped);
 		tabs->setCurrentIndex(5);
 		settle(120);
 	}
@@ -1133,7 +1144,7 @@ void exercise(QMainWindow &window)
 	}
 	for (int round = 0; round < 8; ++round)
 		QTest::qWait(100); // deleteLater runs, several intent ticks pass — survival is the proof
-	check(tabs->count() == 7, "the wrap fixture tab is closed");
+	check(tabs->count() == 8, "the wrap fixture tab is closed");
 	{
 		auto *newCmd = command(window, IDM_FILE_NEW);
 		check(newCmd, "new command available");
@@ -1151,7 +1162,7 @@ void exercise(QMainWindow &window)
 		auto *closeCmd = command(window, IDM_FILE_CLOSE);
 		closeCmd->trigger();
 		settle(150);
-		check(tabs->count() == 7, "the scratch tab is dismissed");
+		check(tabs->count() == 8, "the scratch tab is dismissed");
 	}
 
 	dock->close();

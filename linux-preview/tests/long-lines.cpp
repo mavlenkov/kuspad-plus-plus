@@ -205,7 +205,7 @@ void verify(QMainWindow &window)
 	// algorithmic state in the same build — the monospaced check cleared on
 	// every style, caret-sized layout cache. Restored before the functional
 	// checks, which then validate the restored fast path as well.
-	if (qEnvironmentVariableIsSet("PREVIEW_LONGLINES_BASELINE"))
+	if (qgetenv("PREVIEW_LONGLINES_BASELINE") == "1")
 	{
 		for (int style = 0; style <= STYLE_MAX; ++style)
 			page.send(SCI_STYLESETCHECKMONOSPACED, style, false);

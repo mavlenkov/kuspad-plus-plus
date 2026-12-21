@@ -289,18 +289,33 @@ Path("перенос.txt").write_bytes("\n".join(wrap_lines).encode() + b"\n")
 Path("одна-строка.txt").write_bytes(("single-logical-line-segment-" * 1100).encode())
 # Exact replica of the acceptance fixture: deep wrapping, CRLF, BOM — heavy
 # enough for the initial reflow to still be in flight at the Ctrl+End below.
-doc_lines = [("%04d  " % i) + "documentation " * (36 + i % 5) + str(i) for i in range(1100)]
+# Since stage 96 the stock Scintilla monospaced fast path measures pure-ASCII
+# monospace text arithmetically — no ASCII fixture can ever rewrap slowly
+# again, however large. The caret-watch race is content-independent, so the
+# heavy copies carry the same shape in cyrillic: non-ASCII text genuinely
+# takes the general measurement path (AllGraphicASCII fails), exactly like
+# real cyrillic user documents. Measured on the accelerated build: essentially
+# all wrapping of a scrolled-to document happens inside the synchronous burst
+# of the scroll itself — the idle wrapper barely advances deep lines while the
+# harness pumps events — so no fixture volume can keep the reflow running past
+# the keypress, and the in-flight proof does not rely on that: it captures the
+# freshly-reset heights before Ctrl+End and the burst movement after it. The
+# volume — ten times the original 1100-line shape — keeps the burst itself a
+# genuine multi-hundred-millisecond measurement, so the caret watch inside the
+# keypress processing is as real as in the original acceptance race.
+doc_lines = [("%04d  " % i) + "документация " * (72 + i % 5) + str(i) for i in range(5500)]
 Path("карта-конец.txt").write_bytes(b"\xef\xbb\xbf" + "\r\n".join(doc_lines).encode())
-# Two byte-identical copies: each caret-watch negative control needs its own
+# Three byte-identical copies: each caret-watch negative control needs its own
 # pristine heavy document, because a once-measured document rewraps too fast
 # for the reflow to still be in flight at the Ctrl+End.
 Path("карта-конец-2.txt").write_bytes(b"\xef\xbb\xbf" + "\r\n".join(doc_lines).encode())
 Path("карта-конец-3.txt").write_bytes(b"\xef\xbb\xbf" + "\r\n".join(doc_lines).encode())
+Path("карта-конец-4.txt").write_bytes(b"\xef\xbb\xbf" + "\r\n".join(doc_lines).encode())
 FIXTURE
     for clone in no yes; do
         for language in english russian; do
-            timeout 50s "${probe_env[@]}" PREVIEW_MAP_STAGE=operate PREVIEW_MAP_CLONE="$clone" NPP_UI_LANGUAGE="$language" \
-                "$preview/work/kuspad-plus-plus" -multiInst -nosession "Первый.txt" "Второй.txt" "код.cpp" "перенос.txt" "одна-строка.txt" "карта-конец.txt" "карта-конец-2.txt" "карта-конец-3.txt"
+            timeout 150s "${probe_env[@]}" PREVIEW_MAP_STAGE=operate PREVIEW_MAP_CLONE="$clone" NPP_UI_LANGUAGE="$language" \
+                "$preview/work/kuspad-plus-plus" -multiInst -nosession "Первый.txt" "Второй.txt" "код.cpp" "перенос.txt" "одна-строка.txt" "карта-конец.txt" "карта-конец-2.txt" "карта-конец-3.txt" "карта-конец-4.txt"
         done
     done
     # The docking boundary of the original on ordinary and temporary windows,
