@@ -62,6 +62,38 @@ def exercise(root, env):
     # a path separator or wildcard is no extension at all and disables the
     # feature in the ini read, the filter, the suffix and the matching alike —
     # the KFileWidget acceptance wrote "wrong" through x/../wrong before this.
+    # Stage 95: the tree commands end to end in both languages — and the
+    # recursive addition must not follow the one ancestor link around in
+    # circles. The small controlled fixture lives entirely inside the
+    # isolated profile; the link points at its own parent directory.
+    for language in ("english", "russian"):
+        tree = Profile(root / ("wstree-" + language), env)
+        use_workspace_extension(tree)
+        tree.env["NPP_UI_LANGUAGE"] = language
+        source = tree.directory / "источник"
+        kit = source / "набор"
+        hidden = kit / ".скрытый"
+        sub = kit / "подкаталог"
+        for directory in (kit, hidden, sub):
+            directory.mkdir(parents=True, exist_ok=True)
+        bodies = {
+            source / "верх.rs": "верхний файл\n",
+            kit / "вложен.rs": "вложенный файл\n",
+            hidden / "призрак.rs": "скрытый файл\n",
+            sub / "внутри.rs": "файл подкаталога\n",
+        }
+        for path, body in bodies.items():
+            path.write_text(body, encoding="utf-8")
+        import os
+        os.symlink(str(kit), str(kit / "обратно"))
+        tree.run("wstree", "-nosession")
+        for path, body in bodies.items():
+            assert path.read_text(encoding="utf-8") == body, f"fixture file untouched: {path.name}"
+        assert (kit / "обратно").is_symlink(), "the fixture link itself is never touched"
+        xml_bytes = (tree.directory / "дерево.xml").read_bytes()
+        assert "вложен.rs".encode() in xml_bytes and "обратно".encode() not in xml_bytes, "saved tree exact"
+        print(f"PASS {language}: project tree commands end to end, hidden/cycle-safe recursive addition", flush=True)
+
     # Stage 94: the file-path relocalizer dialog in both languages — real
     # QAction of the file menu, modal dialog, cancel/accept with Enter/Esc,
     # cyrillic path round-trip through save and reload; the source file's

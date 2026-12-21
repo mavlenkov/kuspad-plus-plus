@@ -4,8 +4,8 @@
 
 | Счётчик | Единиц |
 | --- | ---: |
-| есть ссылка в тесте (не доказательство поведения) | 300 |
-| ссылка в логике порта, тест не именует | 67 |
+| есть ссылка в тесте (не доказательство поведения) | 308 |
+| ссылка в логике порта, тест не именует | 59 |
 | динамическое семейство | 0 |
 | согласованное отложенное поведение первого выпуска | 2 |
 | пробел: нет обработчика | 0 |
@@ -38,9 +38,9 @@
 | Команда | Меню | Строка ресурса | Сочетание по умолчанию |
 | --- | --- | --- | --- |
 
-## Ссылка в логике без именующего теста (66 отдельных команд, без семейств)
+## Ссылка в логике без именующего теста (58 отдельных команд, без семейств)
 
-Сводный счётчик выше считает единицами: всего logic-only единиц 67 — 66 отдельных команд (перечислены ниже) и 1 сгруппированных семейств по одной единице каждое, чьё покрытие отчитано разделом «Семейства», а не построчно.
+Сводный счётчик выше считает единицами: всего logic-only единиц 59 — 58 отдельных команд (перечислены ниже) и 1 сгруппированных семейств по одной единице каждое, чьё покрытие отчитано разделом «Семейства», а не построчно.
 
 | Команда | Меню | Строка ресурса | Связь |
 | --- | --- | --- | --- |
@@ -101,14 +101,6 @@
 | IDM_FILEBROWSER_OPENINNPP | Папка как Проект | IDM_FILEBROWSER_OPENINNPP | workspace-panel.h |
 | IDM_FILEBROWSER_REMOVEALLROOTS | Папка как Проект | IDM_FILEBROWSER_REMOVEALLROOTS | workspace-panel.h |
 | IDM_FILEBROWSER_REMOVEROOTFOLDER | Папка как Проект | IDM_FILEBROWSER_REMOVEROOTFOLDER | workspace-panel.h |
-| IDM_PROJECT_ADDFILES | Проект | IDM_PROJECT_ADDFILES | project-panel.h |
-| IDM_PROJECT_ADDFILESRECUSIVELY | Проект | IDM_PROJECT_ADDFILESRECUSIVELY | project-panel.h |
-| IDM_PROJECT_DELETEFILE | Проект | IDM_PROJECT_DELETEFILE | project-panel.h |
-| IDM_PROJECT_DELETEFOLDER | Проект | IDM_PROJECT_DELETEFOLDER | project-panel.h |
-| IDM_PROJECT_NEWFOLDER | Проект | IDM_PROJECT_NEWFOLDER | project-panel.h |
-| IDM_PROJECT_NEWPROJECT | Проект | IDM_PROJECT_NEWPROJECT | project-panel.h |
-| IDM_PROJECT_NEWWS | Проект | IDM_PROJECT_NEWWS | project-panel.h |
-| IDM_PROJECT_RENAME | Проект | IDM_PROJECT_RENAME | project-panel.h |
 | IDM_PROJECT_SAVEACOPYASWS | Проект | IDM_PROJECT_SAVEACOPYASWS | project-panel.h |
 
 ## Переводы команд (nativeLang)
@@ -135,7 +127,7 @@
 | Языки Lexilla | languages.cpp — выбор языка меняет подсветку и сохраняется |
 | Вкладки и две области | tab-context.cpp, split-views.py, pinned-tabs.cpp, windows-dialog.cpp, data-safety.cpp — Close All Unchanged/To Right настоящими командами: промпты, отмена без отката, клон, Undo; Set/Clear Read-Only for All в обеих областях |
 | Панель «Папка как Проект» | workspace.py — корни, контекстные команды, терминал/PowerShell |
-| Проект-панели | project-panel.py — XML-области, команды редактирования, сохранение копии |
+| Проект-панели | project-panel.py — XML-области, команды редактирования, сохранение копии, wstree — связный сценарий команд дерева реальными QAction в EN/RU (новая область/проект/папка/переименование, добавление файлов и из каталога с hidden/cycle-защитой, отмена, удаление с отказом/подтверждением, сохранение и повторное открытие), wsrelocalize — перевод диалога изменения пути файла |
 | Панель «Карта документа» | document-map.cpp — миниатюра общего документа, клик/перетаскивание и колесо прокручивают редактор, обратная синхронизация зоны, клон в двух областях, сохранность выделения/Undo/байтов, восстановление после перезапуска в EN/RU |
 | Панель «Список Функций» | function-list.cpp — разбор штатными XML оригинала через Scintilla-regex: структуры C++/Python в EN/RU, ложные объявления в комментариях/строках, навигация Enter/двойной щелчок после сдвига строк dirty-буфера с независимым Undo, исчезновение удалённого, фильтр/сортировка/перезагрузка, большой файл, приоритет пользовательского парсера, keep-state через Preferences, граница -nosession; покрытие 36/36 не-UDL пар PowerEditor/Test/FunctionList видимым деревом против эталонного JSON |
 | Внешние программы | desktop-folders.py — терминал/PowerShell/стандартное приложение через реальные запуски-рекордеры |

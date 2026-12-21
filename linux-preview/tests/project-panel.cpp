@@ -1414,6 +1414,177 @@ void exerciseFileRelocalizer(QMainWindow &window)
 	closeWindow(window);
 }
 
+// Stage 95: the tree commands of the project panel end to end through the
+// real menu QActions — new workspace, add project, new folder, rename, add
+// selected files, add from a directory (nested file, hidden directory, one
+// link back to an ancestor), cancel, delete with refusal and confirmation,
+// save and reopen. The recursive addition must not follow the ancestor link
+// around in circles: the link is skipped whole, without a phantom node.
+void completeInlineEdit(ProjectPanel &panel, const QString &name, QTreeWidgetItem *node, const char *what)
+{
+	waitFor([&] { return !panel.tree()->findChildren<QLineEdit *>().isEmpty(); }, what);
+	auto editors = panel.tree()->findChildren<QLineEdit *>();
+	editors.first()->setText(name);
+	editors.first()->setFocus();
+	QApplication::processEvents();
+	QFocusEvent focusOut(QEvent::FocusOut, Qt::OtherFocusReason);
+	QApplication::sendEvent(editors.first(), &focusOut);
+	panel.tree()->setFocus();
+	QApplication::processEvents();
+	waitFor([&] { return node->text(0) == name; }, what);
+}
+
+QAction *projectCommand(ProjectPanel &panel, const char *menuName, int id)
+{
+	auto *menu = panel.findChild<QMenu *>(QString::fromLatin1(menuName));
+	check(menu, QStringLiteral("menu %1 exists").arg(menuName));
+	for (auto *action : menu->actions())
+		if (action->data().toInt() == id)
+			return action;
+	check(false, QStringLiteral("command %1 in %2").arg(id).arg(menuName));
+	return nullptr;
+}
+
+void exerciseProjectTree(QMainWindow &window)
+{
+	auto &first = panel(window, 1);
+	command(window, IDM_VIEW_PROJECT_PANEL_1).trigger();
+	QApplication::processEvents();
+
+	// New workspace and a new project, all through the real actions. Both
+	// creation commands open the inline rename right away — naming them here
+	// is the rename coverage of the scenario.
+	projectCommand(first, "projectWorkspaceMenu", IDM_PROJECT_NEWWS)->trigger();
+	check(!first.isDirty() && first.workspaceFilePath().isEmpty(), "new workspace is clean and untitled");
+	projectCommand(first, "projectWorkspaceMenu", IDM_PROJECT_NEWPROJECT)->trigger();
+	auto *root = first.tree()->root();
+	check(root && root->childCount() == 1, "project node created");
+	auto *project = root->child(0);
+	completeInlineEdit(first, QStringLiteral("Проект связи"), project, "project inline rename completes");
+	check(first.isDirty(), "project creation marks dirty");
+
+	// New folder inside the project, then an explicit rename through the
+	// folder-menu RENAME action.
+	first.tree()->setCurrentItem(project);
+	projectCommand(first, "projectProjectMenu", IDM_PROJECT_NEWFOLDER)->trigger();
+	check(project->childCount() == 1, "folder node created");
+	auto *folder = project->child(0);
+	completeInlineEdit(first, QStringLiteral("Черновик"), folder, "folder inline rename completes");
+	first.tree()->setCurrentItem(folder);
+	projectCommand(first, "projectFolderMenu", IDM_PROJECT_RENAME)->trigger();
+	completeInlineEdit(first, QStringLiteral("Код"), folder, "explicit rename command completes");
+
+	// Add a selected file through the real picker, then cancel the picker —
+	// the cancel adds nothing.
+	driveFileDialog(absolute(QStringLiteral("источник/верх.rs")), false, "add files picker");
+	first.tree()->setCurrentItem(folder);
+	projectCommand(first, "projectFolderMenu", IDM_PROJECT_ADDFILES)->trigger();
+	QApplication::processEvents();
+	waitFor([&] { return folder->childCount() == 1; }, "picked file added");
+	check(ProjectTree::kind(folder->child(0)) == ProjectTree::File && folder->child(0)->text(0) == QStringLiteral("верх.rs"), "file node carries the picked name");
+	const int beforeCancel = folder->childCount();
+	driveFileDialog({}, false, "add files cancel picker");
+	projectCommand(first, "projectFolderMenu", IDM_PROJECT_ADDFILES)->trigger();
+	QApplication::processEvents();
+	waitFor([&] { return !QApplication::activeModalWidget(); }, "cancel picker closed");
+	check(folder->childCount() == beforeCancel, "cancelled picker adds nothing");
+
+	// Add from a directory: the fixture holds a nested file in a plain
+	// subdirectory, a hidden directory and one symlink back to an ancestor of
+	// the branch. The hidden directory stays out, the link is skipped whole —
+	// no phantom cycle node, no duplicates circling around.
+	driveFileDialog(absolute(QStringLiteral("источник/набор")), false, "add from directory picker");
+	first.tree()->setCurrentItem(folder);
+	projectCommand(first, "projectFolderMenu", IDM_PROJECT_ADDFILESRECUSIVELY)->trigger();
+	QApplication::processEvents();
+	waitFor([&] { return folder->childCount() == 3; }, "directory content added — file plus subfolder, nothing more");
+	const auto names = [&](QTreeWidgetItem *node) {
+		QStringList list;
+		for (int child = 0; child < node->childCount(); ++child)
+			list << node->child(child)->text(0);
+		return list;
+	};
+	check(names(folder).contains(QStringLiteral("вложен.rs")), "nested file added");
+	check(!names(folder).contains(QStringLiteral(".скрытый")) && !names(folder).contains(QStringLiteral("обратно")),
+		"hidden directory skipped and no phantom cycle node");
+	QTreeWidgetItem *sub = nullptr;
+	for (int child = 0; child < folder->childCount(); ++child)
+		if (ProjectTree::kind(folder->child(child)) == ProjectTree::Folder)
+			sub = folder->child(child);
+	check(sub && sub->text(0) == QStringLiteral("подкаталог"), "plain subdirectory added as a folder");
+	check(sub && sub->childCount() == 1 && sub->child(0)->text(0) == QStringLiteral("внутри.rs"), "subdirectory recursion adds its file");
+	check(sub && names(sub).size() == 1, "the cyclic link never duplicates the tree around the circle");
+
+	// Delete the picked file: refusal keeps it, confirmation removes it —
+	// with the localized prompt text in both languages.
+	const auto fileAsk = localized("Are you sure you want to remove this file", "Вы действительно хотите удалить этот файл");
+	QTreeWidgetItem *picked = nullptr;
+	for (int child = 0; child < folder->childCount(); ++child)
+		if (folder->child(child)->text(0) == QStringLiteral("верх.rs"))
+			picked = folder->child(child);
+	check(picked, "picked file node present");
+	QString fileRefusal;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{{}, QMessageBox::No, &fileRefusal}}));
+	first.tree()->setCurrentItem(picked);
+	projectCommand(first, "projectFileMenu", IDM_PROJECT_DELETEFILE)->trigger();
+	waitFor([&] { return !fileRefusal.isEmpty(); }, "file delete refusal answered");
+	check(fileRefusal.contains(fileAsk), "localized file-remove prompt");
+	check(names(folder).contains(QStringLiteral("верх.rs")), "refusal keeps the file node");
+	QString fileConfirm;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{{}, QMessageBox::Yes, &fileConfirm}}));
+	first.tree()->setCurrentItem(picked);
+	projectCommand(first, "projectFileMenu", IDM_PROJECT_DELETEFILE)->trigger();
+	waitFor([&] { return !fileConfirm.isEmpty() && !names(folder).contains(QStringLiteral("верх.rs")); }, "file delete confirmation removes");
+	check(!names(folder).contains(QStringLiteral("верх.rs")), "confirmed delete removes the file node");
+
+	// Delete the non-empty subdirectory: refusal keeps the whole subtree,
+	// confirmation removes it — again with the localized prompt.
+	const auto folderAsk = localized("All the sub-items will be removed", "Все подэлементы будут удалены");
+	QString folderRefusal;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{{}, QMessageBox::No, &folderRefusal}}));
+	first.tree()->setCurrentItem(sub);
+	projectCommand(first, "projectFolderMenu", IDM_PROJECT_DELETEFOLDER)->trigger();
+	waitFor([&] { return !folderRefusal.isEmpty(); }, "folder delete refusal answered");
+	check(folderRefusal.contains(folderAsk), "localized folder-remove prompt");
+	check(names(folder).contains(QStringLiteral("подкаталог")), "refusal keeps the non-empty folder");
+	QString folderConfirm;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{{}, QMessageBox::Yes, &folderConfirm}}));
+	first.tree()->setCurrentItem(sub);
+	projectCommand(first, "projectFolderMenu", IDM_PROJECT_DELETEFOLDER)->trigger();
+	waitFor([&] { return !folderConfirm.isEmpty() && !names(folder).contains(QStringLiteral("подкаталог")); }, "folder delete confirmation removes");
+
+	// Save the built tree and read it back: exactly the remaining structure —
+	// no hidden directory, no cycle link, none of the deleted nodes.
+	bool probed = false;
+	// Untitled workspace: the save dialog suggests no file name at all, so the
+	// driver must not wait for a prefill — the probe types the name itself.
+	driveFileDialog({}, false, "tree save picker", [&probed](QFileDialog &dialog, QLineEdit &edit) {
+		typeFileNameKeys(&edit, QStringLiteral("дерево.xml"));
+		QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+		probed = true;
+		return true;
+	});
+	check(first.saveWorkspaceAs(false), "save-as writes the built tree");
+	check(probed, "save dialog driven");
+	const QByteArray savedBytes = bytes(QStringLiteral("дерево.xml"));
+	check(savedBytes.contains("<Project"), "tree workspace written");
+	check(savedBytes.contains(QStringLiteral("Проект связи").toUtf8()) && savedBytes.contains(QStringLiteral("Код").toUtf8()), "project and folder names written");
+	check(savedBytes.contains(QStringLiteral("вложен.rs").toUtf8()), "remaining file written");
+	check(!savedBytes.contains("обратно") && !savedBytes.contains("скрытый"), "no cycle or hidden entry written");
+	check(!savedBytes.contains(QStringLiteral("верх.rs").toUtf8()) && !savedBytes.contains(QStringLiteral("внутри.rs").toUtf8()), "deleted nodes never written");
+
+	first.newWorkspace();
+	check(first.openWorkspace(absolute(QStringLiteral("дерево.xml")), true), "reopen the saved tree");
+	auto *projectAfter = first.tree()->root()->child(0);
+	check(projectAfter && projectAfter->text(0) == QStringLiteral("Проект связи"), "project reads back");
+	check(projectAfter->childCount() == 1 && projectAfter->child(0)->text(0) == QStringLiteral("Код"), "folder reads back");
+	auto *folderAfter = projectAfter->child(0);
+	check(folderAfter->childCount() == 1 && folderAfter->child(0)->text(0) == QStringLiteral("вложен.rs")
+		&& ProjectTree::kind(folderAfter->child(0)) == ProjectTree::File, "exactly the remaining file reads back");
+	check(folderAfter->child(0)->data(0, ProjectTree::PathRole).toString().contains(QStringLiteral("вложен.rs")), "the file path survives the round trip");
+	closeWindow(window);
+}
+
 void verify()
 {
 	QMainWindow *window = nullptr;
@@ -1450,6 +1621,8 @@ void verify()
 		exerciseWorkspaceRace(*window);
 	else if (stage == "wsrelocalize")
 		exerciseFileRelocalizer(*window);
+	else if (stage == "wstree")
+		exerciseProjectTree(*window);
 	else
 		qFatal("unknown project panel stage %s", stage.constData());
 }

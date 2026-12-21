@@ -4,6 +4,7 @@
 #include <utility>
 
 #include <QApplication>
+#include <QSet>
 #include <QCloseEvent>
 #include <QDir>
 #include <QDockWidget>
@@ -1224,8 +1225,23 @@ private:
 		parent->setExpanded(true);
 		setDirty(true);
 	}
+	// Windows knows no symlinked directories in the original's world and
+	// recurses blindly; on Linux a link to an ancestor of the current branch
+	// would add the same tree around in circles forever. The guard carries
+	// the canonical paths of the CURRENT branch only: a directory whose
+	// canonical target is already an ancestor is skipped whole — no phantom
+	// cycle node — while independent paths reaching the same directory
+	// through different links stay untouched, as do plain directories,
+	// explicit symlinks to files and the hidden-directory skip.
 	void recursiveAddFiles(const QString &path, QTreeWidgetItem *parent)
 	{
+		recursiveAddFiles(path, parent, {});
+	}
+	void recursiveAddFiles(const QString &path, QTreeWidgetItem *parent, QSet<QString> branch)
+	{
+		const auto canonical = QFileInfo(path).canonicalFilePath();
+		if (!canonical.isEmpty())
+			branch.insert(canonical);
 		QStringList files;
 		const auto entries = QDir(path).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::Unsorted);
 		for (const auto &entry : entries)
@@ -1234,8 +1250,11 @@ private:
 			{
 				if (entry.isHidden())
 					continue;
+				const auto target = entry.canonicalFilePath();
+				if (!target.isEmpty() && branch.contains(target))
+					continue;
 				auto *folder = addNode(ProjectTree::Folder, entry.fileName(), parent);
-				recursiveAddFiles(entry.absoluteFilePath(), folder);
+				recursiveAddFiles(entry.absoluteFilePath(), folder, branch);
 			}
 			else if (entry.isFile())
 				files.append(entry.absoluteFilePath());
