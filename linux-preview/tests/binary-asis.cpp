@@ -312,67 +312,90 @@ struct KeyTrial
 	bool writeArmedByTab = false;
 	bool acted = false;
 };
-void keyTrialWatcher(QMainWindow &window, const QByteArray &ui, KeyTrial &trial, bool tabFirst)
+// Repeating-timer keyboard watcher, exactly the shape the save-asis-focus
+// probe proved: the one-shot linear poll it replaces could exhaust its spin
+// budget before the nested warning even appeared and then stop forever —
+// every tick here is non-blocking, so the watcher keeps scanning however
+// late the dialog shows up, acts exactly once, and fails loudly at a finite
+// deadline instead of falling silent (the outer trial checks never see a
+// watcher that simply gave up).
+class KeyTrialWatcher : public QObject
 {
-	QTimer::singleShot(150, [&window, &trial, tabFirst, ui] {
-		int visibleSpins = 0;
-		for (int spin = 0; spin < 200; ++spin)
+public:
+	KeyTrialWatcher(const QByteArray &ui, KeyTrial &trial, bool tabFirst)
+		: ui(ui), trial(&trial), tabFirst(tabFirst)
+	{
+		timer.setInterval(50);
+		connect(&timer, &QTimer::timeout, this, &KeyTrialWatcher::tick);
+		timer.start();
+	}
+
+private:
+	void tick()
+	{
+		// Finite deadline: 15 s at 50 ms ticks covers even a loaded full-suite
+		// machine; missing it is a product or harness defect, not a slow dialog.
+		if (++ticks > 300)
+			qFatal("binary-asis: keyboard trial deadline — the warning never appeared or the key was never delivered");
+		for (auto *widget : QApplication::topLevelWidgets())
 		{
-			QCoreApplication::processEvents();
-			usleep(20000);
-			for (auto *widget : QApplication::topLevelWidgets())
-				if (auto *box = qobject_cast<QMessageBox *>(widget))
-					if (box->isModal() && box->isVisible() && box->buttons().size() == 2)
-					{
-						QPushButton *write = nullptr;
-						QPushButton *cancel = nullptr;
-						for (auto *button : box->buttons())
-							if (auto *push = qobject_cast<QPushButton *>(button))
-							{
-								if (push->text() == expectedWrite(ui))
-									write = push;
-								if (push->text() == expectedCancel(ui))
-									cancel = push;
-							}
-						if (!write || !cancel)
-						{
-							QStringList have;
-							for (auto *button : box->buttons())
-								have << button->text();
-							qFatal("binary-asis: unexpected two-button dialog during the keyboard trial: %s | %s | %s",
-								qPrintable(box->windowTitle()), qPrintable(box->text().left(80)), qPrintable(have.join('|')));
-						}
-						++visibleSpins;
-						if (visibleSpins < 8)
-							break;
-						if (!trial.saw)
-						{
-							trial.saw = true;
-							QWidget *focus = QApplication::focusWidget();
-							trial.focusWasCancel = focus == cancel;
-							trial.focusWasWrite = focus == write;
-							trial.cancelWasDefault = cancel->isDefault();
-							trial.writeWasDefault = write->isDefault();
-						}
-						if (!trial.acted && visibleSpins >= 10)
-						{
-							if (tabFirst)
-							{
-								QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
-								for (int spin2 = 0; spin2 < 20; ++spin2) { QCoreApplication::processEvents(); usleep(10000); }
-								trial.tabMovedToWrite = QApplication::focusWidget() == write;
-								trial.writeArmedByTab = write->isDefault();
-								QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
-							}
-							else
-								QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
-							trial.acted = true;
-							return;
-						}
-					}
+			auto *box = qobject_cast<QMessageBox *>(widget);
+			if (!box || !box->isModal() || !box->isVisible() || box->buttons().size() != 2)
+				continue;
+			QPushButton *write = nullptr;
+			QPushButton *cancel = nullptr;
+			for (auto *button : box->buttons())
+				if (auto *push = qobject_cast<QPushButton *>(button))
+				{
+					if (push->text() == expectedWrite(ui))
+						write = push;
+					if (push->text() == expectedCancel(ui))
+						cancel = push;
+				}
+			if (!write || !cancel)
+			{
+				QStringList have;
+				for (auto *button : box->buttons())
+					have << button->text();
+				qFatal("binary-asis: unexpected two-button dialog during the keyboard trial: %s | %s | %s",
+					qPrintable(box->windowTitle()), qPrintable(box->text().left(80)), qPrintable(have.join('|')));
+			}
+			if (++visibleSpins < 8)
+				return;
+			if (!trial->saw)
+			{
+				trial->saw = true;
+				QWidget *focus = QApplication::focusWidget();
+				trial->focusWasCancel = focus == cancel;
+				trial->focusWasWrite = focus == write;
+				trial->cancelWasDefault = cancel->isDefault();
+				trial->writeWasDefault = write->isDefault();
+			}
+			if (visibleSpins < 10 || trial->acted)
+				return;
+			if (tabFirst)
+			{
+				QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+				for (int spin = 0; spin < 20; ++spin) { QCoreApplication::processEvents(); usleep(10000); }
+				trial->tabMovedToWrite = QApplication::focusWidget() == write;
+				trial->writeArmedByTab = write->isDefault();
+				QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+			}
+			else
+				QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+			trial->acted = true;
+			timer.stop();
+			return;
 		}
-	});
-}
+	}
+
+	QByteArray ui;
+	KeyTrial *trial;
+	bool tabFirst;
+	QTimer timer;
+	int ticks = 0;
+	int visibleSpins = 0;
+};
 
 void verify(QMainWindow &window, QTabWidget &tabs)
 {
@@ -637,9 +660,9 @@ void verify(QMainWindow &window, QTabWidget &tabs)
 	for (int iter = 0; iter < 4; ++iter)
 	{
 		KeyTrial trial;
-		keyTrialWatcher(window, ui, trial, false);
+		KeyTrialWatcher watcher(ui, trial, false);
 		saveAsTo(window, "enter.pdf");
-		for (int spin = 0; spin < 100 && !trial.acted; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
+		for (int spin = 0; spin < 950 && !trial.acted; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
 		check(trial.saw, "keyboard warning shown");
 		check(trial.acted, "keyboard watcher never delivered Enter");
 		check(trial.focusWasCancel, "initial keyboard focus is not the cancel button");
@@ -657,9 +680,9 @@ void verify(QMainWindow &window, QTabWidget &tabs)
 	// button — Tab arms it through the standard autoDefault mechanism and
 	// Enter then writes the exact bytes as the conscious choice.
 	KeyTrial tabbed;
-	keyTrialWatcher(window, ui, tabbed, true);
+	KeyTrialWatcher watcher(ui, tabbed, true);
 	saveAsTo(window, "enter.pdf");
-	for (int spin = 0; spin < 100 && !tabbed.acted; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
+	for (int spin = 0; spin < 950 && !tabbed.acted; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
 	check(tabbed.saw, "tab-write warning shown");
 	check(tabbed.acted, "tab-write watcher never acted");
 	check(tabbed.focusWasCancel, "tab-write initial focus is not cancel");

@@ -549,6 +549,15 @@ int main(int argc, char **argv)
 			testBslHang(editor);
 			return 0;
 		}
+		// The caption assertions below read the ENGLISH menu exactly like
+		// getLangFromMenu of the original: make the starting localization
+		// deterministic instead of inheriting whatever NPP_UI_LANGUAGE the
+		// caller exported (test.sh runs the whole suite under russian).
+		// switchTo reports false when the catalog already is the requested
+		// language, so the deterministic state is the resulting id, not the
+		// transition itself.
+		NppUiLanguage::switchTo(QStringLiteral("english"));
+		require(NppUiLanguage::catalog().id == QStringLiteral("english"), "catalog is not at the deterministic english start");
 		for (int command : Languages::commands())
 		{
 			require(Languages::apply(editor, command), "Could not install " + Languages::label(command));
