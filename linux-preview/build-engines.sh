@@ -38,6 +38,13 @@ if ! qmake=$(command -v qmake6 || command -v qmake-qt6); then
 	exit 1
 fi
 
+# The object directory is versioned by the optimization flag: qmake/make do
+# not rebuild existing objects when only flags change, so a flag edit must
+# meet a fresh directory exactly once — afterwards the unchanged incremental
+# profile stays the fast make no-op of the dependency graph above.
+qtdir="$build/qt-O2"
+mkdir -p -- "$qtdir"
+
 qt_args=()
 if [[ -n ${NPP_QT_CORE5COMPAT_INCLUDE:-} ]]; then
 	if [[ ! -r "$NPP_QT_CORE5COMPAT_INCLUDE/QTextCodec" ]]; then
@@ -49,16 +56,16 @@ if [[ -n ${NPP_QT_CORE5COMPAT_INCLUDE:-} ]]; then
 		exit 1
 	fi
 	headers=$(cd -- "$NPP_QT_CORE5COMPAT_INCLUDE" && pwd)
-	mkdir -p -- "$build/qt/compat-sdk"
-	ln -sfnT -- "$headers" "$build/qt/compat-sdk/QtCore5Compat"
+	mkdir -p -- "$qtdir/compat-sdk"
+	ln -sfnT -- "$headers" "$qtdir/compat-sdk/QtCore5Compat"
 	qt_args=('QT -= core5compat' 'INCLUDEPATH += $$quote($$OUT_PWD/compat-sdk/QtCore5Compat) $$quote($$OUT_PWD/compat-sdk)'
 		'LIBS += $$quote($$[QT_INSTALL_LIBS]/libQt6Core5Compat.so.6)')
 fi
 
-cd -- "$build/qt"
+cd -- "$qtdir"
 ln -sfnT -- "$repo/boostregex" boostregex
 "$qmake" "$mirror/qt/ScintillaEditBase/ScintillaEditBase.pro" -after \
-	'DESTDIR = ../lib' 'QMAKE_CXXFLAGS_RELEASE = -O0' 'QMAKE_CXXFLAGS += -include stdint.h' \
+	'DESTDIR = ../lib' 'QMAKE_CXXFLAGS_RELEASE = -O2' 'QMAKE_CXXFLAGS += -include stdint.h' \
 	'DEFINES += SCI_OWNREGEX BOOST_REGEX_STANDALONE' \
 	'INCLUDEPATH += $$quote($$OUT_PWD/boostregex)' \
 	'SOURCES += $$quote($$OUT_PWD/boostregex/BoostRegExSearch.cxx) $$quote($$OUT_PWD/boostregex/UTF8DocumentIterator.cxx)' \

@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == data-safety || $probe == autocompletion || $probe == style-configurator || $probe == mute-sounds || $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 || $probe == margins || $probe == document-peeker || $probe == short-title || $probe == dark-mode ]]; then
+if [[ $probe == data-safety || $probe == autocompletion || $probe == style-configurator || $probe == mute-sounds || $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == long-lines || $probe == editing1 || $probe == editing2 || $probe == margins || $probe == document-peeker || $probe == short-title || $probe == dark-mode ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -3327,6 +3327,37 @@ FIXGEN
     run_probe "$framecfg" language-frame english "$fixdir/copy.txt"
     run_probe "$basecfg" cutrace english "$fixdir/copy.txt"
     echo "PASS driver: editing1 scenarios complete"
+    exit 0
+fi
+
+if [[ $probe == long-lines ]]; then
+    fixdir="$case_dir/longfix"
+    mkdir -m 700 -p "$fixdir"
+    python3 - "$fixdir" <<'LONGFIX'
+import sys, os, random
+d = sys.argv[1]
+random.seed(20261221)
+alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+def long_line(target):
+    head, tail = "<d>", "</d>"
+    payload = target - len(head) - len(tail) - 1
+    return head + "".join(random.choice(alpha) for _ in range(payload)) + tail + "\n"
+lines = ["<root>\n"]
+targets = {989: 2016128, 999: 1765524, 1009: 1736692}
+for n in range(2, 1013):
+    if n in targets:
+        lines.append(long_line(targets[n]))
+    else:
+        lines.append('<item id="%d">x</item>\n' % n)
+lines.append("</root>\n")
+with open(os.path.join(d, "длинные.xml"), "w", encoding="ascii") as fh:
+    fh.write("".join(lines))
+with open(os.path.join(d, "small.txt"), "w", encoding="utf-8") as fh:
+    fh.write("small document\nс короткими строками\nend\n")
+LONGFIX
+    cfg="$case_dir/longlines-cfg"
+    mkdir -m 700 -p "$cfg/kuspad-plus-plus"
+    timeout 180s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" NPP_UI_LANGUAGE=english         "$preview/work/kuspad-plus-plus" -multiInst -nosession "$fixdir/длинные.xml" "$fixdir/small.txt"
     exit 0
 fi
 

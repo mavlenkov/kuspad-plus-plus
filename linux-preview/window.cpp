@@ -273,7 +273,17 @@ void styleEditor(ScintillaEditBase &editor)
 	editor.send(SCI_STYLESETSIZE, STYLE_DEFAULT, 13);
 	editor.send(SCI_STYLESETFORE, STYLE_DEFAULT, sciColor(text));
 	editor.send(SCI_STYLESETBACK, STYLE_DEFAULT, sciColor(base));
+	// Notepad_plus.cpp:451-453 of the original: the monospace check belongs
+	// to STYLE_DEFAULT before SCI_STYLECLEARALL so every real style inherits
+	// it — ClearStyles copies the whole default including the flag. Scintilla
+	// itself verifies the glyph widths and falls back to the general path
+	// whenever a style is not monospace or the text is not ASCII.
+	editor.send(SCI_STYLESETCHECKMONOSPACED, STYLE_DEFAULT, true);
 	editor.send(SCI_STYLECLEARALL);
+	// SC_CACHE_PAGE instead of the default SC_CACHE_CARET: positions of the
+	// displayed page survive small scrolls — still bounded to the page, no
+	// document-wide cache.
+	editor.send(SCI_SETLAYOUTCACHE, SC_CACHE_PAGE);
 	editor.send(SCI_SETCARETFORE, sciColor(text));
 	editor.send(SCI_SETSELFORE, 1, sciColor(palette.color(QPalette::HighlightedText)));
 	editor.send(SCI_SETSELBACK, 1, sciColor(palette.color(QPalette::Highlight)));
