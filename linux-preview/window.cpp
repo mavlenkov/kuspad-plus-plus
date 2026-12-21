@@ -10421,6 +10421,7 @@ void PreviewWindow::trashDocument()
 	periodicSnapshot();
 }
 
+
 bool PreviewWindow::writeFile(DocumentPage *page, const QString &path, bool copy, bool saveAsFlow)
 {
 	if (page->doc->unavailable)
@@ -10524,9 +10525,36 @@ bool PreviewWindow::writeFile(DocumentPage *page, const QString &path, bool copy
 		ask.setInformativeText(path);
 		auto *write = ask.addButton(NppUiLanguage::port("save-asis.write"), QMessageBox::AcceptRole);
 		auto *cancel = ask.addButton(NppUiLanguage::port("save-asis.cancel"), QMessageBox::RejectRole);
+		// The acceptance of .432 proved the hazard: Enter without any mouse
+		// movement or manual focusing sometimes wrote the file. Under the KDE
+		// platform theme a QMessageBox inside the unwinding file dialog is
+		// shown twice — once as the widget instance and once as the theme's
+		// parentless native helper, and the helper arms the write button as
+		// focused default regardless of the default recorded here. Forcing the
+		// widget implementation for this question (the file dialog itself
+		// stays native) leaves a single dialog where the cancel default, the
+		// escape button and the deliberate Tab navigation behave the same on
+		// every platform theme — the same treatment confirmFileChange already
+		// needed for KDE's native helper.
 		ask.setDefaultButton(cancel);
 		ask.setEscapeButton(cancel);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+		ask.setOption(QMessageBox::Option::DontUseNativeDialog);
 		ask.exec();
+#else
+		// Older Qt selects the widget implementation at show time. Restore the
+		// application setting before entering the event loop so other dialogs
+		// keep their native behavior.
+		QEventLoop loop;
+		QObject::connect(&ask, &QDialog::finished, &loop, &QEventLoop::quit);
+		const bool originalDialogs = QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+		QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+		ask.setModal(true);
+		ask.show();
+		QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, originalDialogs);
+		if (ask.isVisible())
+			loop.exec(QEventLoop::DialogExec);
+#endif
 		if (ask.clickedButton() != write)
 			return false;
 		if (!guard || !tabsFor(page))

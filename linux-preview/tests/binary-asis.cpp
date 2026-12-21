@@ -13,8 +13,10 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QTabWidget>
 #include <QTimer>
+#include <QtTest/QTest>
 #include <cstdio>
 #include <functional>
 #include <unistd.h>
@@ -291,6 +293,85 @@ QString expectedCancel(const QByteArray &ui)
 	return ui == "russian" ? QString::fromUtf8("Отмена") : QStringLiteral("Cancel");
 }
 
+// Drives the warning with real key events from inside the nested event loops:
+// the Save As chain runs synchronously inside the menu trigger, so the linear
+// probe regains control only after the dialog closes — exactly why the keys
+// must be delivered by a pre-scheduled watcher. The watcher records where the
+// focus and the default actually sit once the dialog had time to settle (like
+// a user reading it), without ever focusing anything by hand.
+struct KeyTrial
+{
+	bool saw = false;
+	bool focusWasCancel = false;
+	bool focusWasWrite = false;
+	bool cancelWasDefault = false;
+	bool writeWasDefault = false;
+	bool tabMovedToWrite = false;
+	bool writeArmedByTab = false;
+	bool acted = false;
+};
+void keyTrialWatcher(QMainWindow &window, const QByteArray &ui, KeyTrial &trial, bool tabFirst)
+{
+	QTimer::singleShot(150, [&window, &trial, tabFirst, ui] {
+		int visibleSpins = 0;
+		for (int spin = 0; spin < 200; ++spin)
+		{
+			QCoreApplication::processEvents();
+			usleep(20000);
+			for (auto *widget : QApplication::topLevelWidgets())
+				if (auto *box = qobject_cast<QMessageBox *>(widget))
+					if (box->isModal() && box->isVisible() && box->buttons().size() == 2)
+					{
+						QPushButton *write = nullptr;
+						QPushButton *cancel = nullptr;
+						for (auto *button : box->buttons())
+							if (auto *push = qobject_cast<QPushButton *>(button))
+							{
+								if (push->text() == expectedWrite(ui))
+									write = push;
+								if (push->text() == expectedCancel(ui))
+									cancel = push;
+							}
+						if (!write || !cancel)
+						{
+							QStringList have;
+							for (auto *button : box->buttons())
+								have << button->text();
+							qFatal("binary-asis: unexpected two-button dialog during the keyboard trial: %s | %s | %s",
+								qPrintable(box->windowTitle()), qPrintable(box->text().left(80)), qPrintable(have.join('|')));
+						}
+						++visibleSpins;
+						if (visibleSpins < 8)
+							break;
+						if (!trial.saw)
+						{
+							trial.saw = true;
+							QWidget *focus = QApplication::focusWidget();
+							trial.focusWasCancel = focus == cancel;
+							trial.focusWasWrite = focus == write;
+							trial.cancelWasDefault = cancel->isDefault();
+							trial.writeWasDefault = write->isDefault();
+						}
+						if (!trial.acted && visibleSpins >= 10)
+						{
+							if (tabFirst)
+							{
+								QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+								for (int spin2 = 0; spin2 < 20; ++spin2) { QCoreApplication::processEvents(); usleep(10000); }
+								trial.tabMovedToWrite = QApplication::focusWidget() == write;
+								trial.writeArmedByTab = write->isDefault();
+								QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+							}
+							else
+								QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+							trial.acted = true;
+							return;
+						}
+					}
+		}
+	});
+}
+
 void verify(QMainWindow &window, QTabWidget &tabs)
 {
 	const QByteArray ui = qgetenv("NPP_UI_LANGUAGE");
@@ -527,6 +608,59 @@ void verify(QMainWindow &window, QTabWidget &tabs)
 	check(!QFile::exists(shiftTarget), "content change during the warning still wrote the file");
 	autoErrors->stop();
 	autoErrors->deleteLater();	std::puts("PASS content change during the warning aborts the write");
+	std::fflush(stdout);
+
+	step("keyboard regression begin");
+	// --- Scenario 7: the .432 acceptance hazard — Enter without any manual
+	// focusing must cancel, never write. One throwaway document survives every
+	// iteration because cancel changes nothing, so the save-as question is
+	// asked afresh each time exactly like the repeated acceptance trials.
+	step("keyboard new tab");
+	command(window, IDM_FILE_NEW);
+	settle();
+	auto *keydoc = freshEmptyTab(window);
+	check(keydoc, "keyboard regression tab");
+	step("keyboard decode");
+	decodePayloadInto(window, *keydoc);
+	step("keyboard decoded");
+	const QString keyTarget = QDir::current().filePath("enter.pdf");
+	for (int iter = 0; iter < 4; ++iter)
+	{
+		KeyTrial trial;
+		keyTrialWatcher(window, ui, trial, false);
+		saveAsTo(window, "enter.pdf");
+		for (int spin = 0; spin < 100 && !trial.acted; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
+		check(trial.saw, "keyboard warning shown");
+		check(trial.acted, "keyboard watcher never delivered Enter");
+		check(trial.focusWasCancel, "initial keyboard focus is not the cancel button");
+		check(!trial.focusWasWrite, "initial keyboard focus wrongly on the write button");
+		check(trial.cancelWasDefault, "cancel is not the default button");
+		check(!trial.writeWasDefault, "write button wrongly the default");
+		check(!QFile::exists(keyTarget), "Enter without any focus movement wrote the file");
+		check(keydoc->send(SCI_GETMODIFY), "tab lost its dirty state after the Enter cancel");
+		check(contents(*keydoc) == payload(), "buffer bytes changed by the Enter cancel");
+	}
+	std::puts("PASS Enter without focus movement cancels — repeated trials");
+	std::fflush(stdout);
+
+	// --- Scenario 8: deliberate keyboard navigation still reaches the write
+	// button — Tab arms it through the standard autoDefault mechanism and
+	// Enter then writes the exact bytes as the conscious choice.
+	step("keyboard tab-write begin");
+	KeyTrial tabbed;
+	keyTrialWatcher(window, ui, tabbed, true);
+	saveAsTo(window, "enter.pdf");
+	for (int spin = 0; spin < 100 && !tabbed.acted; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
+	check(tabbed.saw, "tab-write warning shown");
+	check(tabbed.acted, "tab-write watcher never acted");
+	check(tabbed.focusWasCancel, "tab-write initial focus is not cancel");
+	check(tabbed.tabMovedToWrite, "Tab did not move focus to the write button");
+	check(tabbed.writeArmedByTab, "conscious navigation did not arm the write button");
+	check(QFile::exists(keyTarget), "conscious Tab+Enter write produced no file");
+	check(diskBytes(keyTarget) == payload(), "conscious keyboard write bytes differ");
+	check(!keydoc->send(SCI_GETMODIFY), "tab dirty after the conscious keyboard write");
+	check(contents(*keydoc) == payload(), "conscious keyboard write altered the buffer");
+	std::puts("PASS deliberate Tab navigation arms and Enter writes the exact bytes");
 	std::fflush(stdout);
 
 	step("scenario5 refusals begin");
