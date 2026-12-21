@@ -21,6 +21,7 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QTreeWidget>
+#include <QPersistentModelIndex>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -1258,51 +1259,76 @@ void verify(QMainWindow &window, const Labels &labels)
 				auto *firstRu = static_cast<ProjectPanel *>(window.findChild<QDockWidget *>(QStringLiteral("projectPanel1")));
 				check(firstRu->isDirty() && firstRu->workspaceFilePath().endsWith(QStringLiteral("panel-ws.nppwsp")), "dirty work and path survive the switches");
 				// Saving writes the file and reports in the new language.
-				// Stage 93b checkpoint, part one: this save is the chain's single
+				// Stage 93c checkpoint, part one: this save is the chain's single
 				// legitimate document-list mutation point — the modified state of
-				// the row changes, the debounced refresh rebuilds the list, and
-				// its selectActive expands the chain of the active row. Capture
-				// the exact pre-save shape to pin the transition down.
+				// the row changes, the debounced refresh rebuilds the list with
+				// rebuild(false), and restoring the current row through
+				// setCurrentItem(NoUpdate) fires currentChanged — QTreeView::
+				// scrollTo — expand in Qt (the exact stack traced on the real
+				// chain; NOT selectActive — the direct call site is
+				// document-list.h:461 with flags 0). The tree's current row is
+				// neither the active document nor the selection — capture it
+				// and its group before the save.
 				auto *dlSave = window.findChild<QTreeWidget *>(QStringLiteral("documentListView"));
 				check(dlSave, "document list exists at the save checkpoint");
 				const QList<bool> shapeBeforeSave = dlExpansionShape(dlSave);
-				const QList<QTreeWidgetItem *> itemsBeforeSave = dlGroups(dlSave);
+				auto *currentBeforeSave = dlSave->currentItem();
+				check(currentBeforeSave && currentBeforeSave->type() == QTreeWidgetItem::UserType
+					&& currentBeforeSave->parent(), "a grouped document row is the current item before the save");
+				auto *currentPageBeforeSave = currentBeforeSave->data(0, Qt::UserRole).value<QWidget *>();
+				check(currentPageBeforeSave, "the current row carries its page");
+				int currentGroupIndex = -1;
+				{
+					const auto groupsBefore = dlGroups(dlSave);
+					for (int group = 0; group < groupsBefore.size(); ++group)
+						if (groupsBefore[group] == currentBeforeSave->parent())
+							currentGroupIndex = group;
+				}
+				check(currentGroupIndex >= 0, "the current row's group is known before the save");
+				// The rebuild detection does not compare item addresses — a
+				// freed group address may be reused. A persistent index of the
+				// current row survives nothing: the reset of clear() invalidates
+				// it, exactly the observed start of the rebuild.
+				const QPersistentModelIndex currentIndexBeforeSave(dlSave->indexFromItem(currentBeforeSave, 0));
+				bool saveRebuild = false;
+				QMetaObject::Connection resetWatch = QObject::connect(dlSave->model(), &QAbstractItemModel::modelReset, dlSave, [&saveRebuild] { saveRebuild = true; });
 				command(window, IDM_FILE_SAVE);
 				check(!editor->send(SCI_GETMODIFY), "save after the switch succeeds");
-				// Stage 93b checkpoint, part two: wait for the one legitimate
-				// rebuild (the group items are recreated), then verify exactly
-				// what it may change. Proven mechanism of the stage-93b probe:
-				// setCurrentItem with ClearAndSelect expands the chain of the
-				// item in Qt, the NoUpdate restore does not — so selectActive
-				// expands the collapsed group of the active document and
-				// nothing else. Rows, selection and the other group are
-				// bit-identical, and the re-capture below makes every following
-				// language switch fully verified again — no switch escapes.
-				bool saveRebuild = false;
+				// Stage 93c checkpoint, part two: wait for the one legitimate
+				// rebuild, then pin down exactly what it changes — the current
+				// row is restored to the same page and ITS group ends expanded
+				// (the scrollTo on currentChanged), every other group keeps its
+				// exact expansion, rows and selection are bit-identical. The
+				// re-capture below makes every following language switch fully
+				// verified again — no switch escapes.
 				for (int wait = 0; wait < 200 && !saveRebuild; ++wait)
 				{
 					QApplication::processEvents();
-					saveRebuild = dlGroups(dlSave) != itemsBeforeSave;
 					if (!saveRebuild)
 						QThread::msleep(10);
 				}
+				QObject::disconnect(resetWatch);
 				check(saveRebuild, "the save triggers exactly the one legitimate rebuild of the chain");
+				check(!currentIndexBeforeSave.isValid(), "the persistent index is invalidated by the rebuild reset");
 				const QList<bool> shapeAfterSave = dlExpansionShape(dlSave);
 				check(shapeAfterSave.size() == shapeBeforeSave.size(), "the same groups exist after the save rebuild");
-				int activeGroup = -1;
+				auto *currentAfterSave = dlSave->currentItem();
+				check(currentAfterSave && currentAfterSave->type() == QTreeWidgetItem::UserType
+					&& currentAfterSave->data(0, Qt::UserRole).value<QWidget *>() == currentPageBeforeSave,
+					"the current row is restored to the same page across the rebuild");
+				check(currentAfterSave->parent() && currentAfterSave->parent()->isExpanded(),
+					"the group of the restored current row ends expanded — the scrollTo mechanism");
 				const auto groupsAfter = dlGroups(dlSave);
+				int currentGroupAfter = -1;
 				for (int group = 0; group < groupsAfter.size(); ++group)
-					for (int child = 0; child < groupsAfter[group]->childCount(); ++child)
-						if (groupsAfter[group]->child(child)->data(0, Qt::UserRole).value<QWidget *>() == doclistState.selectedPage)
-							activeGroup = group;
-				check(activeGroup >= 0, "the active document row is inside a group after the rebuild");
+					if (groupsAfter[group] == currentAfterSave->parent())
+						currentGroupAfter = group;
+				check(currentGroupAfter == currentGroupIndex, "the current row's group keeps its position");
+				check(!shapeBeforeSave[currentGroupIndex], "the current row's group was collapsed before the save — the transition is real");
 				for (int group = 0; group < shapeAfterSave.size(); ++group)
 				{
-					if (group == activeGroup)
-					{
-						check(!shapeBeforeSave[group], "the active document group was collapsed before the save — the transition is real");
-						check(shapeAfterSave[group], "the save rebuild expands exactly the active document group — the observed Qt mechanism");
-					}
+					if (group == currentGroupIndex)
+						check(shapeAfterSave[group], "exactly the current row's group expands across the save");
 					else
 						check(shapeAfterSave[group] == shapeBeforeSave[group], "every other group keeps its exact expansion across the save");
 				}
