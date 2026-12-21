@@ -97,10 +97,28 @@ def exercise(root, env):
         os.symlink(str(source / "верх.rs"), str(kit / "файл-ссылка"))
         os.symlink(str(kit / "несуществует"), str(kit / "битая-ссылка"))
         os.mkfifo(str(kit / "канал"))
+        # Stage 95b: a second small directory for the deterministic
+        # identity-change/disappearance proof. Both trap links start valid —
+        # the test itself retargets подмена-смена at the sibling directory
+        # запас and unlinks подмена-исчез exactly at the insertion moment, so
+        # the fixture asserts the FINAL state afterwards. No mounts, no real
+        # profiles — everything inside the isolated tree.
+        second = source / "второй"
+        genuine = source / "подлинная"
+        spare = source / "запас"
+        for directory in (second, genuine, spare):
+            directory.mkdir(parents=True, exist_ok=True)
+        (second / "plain.rs").write_text("простой файл второго каталога\n", encoding="utf-8")
+        (genuine / "один.rs").write_text("файл подлинного каталога\n", encoding="utf-8")
+        os.symlink(str(genuine), str(second / "подмена-смена"))
+        os.symlink(str(genuine), str(second / "подмена-исчез"))
         tree.run("wstree", "-nosession")
         for path, body in bodies.items():
             assert path.read_text(encoding="utf-8") == body, f"fixture file untouched: {path.name}"
         assert (kit / "обратно").is_symlink(), "the fixture link itself is never touched"
+        assert (second / "plain.rs").read_text(encoding="utf-8") == "простой файл второго каталога\n", "plain file untouched"
+        assert os.readlink(str(second / "подмена-смена")) == str(spare), "the retargeted link carries exactly the test swap"
+        assert not (second / "подмена-исчез").exists() and not (second / "подмена-исчез").is_symlink(), "the disappearing link was unlinked by the test"
         xml_bytes = (tree.directory / "дерево.xml").read_bytes()
         assert "вложен.rs".encode() in xml_bytes and "обратно".encode() not in xml_bytes, "saved tree exact"
         print(f"PASS {language}: project tree commands end to end, hidden/cycle-safe recursive addition", flush=True)

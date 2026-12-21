@@ -1223,7 +1223,8 @@ private:
 		if (path.isEmpty())
 			return;
 		_lastDirectory = QFileInfo(path).absoluteFilePath();
-		recursiveAddFiles(_lastDirectory, parent);
+		if (!recursiveAddFiles(_lastDirectory, parent))
+			return;  // an inaccessible root adds nothing — no dirty without addition
 		parent->setExpanded(true);
 		setDirty(true);
 	}
@@ -1248,15 +1249,29 @@ private:
 		identity.ino = st.st_ino;
 		return true;
 	}
-	void recursiveAddFiles(const QString &path, QTreeWidgetItem *parent)
+public:
+	// Entry point of the recursive addition — public so the regression probe
+	// can verify the refusal contract directly; returns whether the descent
+	// happened at all.
+	bool recursiveAddFiles(const QString &path, QTreeWidgetItem *parent)
 	{
-		recursiveAddFiles(path, parent, {});
+		return recursiveAddFiles(path, parent, {}, {});
 	}
-	void recursiveAddFiles(const QString &path, QTreeWidgetItem *parent, QVector<DirIdentity> branch)
+private:
+	// The entry re-stats the directory: between the first stat of a child and
+	// the actual descent — node creation included — the path may have changed
+	// identity or vanished. A failed stat or a mismatch against the selected
+	// child refuses the descent without enumerating anything; the caller drops
+	// the just-created node, so no phantom stays. This is still no atomic
+	// snapshot of the tree — none exists — only a narrowing of the window.
+	bool recursiveAddFiles(const QString &path, QTreeWidgetItem *parent, QVector<DirIdentity> branch, const DirIdentity &expected)
 	{
 		DirIdentity self;
-		if (statDirectory(path, self))
-			branch.append(self);
+		if (!statDirectory(path, self))
+			return false;
+		if (expected.ino && (self.dev != expected.dev || self.ino != expected.ino))
+			return false;
+		branch.append(self);
 		QStringList files;
 		const auto entries = QDir(path).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::Unsorted);
 		for (const auto &entry : entries)
@@ -1275,13 +1290,15 @@ private:
 				if (ancestor)
 					continue;
 				auto *folder = addNode(ProjectTree::Folder, entry.fileName(), parent);
-				recursiveAddFiles(entry.absoluteFilePath(), folder, branch);
+				if (!recursiveAddFiles(entry.absoluteFilePath(), folder, branch, target))
+					delete folder;  // the entry refused the descent — no phantom node
 			}
 			else if (entry.isFile())
 				files.append(entry.absoluteFilePath());
 		}
 		for (const auto &file : files)
 			addNode(ProjectTree::File, QFileInfo(file).fileName(), parent, file);
+		return true;
 	}
 	void modifyFilePath(QTreeWidgetItem *item)
 	{
