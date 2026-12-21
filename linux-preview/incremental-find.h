@@ -143,23 +143,30 @@ class IncrementalFindBar final : public QWidget
 public:
 	IncrementalFindBar(QWidget *parent, QSettings *settings) : QWidget(parent), _settings(settings)
 	{
+		setObjectName(QStringLiteral("incrementalFindBar"));
 		auto *layout = new QHBoxLayout(this);
 		layout->setContentsMargins(4, 1, 4, 1);
 		layout->setSpacing(4);
 		_label = new QLabel(this);
+		_label->setObjectName(QStringLiteral("incrementalLabel"));
 		_field = new QLineEdit(this);
+		_field->setObjectName(QStringLiteral("incrementalField"));
 		_field->installEventFilter(this);
 		// IDC_GOUPDOWN_TOGGLE_BUTTON of the original: the glyph shows where the bar
 		// will move, so the docked-at-top bar carries the down arrow.
 		_moveUpDown = new QToolButton(this);
 		_previous = new QToolButton(this);
+		_previous->setObjectName(QStringLiteral("incrementalPrevious"));
 		_previous->setText(QStringLiteral("<"));
-		_previous->setToolTip(NppUiLanguage::menu("Commands", QString::number(4309))); // Find Previous fallback below
 		_next = new QToolButton(this);
+		_next->setObjectName(QStringLiteral("incrementalNext"));
 		_next->setText(QStringLiteral(">"));
 		_matchCase = new QCheckBox(this);
+		_matchCase->setObjectName(QStringLiteral("incrementalMatchCase"));
 		_highlightAll = new QCheckBox(this);
+		_highlightAll->setObjectName(QStringLiteral("incrementalHighlightAll"));
 		_count = new QCheckBox(this);
+		_count->setObjectName(QStringLiteral("incrementalCount"));
 		_status = new QLabel(this);
 		_status->setObjectName(QStringLiteral("incrementalStatus"));
 		_status->setMinimumWidth(120);
@@ -176,7 +183,7 @@ public:
 		layout->addWidget(_count);
 		layout->addWidget(_status);
 		layout->addWidget(_close);
-		translate();
+		retranslate();
 		if (_settings)
 		{
 			_matchCase->setChecked(_settings->value(QStringLiteral("Search/incrementalMatchCase"), false).toBool());
@@ -242,14 +249,24 @@ public:
 	std::function<void(bool)> relocate;
 	bool atTop() const { return _atTop; }
 
-	void translate()
+	// changeDlgLang("IncrementalFind") of the original (Notepad_plus.cpp:7544):
+	// the created bar re-reads its captions from the new catalog in place —
+	// texts, accessible names and tooltips only. The arrow tooltips are the
+	// real Commands entries 43002/43010 of nativeLang (the wrong 4308/4309
+	// never resolved and pinned the English fallback). The query, the search
+	// status, the highlight, the options, the focus and the dock position are
+	// runtime state of the user and are never re-run or rewritten here.
+	void retranslate()
 	{
 		_label->setText(NppUiLanguage::dialog("IncrementalFind", 1681, QStringLiteral("Find:")));
+		_field->setAccessibleName(NppUiLanguage::plainCaption(_label->text()));
 		_matchCase->setText(NppUiLanguage::dialog("IncrementalFind", 1685, QStringLiteral("Match case")));
 		_highlightAll->setText(NppUiLanguage::dialog("IncrementalFind", 1690, QStringLiteral("Highlight all")));
 		_count->setText(NppUiLanguage::dialog("IncrementalFind", 1691, QStringLiteral("Count")));
-		_previous->setToolTip(NppUiLanguage::menu("Commands", QString::number(4309), QStringLiteral("Find Previous")));
-		_next->setToolTip(NppUiLanguage::menu("Commands", QString::number(4308), QStringLiteral("Find Next")));
+		_previous->setToolTip(NppUiLanguage::menu("Commands", QString::number(43010), QStringLiteral("Find Previous")));
+		_previous->setAccessibleName(NppUiLanguage::menu("Commands", QString::number(43010), QStringLiteral("Find Previous")));
+		_next->setToolTip(NppUiLanguage::menu("Commands", QString::number(43002), QStringLiteral("Find Next")));
+		_next->setAccessibleName(NppUiLanguage::menu("Commands", QString::number(43002), QStringLiteral("Find Next")));
 	}
 
 	// Opening the bar seeds it with the current selection exactly like the native dialog.

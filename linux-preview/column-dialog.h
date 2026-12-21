@@ -52,7 +52,8 @@ public:
 		layout->setColumnStretch(1, 70);
 
 		_textMode = new QRadioButton(controlText(2023), this);
-		auto *numberMode = new QRadioButton(controlText(2033), this);
+		_numberMode = new QRadioButton(controlText(2033), this);
+		auto *numberMode = _numberMode;
 		_textMode->setObjectName("columnTextMode");
 		numberMode->setObjectName("columnNumberMode");
 		auto *modes = new QButtonGroup(this);
@@ -72,7 +73,8 @@ public:
 
 		auto *buttons = new QVBoxLayout;
 		_ok = new QPushButton(controlText(1), this);
-		auto *cancel = new QPushButton(controlText(2), this);
+		_cancel = new QPushButton(controlText(2), this);
+		auto *cancel = _cancel;
 		_ok->setObjectName("columnOk");
 		cancel->setObjectName("columnCancel");
 		_ok->setDefault(true);
@@ -91,7 +93,8 @@ public:
 		auto *numberLayout = new QVBoxLayout(_numberBox);
 		numberLayout->setContentsMargins(11, 8, 11, 8);
 		numberLayout->setSpacing(8);
-		auto *format = new QGroupBox(controlText(2032), _numberBox);
+		_formatBox = new QGroupBox(controlText(2032), _numberBox);
+		auto *format = _formatBox;
 		format->setAlignment(Qt::AlignHCenter);
 		format->setMinimumWidth(digit * 40);
 		auto *formats = new QGridLayout(format);
@@ -127,6 +130,7 @@ public:
 			field->setAccessibleName(NppUiLanguage::plainCaption(label));
 			fields->addWidget(caption, row, 0, Qt::AlignRight | Qt::AlignVCenter);
 			fields->addWidget(field, row, 1, Qt::AlignLeft);
+			_rowLabels[row] = caption;
 		};
 		const std::array captions{controlText(2030), controlText(2031), controlText(2036)};
 		for (int i = 0; i < 3; ++i)
@@ -242,6 +246,43 @@ public:
 		QDialog::reject();
 	}
 
+	// changeDlgLang("ColumnEditor") of the original (Notepad_plus.cpp:7552):
+	// the created dialog — open or hidden — re-reads every caption from the
+	// new catalog in place: texts, group titles, accessible names and the
+	// leading-mode combo entries (index and data preserved). The mode, the
+	// base, the entered text and numbers, the focus and a live warning are
+	// the user's runtime state: nothing is re-applied, re-rendered or hidden.
+	void retranslate()
+	{
+		const auto controlText = [](int id) { return NppUiLanguage::dialog("ColumnEditor", id); };
+		setWindowTitle(NppUiLanguage::attribute("ColumnEditor", "title"));
+		_textMode->setText(controlText(2023));
+		_numberMode->setText(controlText(2033));
+		_formatBox->setTitle(controlText(2032));
+		_bases->button(10)->setText(controlText(2024));
+		_bases->button(16)->setText(controlText(2026));
+		_bases->button(8)->setText(controlText(2025));
+		_bases->button(2)->setText(controlText(2027));
+		_hexCase->setAccessibleName(NppUiLanguage::port("column.hex-case"));
+		_text->setAccessibleName(NppUiLanguage::plainCaption(_textMode->text()));
+		const int ids[3] = {2030, 2031, 2036};
+		for (int i = 0; i < 3; ++i)
+		{
+			const auto caption = controlText(ids[i]);
+			_rowLabels[i]->setText(caption);
+			_numbers[i].edit->setAccessibleName(NppUiLanguage::plainCaption(caption));
+		}
+		const auto leadingCaption = controlText(2038);
+		_rowLabels[3]->setText(leadingCaption);
+		_leading->setAccessibleName(NppUiLanguage::plainCaption(leadingCaption));
+		// setItemText keeps the current index, the per-item data and fires no
+		// currentIndexChanged — the remembered leading mode is never rewritten.
+		for (int i = 0; i < 3; ++i)
+			_leading->setItemText(i, NppUiLanguage::combo("ColumnEditor", 2039, i));
+		_ok->setText(controlText(1));
+		_cancel->setText(controlText(2));
+	}
+
 private:
 	struct NumberField
 	{
@@ -260,6 +301,10 @@ private:
 	QComboBox *_hexCase;
 	QComboBox *_leading;
 	QPushButton *_ok;
+	QPushButton *_cancel = nullptr;
+	QRadioButton *_numberMode = nullptr;
+	QGroupBox *_formatBox = nullptr;
+	std::array<QLabel *, 4> _rowLabels{};
 	std::array<NumberField, 3> _numbers{{
 		{"columnInitial", "ColumnEditor/Initial"},
 		{"columnIncrement", "ColumnEditor/Increment"},

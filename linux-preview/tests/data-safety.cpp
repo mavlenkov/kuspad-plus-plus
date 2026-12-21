@@ -156,10 +156,11 @@ QTimer *assertNoModal()
 // A clean exit: probes quit without the application close prompt. The
 // savepoint clears ONLY the Scintilla modify flag — encoding-derived
 // dirtiness (encoding != savedEncoding) and dirtyBeyondUndo are not masked
-// by it; in these stages every document is genuinely saved or reverted by
-// the verified undo before this point, so nothing but the Scintilla flag
-// remains. The verified dirtiness itself is already evidence, the quit
-// is not part of the test.
+// by it. The test documents are NOT all saved or reverted at this point:
+// stageUnchanged deliberately keeps the unsaved draft and the undo-restored
+// "temp" text — that surviving dirtiness is the verified evidence itself.
+// Nothing is written anywhere: the flag reset only spares the quit prompt
+// of the harness, which is not part of the test.
 void markAllClean()
 {
 	for (auto *view : {tabs("mainDocumentTabs"), window()->findChild<QTabWidget *>("subDocumentTabs")})

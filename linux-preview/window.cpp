@@ -2548,6 +2548,14 @@ void PreviewWindow::retranslateUi()
 		_findDialog->retranslate();
 	if (_navigation)
 		_navigation->retranslate();
+	// Notepad_plus.cpp:7544-7555 — the same in-place treatment for the created
+	// incremental search bar, Find Characters in Range and Column Editor.
+	if (_incrementalFind)
+		_incrementalFind->retranslate();
+	if (_findCharsDialog)
+		_findCharsDialog->retranslate();
+	if (_columnDialog)
+		_columnDialog->retranslate();
 	for (auto *page : uniqueDocuments())
 		updateCaption(page, page->isDirty());
 	if (auto *page = currentDocument())

@@ -28,11 +28,17 @@ public:
 		QDialog(parent), _editor(std::move(active))
 	{
 		setWindowTitle(NppUiLanguage::attribute("FindCharsInRange", "title", QStringLiteral("Find Characters in Range...")));
+		setObjectName(QStringLiteral("findCharsDialog"));
 		_nonAscii = new QRadioButton(NppUiLanguage::dialog("FindCharsInRange", 2901, QStringLiteral("Non-ASCII characters (128-255)")), this);
+		_nonAscii->setObjectName(QStringLiteral("findCharsNonAscii"));
 		_ascii = new QRadioButton(NppUiLanguage::dialog("FindCharsInRange", 2902, QStringLiteral("ASCII characters (0 - 127)")), this);
+		_ascii->setObjectName(QStringLiteral("findCharsAscii"));
 		_custom = new QRadioButton(NppUiLanguage::dialog("FindCharsInRange", 2903, QStringLiteral("Custom range (0-255):")), this);
+		_custom->setObjectName(QStringLiteral("findCharsCustom"));
 		_start = new QLineEdit(QStringLiteral("0"), this);
+		_start->setObjectName(QStringLiteral("findCharsStart"));
 		_end = new QLineEdit(QStringLiteral("255"), this);
+		_end->setObjectName(QStringLiteral("findCharsEnd"));
 		_start->setMaxLength(3);
 		_end->setMaxLength(3);
 		_start->setMaximumWidth(48);
@@ -40,16 +46,22 @@ public:
 		_nonAscii->setChecked(true);
 		_start->setEnabled(false);
 		_end->setEnabled(false);
-		auto *directionBox = new QGroupBox(NppUiLanguage::dialog("FindCharsInRange", 2908, QStringLiteral("Direction")), this);
+		_directionBox = new QGroupBox(NppUiLanguage::dialog("FindCharsInRange", 2908, QStringLiteral("Direction")), this);
+		auto *directionBox = _directionBox;
 		_up = new QRadioButton(NppUiLanguage::dialog("FindCharsInRange", 2906, QStringLiteral("Up")), directionBox);
+		_up->setObjectName(QStringLiteral("findCharsUp"));
 		_down = new QRadioButton(NppUiLanguage::dialog("FindCharsInRange", 2907, QStringLiteral("Down")), directionBox);
+		_down->setObjectName(QStringLiteral("findCharsDown"));
 		_down->setChecked(true);
 		auto *directions = new QGridLayout(directionBox);
 		directions->addWidget(_up, 0, 0);
 		directions->addWidget(_down, 0, 1);
 		_wrap = new QCheckBox(NppUiLanguage::dialog("FindCharsInRange", 2909, QStringLiteral("Wrap around")), this);
+		_wrap->setObjectName(QStringLiteral("findCharsWrap"));
 		_find = new QPushButton(NppUiLanguage::dialog("FindCharsInRange", 2910, QStringLiteral("Find")), this);
+		_find->setObjectName(QStringLiteral("findCharsFind"));
 		_close = new QPushButton(NppUiLanguage::dialog("FindCharsInRange", 2, QStringLiteral("Close")), this);
+		_close->setObjectName(QStringLiteral("findCharsClose"));
 		_find->setDefault(true);
 		auto *layout = new QGridLayout(this);
 		layout->addWidget(_nonAscii, 0, 0, 1, 4);
@@ -70,6 +82,24 @@ public:
 			_end->setEnabled(checked);
 		});
 		connect(_find, &QPushButton::clicked, this, [this] { run(); });
+	}
+
+	// changeDlgLang("FindCharsInRange") of the original (Notepad_plus.cpp:7548):
+	// the created dialog — open or hidden — re-reads every caption from the
+	// new catalog in place. The range fields, the chosen radios, the focus and
+	// the visibility are the user's runtime state and stay untouched.
+	void retranslate()
+	{
+		setWindowTitle(NppUiLanguage::attribute("FindCharsInRange", "title", QStringLiteral("Find Characters in Range...")));
+		_nonAscii->setText(NppUiLanguage::dialog("FindCharsInRange", 2901, QStringLiteral("Non-ASCII characters (128-255)")));
+		_ascii->setText(NppUiLanguage::dialog("FindCharsInRange", 2902, QStringLiteral("ASCII characters (0 - 127)")));
+		_custom->setText(NppUiLanguage::dialog("FindCharsInRange", 2903, QStringLiteral("Custom range (0-255):")));
+		_directionBox->setTitle(NppUiLanguage::dialog("FindCharsInRange", 2908, QStringLiteral("Direction")));
+		_up->setText(NppUiLanguage::dialog("FindCharsInRange", 2906, QStringLiteral("Up")));
+		_down->setText(NppUiLanguage::dialog("FindCharsInRange", 2907, QStringLiteral("Down")));
+		_wrap->setText(NppUiLanguage::dialog("FindCharsInRange", 2909, QStringLiteral("Wrap around")));
+		_find->setText(NppUiLanguage::dialog("FindCharsInRange", 2910, QStringLiteral("Find")));
+		_close->setText(NppUiLanguage::dialog("FindCharsInRange", 2, QStringLiteral("Close")));
 	}
 
 	void run()
@@ -151,4 +181,5 @@ private:
 	QLineEdit *_start, *_end;
 	QCheckBox *_wrap;
 	QPushButton *_find, *_close;
+	QGroupBox *_directionBox = nullptr;
 };

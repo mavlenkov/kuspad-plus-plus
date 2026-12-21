@@ -1,7 +1,10 @@
 #include "menuCmdID.h"
 #include "ui-language.h"
 #include "navigation.h"
+#include "find-chars-in-range.h"
 #include "ScintillaEditBase.h"
+
+#include <memory>
 
 #include <QAction>
 #include <QApplication>
@@ -19,6 +22,7 @@
 #include <QMainWindow>
 #include <QMenuBar>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QStatusBar>
@@ -88,6 +92,27 @@ void check(bool ok, const char *message)
 		qFatal("Interface language: %s", message);
 }
 
+// The indicator coverage of the incremental highlight as a bit string over the
+// small fixture: identical bits after the switch prove the retranslation never
+// re-ran the search nor touched the highlight.
+QString highlightBits(ScintillaEditBase *editor)
+{
+	QString bits;
+	const auto length = editor->send(SCI_GETLENGTH);
+	for (sptr_t at = 0; at < length; ++at)
+		bits.append(editor->send(SCI_INDICATORVALUEAT, SCE_UNIVERSAL_FOUND_STYLE_INC, at) ? u'1' : u'0');
+	return bits;
+}
+
+struct Stage90
+{
+	QWidget *bar = nullptr;
+	FindCharsInRangeDialog *findChars = nullptr;
+	QDialog *column = nullptr;
+	QString statusEn;
+	QString bitsEn;
+};
+
 void command(QMainWindow &window, int id)
 {
 	for (auto *item : window.findChildren<QAction *>())
@@ -148,6 +173,7 @@ void verify(QMainWindow &window, const Labels &labels)
 	QComboBox *findWhat = nullptr;
 	QLineEdit *targetInput = nullptr;
 	QString countStatusBefore;
+	const auto stage90 = std::make_shared<Stage90>();
 	if (integrity)
 	{
 		auto *mainTabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
@@ -239,6 +265,30 @@ void verify(QMainWindow &window, const Labels &labels)
 				armedOffset = radio->isChecked();
 			}
 		check(armedOffset, "offset mode armed before the switch");
+
+		// Stage 90: the three remaining live-retranslated surfaces. Find
+		// Characters in Range and the Column Editor open with real input in the
+		// startup language — the visible case through the intermediate switches;
+		// the incremental bar stays hidden since startup through the first
+		// switch — the hidden-since-launch case.
+		command(window, IDM_SEARCH_FINDCHARINRANGE);
+		for (auto *child : window.findChildren<QDialog *>())
+			if (auto *fc = dynamic_cast<FindCharsInRangeDialog *>(child))
+				stage90->findChars = fc;
+		check(stage90->findChars && stage90->findChars->isVisible(), "Find Characters in Range open before the switch");
+		check(stage90->findChars->windowTitle() == QStringLiteral("Suche nach Zeichencodes"), "FindCharsInRange title in the startup language");
+		stage90->findChars->findChild<QRadioButton *>(QStringLiteral("findCharsCustom"))->click();
+		stage90->findChars->findChild<QLineEdit *>(QStringLiteral("findCharsStart"))->setText(QStringLiteral("65"));
+		stage90->findChars->findChild<QLineEdit *>(QStringLiteral("findCharsEnd"))->setText(QStringLiteral("90"));
+		stage90->findChars->findChild<QRadioButton *>(QStringLiteral("findCharsUp"))->click();
+		stage90->findChars->findChild<QCheckBox *>(QStringLiteral("findCharsWrap"))->setChecked(true);
+
+		command(window, IDM_EDIT_COLUMNMODE);
+		stage90->column = window.findChild<QDialog *>(QStringLiteral("columnEditor"));
+		check(stage90->column && stage90->column->isVisible(), "Column Editor open before the switch");
+		check(stage90->column->windowTitle() == QStringLiteral("Block-Editor"), "Column Editor title in the startup language");
+		stage90->column->findChild<QLineEdit *>(QStringLiteral("columnInitial"))->setText(QStringLiteral("15"));
+		stage90->column->findChild<QLineEdit *>(QStringLiteral("columnIncrement"))->setText(QStringLiteral("2"));
 	}
 
 	// Snapshot of every shortcut before the switch: the retranslation must not
@@ -249,7 +299,7 @@ void verify(QMainWindow &window, const Labels &labels)
 			if (action->data().toInt() > 0)
 				shortcutsBefore.insert(action->data().toInt(), action->shortcut().toString());
 
-	QTimer::singleShot(0, [&window, select, target, targetMenu, targetPreference, integrity, editor, editedContent, shortcutsBefore, labels, findDialog, navigation, findWhat, targetInput, countStatusBefore] {
+	QTimer::singleShot(0, [&window, select, target, targetMenu, targetPreference, integrity, editor, editedContent, shortcutsBefore, labels, findDialog, navigation, findWhat, targetInput, countStatusBefore, stage90] {
 		auto *preferences = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 		check(preferences, "Preferences opens from the translated Settings menu");
 		preferences->findChild<QListWidget *>()->setCurrentRow(0);
@@ -269,6 +319,23 @@ void verify(QMainWindow &window, const Labels &labels)
 			check(navigation->windowTitle() == QLatin1String("Go to..."), "Go To retranslated at the intermediate EN switch");
 			check(findDialog->findChild<QTabBar *>()->tabText(0) == QLatin1String("Find"), "Find tab retranslated at the intermediate EN switch");
 			check(findDialog->windowTitle() == QLatin1String("Replace"), "empty EN title attribute: open dialog caption follows the current tab");
+			// Stage 90: both open dialogs retranslated at the visible switch, and
+			// the bar — hidden since startup through the switch — already speaks
+			// English when first opened: the hidden case of Notepad_plus.cpp:7544.
+			check(stage90->findChars->windowTitle() == QLatin1String("Find Characters in Range..."), "FindCharsInRange retranslated at the intermediate EN switch");
+			check(stage90->column->windowTitle() == QLatin1String("Column Editor"), "Column Editor retranslated at the intermediate EN switch");
+			editor->send(SCI_GOTOPOS, editor->send(SCI_GETLENGTH));
+			command(window, IDM_SEARCH_FINDINCREMENT);
+			stage90->bar = window.findChild<QWidget *>(QStringLiteral("incrementalFindBar"));
+			check(stage90->bar && stage90->bar->isVisible(), "incremental bar first opened after the hidden switch");
+			check(stage90->bar->findChild<QLabel *>(QStringLiteral("incrementalLabel"))->text() == QLatin1String("Find:"), "hidden-since-startup bar already in English");
+			stage90->bar->findChild<QCheckBox *>(QStringLiteral("incrementalHighlightAll"))->setChecked(true);
+			stage90->bar->findChild<QCheckBox *>(QStringLiteral("incrementalCount"))->setChecked(true);
+			stage90->bar->findChild<QLineEdit *>(QStringLiteral("incrementalField"))->setText(QStringLiteral("fn"));
+			stage90->statusEn = stage90->bar->findChild<QLabel *>(QStringLiteral("incrementalStatus"))->text();
+			check(stage90->statusEn == QLatin1String("1/2 - Reached end of page, continued from top"), "wrapped counted search status in English");
+			stage90->bitsEn = highlightBits(editor);
+			check(stage90->bitsEn.contains(u'1'), "incremental highlight fills the matches");
 			// Second intermediate switch EN->DE on the open dialog: the non-empty
 			// dialog/Find/@title of the catalog wins over the tab captions —
 			// the changeDlgLang rule of localization.cpp:1253-1257.
@@ -276,6 +343,13 @@ void verify(QMainWindow &window, const Labels &labels)
 			check(germanIndex >= 0, "german selectable for the title-attribute switch");
 			list->setCurrentIndex(germanIndex);
 			check(findDialog->windowTitle() == QStringLiteral("Suchen und ersetzen"), "DE title attribute wins on the open dialog");
+			check(stage90->bar->findChild<QLabel *>(QStringLiteral("incrementalLabel"))->text() == QStringLiteral("Suchen:"), "bar label in German on the visible switch");
+			check(NppUiLanguage::plainCaption(stage90->bar->findChild<QCheckBox *>(QStringLiteral("incrementalMatchCase"))->text()) == QStringLiteral("Groß-/Kleinschreibung"), "bar checkbox in German");
+			check(NppUiLanguage::plainCaption(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalNext"))->toolTip()) == QStringLiteral("Weitersuchen"), "bar next tooltip from Commands 43002 in German");
+			check(NppUiLanguage::plainCaption(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalPrevious"))->toolTip()) == QStringLiteral("Finde vorherige"), "bar previous tooltip from Commands 43010 in German");
+			check(stage90->findChars->windowTitle() == QStringLiteral("Suche nach Zeichencodes"), "FindCharsInRange back in German on the visible switch");
+			check(stage90->column->windowTitle() == QStringLiteral("Block-Editor"), "Column Editor back in German on the visible switch");
+			check(stage90->column->findChild<QLineEdit *>(QStringLiteral("columnInitial"))->text() == QStringLiteral("15"), "column input survives the intermediate switches");
 			qApp->processEvents();
 			list = preferences->findChild<QComboBox *>("uiLanguage");
 			check(list, "selector re-created after the german switch");
@@ -284,6 +358,18 @@ void verify(QMainWindow &window, const Labels &labels)
 			qApp->processEvents();
 			list = preferences->findChild<QComboBox *>("uiLanguage");
 			check(list, "selector re-created by the rebuild");
+		}
+		if (integrity)
+		{
+			// The hidden case for the final switch: both dialogs closed, the
+			// retranslation must still reach them in place.
+			stage90->findChars->findChild<QPushButton *>(QStringLiteral("findCharsClose"))->click();
+			check(!stage90->findChars->isVisible(), "FindCharsInRange hidden for the final switch");
+			stage90->column->findChild<QPushButton *>(QStringLiteral("columnCancel"))->click();
+			check(!stage90->column->isVisible(), "Column Editor hidden for the final switch");
+			// The incremental search legitimately moved the selection; the work
+			// selection of the integrity scenario is restored before the switch.
+			editor->send(SCI_SETSEL, 0, 3);
 		}
 		preferences->setFocus();
 		auto *focusBefore = QApplication::focusWidget();
@@ -305,7 +391,7 @@ void verify(QMainWindow &window, const Labels &labels)
 		check(preferences->findChild<QComboBox *>("uiLanguage"), "the rebuilt General page still has the selector");
 		preferences->accept();
 
-		QTimer::singleShot(150, [&window, target, targetMenu, integrity, editor, editedContent, shortcutsBefore, labels, findDialog, navigation, findWhat, targetInput, countStatusBefore] {
+		QTimer::singleShot(150, [&window, target, targetMenu, integrity, editor, editedContent, shortcutsBefore, labels, findDialog, navigation, findWhat, targetInput, countStatusBefore, stage90] {
 			// Menus keep every command and binding: same action count, same ids,
 			// same shortcuts — and triggering one command fires exactly one slot.
 			if (integrity)
@@ -466,6 +552,82 @@ void verify(QMainWindow &window, const Labels &labels)
 					check(editor->send(SCI_LINEFROMPOSITION, editor->send(SCI_GETCURRENTPOS)) == 1, "Go To navigates to the line after the switch");
 					const QString afterGoto = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
 					check(afterGoto == editedContent, "document bytes unchanged by the post-switch navigation");
+
+					// — Stage 90 verification in Russian —
+					// The bar retranslated in place while visible: captions,
+					// tooltips from the real Commands ids, input and options
+					// preserved — and neither the status nor the highlight
+					// re-run or rewritten.
+					auto *bar = stage90->bar;
+					check(bar && bar->isVisible(), "incremental bar visibility survives the switch");
+					check(bar->findChild<QLabel *>(QStringLiteral("incrementalLabel"))->text() == QStringLiteral("Найти"), "bar label retranslated live");
+					check(bar->findChild<QCheckBox *>(QStringLiteral("incrementalMatchCase"))->text() == QStringLiteral("Учитывать регистр"), "bar match case retranslated live");
+					check(bar->findChild<QCheckBox *>(QStringLiteral("incrementalHighlightAll"))->text() == QStringLiteral("Подсветка всех"), "bar highlight-all retranslated live");
+					check(bar->findChild<QCheckBox *>(QStringLiteral("incrementalCount"))->text() == QStringLiteral("Подсчёт"), "bar count retranslated live");
+					auto *incNext = bar->findChild<QToolButton *>(QStringLiteral("incrementalNext"));
+					auto *incPrevious = bar->findChild<QToolButton *>(QStringLiteral("incrementalPrevious"));
+					check(incNext->toolTip() == QStringLiteral("Искать далее"), "next tooltip from the real 43002 — never the English fallback");
+					check(incPrevious->toolTip() == QStringLiteral("Искать ранее"), "previous tooltip from the real 43010 — never the English fallback");
+					check(incNext->accessibleName() == QStringLiteral("Искать далее"), "next accessible name retranslated live");
+					check(incPrevious->accessibleName() == QStringLiteral("Искать ранее"), "previous accessible name retranslated live");
+					check(bar->findChild<QLineEdit *>(QStringLiteral("incrementalField"))->text() == QStringLiteral("fn"), "bar query survives the switch");
+					check(bar->findChild<QLineEdit *>(QStringLiteral("incrementalField"))->accessibleName() == QStringLiteral("Найти"), "field accessible name retranslated live");
+					check(bar->findChild<QCheckBox *>(QStringLiteral("incrementalHighlightAll"))->isChecked()
+						&& bar->findChild<QCheckBox *>(QStringLiteral("incrementalCount"))->isChecked()
+						&& !bar->findChild<QCheckBox *>(QStringLiteral("incrementalMatchCase"))->isChecked(), "bar options survive the switch");
+					check(bar->findChild<QLabel *>(QStringLiteral("incrementalStatus"))->text() == stage90->statusEn,
+						"search status survives verbatim — no re-run in the new language");
+					check(highlightBits(editor) == stage90->bitsEn, "highlight coverage survives untouched");
+					// A real command after the switch: next advances the search.
+					incNext->click();
+					char selBuf[8] = {};
+					editor->send(SCI_GETSELTEXT, 0, reinterpret_cast<sptr_t>(selBuf));
+					check(QByteArray(selBuf) == QByteArray("fn"), "incremental next finds after the switch");
+
+					// FindCharsInRange retranslated while hidden: reopened in
+					// Russian with every input preserved, Find still works.
+					check(!stage90->findChars->isVisible() && stage90->findChars->windowTitle() == QStringLiteral("Найти символы в диапазоне...."),
+						"hidden FindCharsInRange retranslated in place");
+					command(window, IDM_SEARCH_FINDCHARINRANGE);
+					check(stage90->findChars->isVisible(), "FindCharsInRange reopens after the hidden switch");
+					check(NppUiLanguage::plainCaption(stage90->findChars->findChild<QRadioButton *>(QStringLiteral("findCharsNonAscii"))->text()) == QStringLiteral("Не-ASCII символы (128-255)"),
+						"FindCharsInRange radio retranslated live");
+					check(NppUiLanguage::plainCaption(stage90->findChars->findChild<QRadioButton *>(QStringLiteral("findCharsUp"))->text()) == QStringLiteral("Вверх"), "direction radio retranslated live");
+					check(stage90->findChars->findChild<QRadioButton *>(QStringLiteral("findCharsCustom"))->isChecked(), "custom range choice survives the switch");
+					check(stage90->findChars->findChild<QLineEdit *>(QStringLiteral("findCharsStart"))->text() == QStringLiteral("65")
+						&& stage90->findChars->findChild<QLineEdit *>(QStringLiteral("findCharsEnd"))->text() == QStringLiteral("90"), "range fields survive the switch");
+					check(stage90->findChars->findChild<QRadioButton *>(QStringLiteral("findCharsUp"))->isChecked()
+						&& stage90->findChars->findChild<QCheckBox *>(QStringLiteral("findCharsWrap"))->isChecked(), "direction and wrap survive the switch");
+					stage90->findChars->findChild<QPushButton *>(QStringLiteral("findCharsFind"))->click();
+					const auto selStart = editor->send(SCI_GETSELECTIONSTART), selEnd = editor->send(SCI_GETSELECTIONEND);
+					check(selEnd - selStart == 1, "Find in range selects one byte after the switch");
+					const int hit = static_cast<unsigned char>(editor->send(SCI_GETCHARAT, selStart));
+					check(hit >= 65 && hit <= 90, "Find in range lands inside the custom range after the switch");
+
+					// The Column Editor retranslated while hidden: captions and
+					// combo entries in Russian, mode and numbers preserved — and
+					// the base switch still re-renders after the switch.
+					check(!stage90->column->isVisible() && stage90->column->windowTitle() == QStringLiteral("Генератор Столбца"),
+						"hidden Column Editor retranslated in place");
+					command(window, IDM_EDIT_COLUMNMODE);
+					check(stage90->column->isVisible(), "Column Editor reopens after the hidden switch");
+					check(NppUiLanguage::plainCaption(stage90->column->findChild<QRadioButton *>(QStringLiteral("columnNumberMode"))->text()) == QStringLiteral("Числа для вставки"),
+						"column mode radio retranslated live");
+					check(NppUiLanguage::plainCaption(stage90->column->findChild<QRadioButton *>(QStringLiteral("columnDecimal"))->text()) == QStringLiteral("Десятич."), "base radio retranslated live");
+					check(stage90->column->findChild<QRadioButton *>(QStringLiteral("columnNumberMode"))->isChecked(), "numeric mode survives the switch");
+					auto *columnInitial = stage90->column->findChild<QLineEdit *>(QStringLiteral("columnInitial"));
+					auto *columnIncrement = stage90->column->findChild<QLineEdit *>(QStringLiteral("columnIncrement"));
+					check(columnInitial->text() == QStringLiteral("15") && columnIncrement->text() == QStringLiteral("2"), "number fields survive the switch");
+					auto *leading = stage90->column->findChild<QComboBox *>(QStringLiteral("columnLeading"));
+					check(leading->itemText(0) == QStringLiteral("Нет") && leading->itemText(1) == QStringLiteral("Нулями") && leading->itemText(2) == QStringLiteral("Пробелами"),
+						"leading combo entries retranslated live");
+					check(leading->currentIndex() == 0, "leading combo index survives the switch");
+					stage90->column->findChild<QRadioButton *>(QStringLiteral("columnHex"))->click();
+					check(columnInitial->text() == QStringLiteral("f"), "hex base re-renders the numbers after the switch");
+					stage90->column->findChild<QComboBox *>(QStringLiteral("columnHexCase"))->setCurrentIndex(1);
+					check(columnInitial->text() == QStringLiteral("F"), "uppercase hex after the switch");
+					const QString afterDialogs = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
+					check(afterDialogs == editedContent, "document bytes unchanged by all post-switch dialog commands");
 				}
 				// Saving writes the file and reports in the new language.
 				command(window, IDM_FILE_SAVE);
@@ -482,7 +644,7 @@ void verify(QMainWindow &window, const Labels &labels)
 					// dialog does not return until it closes.
 					findDialog->reject();
 					check(!findDialog->isVisible() && !navigation->isVisible(), "both dialogs hidden for the hidden-dialog switch");
-					QTimer::singleShot(100, [&window, editor, navigation, findDialog, findWhat] {
+					QTimer::singleShot(100, [&window, editor, navigation, findDialog, findWhat, stage90] {
 						auto *back = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 						check(back, "Preferences reopens in the new language");
 						back->findChild<QListWidget *>()->setCurrentRow(0);
@@ -493,7 +655,7 @@ void verify(QMainWindow &window, const Labels &labels)
 						combo->setCurrentIndex(englishIndex);
 						check(window.menuBar()->actions().first()->text() == QLatin1String("&File"), "reverse switch retranslates the menu bar");
 						back->accept();
-						QTimer::singleShot(150, [&window, editor, navigation, findDialog, findWhat] {
+						QTimer::singleShot(150, [&window, editor, navigation, findDialog, findWhat, stage90] {
 							QString saveTip;
 							for (auto *action : window.findChildren<QAction *>())
 								if (action->data().toInt() == IDM_FILE_SAVE)
@@ -539,6 +701,18 @@ void verify(QMainWindow &window, const Labels &labels)
 								"hidden replace input preserved");
 							auto *nextEn = findDialog->findChild<QPushButton *>(QStringLiteral("findNext"));
 							check(nextEn && NppUiLanguage::plainCaption(nextEn->text()) == QLatin1String("Find Next"), "Find Next back in English while hidden");
+							// The reverse switch reaches the stage-90 surfaces as
+							// well: bar, range dialog and column editor speak
+							// English again, the tooltips resolve from Commands.
+							check(stage90->bar->findChild<QLabel *>(QStringLiteral("incrementalLabel"))->text() == QLatin1String("Find:"), "bar label back in English");
+							check(NppUiLanguage::plainCaption(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalNext"))->toolTip()) == QLatin1String("Find Next"),
+								"next tooltip back in English from 43002");
+							check(NppUiLanguage::plainCaption(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalPrevious"))->toolTip()) == QLatin1String("Find Previous"),
+								"previous tooltip back in English from 43010");
+							check(stage90->findChars->windowTitle() == QLatin1String("Find Characters in Range..."), "FindCharsInRange back in English");
+							check(stage90->column->windowTitle() == QLatin1String("Column Editor"), "Column Editor back in English");
+							check(stage90->column->findChild<QLineEdit *>(QStringLiteral("columnIncrement"))->text() == QLatin1String("2"), "column input survives the reverse switch");
+							check(stage90->bar->findChild<QLineEdit *>(QStringLiteral("incrementalField"))->text() == QLatin1String("fn"), "bar query survives the reverse switch");
 							// Reopened after the hidden switch: visible, English, and
 							// the find history still offers the earlier needle entry.
 							command(window, IDM_SEARCH_GOTOLINE);
