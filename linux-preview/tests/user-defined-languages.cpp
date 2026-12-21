@@ -18,6 +18,7 @@
 #include <QDir>
 #include <QMessageBox>
 #include <QJsonArray>
+#include <QLabel>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QCheckBox>
@@ -1109,6 +1110,179 @@ void concurrentStage()
 	finish(editor);
 }
 
+QAction *genericAction(QMainWindow &window)
+{
+	for (auto *action : window.findChildren<QAction *>())
+		if (action->data().toInt() == IDM_LANG_USER)
+			return action;
+	return nullptr;
+}
+
+void genericStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count() >= 2, "tabs");
+	// The fixture opens two files and the last one is active: the generic
+	// scenario belongs to the first tab carrying the keyword sample.
+	tabs->setCurrentIndex(0);
+	settle();
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	need(bytes(*editor).contains("alpha"), "first tab is not the keyword fixture");
+	auto &store = NppUdl::Store::instance();
+
+	// NppCommands.cpp:4018 of the original: the generic item is an ordinary,
+	// always present, always enabled language command — in an empty collection
+	// exactly like in a populated one. Its caption is the localized menu entry.
+	auto *generic = genericAction(*window);
+	need(generic, "generic User-Defined menu action missing");
+	need(generic->isVisible(), "generic action hidden");
+	need(generic->isEnabled(), "generic action disabled");
+	need(generic->isCheckable(), "generic action not checkable");
+	need(generic->text() == NppUiLanguage::commandCaption(IDM_LANG_USER), "generic caption is not the localized menu text");
+	need(!generic->isChecked(), "generic checked on a plain text document");
+
+	// Snapshot the profile: nothing the generic language does may ever write
+	// a named definition or touch the collection files.
+	const QString folder = store.folderPath();
+	const QString defaultPath = store.defaultPath();
+	auto listing = [&folder] {
+		QStringList out;
+		for (const auto &entry : QDir(folder).entryInfoList(QDir::Files))
+			out.append(entry.fileName() + '=' + QString::number(entry.size()));
+		out.sort();
+		return out;
+	};
+	const auto beforeListing = listing();
+	const QByteArray defaultBefore = fileBytes(defaultPath);
+
+	// Selecting the command on a plain text document: bytes, undo, selection,
+	// caret and dirty are exactly what a language switch of the original keeps.
+	editor->sends(SCI_APPENDTEXT, 4, "tail");
+	editor->send(SCI_SETSEL, 2, 9);
+	const auto dirty = bytes(*editor);
+	const auto dirtyFlag = editor->send(SCI_GETMODIFY);
+	const auto anchorBefore = editor->send(SCI_GETANCHOR), posBefore = editor->send(SCI_GETCURRENTPOS);
+	generic->trigger();
+	settle();
+	need(generic->isChecked(), "generic not checked after manual selection");
+	need(bytes(*editor) == dirty, "generic selection rewrote bytes");
+	need(editor->send(SCI_CANUNDO), "generic selection consumed undo");
+	need(editor->send(SCI_GETMODIFY) == dirtyFlag, "generic selection changed dirty state");
+	if (editor->send(SCI_GETANCHOR) != anchorBefore || editor->send(SCI_GETCURRENTPOS) != posBefore)
+		qFatal("UDL: generic selection lost the selection (anchor %lld->%lld pos %lld->%lld)", static_cast<long long>(anchorBefore), static_cast<long long>(editor->send(SCI_GETANCHOR)), static_cast<long long>(posBefore), static_cast<long long>(editor->send(SCI_GETCURRENTPOS)));
+	auto *statusBar = window->findChild<QLabel *>(QStringLiteral("statusLanguage"));
+	need(statusBar && statusBar->text() == QStringLiteral("User Defined language file"), "status bar does not carry the original generic longName");
+	editor->send(SCI_UNDO);
+	need(bytes(*editor) == dirty.left(dirty.size() - 4), "undo after generic selection did not restore exact bytes");
+
+	// The unnamed scratch row of the dialog configures the live lexer of such
+	// a document (ScintillaEditView.cpp:1884 of the original): editing the
+	// scratch keywords previews into the open document without any save.
+	auto *dialog = openUdlPanel(*window);
+	auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"));
+	need(combo && combo->currentIndex() == 0, "scratch row is not the first row");
+	auto *keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
+	need(keywords, "keywords field missing");
+	keywords->setText(QStringLiteral("alpha"));
+	settle(200);
+	{
+		const auto text = bytes(*editor);
+		const int keyword = text.indexOf("alpha");
+		need(keyword >= 0 && editor->send(SCI_GETSTYLEINDEXAT, keyword) == SCE_USER_STYLE_KEYWORD1, "scratch keyword not styled in the generic document");
+	}
+	clickClose(dialog);
+
+	// The scratch survives closing and reopening the panel — it is dialog
+	// state of the original, not profile data.
+	dialog = openUdlPanel(*window);
+	keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
+	need(keywords && keywords->text() == QStringLiteral("alpha"), "scratch did not survive panel reopen");
+	clickClose(dialog);
+
+	// Neighbouring tabs stay independent: the second tab keeps plain text.
+	need(tabs->count() >= 2, "second fixture tab missing");
+	const int firstTab = tabs->currentIndex();
+	tabs->setCurrentIndex(firstTab == 0 ? 1 : 0);
+	settle();
+	auto *other = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
+	need(other && other != editor, "second tab editor missing");
+	need(!generic->isChecked(), "neighbour tab wrongly shares the generic checkmark");
+	tabs->setCurrentIndex(firstTab);
+	settle();
+	need(generic->isChecked(), "generic checkmark lost returning to the tab");
+
+	// A clone shares the document: both editor surfaces style the scratch keyword.
+	for (auto *candidate : window->findChildren<QAction *>())
+		if (candidate->data().toInt() == IDM_VIEW_CLONE_TO_ANOTHER_VIEW) { candidate->trigger(); break; }
+	settle(250);
+	int styledViews = 0;
+	for (auto *view : window->findChildren<ScintillaEditBase *>())
+		if (view->send(SCI_GETLENGTH) == editor->send(SCI_GETLENGTH))
+		{
+			const auto text = bytes(*editor);
+			const int keyword = text.indexOf("alpha");
+			if (keyword >= 0 && view->send(SCI_GETSTYLEINDEXAT, keyword) == SCE_USER_STYLE_KEYWORD1)
+				++styledViews;
+		}
+	need(styledViews >= 2, "clone view lost the generic scratch highlighting");
+
+	// In a populated collection the named languages keep working side by side.
+	if (store.count() > 0)
+	{
+		if (auto *named = udlAction(*window, QStringLiteral("regexGlobalTest")))
+		{
+			need(generic->isVisible() && generic->isEnabled(), "generic hidden or disabled beside named languages");
+			named->trigger();
+			settle();
+			need(named->isChecked() && !generic->isChecked(), "named selection did not replace the generic checkmark");
+			generic->trigger();
+			settle();
+			need(generic->isChecked() && !named->isChecked(), "generic re-selection did not replace the named checkmark");
+		}
+	}
+
+	// Nothing was written: no false save of the unnamed language as a named
+	// file, no creation of the default file, no touched collection bytes.
+	need(listing() == beforeListing, "generic language use rewrote the collection files");
+	need(fileBytes(defaultPath) == defaultBefore, "generic language use created or rewrote the default UDL file");
+	std::puts("PASS generic User-Defined menu command, scratch live preview, clone and profile preservation");
+	finish(editor);
+}
+
+void genericRestartStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *generic = genericAction(*window);
+	need(generic, "generic User-Defined menu action missing after restart");
+	need(generic->isVisible() && generic->isEnabled(), "generic action crippled after restart");
+	// NppIO.cpp:2586 of the original: the session entry of the generic item is
+	// restored as plain text in every interface language — never resurrected
+	// as the unnamed user language. Inspect every restored tab, then prove the
+	// document that was saved under the generic language is plain text now.
+	for (int i = 0; i < tabs->count(); ++i)
+	{
+		tabs->setCurrentIndex(i);
+		settle();
+		need(!generic->isChecked(), "generic language wrongly resurrected from the session");
+	}
+	int found = -1;
+	for (int i = 0; i < tabs->count(); ++i)
+	{
+		auto *view = qobject_cast<ScintillaEditBase *>(tabs->widget(i));
+		if (view && bytes(*view).contains("alpha note gamma"))
+			found = i;
+	}
+	need(found >= 0, "generic fixture document not restored");
+	tabs->setCurrentIndex(found);
+	settle();
+	auto *statusBar = window->findChild<QLabel *>(QStringLiteral("statusLanguage"));
+	const QString text = statusBar ? statusBar->text() : QString();
+	need(text == Languages::description(IDM_LANG_TEXT), "restored generic document is not plain text");
+	std::puts("PASS generic User-Defined session entry restores as plain text");
+	finish(nullptr);
+}
+
 void stage()
 {
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
@@ -1124,6 +1298,8 @@ void stage()
 	else if (mode == "preservation") preservationStage();
 	else if (mode == "concurrent") concurrentStage();
 	else if (mode == "operation-safety") operationSafetyStage();
+	else if (mode == "generic") genericStage();
+	else if (mode == "generic-restart") genericRestartStage();
 	else lexerStage();
 }
 void schedule() { QTimer::singleShot(500, [] { stage(); }); }

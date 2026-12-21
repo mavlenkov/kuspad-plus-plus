@@ -899,6 +899,18 @@ inline bool isCommand(int command)
 	return command > IDM_LANG_USER && command < IDM_LANG_USER_LIMIT;
 }
 
+// UserDefineDialog::_pCurrentUserLang of the original: the live unnamed
+// definition the dialog edits in its first combo row. It is never written to
+// any profile file, survives closing and reopening the panel and exists
+// before the panel is first opened, exactly like the always-constructed
+// original dialog member. The preview runs one window per process, so one
+// process-wide instance is the faithful equivalent.
+inline Definition &scratch()
+{
+	static Definition def;
+	return def;
+}
+
 inline void configureFromSettings()
 {
 	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");

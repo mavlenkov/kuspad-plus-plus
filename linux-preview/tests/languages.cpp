@@ -561,7 +561,17 @@ int main(int argc, char **argv)
 		// IDM_LANG + 96, without moving any of the 94 upstream commands.
 		require(Languages::commands().size() == 95, "Unexpected number of built-in commands");
 		require(Languages::label(IDM_LANG_BSL) == QString::fromUtf8("1С (BSL)"), "BSL caption missing");
-		require(!Languages::apply(editor, IDM_LANG_USER), "UDL unexpectedly advertised");
+		// The generic User-Defined command is a real language command of the
+	// original menu (NppCommands.cpp:4018): it installs the user lexer from
+	// the dialog's live unnamed scratch definition. Its session caption is the
+	// localized menu item (getLangFromMenu), and NppIO.cpp:2586 restores such
+	// an entry as plain text in every interface language — the unnamed
+	// definition is dialog state, never resurrected as a document language.
+	require(Languages::apply(editor, IDM_LANG_USER), "Generic User-Defined language refused");
+	require(Languages::label(IDM_LANG_USER) == QStringLiteral("User-Defined"), "Generic caption is not the menu item text");
+	require(Languages::fromSessionName(QStringLiteral("User-Defined")) == IDM_LANG_TEXT, "Generic session entry must restore as plain text");
+	require(Languages::fromSessionName(QString::fromUtf8("Пользовательский")) == IDM_LANG_TEXT, "Localized generic session entry must restore as plain text");
+	require(Languages::description(IDM_LANG_USER) == QStringLiteral("User Defined language file"), "Generic status-bar description differs from the original longName");
 		std::printf("PASS %lld built-in menu commands install their Lexilla engine\n", static_cast<long long>(Languages::commands().size()));
 		testDetection();
 		testTokens(editor, QString::fromLocal8Bit(argv[1]), false);

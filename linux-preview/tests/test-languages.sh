@@ -14,6 +14,11 @@ trap 'npp_isolate_end' EXIT
 if [[ ! -e "$engines/libScintillaEditBase.so" || ! -e "$engines/liblexilla.so" ]]; then
     "$preview/build-engines.sh"
 fi
+# The generic User-Defined caption lookup needs the real nativeLang catalog:
+# ui-language.h falls back to <applicationDirPath>/ui-languages.rcc, which the
+# standalone binary directory does not carry.
+[[ -e "$preview/work/ui-languages.rcc" ]] || python3 "$preview/ui-language-data.py"
+export NPP_UI_CATALOGS="$preview/work/ui-languages.rcc"
 python3 "$preview/language-data.py" > "$work/language-data.inc"
 pkg-config --cflags --libs Qt6Widgets Qt6Xml > "$work/qt.flags"
 c++ -std=c++17 -fPIC -DSCINTILLA_QT=1 -include cstdint -include cstring \

@@ -2833,6 +2833,7 @@ void PreviewWindow::updateActiveInfo(DocumentPage *page)
 	refreshDiskActions();
 	for (int id : Languages::commands())
 		_menus.command(id)->setChecked(id == page->doc->language);
+	_menus.command(IDM_LANG_USER)->setChecked(page->doc->language == IDM_LANG_USER);
 	for (auto *action : findChildren<QAction *>())
 		if (NppUdl::isCommand(action->data().toInt()))
 			action->setChecked(action->data().toInt() == page->doc->language);
@@ -8603,7 +8604,15 @@ void PreviewWindow::showUserDefineDialog()
 		auto preview = [this](const NppUdl::Definition &def) {
 			for (auto *page : uniqueDocuments())
 			{
-				if (!NppUdl::isCommand(page->doc->language) || NppUdl::Store::instance().nameForCommand(page->doc->language) != def.name)
+				// An empty definition name is the dialog's unnamed scratch row:
+				// its live edits preview exactly the documents carrying the
+				// generic User-Defined language, mirroring the original where
+				// the L_USER lexer of such a buffer is configured from the very
+				// same dialog container being edited (ScintillaEditView.cpp:1884).
+				const bool scratchTarget = def.name.isEmpty() && page->doc->language == IDM_LANG_USER;
+				const bool namedTarget = !def.name.isEmpty() && NppUdl::isCommand(page->doc->language)
+					&& NppUdl::Store::instance().nameForCommand(page->doc->language) == def.name;
+				if (!scratchTarget && !namedTarget)
 					continue;
 				NppUdl::applyDefinition(*page, def, false);
 				if (auto *peer = peerIn(page, otherView(tabsFor(page))))
@@ -14582,7 +14591,11 @@ void PreviewWindow::refreshUserLanguageMenu()
 		});
 		_udlActions.append(item);
 	}
-	generic->setVisible(store.count() == 0);
+	// Notepad_plus.rc of the original keeps the generic User-Defined item in
+	// the static menu resource at all times — named languages are inserted in
+	// front of it, they never replace it — and it is a plain always-enabled
+	// language command there (NppCommands.cpp:4018), applying the unnamed
+	// live definition of the dialog.
 	if (auto *page = currentDocument())
 		updateActiveInfo(page);
 }
@@ -14599,6 +14612,15 @@ void PreviewWindow::addLanguageActions()
 		QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/notepad-plus-plus/userDefinedLanguages")));
 	});
 	onCommand(IDM_LANG_USER_DLG, [this] { showUserDefineDialog(); });
+	{
+		auto *generic = onCommand(IDM_LANG_USER, [this] {
+			auto *page = currentDocument();
+			if (setDocumentLanguage(page, IDM_LANG_USER))
+				page->doc->manualLanguage = true;
+			updateActiveInfo(page);
+		});
+		generic->setCheckable(true);
+	}
 	for (int id : Languages::commands())
 	{
 		auto *action = onCommand(id, [this, id] {

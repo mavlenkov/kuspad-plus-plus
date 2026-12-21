@@ -154,7 +154,7 @@ public:
 		const int index = overrideIndex == -2 ? languageIndex() : overrideIndex;
 		if (index < 0)
 		{
-			collect(_scratch);
+			collect(NppUdl::scratch());
 			_dirty = false;
 			return true;
 		}
@@ -284,7 +284,6 @@ private:
 	QRadioButton *_decimalDot = nullptr, *_decimalComma = nullptr, *_decimalBoth = nullptr;
 	QTableWidget *_styles = nullptr;
 	QComboBox *_styleSelect = nullptr;
-	NppUdl::Definition _scratch;
 	bool _loading = false, _dirty = false;
 	int _row = 0;
 
@@ -625,7 +624,7 @@ private:
 		// Scratch values are not profile data, but they must survive a round trip
 		// through another language just like the original generic UDL selection.
 		if (oldRow == 0)
-			collect(_scratch);
+			collect(NppUdl::scratch());
 		else if (_dirty && !commit(oldRow - 1))
 		{
 			QSignalBlocker blocker(_combo);
@@ -644,7 +643,7 @@ private:
 		if (const auto *stored = NppUdl::Store::instance().at(index))
 			def = *stored;
 		else
-			def = _scratch;
+			def = NppUdl::scratch();
 		_ext->setText(def.extensions);
 		_caseIgnored->setChecked(def.caseIgnored);
 		_foldCompact->setChecked(def.foldCompact);
@@ -733,7 +732,12 @@ private:
 			return;
 		_dirty = true;
 		if (_row == 0)
-			collect(_scratch);
+		{
+			collect(NppUdl::scratch());
+			if (_preview)
+				_preview(NppUdl::scratch());
+			return;
+		}
 		if (_preview)
 		{
 			const int index = languageIndex();
@@ -820,7 +824,7 @@ private:
 		if (index >= 0 && _dirty && !commit())
 			return;
 		if (index < 0)
-			collect(_scratch);
+			collect(NppUdl::scratch());
 		const QString name = askName(saveAs ? QStringLiteral("userdefined-title-save") : QStringLiteral("userdefined-title-new"), QString());
 		if (!validNewName(name))
 			return;
@@ -834,7 +838,7 @@ private:
 			def = *stored;
 		}
 		else
-			def = _scratch;
+			def = NppUdl::scratch();
 		def.name = name;
 		def.sourcePath = NppUdl::Store::instance().defaultPath();
 		QString error;

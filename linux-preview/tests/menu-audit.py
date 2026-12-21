@@ -267,6 +267,7 @@ GROUP_EVIDENCE = [
     ("Поиск и замена", "find-in-files.py, replace-in-files.py, mark-dialog.cpp, mark-styles.cpp — включая пакетную замену с отменой; search-extras.cpp — инкрементальный поиск, поиск символов в диапазоне 0–255 с NUL, Change History (навигация, undo/redo, обе области, очистка без потери dirty)"),
     ("Кодировки и концы строк", "encodings.cpp, file-language.cpp, sessions.py (CP932/CP950 по байтам), documents.cpp (EOL), data-safety.cpp — Convert/выбор UTF-16 LE/BE с реальными сохранениями по BOM и байтам, CR/CRLF с NUL и повторным чтением пяти файлов"),
     ("Языки Lexilla", "languages.cpp — выбор языка меняет подсветку и сохраняется"),
+    ("Определяемые пользователем языки (UDL)", "user-defined-languages.cpp — именованные языки из реальных XML: определение по расширению и -udl, динамическое меню, клон в двух областях, стили токенов LexUser, Function List по эталонам оригинала, правка/переименование/удаление/импорт/экспорт через modeless-панель с отказами по свежести и сохранностью foreign XML, конкурентные процессы, restart; общий пункт User-Defined (IDM_LANG_USER): всегда видимая и активная команда меню в пустой и непустой коллекции EN/RU, галочка и ручной выбор, живой предпросмотр безымянного scratch-определения без записи профиля, сохранность байтов/Undo/выделения/dirty, независимость соседних вкладок, клон, сессия с локализованной подписью и восстановление обычным текстом при любом языке интерфейса (NppIO.cpp:2586)"),
     ("Вкладки и две области", "tab-context.cpp, split-views.py, pinned-tabs.cpp, windows-dialog.cpp, data-safety.cpp — Close All Unchanged/To Right настоящими командами: промпты, отмена без отката, клон, Undo; Set/Clear Read-Only for All в обеих областях"),
     ("Панель «Папка как Проект»", "workspace.py — корни, контекстные команды, терминал/PowerShell"),
     ("Проект-панели", "project-panel.py — XML-области, команды редактирования, сохранение копии, wstree — связный сценарий команд дерева реальными QAction в EN/RU (новая область/проект/папка/переименование, добавление файлов и из каталога с hidden/cycle-защитой, отмена, удаление с отказом/подтверждением, сохранение и повторное открытие), wsrelocalize — перевод диалога изменения пути файла"),
@@ -423,12 +424,25 @@ def build_report():
                "эта сверка и упоминания, служащие только позиционным ориентиром indexOf(...), из доказательств исключены. Настоящие пользовательские проверки по группам — "
                "в разделе «Поведенческие доказательства по группам» ниже.\n")
 
+    by_id = {r["id"]: r for r in rows}
+
+    def member_annotation(ident):
+        row = by_id[ident]
+        if row["status"] == "no-handler":
+            return ident + " — ПРОБЕЛ: нет обработчика"
+        if row["status"] == "logic-only":
+            return ident + " — вне генератора, только ссылка в логике (" + row["evidence"] + ")"
+        return ident + " — вне генератора, реализован отдельно (" + row["evidence"] + ")"
+
     out.append("## Семейства\n")
+    out.append("Члены вне генеральной регистрации размечены по фактическому статусу строки: "
+               "«реализован отдельно»/«только ссылка в логике» — с доказательством, «ПРОБЕЛ» — без обработчика. "
+               "Так общий пункт User-Defined (IDM_LANG_USER) учитывается явно и не может скрыться внутри счётчика семейства.\n")
     out.append("| Семейство | Покрыто регистрацией | Не покрыто внутри |")
     out.append("| --- | --- | --- |")
     out.append("| Языки (IDM_LANG_*) | %d/%d | %s |"
                % (len(lang_rows) - len(lang_missing), len(lang_rows),
-                  ", ".join(lang_missing) if lang_missing else "—"))
+                  "; ".join(member_annotation(i) for i in lang_missing) if lang_missing else "—"))
     out.append("| Региональные кодировки (IDM_FORMAT_*) | %d/%d | %s |"
                % (len(regional) - len(enc_missing), len(regional),
                   ", ".join(enc_missing) if enc_missing else "—"))

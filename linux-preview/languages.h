@@ -23,6 +23,7 @@
 #include "style-theme.h"
 
 #include "port-languages.h"
+#include "ui-language.h"
 #include "bsl-lexer.h"
 
 namespace Languages
@@ -201,6 +202,10 @@ inline QString fileFilters(int command)
 
 inline QString label(int command)
 {
+	if (command == IDM_LANG_USER)
+		// getLangFromMenu of the original writes the visible localized menu
+		// caption of the generic item into the session, not a fixed string.
+		return NppUiLanguage::commandCaption(IDM_LANG_USER);
 	if (NppUdl::isCommand(command))
 		return NppUdl::Store::instance().nameForCommand(command);
 	const auto *language = Detail::definition(command);
@@ -219,6 +224,19 @@ inline int fromSessionName(const QString &name)
 {
 	if (const int udl = NppUdl::Store::instance().commandForName(name))
 		return udl;
+	// NppIO.cpp:2586 of the original: a session entry naming the generic
+	// User-Defined item is restored as plain text — the unnamed definition is
+	// dialog state and is never resurrected as a document language. The
+	// original compares only the captions of the current interface language;
+	// a foreign-captioned entry simply misses every menu string and falls to
+	// the same plain-text outcome, so recognizing the captions of the
+	// languages this port ships reproduces the exact result in both cases.
+	// Named languages are inserted in front of the generic item in the
+	// original menu, so a stored language literally carrying the generic
+	// caption wins the comparison first — the commandForName order above.
+	if (name == QStringLiteral("User-Defined") || name == QString::fromUtf8("Пользовательский")
+		|| name == NppUiLanguage::commandCaption(IDM_LANG_USER))
+		return IDM_LANG_TEXT;
 	const auto utf8 = name.toUtf8();
 	for (const auto &entry : Detail::sessionNames)
 		if (utf8 == entry.pattern)
@@ -228,6 +246,10 @@ inline int fromSessionName(const QString &name)
 
 inline QString description(int command)
 {
+	if (command == IDM_LANG_USER)
+		// _langNameInfoArray[L_USER]._longName of the original — English-only
+		// there by construction, exactly like every other row of the array.
+		return QStringLiteral("User Defined language file");
 	if (NppUdl::isCommand(command))
 		return NppUdl::Store::instance().nameForCommand(command);
 	const auto *language = Detail::definition(command);
@@ -320,6 +342,11 @@ inline int detect(const QString &path, const QByteArray &firstLine = {})
 inline bool apply(ScintillaEditBase &editor, int command, bool sharedLexer = false)
 {
 	using namespace Detail;
+	if (command == IDM_LANG_USER)
+		// ScintillaEditView.cpp:1884 of the original: L_USER without a
+		// userDefineLangName configures the user lexer from the dialog's live
+		// unnamed definition — never from a stored file.
+		return NppUdl::applyDefinition(editor, NppUdl::scratch(), sharedLexer);
 	if (NppUdl::isCommand(command))
 		return NppUdl::apply(editor, NppUdl::Store::instance().nameForCommand(command), sharedLexer);
 	const auto *lang = definition(command);

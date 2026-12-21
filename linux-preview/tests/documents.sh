@@ -2111,6 +2111,42 @@ PYNPPUDL
     cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$case_dir/workflowrucfg/"
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/workflowrucfg" NPP_UI_LANGUAGE=russian PREVIEW_UDL_MODE=workflow-russian \
         "$preview/work/kuspad-plus-plus" -nosession sample.rgt second.txt
+    # The generic User-Defined command of the original menu: always visible,
+    # always enabled, applying the dialog's unnamed live scratch definition.
+    # Empty collection in both interface languages, populated collection in
+    # English — caption, checkmark, scratch live preview, clone highlighting
+    # and byte/undo/selection preservation, with a hard proof that no profile
+    # file is ever written by using it.
+    printf 'alpha note gamma\nsecond alpha line\n' > generic-sample.txt
+    mkdir -p "$case_dir/genericemptycfg"
+    for run in english russian; do
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/genericemptycfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=generic \
+            "$preview/work/kuspad-plus-plus" -nosession generic-sample.txt second.txt
+    done
+    mkdir -p "$case_dir/genericudlcfg"
+    cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$case_dir/genericudlcfg/"
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/genericudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=generic \
+        "$preview/work/kuspad-plus-plus" -nosession generic-sample.txt second.txt
+    # Session round trip of the generic language: written under one interface
+    # language, restored under the other — NppIO.cpp:2586 of the original
+    # restores it as plain text in every combination. The saved session entry
+    # must carry the localized menu caption of the writing language.
+    for pair in english:russian russian:english; do
+        writer="${pair%%:*}"; restorer="${pair##*:}"
+        gcfg="$case_dir/gensession-$writer"
+        mkdir -p "$gcfg"
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$gcfg" NPP_UI_LANGUAGE="$writer" PREVIEW_UDL_MODE=generic \
+            "$preview/work/kuspad-plus-plus" generic-sample.txt second.txt
+        gsession=$(find "$gcfg" -name session.xml | head -1)
+        [[ -n "$gsession" ]] || { echo "FAIL generic session file missing" >&2; exit 1; }
+        if [[ $writer == english ]]; then
+            grep -q 'User-Defined' "$gsession" || { echo "FAIL generic session caption missing (english)" >&2; exit 1; }
+        else
+            grep -q 'Пользовательский' "$gsession" || { echo "FAIL generic session caption missing (russian)" >&2; exit 1; }
+        fi
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$gcfg" NPP_UI_LANGUAGE="$restorer" PREVIEW_UDL_MODE=generic-restart \
+            "$preview/work/kuspad-plus-plus"
+    done
     # Two simultaneous editor processes sharing one profile. A holds an open
     # dirty dialog, B commits first; A must get a freshness refusal without
     # erasing B's accepted edit or exposing neither input nor foreign bytes.
