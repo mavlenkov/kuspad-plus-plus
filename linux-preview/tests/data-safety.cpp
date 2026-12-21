@@ -35,19 +35,31 @@ QMainWindow *window()
 	return nullptr;
 }
 
-void command(int id)
+QAction *actionById(int id)
 {
 	for (auto *action : window()->findChildren<QAction *>())
 		if (action->data().toInt() == id)
-		{
-			if (action->isEnabled())
-			{
-				action->trigger();
-				return;
-			}
-			qFatal("Data safety [%s]: command %d disabled", qgetenv("NPP_DS_STAGE").constData(), id);
-		}
+			return action;
 	qFatal("Data safety [%s]: command %d missing", qgetenv("NPP_DS_STAGE").constData(), id);
+	return nullptr;
+}
+
+void command(int id)
+{
+	auto *action = actionById(id);
+	if (!action->isEnabled())
+		qFatal("Data safety [%s]: command %d disabled", qgetenv("NPP_DS_STAGE").constData(), id);
+	action->trigger();
+}
+
+// The availability of the Save command follows the dirty state of the active
+// document — including the encoding != savedEncoding dirtiness that
+// SCI_GETMODIFY never reports (window.cpp:687-690). The enabled state is
+// updated through queued signals, so events must be processed first.
+bool saveEnabled()
+{
+	QApplication::processEvents();
+	return actionById(IDM_FILE_SAVE)->isEnabled();
 }
 
 QTabWidget *tabs(const char *name)
@@ -141,9 +153,13 @@ QTimer *assertNoModal()
 	return timer;
 }
 
-// A clean exit: probes quit without the application close prompt by marking
-// every document in both views saved — the verified dirtiness is already
-// evidence, the quit itself is not part of the test.
+// A clean exit: probes quit without the application close prompt. The
+// savepoint clears ONLY the Scintilla modify flag — encoding-derived
+// dirtiness (encoding != savedEncoding) and dirtyBeyondUndo are not masked
+// by it; in these stages every document is genuinely saved or reverted by
+// the verified undo before this point, so nothing but the Scintilla flag
+// remains. The verified dirtiness itself is already evidence, the quit
+// is not part of the test.
 void markAllClean()
 {
 	for (auto *view : {tabs("mainDocumentTabs"), window()->findChild<QTabWidget *>("subDocumentTabs")})
@@ -170,11 +186,20 @@ void stageUnchanged()
 	const QByteArray editedBytes = bytes(dirty);
 	const QByteArray diskBefore = diskBytes("dirty-file.txt");
 
-	// A new unsaved document with content, and an untouched empty one.
+	// A new unsaved document with content, an empty one whose text was typed
+	// and then erased WITHOUT undo (real edits and undo depth at zero length),
+	// and an untouched empty one.
 	command(IDM_FILE_NEW);
 	auto *untitled = editor(main->currentWidget());
 	untitled->send(SCI_REPLACESEL, 0, sptr_t("draft"));
 	require(untitled->send(SCI_GETMODIFY), "untitled document dirty");
+	command(IDM_FILE_NEW);
+	auto *erased = editor(main->currentWidget());
+	erased->send(SCI_REPLACESEL, 0, sptr_t("temp"));
+	erased->send(SCI_SELECTALL, 0, 0);
+	erased->send(SCI_DELETEBACK, 0, 0);
+	require(erased->send(SCI_GETLENGTH) == 0, "erased document empty again");
+	require(erased->send(SCI_GETMODIFY) && erased->send(SCI_CANUNDO), "erased document still dirty with undo depth");
 	command(IDM_FILE_NEW);
 	auto *empty = editor(main->currentWidget());
 	require(empty && !empty->send(SCI_GETMODIFY), "untouched empty document");
@@ -195,9 +220,9 @@ void stageUnchanged()
 
 	const auto remaining = names(main);
 	require(remaining.contains("dirty-file.txt"), "unsaved existing document survives");
-	require(remaining.size() == 2, "only the two dirty documents remain in the main view");
+	require(remaining.size() == 3, "the two dirty documents and the erased untitled remain in the main view");
 	require(!remaining.contains("clean2.txt") && !remaining.contains("clean1.txt"), "clean documents closed");
-	require(main->count() == mainBefore - 3, "clean1, clean2 and the empty untitled closed");
+	require(main->count() == mainBefore - 3, "clean1, clean2 and the untouched empty untitled closed");
 	require(sub->count() == 1, "the clone keeps the clean buffer alive in the second view");
 
 	require(bytes(dirty) == editedBytes, "dirty document bytes untouched");
@@ -210,6 +235,12 @@ void stageUnchanged()
 		"clean fixtures byte-identical — nothing was written");
 	require(names(sub).first() == "clean1.txt", "the clone tab is clean1");
 	require(bytes(editor(sub->widget(0))) == QByteArray("alpha-first\n"), "the clone keeps the clean1 buffer bytes");
+	// Deliberate data-safety divergence from the upstream filter of NppIO.cpp:1557 —
+	// fileCloseAllUnchanged closes any untitled zero-length buffer even when dirty
+	// with undo history; the port keeps it because isDirty() still holds, and the
+	// undo history survives: one undo brings the erased text back.
+	erased->send(SCI_UNDO);
+	require(bytes(erased) == QByteArray("temp"), "the erased untitled keeps its undo history — text restored");
 	dirty->send(SCI_UNDO);
 	require(bytes(dirty) == QByteArray("gamma-dirty\n"), "one real undo restores the original dirty-file bytes");
 	markAllClean();
@@ -220,7 +251,7 @@ void stageToRight()
 {
 	auto *main = tabs("mainDocumentTabs");
 	require(main->count() == 4, "four fixture tabs open");
-	// r3.txt dirty with undo and a selection; activation on r1.txt.
+	// r3.txt dirty with undo and a selection.
 	main->setCurrentIndex(names(main).indexOf("r3.txt"));
 	auto *dirty = editor(main->currentWidget());
 	dirty->send(SCI_REPLACESEL, 0, sptr_t("EDIT"));
@@ -397,11 +428,15 @@ void stageEncodings()
 	auto *sel = editor(main->currentWidget());
 	const QByteArray selOriginal = selectContent();
 	require(sel && bytes(sel) == selOriginal && !sel->send(SCI_GETMODIFY), "clean UTF-8 fixture in memory");
+	require(!saveEnabled(), "Save disabled for the clean document");
 	command(IDM_FORMAT_UTF_16BE);
 	require(bytes(sel) == selOriginal, "selecting UTF-16 BE never rewrites the in-memory text");
+	require(diskBytes("utf8-select.txt") == selOriginal, "the selection itself never writes to disk");
+	require(saveEnabled(), "Save enabled through the encoding dirtiness — SCI_GETMODIFY alone would not show it");
 	command(IDM_FILE_SAVE);
 	require(diskBytes("utf8-select.txt") == utf16(selOriginal, false), "UTF-16BE selection save: FE FF BOM, cyrillic/emoji/NUL exact");
 	require(!sel->send(SCI_GETMODIFY), "selection save leaves the document clean");
+	require(!saveEnabled(), "Save disabled again after the save");
 
 	command(IDM_FILE_NEW);
 	auto *doc = editor(main->currentWidget());
@@ -425,6 +460,7 @@ void stageEncodings()
 
 	const QByteArray cr = mixedContentCr();
 	command(IDM_FORMAT_TOMAC);
+	require(doc->send(SCI_GETEOLMODE) == SC_EOL_CR, "EOL mode follows the CR conversion");
 	require(bytes(doc) == cr, "exact CR bytes");
 	// A real save of the CR spelling — in addition to the CRLF one — then undo
 	// keeps walking the same history chain.
@@ -464,17 +500,44 @@ void stageVerify()
 	{
 		const QString name = names(main).at(i);
 		QByteArray expect;
+		int eol = -1, encodingCommand = 0;
 		if (name == "crlf-out.txt" || name == "utf16le-out.txt" || name == "utf16be-out.txt")
+		{
 			expect = crlf;
+			eol = SC_EOL_CRLF;
+		}
 		else if (name == "cr-out.txt")
+		{
 			expect = mixedContentCr();
+			eol = SC_EOL_CR;
+		}
 		else if (name == "utf8-select.txt")
+		{
 			expect = selectContent();
+			eol = SC_EOL_LF;
+		}
 		else
 			qFatal("Data safety [verify]: unexpected file %s", qPrintable(name));
+		if (name == "utf16le-out.txt")
+			encodingCommand = IDM_FORMAT_UTF_16LE;
+		else if (name == "utf16be-out.txt" || name == "utf8-select.txt")
+			encodingCommand = IDM_FORMAT_UTF_16BE;
+		else
+			encodingCommand = IDM_FORMAT_AS_UTF_8;
 		auto *doc = editor(main->widget(i));
 		require(doc && bytes(doc) == expect, qPrintable("reopened file decodes losslessly: " + name));
 		require(doc && !doc->send(SCI_GETMODIFY), "reopened file is clean");
+		require(doc->send(SCI_GETEOLMODE) == eol, qPrintable("reopened EOL mode matches the saved spelling: " + name));
+		// The real encoding shows through the encoding menu checkmark of the
+		// active document — SCI_GETCODEPAGE is only the internal UTF-8 mirror.
+		main->setCurrentIndex(i);
+		QApplication::processEvents();
+		for (int id : {IDM_FORMAT_AS_UTF_8, IDM_FORMAT_UTF_8, IDM_FORMAT_UTF_16LE, IDM_FORMAT_UTF_16BE})
+		{
+			const bool checked = actionById(id)->isChecked();
+			require(checked == (id == encodingCommand), qPrintable("encoding menu checkmark matches the file spelling: " + name));
+		}
+		require(!saveEnabled(), qPrintable("Save disabled for the clean reopened document: " + name));
 	}
 	std::puts("PASS encodings-verify: UTF16LE/BE conversion saves, UTF16BE selection save and CR/CRLF files re-read losslessly");
 }

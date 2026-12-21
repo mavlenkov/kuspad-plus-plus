@@ -133,9 +133,9 @@
 | Буфер обмена | clipboard-history.cpp — история и вставка из панели |
 | Панель «Таблица символов ASCII» | character-panel.cpp — шесть столбцов nativeLang, строки 0..255, Enter/двойной щелчок, два шага Undo с выделением, NUL, &amp;, read-only, Windows-1251 и отказ непредставимой записи |
 | Поиск и замена | find-in-files.py, replace-in-files.py, mark-dialog.cpp, mark-styles.cpp — включая пакетную замену с отменой; search-extras.cpp — инкрементальный поиск, поиск символов в диапазоне 0–255 с NUL, Change History (навигация, undo/redo, обе области, очистка без потери dirty) |
-| Кодировки и концы строк | encodings.cpp, file-language.cpp, sessions.py (CP932/CP950 по байтам), documents.cpp (EOL) |
+| Кодировки и концы строк | encodings.cpp, file-language.cpp, sessions.py (CP932/CP950 по байтам), documents.cpp (EOL), data-safety.cpp — Convert/выбор UTF-16 LE/BE с реальными сохранениями по BOM и байтам, CR/CRLF с NUL и повторным чтением пяти файлов |
 | Языки Lexilla | languages.cpp — выбор языка меняет подсветку и сохраняется |
-| Вкладки и две области | tab-context.cpp, split-views.py, pinned-tabs.cpp, windows-dialog.cpp |
+| Вкладки и две области | tab-context.cpp, split-views.py, pinned-tabs.cpp, windows-dialog.cpp, data-safety.cpp — Close All Unchanged/To Right настоящими командами: промпты, отмена без отката, клон, Undo; Set/Clear Read-Only for All в обеих областях |
 | Панель «Папка как Проект» | workspace.py — корни, контекстные команды, терминал/PowerShell |
 | Проект-панели | project-panel.py — XML-области, команды редактирования, сохранение копии |
 | Панель «Карта документа» | document-map.cpp — миниатюра общего документа, клик/перетаскивание и колесо прокручивают редактор, обратная синхронизация зоны, клон в двух областях, сохранность выделения/Undo/байтов, восстановление после перезапуска в EN/RU |
