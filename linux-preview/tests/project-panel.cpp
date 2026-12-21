@@ -1301,6 +1301,119 @@ void exerciseWorkspaceRace(QMainWindow &window)
 	closeWindow(window);
 }
 
+// Stage 94: the file-path relocalizer dialog reads its caption and buttons
+// from the catalog at dialog time. Verified through the real QAction of the
+// file menu and the true modal dialog: the localized strings, cancel keeping
+// the XML/dirty/path untouched, accept changing the node, Enter/Esc behaviour
+// and a cyrillic path round-trip through save and reload — the files on disk
+// are never touched by the dialog.
+void exerciseFileRelocalizer(QMainWindow &window)
+{
+	auto &first = panel(window, 1);
+	command(window, IDM_VIEW_PROJECT_PANEL_1).trigger();
+	QApplication::processEvents();
+	check(first.openWorkspace(absolute("relocalize.xml"), true), "fixture workspace loaded");
+	check(!first.isDirty(), "clean after loading");
+	const QByteArray xmlBefore = bytes("relocalize.xml");
+	const QByteArray sourceBefore = bytes("переезд.rs");
+	check(!sourceBefore.isEmpty(), "source file seeded");
+	auto *project = first.tree()->root()->child(0);
+	check(project && project->childCount() > 0, "fixture has nodes");
+	QTreeWidgetItem *fileNode = nullptr;
+	for (int child = 0; child < project->childCount(); ++child)
+		if (ProjectTree::kind(project->child(child)) == ProjectTree::File)
+			fileNode = project->child(child);
+	check(fileNode, "fixture has a file node");
+	const QString originalPath = fileNode->data(0, ProjectTree::PathRole).toString();
+	check(originalPath.contains(QStringLiteral("переезд.rs")), "file node carries the seeded path");
+	first.tree()->setCurrentItem(fileNode);
+
+	auto *fileMenu = first.findChild<QMenu *>(QStringLiteral("projectFileMenu"));
+	check(fileMenu, "file menu exists");
+	QAction *modify = nullptr;
+	for (auto *action : fileMenu->actions())
+		if (action->data().toInt() == IDM_PROJECT_MODIFYFILEPATH)
+			modify = action;
+	check(modify, "the modify-file-path QAction exists in the file menu");
+
+	const auto title = localized("Modify File Path", "Изменить Путь Файла");
+	const auto okText = localized("OK", "О&К"), cancelText = localized("Cancel", "&Отмена");
+	const auto inspect = [&](QDialog &dialog, QPushButton *&ok, QPushButton *&cancel) {
+		check(dialog.objectName() == QStringLiteral("projectFileRelocalizer"), "relocalizer object name");
+		check(dialog.windowTitle() == title, "dialog caption is the localized menu caption of the command");
+		QList<QPushButton *> buttons = dialog.findChildren<QPushButton *>();
+		ok = cancel = nullptr;
+		for (auto *button : buttons)
+		{
+			if (button->text() == okText)
+				ok = button;
+			if (button->text() == cancelText)
+				cancel = button;
+		}
+		check(ok && cancel, "both buttons carry the localized common captions");
+		check(buttons.size() == 2, "exactly the two buttons");
+		check(ok->isDefault(), "OK stays the default button — Enter accepts");
+	};
+
+	// Cancel through a real Escape: the XML bytes, the dirty flag and the
+	// node path are exactly as before, the dialog never touches the disk.
+	bool cancelChecked = false;
+	QTimer::singleShot(0, [&cancelChecked, &inspect] {
+		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		check(dialog, "relocalizer modal appears for the cancel round");
+		QPushButton *ok = nullptr, *cancel = nullptr;
+		inspect(*dialog, ok, cancel);
+		key(*dialog, Qt::Key_Escape);
+		cancelChecked = true;
+	});
+	modify->trigger();
+	QApplication::processEvents();
+	waitFor([&] { return cancelChecked; }, "cancel round drove the dialog");
+	check(fileNode->data(0, ProjectTree::PathRole).toString() == originalPath, "cancel keeps the node path");
+	check(!first.isDirty(), "cancel keeps the dirty flag");
+	check(bytes("relocalize.xml") == xmlBefore, "cancel keeps the XML byte for byte");
+
+	// Accept through a real Return on the line edit: the node retargets to the
+	// typed cyrillic path, the workspace goes dirty — and the disk files stay.
+	bool acceptChecked = false;
+	const QString target = absolute(QStringLiteral("перенесённый.rs"));
+	QTimer::singleShot(0, [&acceptChecked, &inspect, target] {
+		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		check(dialog, "relocalizer modal appears for the accept round");
+		QPushButton *ok = nullptr, *cancel = nullptr;
+		inspect(*dialog, ok, cancel);
+		auto *edit = dialog->findChild<QLineEdit *>(QStringLiteral("projectFilePathEdit"));
+		check(edit, "path edit exists");
+		edit->setText(target);
+		key(*edit, Qt::Key_Return);
+		acceptChecked = true;
+	});
+	modify->trigger();
+	QApplication::processEvents();
+	waitFor([&] { return acceptChecked && fileNode->data(0, ProjectTree::PathRole).toString() == target; }, "accept retargets the node");
+	check(fileNode->text(0) == QStringLiteral("перенесённый.rs"), "node text follows the file name of the new path");
+	check(fileNode->toolTip(0) == target, "node tooltip follows the new path");
+	check(first.isDirty(), "accept marks the workspace dirty");
+	check(bytes("переезд.rs") == sourceBefore, "the original file is never touched");
+	check(bytes("relocalize.xml") == xmlBefore, "the XML is not written before a save");
+
+	// Save writes the cyrillic path, a reload reads it back.
+	check(first.saveWorkspace(), "workspace saves after the retarget");
+	const QByteArray saved = bytes("relocalize.xml");
+	check(saved.contains(QStringLiteral("перенесённый.rs").toUtf8()), "the cyrillic path lands in the XML");
+	check(!saved.contains("ProjectManager"), "no chrome leaks into the data");
+	first.newWorkspace();
+	check(first.openWorkspace(absolute("relocalize.xml"), true), "reload after the save");
+	auto *projectAfter = first.tree()->root()->child(0);
+	QTreeWidgetItem *fileAfter = nullptr;
+	for (int child = 0; child < projectAfter->childCount(); ++child)
+		if (ProjectTree::kind(projectAfter->child(child)) == ProjectTree::File)
+			fileAfter = projectAfter->child(child);
+	check(fileAfter && fileAfter->data(0, ProjectTree::PathRole).toString() == target, "the cyrillic path reads back after reload");
+	check(fileAfter && fileAfter->text(0) == QStringLiteral("перенесённый.rs"), "the node name reads back");
+	closeWindow(window);
+}
+
 void verify()
 {
 	QMainWindow *window = nullptr;
@@ -1335,6 +1448,8 @@ void verify()
 		exerciseWorkspaceExternal(*window);
 	else if (stage == "wsave-race")
 		exerciseWorkspaceRace(*window);
+	else if (stage == "wsrelocalize")
+		exerciseFileRelocalizer(*window);
 	else
 		qFatal("unknown project panel stage %s", stage.constData());
 }

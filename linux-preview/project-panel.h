@@ -1249,15 +1249,18 @@ private:
 			return;
 		QDialog dialog(window());
 		dialog.setObjectName(QStringLiteral("projectFileRelocalizer"));
-		dialog.setWindowTitle(QStringLiteral("Change file full path name"));
+		// The dialog caption is the menu caption of its command, the buttons
+		// the common catalog pair — all resolved at dialog time, so a language
+		// switch after the panel's creation is picked up by the next opening.
+		dialog.setWindowTitle(menuLabel(IDM_PROJECT_MODIFYFILEPATH));
 		auto *layout = new QVBoxLayout(&dialog);
 		auto *edit = new QLineEdit(ProjectTree::path(item), &dialog);
 		edit->setObjectName(QStringLiteral("projectFilePathEdit"));
 		layout->addWidget(edit);
 		auto *buttons = new QHBoxLayout;
 		buttons->addStretch(1);
-		auto *ok = new QPushButton(QStringLiteral("OK"), &dialog);
-		auto *cancel = new QPushButton(QStringLiteral("Cancel"), &dialog);
+		auto *ok = new QPushButton(NppUiLanguage::misc("common-ok", QStringLiteral("OK")), &dialog);
+		auto *cancel = new QPushButton(NppUiLanguage::misc("common-cancel", QStringLiteral("Cancel")), &dialog);
 		ok->setDefault(true);
 		buttons->addWidget(ok);
 		buttons->addWidget(cancel);

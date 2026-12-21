@@ -62,6 +62,22 @@ def exercise(root, env):
     # a path separator or wildcard is no extension at all and disables the
     # feature in the ini read, the filter, the suffix and the matching alike —
     # the KFileWidget acceptance wrote "wrong" through x/../wrong before this.
+    # Stage 94: the file-path relocalizer dialog in both languages — real
+    # QAction of the file menu, modal dialog, cancel/accept with Enter/Esc,
+    # cyrillic path round-trip through save and reload; the source file's
+    # bytes must survive untouched.
+    for language in ("english", "russian"):
+        relocalize = Profile(root / ("wsrelocalize-" + language), env)
+        use_workspace_extension(relocalize)
+        relocalize.env["NPP_UI_LANGUAGE"] = language
+        (relocalize.directory / "переезд.rs").write_text("исходный файл не трогать\n", encoding="utf-8")
+        workspace(relocalize.directory / "relocalize.xml", "Проект путей", ["переезд.rs"])
+        relocalize.run("wsrelocalize", "-nosession")
+        xml_bytes = (relocalize.directory / "relocalize.xml").read_bytes()
+        assert "перенесённый.rs".encode() in xml_bytes, "cyrillic path in the saved XML"
+        assert (relocalize.directory / "переезд.rs").read_text(encoding="utf-8") == "исходный файл не трогать\n", "source file untouched"
+        print(f"PASS {language}: file-path relocalizer dialog localization, cancel/accept and cyrillic round-trip", flush=True)
+
     save = Profile(root / "wsave-invalid", env)
     use_workspace_extension(save, "x/../wrong")
     workspace(save.directory / "панель-1.xml", "Проект сохранения", ["файл.rs"])
