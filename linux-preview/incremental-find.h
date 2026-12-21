@@ -263,10 +263,13 @@ public:
 		_matchCase->setText(NppUiLanguage::dialog("IncrementalFind", 1685, QStringLiteral("Match case")));
 		_highlightAll->setText(NppUiLanguage::dialog("IncrementalFind", 1690, QStringLiteral("Highlight all")));
 		_count->setText(NppUiLanguage::dialog("IncrementalFind", 1691, QStringLiteral("Count")));
-		_previous->setToolTip(NppUiLanguage::menu("Commands", QString::number(43010), QStringLiteral("Find Previous")));
-		_previous->setAccessibleName(NppUiLanguage::menu("Commands", QString::number(43010), QStringLiteral("Find Previous")));
-		_next->setToolTip(NppUiLanguage::menu("Commands", QString::number(43002), QStringLiteral("Find Next")));
-		_next->setAccessibleName(NppUiLanguage::menu("Commands", QString::number(43002), QStringLiteral("Find Next")));
+		// plainCaption of the menu caption: the mnemonic marker of the Commands
+		// catalog ("Find &Next", "&Weitersuchen") is a menu accelerator, never a
+		// literal character of the tooltip or the accessible name.
+		_previous->setToolTip(NppUiLanguage::plainCaption(NppUiLanguage::menu("Commands", QString::number(43010), QStringLiteral("Find Previous"))));
+		_previous->setAccessibleName(NppUiLanguage::plainCaption(NppUiLanguage::menu("Commands", QString::number(43010), QStringLiteral("Find Previous"))));
+		_next->setToolTip(NppUiLanguage::plainCaption(NppUiLanguage::menu("Commands", QString::number(43002), QStringLiteral("Find Next"))));
+		_next->setAccessibleName(NppUiLanguage::plainCaption(NppUiLanguage::menu("Commands", QString::number(43002), QStringLiteral("Find Next"))));
 	}
 
 	// Opening the bar seeds it with the current selection exactly like the native dialog.

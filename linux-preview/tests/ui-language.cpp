@@ -345,8 +345,8 @@ void verify(QMainWindow &window, const Labels &labels)
 			check(findDialog->windowTitle() == QStringLiteral("Suchen und ersetzen"), "DE title attribute wins on the open dialog");
 			check(stage90->bar->findChild<QLabel *>(QStringLiteral("incrementalLabel"))->text() == QStringLiteral("Suchen:"), "bar label in German on the visible switch");
 			check(NppUiLanguage::plainCaption(stage90->bar->findChild<QCheckBox *>(QStringLiteral("incrementalMatchCase"))->text()) == QStringLiteral("Groß-/Kleinschreibung"), "bar checkbox in German");
-			check(NppUiLanguage::plainCaption(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalNext"))->toolTip()) == QStringLiteral("Weitersuchen"), "bar next tooltip from Commands 43002 in German");
-			check(NppUiLanguage::plainCaption(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalPrevious"))->toolTip()) == QStringLiteral("Finde vorherige"), "bar previous tooltip from Commands 43010 in German");
+			check(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalNext"))->toolTip() == QStringLiteral("Weitersuchen"), "bar next tooltip exact in German — no mnemonic literal");
+			check(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalPrevious"))->toolTip() == QStringLiteral("Finde vorherige"), "bar previous tooltip exact in German — no mnemonic literal");
 			check(stage90->findChars->windowTitle() == QStringLiteral("Suche nach Zeichencodes"), "FindCharsInRange back in German on the visible switch");
 			check(stage90->column->windowTitle() == QStringLiteral("Block-Editor"), "Column Editor back in German on the visible switch");
 			check(stage90->column->findChild<QLineEdit *>(QStringLiteral("columnInitial"))->text() == QStringLiteral("15"), "column input survives the intermediate switches");
@@ -705,10 +705,14 @@ void verify(QMainWindow &window, const Labels &labels)
 							// well: bar, range dialog and column editor speak
 							// English again, the tooltips resolve from Commands.
 							check(stage90->bar->findChild<QLabel *>(QStringLiteral("incrementalLabel"))->text() == QLatin1String("Find:"), "bar label back in English");
-							check(NppUiLanguage::plainCaption(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalNext"))->toolTip()) == QLatin1String("Find Next"),
-								"next tooltip back in English from 43002");
-							check(NppUiLanguage::plainCaption(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalPrevious"))->toolTip()) == QLatin1String("Find Previous"),
-								"previous tooltip back in English from 43010");
+							check(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalNext"))->toolTip() == QLatin1String("Find Next"),
+								"next tooltip exact in English — no mnemonic literal");
+							check(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalPrevious"))->toolTip() == QLatin1String("Find Previous"),
+								"previous tooltip exact in English — no mnemonic literal");
+							check(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalNext"))->accessibleName() == QLatin1String("Find Next"),
+								"next accessible name exact in English");
+							check(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalPrevious"))->accessibleName() == QLatin1String("Find Previous"),
+								"previous accessible name exact in English");
 							check(stage90->findChars->windowTitle() == QLatin1String("Find Characters in Range..."), "FindCharsInRange back in English");
 							check(stage90->column->windowTitle() == QLatin1String("Column Editor"), "Column Editor back in English");
 							check(stage90->column->findChild<QLineEdit *>(QStringLiteral("columnIncrement"))->text() == QLatin1String("2"), "column input survives the reverse switch");
