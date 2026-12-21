@@ -791,50 +791,45 @@ void exerciseWorkspaceExternal(QMainWindow &window)
 		check(target.open(QIODevice::WriteOnly) && target.write("confirmed-one") == 13, "overwrite target planted");
 	}
 	auto state = std::make_shared<std::pair<int, QString>>(0, QString());
-	auto *driver = new QTimer(qApp);
-	QObject::connect(driver, &QTimer::timeout, qApp, [state, driver] {
-		auto &phase = state->first;
-		check(phase < 400, "during-confirmation round resolves in bounded time");
-		++phase;
-		if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
-		{
-			if (box->objectName() == QStringLiteral("workspaceOverwriteConfirm") && phase < 300)
-			{
-				// The external interference exactly while the user reads the prompt.
-				QFile target(QStringLiteral("during.nppwsp"));
-				if (!target.open(QIODevice::WriteOnly) || target.write("changed-during-confirm") != 22)
-					qFatal("interference write failed");
-				target.close();
-				phase = 300;
-				for (auto *button : box->buttons())
-					if (box->buttonRole(button) == QMessageBox::AcceptRole)
-					{
-						button->click();
-						return;
-					}
-				qFatal("overwrite confirm misses the accept button");
-			}
-			if (box->objectName() == QStringLiteral("workspaceSaveRefused") && phase >= 300)
-			{
-				state->second = box->text();
-				box->button(QMessageBox::Ok)->click();
-				driver->stop();
-				return;
-			}
-			return;
-		}
-		auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-		if (!chooser || !chooser->isVisible() || phase >= 100)
-			return;
-		auto *edit = chooser->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
-		if (!edit || edit->text().isEmpty())
-			return;
-		phase = 100;
-		chooser->selectNameFilter(NppUiLanguage::port("project.all-files-filter"));
-		typeFileNameKeys(edit, QStringLiteral("during"));
-		QMetaObject::invokeMethod(chooser, "accept", Qt::DirectConnection);
+	// The chooser is driven through the proven stable-prefill machinery; only
+	// the confirmation/refusal pair is answered here. The interference is
+	// written synchronously before the overwrite click — exactly while the
+	// user would be reading the prompt.
+	driveFileDialog({}, true, "during-confirmation copy chooser", [](QFileDialog &dialog, QLineEdit &edit) {
+		dialog.selectNameFilter(NppUiLanguage::port("project.all-files-filter"));
+		typeFileNameKeys(&edit, QStringLiteral("during"));
+		QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+		return true;
 	});
-	driver->start(20);
+	auto confirmed = std::make_shared<bool>(false);
+	auto *driver = new QTimer(qApp);
+	QObject::connect(driver, &QTimer::timeout, qApp, [state, confirmed, driver] {
+		auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+		if (!box)
+			return;
+		if (box->objectName() == QStringLiteral("workspaceOverwriteConfirm") && !*confirmed)
+		{
+			*confirmed = true;
+			QFile target(QStringLiteral("during.nppwsp"));
+			if (!target.open(QIODevice::WriteOnly) || target.write("changed-during-confirm") != 22)
+				qFatal("interference write failed");
+			target.close();
+			for (auto *button : box->buttons())
+				if (box->buttonRole(button) == QMessageBox::AcceptRole)
+				{
+					button->click();
+					return;
+				}
+			qFatal("overwrite confirm misses the accept button");
+		}
+		if (box->objectName() == QStringLiteral("workspaceSaveRefused"))
+		{
+			state->second = box->text();
+			box->button(QMessageBox::Ok)->click();
+			driver->stop();
+		}
+	});
+	driver->start(15);
 	check(!first.saveWorkspaceAs(true), "copy-as refused: the target changed while the confirmation was shown");
 	driver->stop();
 	driver->deleteLater();
@@ -894,8 +889,12 @@ void exerciseWorkspaceRace(QMainWindow &window)
 		QFile victim(QStringLiteral("панель-1.xml"));
 		check(victim.open(QIODevice::WriteOnly | QIODevice::Truncate) && victim.write("<NotepadPlus><Project name=") > 0, "broken xml written");
 	}
+	QString brokenOpenError;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{{}, QMessageBox::Ok, &brokenOpenError}}));
 	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_RELOADWS).trigger();
-	QApplication::processEvents();
+	waitFor([&] { return !brokenOpenError.isEmpty(); }, "the broken-xml reload reports the open failure");
+	check(brokenOpenError.contains(localized("The workspace could not be opened.", "Не удалось открыть рабочую область.")),
+		"the broken file is an open failure, not a missing one: " + brokenOpenError);
 	check(first.tree()->root()->child(0)->text(0) == QString::fromUtf8("Inserted external"), "the previous tree survives the failed reload");
 	check(first.workspaceFilePath() == absolute("панель-1.xml"), "the path survives the failed reload");
 	renameProjectNode(first, QStringLiteral("Tree intact"));
@@ -904,7 +903,7 @@ void exerciseWorkspaceRace(QMainWindow &window)
 	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
 	waitFor([&] { return !brokenRefusal.isEmpty(); }, "save after the failed reload is refused — base not adopted from broken bytes");
 
-		// 2. Save a Copy As onto the workspace file itself: exactly one overwrite
+	// 2. Save a Copy As onto the workspace file itself: exactly one overwrite
 	// confirmation, the write succeeds, the base follows the written bytes —
 	// the path is not switched and the dirty flag is not cleared.
 	check(first.openWorkspace(absolute("собственная.nppwsp"), true), "own-file fixture loaded");
@@ -1035,7 +1034,96 @@ void exerciseWorkspaceRace(QMainWindow &window)
 	check(!QFileInfo::exists(QStringLiteral("висячая-цель.xml")), "the missing target is not created");
 	check(QFileInfo(QStringLiteral("висячая.xml")).isSymLink(), "the dangling symlink itself is untouched");
 
-	// 6. Yes at the close prompt hits the same protection: the refused save
+	// 7. The parse must reach EndDocument: trailing whitespace and comments
+	// are fine, a second document or trailing text is corruption — the reload
+	// fails with the open-failure message, never the "not found" one, and
+	// neither the tree, the draft nor the base is sacrificed.
+	{
+		const QByteArray valid = "<NotepadPlus>\n    <Project name=\"Trailing ok\">\n        <File name=\"t.rs\" />\n    </Project>\n</NotepadPlus>\n<!-- осмысленный комментарий -->  \n  \n";
+		QFile seed(QStringLiteral("хвост.xml"));
+		check(seed.open(QIODevice::WriteOnly) && seed.write(valid) == valid.size(), "trailing-whitespace fixture");
+	}
+	check(first.openWorkspace(absolute("хвост.xml"), true), "trailing whitespace and a comment stay legitimate");
+	check(first.tree()->root()->child(0)->text(0) == QStringLiteral("Trailing ok"), "legitimate trailing content parsed");
+	const QByteArray secondDoc = "<NotepadPlus>\n    <Project name=\"First doc\">\n        <File name=\"a.rs\" />\n    </Project>\n</NotepadPlus>\n<NotepadPlus>\n    <Project name=\"Second doc\">\n    </Project>\n</NotepadPlus>\n";
+	{
+		QFile victim(QStringLiteral("хвост.xml"));
+		check(victim.open(QIODevice::WriteOnly | QIODevice::Truncate) && victim.write(secondDoc) == secondDoc.size(), "second document written");
+	}
+	renameProjectNode(first, QStringLiteral("Draft before corrupt reload"));
+	QString corruptError;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{
+		{{}, QMessageBox::Yes, nullptr},
+		{{}, QMessageBox::Ok, &corruptError}}));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_RELOADWS).trigger();
+	waitFor([&] { return !corruptError.isEmpty(); }, "reload of the two-document file reports the parse failure");
+	check(corruptError.contains(localized("The workspace could not be opened.", "Не удалось открыть рабочую область.")),
+		"the open-failure message, never the not-found one: " + corruptError);
+	check(!corruptError.contains(localized("Cannot find the file to reload", "Не удается найти файл для перезагрузки")),
+		"a corrupt file is never reported as missing");
+	check(first.isDirty() && first.tree()->root()->child(0)->text(0) == QStringLiteral("Draft before corrupt reload"),
+		"the draft and the tree survive the failed reload");
+	check(bytes("хвост.xml") == secondDoc, "the corrupt file is untouched");
+	QString corruptSaveRefusal;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{QStringLiteral("workspaceSaveRefused"), QMessageBox::Ok, &corruptSaveRefusal}}));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !corruptSaveRefusal.isEmpty(); }, "save after the failed corrupt reload is refused — base not adopted");
+	check(bytes("хвост.xml") == secondDoc, "the corrupt bytes survive the refused save");
+	// Trailing non-empty text is corruption exactly like a second document.
+	{
+		const QByteArray texty = "<NotepadPlus>\n    <Project name=\"Text tail\">\n    </Project>\n</NotepadPlus>\nпосторонний текст\n";
+		QFile victim(QStringLiteral("хвост.xml"));
+		check(victim.open(QIODevice::WriteOnly | QIODevice::Truncate) && victim.write(texty) == texty.size(), "trailing text written");
+	}
+	check(!first.openWorkspace(absolute("хвост.xml"), true), "trailing text is rejected");
+	check(first.tree()->root()->child(0)->text(0) == QStringLiteral("Draft before corrupt reload"), "tree still intact after the text rejection");
+
+	// 8. A FIFO is never read: the open fails fast instead of blocking the
+	// panel on a writer that may never come.
+	check(::mkfifo("труба.xml", 0600) == 0, "fifo created");
+	{
+		QElapsedTimer timer;
+		timer.start();
+		check(!first.openWorkspace(absolute("труба.xml"), true), "fifo is never opened as a workspace");
+		check(timer.elapsed() < 2000, "fifo open fails fast, no blocking");
+	}
+
+	// 9. Save As onto a dangling symlink: refusal, the missing target is not
+	// created and the link itself stays a link.
+	QFile::remove(QStringLiteral("цель-saveas.xml"));
+	QFile::remove(QStringLiteral("сломанная.nppwsp"));
+	check(QFile::link(QStringLiteral("цель-saveas.xml"), QStringLiteral("сломанная.nppwsp")), "dangling save-as link created");
+	driveFileDialog({}, true, "save as onto a dangling symlink", [](QFileDialog &dialog, QLineEdit &edit) {
+		typeFileNameKeys(&edit, QString::fromUtf8("сломанная"));
+		QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+		return true;
+	});
+	QString danglingSaveAsRefusal;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{QStringLiteral("workspaceSaveRefused"), QMessageBox::Ok, &danglingSaveAsRefusal}}));
+	check(!first.saveWorkspaceAs(false), "save as onto the dangling symlink is refused");
+	waitFor([&] { return !danglingSaveAsRefusal.isEmpty(); }, "dangling save-as refusal surfaced");
+	check(!QFileInfo::exists(QStringLiteral("цель-saveas.xml")), "the dangling target is not created");
+	check(QFileInfo(QStringLiteral("сломанная.nppwsp")).isSymLink(), "the dangling link itself is untouched");
+
+	// 10. Two consecutive successful saves after the recovery: the base
+	// follows each write, so the second save needs no confirmation either.
+	check(first.openWorkspace(absolute("хвост.xml"), true) == false, "corrupt fixture still rejected");
+	{
+		const QByteArray valid = "<NotepadPlus>\n    <Project name=\"Recovered twice\">\n        <File name=\"r.rs\" />\n    </Project>\n</NotepadPlus>\n";
+		QFile seed(QStringLiteral("хвост.xml"));
+		check(seed.open(QIODevice::WriteOnly | QIODevice::Truncate) && seed.write(valid) == valid.size(), "recovery fixture reseeded");
+	}
+	check(first.openWorkspace(absolute("хвост.xml"), true), "recovery fixture loads");
+	renameProjectNode(first, QStringLiteral("First write"));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !first.isDirty(); }, "first consecutive save succeeds");
+	check(bytes("хвост.xml").contains("First write"), "first write landed");
+	renameProjectNode(first, QStringLiteral("Second write"));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !first.isDirty(); }, "second consecutive save succeeds without any confirmation");
+	check(bytes("хвост.xml").contains("Second write"), "second write landed");
+
+		// 6. Yes at the close prompt hits the same protection: the refused save
 	// aborts the close and the window — with the draft — survives.
 	check(first.openWorkspace(absolute("закрытие.xml"), true), "close fixture loaded");
 	const QByteArray closeExternal = "<NotepadPlus>\n    <Project name=\"Close external\">\n        <File name=\"c.rs\" />\n    </Project>\n</NotepadPlus>\n";

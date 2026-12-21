@@ -235,19 +235,32 @@ public:
 			if (!saveWorkspaceRequest())
 				return true;
 		}
-		QFile input(path);
-		if (!input.open(QIODevice::ReadOnly))
+		// Only a regular file is ever read: opening a FIFO would block the panel
+		// on a writer that may never come, and a device could feed the reader
+		// without end. O_NONBLOCK plus the S_ISREG check before any byte is read —
+		// the same discipline as file-status.h.
+		const int rawFd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+		if (rawFd < 0)
 			return false;
+		QFile input;
+		if (!input.open(rawFd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle))
+		{
+			::close(rawFd);
+			return false;
+		}
 		// The candidate is read into memory exactly once: a streaming parse
 		// could mix the bytes of an in-place rewrite happening mid-read, and
 		// anything captured after the parse may describe another file entirely.
 		// The open descriptor pins the inode, so identical stat stamps around
 		// the read prove the snapshot is consistent.
 		struct stat readBefore {}, readAfter {};
-		if (::fstat(input.handle(), &readBefore) != 0)
+		if (::fstat(input.handle(), &readBefore) != 0 || !S_ISREG(readBefore.st_mode))
 			return false;
-		const QByteArray content = input.readAll();
-		if (::fstat(input.handle(), &readAfter) != 0 ||
+		// The read is bounded by the size of the file actually opened — growth
+		// during the read is caught by the stamp comparison right after.
+		const QByteArray content = input.read(static_cast<qint64>(readBefore.st_size) + 1);
+		if (input.error() != QFileDevice::NoError || ::fstat(input.handle(), &readAfter) != 0 ||
+			readAfter.st_size != readBefore.st_size || content.size() != readBefore.st_size ||
 			NppFileStatus::stampFromStat(readBefore) != NppFileStatus::stampFromStat(readAfter))
 			return false;
 		// The overwrite base is the revision of exactly these parsed bytes —
@@ -272,6 +285,20 @@ public:
 			}
 			else
 				document.skipCurrentElement();
+		}
+		// The document must end with the root element: a second document or any
+		// non-whitespace text after </NotepadPlus> is corruption the original
+		// silently accepts — and the next save would destroy it. Trailing
+		// whitespace and comments stay legitimate.
+		while (!document.atEnd())
+		{
+			const auto token = document.readNext();
+			if (token == QXmlStreamReader::StartElement)
+				document.raiseError();
+			else if (token == QXmlStreamReader::Characters && !document.text().trimmed().isEmpty())
+				document.raiseError();
+			if (document.hasError())
+				break;
 		}
 		if (document.hasError() || projects.isEmpty())
 		{
@@ -763,8 +790,18 @@ private:
 		// A retargeted symlink must not redirect the write into a foreign file.
 		if (QFileInfo(path).canonicalFilePath() != expected.canonical)
 			return TargetVerdict::Changed;
-		QString known = expected.revision;
-		return NppFileStatus::matchesRevision(path, disk, known) ? TargetVerdict::Ok : TargetVerdict::Changed;
+		// Stricter than NppFileStatus::matchesRevision on purpose: the stamp
+		// fast-path there trusts metadata alone, and a base without a digest
+		// would pass a same-stamp state unchecked. Here a Present target is
+		// proven by content hash every time, and a missing digest in either
+		// the base or the fresh observation is uncertainty — a refusal.
+		const QString knownDigest = expected.revision.section(':', 7);
+		if (knownDigest.isEmpty())
+			return TargetVerdict::Changed;
+		const QString observed = NppFileStatus::revision(path, disk);
+		if (observed.isEmpty() || observed.section(':', 7) != knownDigest)
+			return TargetVerdict::Changed;
+		return TargetVerdict::Ok;
 	}
 
 	bool refuseSave(const QString &target, TargetVerdict verdict)
@@ -1043,8 +1080,14 @@ private:
 					if (answer != QMessageBox::Yes)
 						return;
 				}
+				// ProjectPanelReloadError of the original is only "cannot find
+				// the file" — a present but unreadable or corrupt workspace is
+				// an open failure, whose message says exactly that.
 				if (!_workspaceFilePath.isEmpty() && QFileInfo(_workspaceFilePath).isFile())
-					openWorkspace(_workspaceFilePath, true);
+				{
+					if (!openWorkspace(_workspaceFilePath, true))
+						showMessage("ProjectPanelOpenFailed", {}, QMessageBox::Ok);
+				}
 				else
 					showMessage("ProjectPanelReloadError", {}, QMessageBox::Ok);
 				break;
