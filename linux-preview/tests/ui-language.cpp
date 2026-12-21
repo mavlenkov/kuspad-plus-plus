@@ -202,10 +202,91 @@ QByteArray fileBytes(const QString &path)
 	return file.readAll();
 }
 
+// Document-list inspection shared by the panel checks and the save
+// checkpoint of the chain.
+QStringList dlSnapshot(QTreeWidget *dlTree)
+{
+	QStringList rows;
+	std::function<void(QTreeWidgetItem *)> walk = [&](QTreeWidgetItem *item) {
+		if (!item)
+			return;
+		if (item->type() == QTreeWidgetItem::UserType)
+			rows << item->text(0) + QLatin1Char('\x1f') + item->text(1) + QLatin1Char('\x1f') + item->text(2);
+		for (int child = 0; child < item->childCount(); ++child)
+			walk(item->child(child));
+	};
+	for (int top = 0; top < dlTree->topLevelItemCount(); ++top)
+		walk(dlTree->topLevelItem(top));
+	return rows;
+}
+
+QList<QTreeWidgetItem *> dlGroups(QTreeWidget *dlTree)
+{
+	QList<QTreeWidgetItem *> list;
+	for (int top = 0; top < dlTree->topLevelItemCount(); ++top)
+		if (dlTree->topLevelItem(top)->type() != QTreeWidgetItem::UserType)
+			list << dlTree->topLevelItem(top);
+	return list;
+}
+
+QList<bool> dlExpansionShape(QTreeWidget *dlTree)
+{
+	QList<bool> shape;
+	for (auto *group : dlGroups(dlTree))
+		shape << group->isExpanded();
+	return shape;
+}
+
+QTreeWidgetItem *dlSelectedRow(QTreeWidget *dlTree)
+{
+	for (auto *item : dlTree->selectedItems())
+		if (item->type() == QTreeWidgetItem::UserType)
+			return item;
+	return nullptr;
+}
+
+// The observed user state of the document list. Captured once at the baseline
+// of the chain, verified at every language switch, and re-captured exactly
+// once — at the chain's own save, the single legitimate rebuild point, whose
+// effect the save checkpoint pins down before the re-capture.
+struct DoclistState
+{
+	bool captured = false;
+	QWidget *selectedPage = nullptr;
+	QStringList rows;
+	QList<bool> expansion;
+	bool ext = false, path = false, groupsChecked = false;
+	QTreeWidgetItem *selectedItem = nullptr;
+	QList<QTreeWidgetItem *> groupItems;
+};
+static DoclistState doclistState;
+
+void doclistCapture(QMainWindow &window, QTreeWidget *dlTree)
+{
+	doclistState.selectedItem = dlSelectedRow(dlTree);
+	doclistState.expansion = dlExpansionShape(dlTree);
+	doclistState.groupItems = dlGroups(dlTree);
+	if (!doclistState.captured)
+	{
+		doclistState.captured = true;
+		doclistState.selectedPage = doclistState.selectedItem ? doclistState.selectedItem->data(0, Qt::UserRole).value<QWidget *>() : nullptr;
+		doclistState.rows = dlSnapshot(dlTree);
+		for (auto *action : window.findChildren<QAction *>())
+		{
+			if (action->objectName() == QLatin1String("documentListExtension"))
+				doclistState.ext = action->isChecked();
+			if (action->objectName() == QLatin1String("documentListPath"))
+				doclistState.path = action->isChecked();
+			if (action->objectName() == QLatin1String("documentListGroups"))
+				doclistState.groupsChecked = action->isChecked();
+		}
+	}
+}
+
 // Every caption of the side-panel chrome in the given language, plus the data
 // rules: the root of the loaded workspace is its file name, the renamed node
 // keeps the typed text, panels hidden since startup retranslate too.
-void panelsCheck(QMainWindow &window, const PanelExpect &expect, const char *when, bool skipPointers = false)
+void panelsCheck(QMainWindow &window, const PanelExpect &expect, const char *when)
 {
 	const auto fail = [when](const char *what) {
 		qFatal("Interface language: panels %s — %s", when, what);
@@ -287,140 +368,77 @@ void panelsCheck(QMainWindow &window, const PanelExpect &expect, const char *whe
 	// language — every existing group must re-read it in the new language
 	// without a rebuild. At least one group exists: grouping is on and the
 	// probe has a named document in the single view.
-	int groups = 0;
-	for (int top = 0; top < dlTree->topLevelItemCount(); ++top)
+	// Stage 93b: the suffix is not a free choice between " 1" and " 2" — the
+	// group's own rows carry their view in the UserRole+1 column data, and the
+	// accessible text must end with exactly that view's number. Both views of
+	// the port are present in this probe, and both are verified.
+	bool viewSeen[2] = {false, false};
+	for (auto *item : dlGroups(dlTree))
 	{
-		auto *item = dlTree->topLevelItem(top);
-		if (item->type() == QTreeWidgetItem::UserType)
-			continue;
-		++groups;
-		const QString accessible = item->data(0, Qt::AccessibleTextRole).toString();
-		if (accessible != QString::fromUtf8(expect.dlGroups) + QStringLiteral(" 1")
-			&& accessible != QString::fromUtf8(expect.dlGroups) + QStringLiteral(" 2"))
-			fail("group accessible text retranslates");
+		if (item->childCount() == 0)
+			fail("every group holds rows in this probe");
+		auto *child = item->child(0);
+		if (!child || child->type() != QTreeWidgetItem::UserType)
+			fail("group children are document rows");
+		const int view = child->data(0, Qt::UserRole + 1).toInt();
+		if (view != 0 && view != 1)
+			fail("the row carries its view");
+		viewSeen[view] = true;
+		const QString exact = QString::fromUtf8(expect.dlGroups) + QLatin1Char(' ') + QString::number(view + 1);
+		if (item->data(0, Qt::AccessibleTextRole).toString() != exact)
+			fail("group accessible text matches the exact view suffix");
+		for (int row = 1; row < item->childCount(); ++row)
+			if (item->child(row)->data(0, Qt::UserRole + 1).toInt() != view)
+				fail("one group holds rows of a single view");
 	}
-	if (groups == 0)
-		fail("at least one document list group exists");
+	if (!viewSeen[0] || !viewSeen[1])
+		fail("both views are present as groups");
 	// User state never moves across a switch — the requirement of the stage:
 	// selection, the option filters, the grouping and the data survive. The
-	// comparison is logical (the page of the selected row, the row texts, the
-	// per-group expansion) because a LEGITIMATE rebuild — the document save of
-	// the chain — recreates the items while preserving exactly this state.
-	// On top of it, item pointers are compared per interval: every interval
-	// without document operations in between must keep the very same items —
-	// the direct evidence that retranslating never rebuilds the tree. The one
-	// interval crossing the chain's save passes skipPointers and only
-	// re-captures for the following intervals.
-	static bool stateCaptured = false;
-	static QWidget *selectedPage = nullptr;
-	static QStringList rowsBaseline;
-	static QList<bool> expansionBaseline;
-	static bool extBaseline = false, pathBaseline = false, groupsCheckedBaseline = false;
-	static QTreeWidgetItem *selectedItemBaseline = nullptr;
-	static QList<QTreeWidgetItem *> groupPointers;
-	const auto snapshot = [&]() {
-		QStringList rows;
-		std::function<void(QTreeWidgetItem *)> walk = [&](QTreeWidgetItem *item) {
-			if (!item)
-				return;
-			if (item->type() == QTreeWidgetItem::UserType)
-				rows << item->text(0) + QLatin1Char('\x1f') + item->text(1) + QLatin1Char('\x1f') + item->text(2);
-			for (int child = 0; child < item->childCount(); ++child)
-				walk(item->child(child));
-		};
-		for (int top = 0; top < dlTree->topLevelItemCount(); ++top)
-			walk(dlTree->topLevelItem(top));
-		return rows;
-	};
-	const auto expansionShape = [&]() {
-		QList<bool> shape;
-		for (int top = 0; top < dlTree->topLevelItemCount(); ++top)
-			if (dlTree->topLevelItem(top)->type() != QTreeWidgetItem::UserType)
-				shape << dlTree->topLevelItem(top)->isExpanded();
-		return shape;
-	};
-	const auto selectedRow = [&]() {
-		for (auto *item : dlTree->selectedItems())
-			if (item->type() == QTreeWidgetItem::UserType)
-				return item;
-		return static_cast<QTreeWidgetItem *>(nullptr);
-	};
-	const auto groupList = [&]() {
-		QList<QTreeWidgetItem *> list;
-		for (int top = 0; top < dlTree->topLevelItemCount(); ++top)
-			if (dlTree->topLevelItem(top)->type() != QTreeWidgetItem::UserType)
-				list << dlTree->topLevelItem(top);
-		return list;
-	};
-	if (!stateCaptured)
+	// logical comparison (page of the selected row, row texts, option flags)
+	// holds across the whole chain, including the chain's own save. The shape
+	// of the collapsed groups and the item pointers are compared per interval
+	// between two checks — they must not change across ANY language switch.
+	// The single exception is not a switch at all: the chain's save rebuilds
+	// the list legitimately, the save checkpoint of the chain pins its exact
+	// effect and re-captures — so no language switch escapes verification.
+	if (!doclistState.captured)
 	{
-		stateCaptured = true;
-		auto *row = selectedRow();
-		if (!row)
+		doclistCapture(window, dlTree);
+		if (!doclistState.selectedItem)
 			fail("a document row is selected at the baseline");
-		selectedPage = row->data(0, Qt::UserRole).value<QWidget *>();
-		if (!selectedPage)
+		if (!doclistState.selectedPage)
 			fail("the selected row carries its page");
-		rowsBaseline = snapshot();
-		expansionBaseline = expansionShape();
-		if (expansionBaseline.isEmpty() || !expansionBaseline.contains(false))
-		{
-			QString detail;
-			for (int top = 0; top < dlTree->topLevelItemCount(); ++top)
-			{
-				auto *item = dlTree->topLevelItem(top);
-				detail += QStringLiteral("[%1 type=%2 exp=%3 ch=%4 text=%5] ").arg(top).arg(item->type()).arg(item->isExpanded()).arg(item->childCount()).arg(item->text(0));
-			}
-			qFatal("Interface language: panels %s — a collapsed group exists at the baseline — %s", when, detail.toUtf8().constData());
-		}
-		for (auto *action : window.findChildren<QAction *>())
-		{
-			if (action->objectName() == QLatin1String("documentListExtension"))
-				extBaseline = action->isChecked();
-			if (action->objectName() == QLatin1String("documentListPath"))
-				pathBaseline = action->isChecked();
-			if (action->objectName() == QLatin1String("documentListGroups"))
-				groupsCheckedBaseline = action->isChecked();
-		}
-		selectedItemBaseline = row;
-		groupPointers = groupList();
+		if (doclistState.expansion.isEmpty() || !doclistState.expansion.contains(false))
+			fail("a collapsed group exists at the baseline");
 	}
 	else
 	{
-		// Logical state — every interval of the chain, even across the save.
-		auto *row = selectedRow();
-		if (!row || row->data(0, Qt::UserRole).value<QWidget *>() != selectedPage)
+		auto *row = dlSelectedRow(dlTree);
+		if (!row || row->data(0, Qt::UserRole).value<QWidget *>() != doclistState.selectedPage)
 			fail("the same document stays selected across the switch");
-		if (snapshot() != rowsBaseline)
+		if (dlSnapshot(dlTree) != doclistState.rows)
 			fail("the rows and their order survive the switch");
-		// The expansion shape is compared per interval like the pointers: the
-		// chain's legitimate save rebuilds the list and expands the group of
-		// the active document — pre-existing rebuild behaviour with its own
-		// dedicated suite, outside this stage. skipPointers marks exactly that
-		// interval; the shape re-captures for the following ones.
-		if (!skipPointers && expansionShape() != expansionBaseline)
-			fail("the collapsed groups stay collapsed across the interval");
-		expansionBaseline = expansionShape();
 		for (auto *action : window.findChildren<QAction *>())
 		{
-			if (action->objectName() == QLatin1String("documentListExtension") && action->isChecked() != extBaseline)
+			if (action->objectName() == QLatin1String("documentListExtension") && action->isChecked() != doclistState.ext)
 				fail("the extension filter survives");
-			if (action->objectName() == QLatin1String("documentListPath") && action->isChecked() != pathBaseline)
+			if (action->objectName() == QLatin1String("documentListPath") && action->isChecked() != doclistState.path)
 				fail("the path filter survives");
-			if (action->objectName() == QLatin1String("documentListGroups") && action->isChecked() != groupsCheckedBaseline)
+			if (action->objectName() == QLatin1String("documentListGroups") && action->isChecked() != doclistState.groupsChecked)
 				fail("the grouping option survives");
 		}
-		// Pointer identity — per interval, skipped only across the chain's
-		// legitimate save rebuild. The capture refreshes at every call.
-		if (!skipPointers)
-		{
-			if (row != selectedItemBaseline)
-				fail("no rebuild across the interval — the selected item is the same object");
-			if (groupList() != groupPointers)
-				fail("no rebuild across the interval — the group items are the same objects");
-		}
-		selectedItemBaseline = row;
-		groupPointers = groupList();
+		// Per-interval strictness: since the previous check (or the save
+		// checkpoint's re-capture) neither the expansion shape nor a single
+		// item object may have changed — the direct evidence that the language
+		// switch itself never rebuilds or rearranges the tree.
+		if (dlExpansionShape(dlTree) != doclistState.expansion)
+			fail("the expansion shape is unchanged across the interval");
+		if (row != doclistState.selectedItem)
+			fail("no rebuild across the interval — the selected item is the same object");
+		if (dlGroups(dlTree) != doclistState.groupItems)
+			fail("no rebuild across the interval — the group items are the same objects");
+		doclistCapture(window, dlTree);
 	}
 
 	auto *charTable = window.findChild<QTreeWidget *>(QStringLiteral("characterPanelTable"));
@@ -1240,8 +1258,58 @@ void verify(QMainWindow &window, const Labels &labels)
 				auto *firstRu = static_cast<ProjectPanel *>(window.findChild<QDockWidget *>(QStringLiteral("projectPanel1")));
 				check(firstRu->isDirty() && firstRu->workspaceFilePath().endsWith(QStringLiteral("panel-ws.nppwsp")), "dirty work and path survive the switches");
 				// Saving writes the file and reports in the new language.
+				// Stage 93b checkpoint, part one: this save is the chain's single
+				// legitimate document-list mutation point — the modified state of
+				// the row changes, the debounced refresh rebuilds the list, and
+				// its selectActive expands the chain of the active row. Capture
+				// the exact pre-save shape to pin the transition down.
+				auto *dlSave = window.findChild<QTreeWidget *>(QStringLiteral("documentListView"));
+				check(dlSave, "document list exists at the save checkpoint");
+				const QList<bool> shapeBeforeSave = dlExpansionShape(dlSave);
+				const QList<QTreeWidgetItem *> itemsBeforeSave = dlGroups(dlSave);
 				command(window, IDM_FILE_SAVE);
 				check(!editor->send(SCI_GETMODIFY), "save after the switch succeeds");
+				// Stage 93b checkpoint, part two: wait for the one legitimate
+				// rebuild (the group items are recreated), then verify exactly
+				// what it may change. Proven mechanism of the stage-93b probe:
+				// setCurrentItem with ClearAndSelect expands the chain of the
+				// item in Qt, the NoUpdate restore does not — so selectActive
+				// expands the collapsed group of the active document and
+				// nothing else. Rows, selection and the other group are
+				// bit-identical, and the re-capture below makes every following
+				// language switch fully verified again — no switch escapes.
+				bool saveRebuild = false;
+				for (int wait = 0; wait < 200 && !saveRebuild; ++wait)
+				{
+					QApplication::processEvents();
+					saveRebuild = dlGroups(dlSave) != itemsBeforeSave;
+					if (!saveRebuild)
+						QThread::msleep(10);
+				}
+				check(saveRebuild, "the save triggers exactly the one legitimate rebuild of the chain");
+				const QList<bool> shapeAfterSave = dlExpansionShape(dlSave);
+				check(shapeAfterSave.size() == shapeBeforeSave.size(), "the same groups exist after the save rebuild");
+				int activeGroup = -1;
+				const auto groupsAfter = dlGroups(dlSave);
+				for (int group = 0; group < groupsAfter.size(); ++group)
+					for (int child = 0; child < groupsAfter[group]->childCount(); ++child)
+						if (groupsAfter[group]->child(child)->data(0, Qt::UserRole).value<QWidget *>() == doclistState.selectedPage)
+							activeGroup = group;
+				check(activeGroup >= 0, "the active document row is inside a group after the rebuild");
+				for (int group = 0; group < shapeAfterSave.size(); ++group)
+				{
+					if (group == activeGroup)
+					{
+						check(!shapeBeforeSave[group], "the active document group was collapsed before the save — the transition is real");
+						check(shapeAfterSave[group], "the save rebuild expands exactly the active document group — the observed Qt mechanism");
+					}
+					else
+						check(shapeAfterSave[group] == shapeBeforeSave[group], "every other group keeps its exact expansion across the save");
+				}
+				check(dlSnapshot(dlSave) == doclistState.rows, "the rows are byte-identical across the save rebuild");
+				auto *rowAfterSave = dlSelectedRow(dlSave);
+				check(rowAfterSave && rowAfterSave->data(0, Qt::UserRole).value<QWidget *>() == doclistState.selectedPage, "the same document stays selected across the save");
+				doclistCapture(window, dlSave);
 				const QString message = window.statusBar()->currentMessage();
 				if (target == "russian")
 				{
@@ -1341,7 +1409,7 @@ void verify(QMainWindow &window, const Labels &labels)
 						check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->isChecked(), "case flag survives the reverse switch");
 						check(stage90->udl->findChild<QTabWidget *>(QStringLiteral("udlTabs"))->currentIndex() == 1, "current UDL tab survives the reverse switch");
 						check(stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"))->currentIndex() == 0, "scratch selection survives the reverse switch");
-						panelsCheck(window, *panelExpect("english"), "back in English on the reverse switch", true);
+						panelsCheck(window, *panelExpect("english"), "back in English on the reverse switch");
 							// Reopened after the hidden switch: visible, English, and
 							// the find history still offers the earlier needle entry.
 							command(window, IDM_SEARCH_GOTOLINE);
