@@ -36,6 +36,7 @@
 #include <QDir>
 #include <QThread>
 #include <cstdio>
+#include <functional>
 
 namespace {
 struct Labels
@@ -121,6 +122,7 @@ struct PanelExpect
 	const char *workspaceTitle, *locate, *collapse, *expand;
 	const char *clipboardTitle;
 	const char *dlTitle, *dlExt, *dlPath, *dlGroups;
+	const char *dlName, *dlClose, *dlCloseOthers, *dlCopyNames, *dlCopyPaths;
 	const char *aiVal, *aiHex, *aiChar, *aiHtmlName, *aiHtmlNumber, *aiHtmlHexNb;
 	const char *flSort, *flReload, *flPrefs, *flInitial;
 	const char *pmWorkspace, *pmEdit, *pmRootStub, *pmNewWs, *pmRename;
@@ -129,16 +131,19 @@ struct PanelExpect
 constexpr PanelExpect panelCases[] = {
 	{"german", "Ordner als Arbeitsbereich", "Aktuelle Datei lokalisieren", "Alle Ordner einklappen", "Alle Ordner ausklappen",
 		"Zwischenablage", "Dokumentenliste", "Erw.", "Pfad", "Nach Ansicht gruppieren",
+		"Name", "Ausgewählte schließen", "Andere schließen", "Ausgewählte Dateinamen kopieren", "Ausgewählte Dateipfade kopieren",
 		"Dezimal", "Hexadezimal", "Zeichen", "HTML Name", "HTML Dezimal", "HTML Hexadezimal",
 		"Sortieren", "Aktualisieren", "Einstellungen", "Funktionen standardmäßig nach Namen sortieren",
 		"Arbeitsbereich", "Bearbeiten", "Arbeitsbereich", "Neuer Arbeitsbereich", "Umbenennen"},
 	{"russian", "Папка как Проект", "Выбрать текущий файл", "Свернуть все папки", "Развернуть все папки",
 		"История Буфера", "Список Файлов", "Расш.", "Путь", "Сгруппир. по Виду",
+		"Имя", "Закрыть Выделенные", "Закрыть Другие", "Копировать Имена выделенных", "Копировать Пути выделенных",
 		"Dec", "Hex", "Символ", "HTML Имя", "HTML Десятичная", "HTML Шестнадцат.",
 		"Упорядочить", "Обновить", "Настройки", "Сортировать функции по Имени",
 		"Проект", "Правка", "Рабочая область", "Новый проект", "Переименовать"},
 	{"english", "Folder as Workspace", "Locate current file", "Fold all", "Unfold all",
 		"Clipboard History", "Document List", "Ext.", "Path", "Group by View",
+		"Name", "Close Selected", "Close Others", "Copy Selected Names", "Copy Selected Pathnames",
 		"Value", "Hex", "Character", "HTML Name", "HTML Decimal", "HTML Hexadecimal",
 		"Sort", "Reload", "Preferences", "Sort functions (A to Z) by default",
 		"Workspace", "Edit", "Workspace", "New Workspace", "Rename"},
@@ -200,7 +205,7 @@ QByteArray fileBytes(const QString &path)
 // Every caption of the side-panel chrome in the given language, plus the data
 // rules: the root of the loaded workspace is its file name, the renamed node
 // keeps the typed text, panels hidden since startup retranslate too.
-void panelsCheck(QMainWindow &window, const PanelExpect &expect, const char *when)
+void panelsCheck(QMainWindow &window, const PanelExpect &expect, const char *when, bool skipPointers = false)
 {
 	const auto fail = [when](const char *what) {
 		qFatal("Interface language: panels %s — %s", when, what);
@@ -256,6 +261,167 @@ void panelsCheck(QMainWindow &window, const PanelExpect &expect, const char *whe
 	optionCheck("documentListGroups", expect.dlGroups);
 	if (dlTree->accessibleName() != QString::fromUtf8(expect.dlTitle))
 		fail("document list accessible name");
+	// Stage 93a: the first column header, the four selection-menu commands and
+	// the accessible text of every existing group node re-read in place.
+	if (dlTree->headerItem()->text(0) != QString::fromUtf8(expect.dlName))
+		fail("document list first column header");
+	auto *selectionMenu = window.findChild<QMenu *>(QStringLiteral("documentListSelectionMenu"));
+	if (!selectionMenu)
+		fail("document list selection menu exists");
+	const struct { int id; const char *text; } selectionCases[] = {
+		{43501, expect.dlClose}, {43502, expect.dlCloseOthers}, {43503, expect.dlCopyNames}, {43504, expect.dlCopyPaths}};
+	for (const auto &entry : selectionCases)
+	{
+		bool found = false;
+		for (auto *action : selectionMenu->actions())
+			if (action->data().toInt() == entry.id)
+			{
+				found = true;
+				if (action->text() != QString::fromUtf8(entry.text))
+					fail("selection menu command caption");
+			}
+		if (!found)
+			fail("selection menu command missing");
+	}
+	// Group nodes carry the localized accessible text of their creation
+	// language — every existing group must re-read it in the new language
+	// without a rebuild. At least one group exists: grouping is on and the
+	// probe has a named document in the single view.
+	int groups = 0;
+	for (int top = 0; top < dlTree->topLevelItemCount(); ++top)
+	{
+		auto *item = dlTree->topLevelItem(top);
+		if (item->type() == QTreeWidgetItem::UserType)
+			continue;
+		++groups;
+		const QString accessible = item->data(0, Qt::AccessibleTextRole).toString();
+		if (accessible != QString::fromUtf8(expect.dlGroups) + QStringLiteral(" 1")
+			&& accessible != QString::fromUtf8(expect.dlGroups) + QStringLiteral(" 2"))
+			fail("group accessible text retranslates");
+	}
+	if (groups == 0)
+		fail("at least one document list group exists");
+	// User state never moves across a switch — the requirement of the stage:
+	// selection, the option filters, the grouping and the data survive. The
+	// comparison is logical (the page of the selected row, the row texts, the
+	// per-group expansion) because a LEGITIMATE rebuild — the document save of
+	// the chain — recreates the items while preserving exactly this state.
+	// On top of it, item pointers are compared per interval: every interval
+	// without document operations in between must keep the very same items —
+	// the direct evidence that retranslating never rebuilds the tree. The one
+	// interval crossing the chain's save passes skipPointers and only
+	// re-captures for the following intervals.
+	static bool stateCaptured = false;
+	static QWidget *selectedPage = nullptr;
+	static QStringList rowsBaseline;
+	static QList<bool> expansionBaseline;
+	static bool extBaseline = false, pathBaseline = false, groupsCheckedBaseline = false;
+	static QTreeWidgetItem *selectedItemBaseline = nullptr;
+	static QList<QTreeWidgetItem *> groupPointers;
+	const auto snapshot = [&]() {
+		QStringList rows;
+		std::function<void(QTreeWidgetItem *)> walk = [&](QTreeWidgetItem *item) {
+			if (!item)
+				return;
+			if (item->type() == QTreeWidgetItem::UserType)
+				rows << item->text(0) + QLatin1Char('\x1f') + item->text(1) + QLatin1Char('\x1f') + item->text(2);
+			for (int child = 0; child < item->childCount(); ++child)
+				walk(item->child(child));
+		};
+		for (int top = 0; top < dlTree->topLevelItemCount(); ++top)
+			walk(dlTree->topLevelItem(top));
+		return rows;
+	};
+	const auto expansionShape = [&]() {
+		QList<bool> shape;
+		for (int top = 0; top < dlTree->topLevelItemCount(); ++top)
+			if (dlTree->topLevelItem(top)->type() != QTreeWidgetItem::UserType)
+				shape << dlTree->topLevelItem(top)->isExpanded();
+		return shape;
+	};
+	const auto selectedRow = [&]() {
+		for (auto *item : dlTree->selectedItems())
+			if (item->type() == QTreeWidgetItem::UserType)
+				return item;
+		return static_cast<QTreeWidgetItem *>(nullptr);
+	};
+	const auto groupList = [&]() {
+		QList<QTreeWidgetItem *> list;
+		for (int top = 0; top < dlTree->topLevelItemCount(); ++top)
+			if (dlTree->topLevelItem(top)->type() != QTreeWidgetItem::UserType)
+				list << dlTree->topLevelItem(top);
+		return list;
+	};
+	if (!stateCaptured)
+	{
+		stateCaptured = true;
+		auto *row = selectedRow();
+		if (!row)
+			fail("a document row is selected at the baseline");
+		selectedPage = row->data(0, Qt::UserRole).value<QWidget *>();
+		if (!selectedPage)
+			fail("the selected row carries its page");
+		rowsBaseline = snapshot();
+		expansionBaseline = expansionShape();
+		if (expansionBaseline.isEmpty() || !expansionBaseline.contains(false))
+		{
+			QString detail;
+			for (int top = 0; top < dlTree->topLevelItemCount(); ++top)
+			{
+				auto *item = dlTree->topLevelItem(top);
+				detail += QStringLiteral("[%1 type=%2 exp=%3 ch=%4 text=%5] ").arg(top).arg(item->type()).arg(item->isExpanded()).arg(item->childCount()).arg(item->text(0));
+			}
+			qFatal("Interface language: panels %s — a collapsed group exists at the baseline — %s", when, detail.toUtf8().constData());
+		}
+		for (auto *action : window.findChildren<QAction *>())
+		{
+			if (action->objectName() == QLatin1String("documentListExtension"))
+				extBaseline = action->isChecked();
+			if (action->objectName() == QLatin1String("documentListPath"))
+				pathBaseline = action->isChecked();
+			if (action->objectName() == QLatin1String("documentListGroups"))
+				groupsCheckedBaseline = action->isChecked();
+		}
+		selectedItemBaseline = row;
+		groupPointers = groupList();
+	}
+	else
+	{
+		// Logical state — every interval of the chain, even across the save.
+		auto *row = selectedRow();
+		if (!row || row->data(0, Qt::UserRole).value<QWidget *>() != selectedPage)
+			fail("the same document stays selected across the switch");
+		if (snapshot() != rowsBaseline)
+			fail("the rows and their order survive the switch");
+		// The expansion shape is compared per interval like the pointers: the
+		// chain's legitimate save rebuilds the list and expands the group of
+		// the active document — pre-existing rebuild behaviour with its own
+		// dedicated suite, outside this stage. skipPointers marks exactly that
+		// interval; the shape re-captures for the following ones.
+		if (!skipPointers && expansionShape() != expansionBaseline)
+			fail("the collapsed groups stay collapsed across the interval");
+		expansionBaseline = expansionShape();
+		for (auto *action : window.findChildren<QAction *>())
+		{
+			if (action->objectName() == QLatin1String("documentListExtension") && action->isChecked() != extBaseline)
+				fail("the extension filter survives");
+			if (action->objectName() == QLatin1String("documentListPath") && action->isChecked() != pathBaseline)
+				fail("the path filter survives");
+			if (action->objectName() == QLatin1String("documentListGroups") && action->isChecked() != groupsCheckedBaseline)
+				fail("the grouping option survives");
+		}
+		// Pointer identity — per interval, skipped only across the chain's
+		// legitimate save rebuild. The capture refreshes at every call.
+		if (!skipPointers)
+		{
+			if (row != selectedItemBaseline)
+				fail("no rebuild across the interval — the selected item is the same object");
+			if (groupList() != groupPointers)
+				fail("no rebuild across the interval — the group items are the same objects");
+		}
+		selectedItemBaseline = row;
+		groupPointers = groupList();
+	}
 
 	auto *charTable = window.findChild<QTreeWidget *>(QStringLiteral("characterPanelTable"));
 	const char *aiColumns[] = {expect.aiVal, expect.aiHex, expect.aiChar, expect.aiHtmlName, expect.aiHtmlNumber, expect.aiHtmlHexNb};
@@ -280,9 +446,16 @@ void panelsCheck(QMainWindow &window, const PanelExpect &expect, const char *whe
 	auto *flPrefs = window.findChild<QToolButton *>(QStringLiteral("functionListPreferences"));
 	if (!flPrefs || flPrefs->text() != QString::fromUtf8(expect.flPrefs))
 		fail("function list preferences caption");
+	bool initialSort = false;
 	for (auto *action : window.findChildren<QAction *>())
-		if (action->objectName() == QLatin1String("functionListInitialSort") && action->text() != QString::fromUtf8(expect.flInitial))
-			fail("function list initial sort caption");
+		if (action->objectName() == QLatin1String("functionListInitialSort"))
+		{
+			initialSort = true;
+			if (action->text() != QString::fromUtf8(expect.flInitial))
+				fail("function list initial sort caption");
+		}
+	if (!initialSort)
+		fail("function list initial sort action exists");
 
 	// All three project panels — created upfront, most of them hidden since
 	// launch — retranslate chrome in place. The data never moves.
@@ -585,6 +758,30 @@ void verify(QMainWindow &window, const Labels &labels)
 		check(first->tree()->root() && first->tree()->root()->text(0) == QStringLiteral("panel-ws.nppwsp"), "loaded root shows the file name");
 		renameProjectNode(*first, QStringLiteral("Draft-93"));
 		check(fileBytes(QStringLiteral("panel-ws.nppwsp")).contains("Projekt-93"), "the seeded bytes still hold the original node name");
+		// Stage 93a user state: one document row selected and its group
+		// collapsed before the first switch — both must survive every language
+		// switch bit for bit, the proof that retranslating never rebuilds.
+		auto *dlTreeSetup = window.findChild<QTreeWidget *>(QStringLiteral("documentListView"));
+		check(dlTreeSetup, "document list tree exists at setup");
+		QTreeWidgetItem *firstRow = nullptr, *firstGroup = nullptr;
+		for (int top = 0; top < dlTreeSetup->topLevelItemCount(); ++top)
+		{
+			auto *item = dlTreeSetup->topLevelItem(top);
+			if (item->type() == QTreeWidgetItem::UserType)
+				firstRow = firstRow ? firstRow : item;
+			else
+			{
+				firstGroup = item;
+				for (int child = 0; child < item->childCount() && !firstRow; ++child)
+					if (item->child(child)->type() == QTreeWidgetItem::UserType)
+						firstRow = item->child(child);
+			}
+		}
+		check(firstRow && firstGroup, "a grouped document row exists at setup");
+		firstRow->setSelected(true);
+		for (int top = 0; top < dlTreeSetup->topLevelItemCount(); ++top)
+			if (dlTreeSetup->topLevelItem(top)->type() != QTreeWidgetItem::UserType)
+				dlTreeSetup->topLevelItem(top)->setExpanded(false);
 		panelsCheck(window, *panelExpect("german"), "startup baseline");
 	}
 
@@ -1144,7 +1341,7 @@ void verify(QMainWindow &window, const Labels &labels)
 						check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->isChecked(), "case flag survives the reverse switch");
 						check(stage90->udl->findChild<QTabWidget *>(QStringLiteral("udlTabs"))->currentIndex() == 1, "current UDL tab survives the reverse switch");
 						check(stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"))->currentIndex() == 0, "scratch selection survives the reverse switch");
-						panelsCheck(window, *panelExpect("english"), "back in English on the reverse switch");
+						panelsCheck(window, *panelExpect("english"), "back in English on the reverse switch", true);
 							// Reopened after the hidden switch: visible, English, and
 							// the find history still offers the earlier needle entry.
 							command(window, IDM_SEARCH_GOTOLINE);

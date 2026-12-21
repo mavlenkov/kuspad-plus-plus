@@ -137,6 +137,16 @@ public:
 		_extension->setText(caption("ColumnExt"));
 		_directory->setText(caption("ColumnPath"));
 		_grouped->setText(caption("ListGroups"));
+		// The selection-menu commands and the group nodes created by earlier
+		// rebuilds are chrome too — they re-read by their stored command id and
+		// group index. Missing groups simply have nothing to update; the tree
+		// itself, the selection, the sort order and the collapsed state are
+		// user data and stay untouched.
+		for (auto *action : _selectionMenu->actions())
+			action->setText(NppUiLanguage::menu("Commands", QString::number(action->data().toInt())));
+		for (int view = 0; view < 2; ++view)
+			if (_groups[view])
+				_groups[view]->setData(Name, Qt::AccessibleTextRole, caption("ListGroups") + ' ' + QString::number(view + 1));
 	}
 
 	void refresh(const QList<Entry> &entries, QWidget *active)
