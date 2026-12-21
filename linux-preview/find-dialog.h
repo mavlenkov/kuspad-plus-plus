@@ -144,6 +144,13 @@ public:
 	void repeat(bool backwards, Query query = Query::Field);
 	void findSelection(const QString &pattern, bool backwards, bool setFindText);
 	void applyStatusColour();
+	// changeFindReplaceDlgLang of the original (Notepad_plus.cpp:7500): the
+	// created dialog — open or hidden — re-reads every caption from the active
+	// catalog in place on a live language switch. Only captions, accessible
+	// names and tool tips change: the field contents and histories, caret
+	// positions, the current tab, every check/radio state, the status line and
+	// all connections are runtime state and are never touched.
+	void retranslate();
 
 protected:
 	void reject() override;
@@ -167,6 +174,11 @@ private:
 	bool _scopeLost = false;
 	QTabBar *_tabs;
 	QGridLayout *_body;
+	QLabel *_findLabel;
+	QPushButton *_clearMarks;
+	QGroupBox *_modesGroup;
+	QRadioButton *_normalMode;
+	QRadioButton *_inactiveRadio;
 	FindHistoryField *_find;
 	FindHistoryField *_replacement;
 	FindHistoryField *_filters, *_directory;
@@ -266,14 +278,14 @@ inline FindDialog::FindDialog(QWidget *owner, Handler handler, std::function<voi
 	_body->setVerticalSpacing(3);
 	_body->setColumnStretch(1, 1);
 
-	auto *findLabel = new QLabel(label(IDFINDWHAT_STATIC, "&Find what:"), this);
+	_findLabel = new QLabel(label(IDFINDWHAT_STATIC, "&Find what:"), this);
 	_replacementLabel = new QLabel(label(ID_STATICTEXT_REPLACE, "Rep&lace with:"), this);
-	_find = makeField(findLabel->text(), "findWhat", FindHistoryField::find);
+	_find = makeField(_findLabel->text(), "findWhat", FindHistoryField::find);
 	_replacement = makeField(_replacementLabel->text(), "replaceWith", FindHistoryField::replace);
-	findLabel->setBuddy(_find);
+	_findLabel->setBuddy(_find);
 	_replacementLabel->setBuddy(_replacement);
 	_body->setColumnMinimumWidth(0, _replacementLabel->sizeHint().width());
-	_body->addWidget(findLabel, 0, 0, Qt::AlignRight);
+	_body->addWidget(_findLabel, 0, 0, Qt::AlignRight);
 	_body->addWidget(_find, 0, 1, 1, 2);
 	_body->addWidget(_replacementLabel, 1, 0, Qt::AlignRight);
 	_body->addWidget(_replacement, 1, 1, 1, 2);
@@ -352,15 +364,15 @@ inline FindDialog::FindDialog(QWidget *owner, Handler handler, std::function<voi
 	_markButtons->setRowMinimumHeight(0, 2);
 	_markButtons->setRowMinimumHeight(3, 2);
 	_markAll = makeButton(label(IDCMARKALL, "Mark All"));
-	auto *clearMarks = makeButton(label(IDC_CLEAR_ALL, "Clear all marks"));
+	_clearMarks = makeButton(label(IDC_CLEAR_ALL, "Clear all marks"));
 	_copyMarked = makeButton(label(IDC_COPY_MARKED_TEXT, "Copy Marked Text"));
 	_markAll->setObjectName("markAll");
-	clearMarks->setObjectName("clearMarks");
+	_clearMarks->setObjectName("clearMarks");
 	_copyMarked->setObjectName("copyMarked");
 	_markButtons->addWidget(_markAll, 1, 2);
-	_markButtons->addWidget(clearMarks, 2, 2);
+	_markButtons->addWidget(_clearMarks, 2, 2);
 	_markButtons->addWidget(_copyMarked, 4, 2);
-	for (auto *button : {_markAll, clearMarks, _copyMarked})
+	for (auto *button : {_markAll, _clearMarks, _copyMarked})
 		button->setFixedHeight(fontMetrics().height() + 8);
 	scopeFrame->lower();
 	_body->addWidget(_markPanel, 1, 0, 4, 5, Qt::AlignRight | Qt::AlignTop);
@@ -393,36 +405,36 @@ inline FindDialog::FindDialog(QWidget *owner, Handler handler, std::function<voi
 	_body->addWidget(_optionsPanel, 2, 0, 3, 2);
 	addFileControls();
 
-	auto *modes = new QGroupBox(label(IDC_MODE_STATIC, "Search mode"), this);
-	auto *modeGrid = new QGridLayout(modes);
+	_modesGroup = new QGroupBox(label(IDC_MODE_STATIC, "Search mode"), this);
+	auto *modeGrid = new QGridLayout(_modesGroup);
 	modeGrid->setVerticalSpacing(2);
-	auto *normal = new QRadioButton(label(IDNORMAL, "&Normal"), modes);
-	normal->setObjectName("searchModeNormal");
-	_extended = new QRadioButton(label(IDEXTENDED, "E&xtended (\\n, \\r, \\t, \\0, \\x...)"), modes);
+	_normalMode = new QRadioButton(label(IDNORMAL, "&Normal"), _modesGroup);
+	_normalMode->setObjectName("searchModeNormal");
+	_extended = new QRadioButton(label(IDEXTENDED, "E&xtended (\\n, \\r, \\t, \\0, \\x...)"), _modesGroup);
 	_extended->setObjectName("searchModeExtended");
-	_regex = new QRadioButton(label(IDREGEXP, "Re&gular expression"), modes);
+	_regex = new QRadioButton(label(IDREGEXP, "Re&gular expression"), _modesGroup);
 	_regex->setObjectName("searchModeRegex");
-	_dotNewline = new QCheckBox(label(IDREDOTMATCHNL, "&. matches newline"), modes);
-	normal->setChecked(true);
-	modeGrid->addWidget(normal, 0, 0, 1, 2);
+	_dotNewline = new QCheckBox(label(IDREDOTMATCHNL, "&. matches newline"), _modesGroup);
+	_normalMode->setChecked(true);
+	modeGrid->addWidget(_normalMode, 0, 0, 1, 2);
 	modeGrid->addWidget(_extended, 1, 0, 1, 2);
 	modeGrid->addWidget(_regex, 2, 0);
 	modeGrid->addWidget(_dotNewline, 2, 1);
 	modeGrid->setColumnStretch(2, 1);
-	_body->addWidget(modes, 5, 0, 1, 4, Qt::AlignLeft);
+	_body->addWidget(_modesGroup, 5, 0, 1, 4, Qt::AlignLeft);
 	_transparency = new QGroupBox(label(IDC_TRANSPARENT_CHECK, "Transparenc&y"), this);
 	_transparency->setCheckable(true);
 	_transparency->setChecked(true);
 	auto *opacityLayout = new QVBoxLayout(_transparency);
 	opacityLayout->setSpacing(2);
-	auto *inactive = new QRadioButton(label(IDC_TRANSPARENT_LOSSFOCUS_RADIO, "On losing focus"), _transparency);
+	_inactiveRadio = new QRadioButton(label(IDC_TRANSPARENT_LOSSFOCUS_RADIO, "On losing focus"), _transparency);
 	_always = new QRadioButton(label(IDC_TRANSPARENT_ALWAYS_RADIO, "Always"), _transparency);
-	inactive->setChecked(true);
+	_inactiveRadio->setChecked(true);
 	_opacity = new QSlider(Qt::Horizontal, _transparency);
 	_opacity->setRange(20, 200);
 	_opacity->setValue(150);
 	_opacity->setAccessibleName(NppUiLanguage::plainCaption(_transparency->title()));
-	opacityLayout->addWidget(inactive);
+	opacityLayout->addWidget(_inactiveRadio);
 	opacityLayout->addWidget(_always);
 	opacityLayout->addWidget(_opacity);
 	_body->addWidget(_transparency, 5, 4);
@@ -450,7 +462,7 @@ inline FindDialog::FindDialog(QWidget *owner, Handler handler, std::function<voi
 	connect(_findAllOpen, &QPushButton::clicked, this, [this] { run(Action::FindAllOpen); });
 	connect(_replaceAllOpen, &QPushButton::clicked, this, [this] { run(Action::ReplaceAllOpen); });
 	connect(_markAll, &QPushButton::clicked, this, [this] { run(Action::MarkAll); });
-	connect(clearMarks, &QPushButton::clicked, this, [this] { run(Action::ClearMarks); });
+	connect(_clearMarks, &QPushButton::clicked, this, [this] { run(Action::ClearMarks); });
 	connect(_copyMarked, &QPushButton::clicked, this, [this] { run(Action::CopyMarked); });
 	connect(_inSelection, &QCheckBox::clicked, this, [this] { _scopeLost = false; });
 	connect(_close, &QPushButton::clicked, this, &FindDialog::reject);
@@ -468,19 +480,26 @@ inline FindDialog::FindDialog(QWidget *owner, Handler handler, std::function<voi
 	new QShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F3), this, [this] { if (_tabs->currentIndex() <= ReplaceTab) repeat(true); });
 	_previous->hide();
 	if (prefs)
-		bindPreferences(*prefs, normal);
+		bindPreferences(*prefs, _normalMode);
 	setTab(0);
 	updateMode();
 	updateOpacity();
 	resize(675, sizeHint().height());
 }
 
-inline FindHistoryField *FindDialog::makeField(const QString &caption, const char *objectName, FindHistoryField::History history)
+// The accessible name of a captioned field: the label text without mnemonic
+// and trailing colon — re-applied verbatim by the live retranslation.
+inline QString findFieldAccessibleName(const QString &caption)
 {
 	auto name = NppUiLanguage::plainCaption(caption);
 	if (name.endsWith(u':') || name.endsWith(u'：'))
 		name.chop(1);
-	name = name.trimmed();
+	return name.trimmed();
+}
+
+inline FindHistoryField *FindDialog::makeField(const QString &caption, const char *objectName, FindHistoryField::History history)
+{
+	const auto name = findFieldAccessibleName(caption);
 	auto *field = new FindHistoryField(this, _prefs, history);
 	field->setObjectName(objectName);
 	field->setAccessibleName(name);
@@ -902,26 +921,143 @@ inline void FindDialog::bindPreferences(QSettings &prefs, QRadioButton *normal)
 	connect(_opacity, &QSlider::valueChanged, this, [&prefs](int value) { prefs.setValue("Search/Opacity", value); });
 }
 
+// Native multiline buttons wrap long translations at the button edge; the
+// live retranslation re-applies exactly this wrapping to the new caption.
+inline QString findButtonCaption(const QString &text, bool wrap, const QFont &font, const QFontMetrics &metrics)
+{
+	if (!wrap || text.contains(u'\n'))
+		return text;
+	QTextLayout layout(text, font);
+	layout.beginLayout();
+	QStringList lines;
+	for (auto line = layout.createLine(); line.isValid(); line = layout.createLine())
+	{
+		line.setLineWidth(metrics.horizontalAdvance(u'0') * 21);
+		lines.append(text.mid(line.textStart(), line.textLength()).trimmed());
+	}
+	layout.endLayout();
+	return lines.join(u'\n');
+}
+
 inline QPushButton *FindDialog::makeButton(const QString &text, bool wrap)
 {
-	QString caption = text;
-	if (wrap && !text.contains(u'\n'))
-	{
-		// Native multiline buttons wrap long translations at the button edge.
-		QTextLayout layout(text, font());
-		layout.beginLayout();
-		QStringList lines;
-		for (auto line = layout.createLine(); line.isValid(); line = layout.createLine())
-		{
-			line.setLineWidth(fontMetrics().horizontalAdvance(u'0') * 21);
-			lines.append(text.mid(line.textStart(), line.textLength()).trimmed());
-		}
-		layout.endLayout();
-		caption = lines.join(u'\n');
-	}
-	auto *button = new QPushButton(caption, this);
+	auto *button = new QPushButton(findButtonCaption(text, wrap, font(), fontMetrics()), this);
 	button->setAutoDefault(false);
 	return button;
+}
+
+
+inline void FindDialog::retranslate()
+{
+	const auto caption = [this](const QString &text, bool wrap) {
+		return findButtonCaption(text, wrap, font(), fontMetrics());
+	};
+	const auto title = [](const char *key, const QString &english) { return NppUiLanguage::attribute("Find", key, english); };
+	_tabs->setTabText(FindTab, title("titleFind", "Find"));
+	_tabs->setTabText(ReplaceTab, title("titleReplace", "Replace"));
+	_tabs->setTabText(FilesTab, title("titleFindInFiles", "Find in Files"));
+	_tabs->setTabText(ProjectsTab, title("titleFindInProjects", "Find in Projects"));
+	_tabs->setTabText(MarkTab, title("titleMark", "Mark"));
+	setWindowTitle(_tabs->tabText(_tabs->currentIndex()));
+
+	_findLabel->setText(label(IDFINDWHAT_STATIC, "&Find what:"));
+	_replacementLabel->setText(label(ID_STATICTEXT_REPLACE, "Rep&lace with:"));
+	_filterLabel->setText(label(IDD_FINDINFILES_FILTERS_STATIC, "Filter&s:"));
+	_directoryLabel->setText(label(IDD_FINDINFILES_DIR_STATIC, "Dir&ectory:"));
+	const auto rename = [](FindHistoryField *field, const QString &text) {
+		const auto name = findFieldAccessibleName(text);
+		field->setAccessibleName(name);
+		field->lineEdit()->setAccessibleName(name);
+	};
+	rename(_find, _findLabel->text());
+	rename(_replacement, _replacementLabel->text());
+	rename(_filters, _filterLabel->text());
+	rename(_directory, _directoryLabel->text());
+
+	const auto swapText = label(IDC_SWAP_FIND_REPLACE, "⇅ Swap Find with Replace");
+	_swap->setAccessibleName(NppUiLanguage::plainCaption(swapText.startsWith(u'⇅') ? swapText.mid(1) : swapText));
+	_swap->setToolTip(_swap->accessibleName());
+	if (auto *menu = _swap->menu())
+	{
+		const auto actions = menu->actions();
+		if (actions.size() == 3)
+		{
+			actions[0]->setText(swapText);
+			actions[1]->setText(label(IDC_COPY_FIND2REPLACE, "⤵ Copy from Find to Replace"));
+			actions[2]->setText(label(IDC_COPY_REPLACE2FIND, "⤴ Copy from Replace to Find"));
+		}
+	}
+
+	_next->setText(caption(label(_twoDirections->isChecked() ? IDC_FINDNEXT : 1,
+		_twoDirections->isChecked() ? "▼ Find Next" : "Find Next"), false));
+	_next->setAccessibleName(NppUiLanguage::plainCaption(_next->text()));
+	_previous->setText(caption(label(IDC_FINDPREV, "▲"), false));
+	_previous->setAccessibleName(NppUiLanguage::plainCaption(NppUiLanguage::menu("Commands", QStringLiteral("43010"), "Find &Previous")));
+	_previous->setToolTip(_previous->accessibleName() + " (" + QKeySequence(Qt::SHIFT | Qt::Key_F3).toString(QKeySequence::NativeText) + ')');
+	_twoDirections->setAccessibleName(NppUiLanguage::misc("two-find-buttons-tip", "2 find buttons mode"));
+	_twoDirections->setToolTip(_twoDirections->accessibleName());
+
+	_count->setText(caption(label(IDCCOUNTALL, "Coun&t"), false));
+	_replace->setText(caption(label(IDREPLACE, "&Replace"), false));
+	_replaceAll->setText(caption(label(IDREPLACEALL, "Replace &All"), false));
+	_findAllCurrent->setText(caption(label(IDC_FINDALL_CURRENTFILE, "Find All in Current Document"), true));
+	_findAllOpen->setText(caption(label(IDC_FINDALL_OPENEDFILES, "Find All in All &Opened Documents"), true));
+	_replaceAllOpen->setText(caption(label(IDC_REPLACE_OPENEDFILES, "Replace All in All &Opened Documents"), true));
+	_confirmAll->setToolTip(NppUiLanguage::misc("confirm-replace-in-all-open-docs-tip", "Confirm \"Replace All in All Opened Documents\" action"));
+	_confirmAll->setAccessibleName(_confirmAll->toolTip());
+	_markAll->setText(caption(label(IDCMARKALL, "Mark All"), false));
+	_clearMarks->setText(caption(label(IDC_CLEAR_ALL, "Clear all marks"), false));
+	_copyMarked->setText(caption(label(IDC_COPY_MARKED_TEXT, "Copy Marked Text"), false));
+	_close->setText(caption(label(2, "Close"), false));
+
+	_inSelection->setText(label(IDC_IN_SELECTION_CHECK, "In select&ion"));
+	_bookmarkLine->setText(label(IDC_MARKLINE_CHECK, "Book&mark line"));
+	_purgeMarks->setText(label(IDC_PURGE_CHECK, "Purge for each search"));
+	_backwards->setText(label(IDC_BACKWARDDIRECTION, "Backward direction"));
+	_wholeWord->setText(label(IDWHOLEWORD, "Match &whole word only"));
+	_matchCase->setText(label(IDMATCHCASE, "Match &case"));
+	_wrap->setText(label(IDWRAP, "Wra&p around"));
+
+	_modesGroup->setTitle(label(IDC_MODE_STATIC, "Search mode"));
+	_normalMode->setText(label(IDNORMAL, "&Normal"));
+	_extended->setText(label(IDEXTENDED, "E&xtended (\\n, \\r, \\t, \\0, \\x...)"));
+	_regex->setText(label(IDREGEXP, "Re&gular expression"));
+	_dotNewline->setText(label(IDREDOTMATCHNL, "&. matches newline"));
+
+	_transparency->setTitle(label(IDC_TRANSPARENT_CHECK, "Transparenc&y"));
+	_inactiveRadio->setText(label(IDC_TRANSPARENT_LOSSFOCUS_RADIO, "On losing focus"));
+	_always->setText(label(IDC_TRANSPARENT_ALWAYS_RADIO, "Always"));
+	_opacity->setAccessibleName(NppUiLanguage::plainCaption(_transparency->title()));
+
+	const auto syntax = NppUiLanguage::misc("find-in-files-filter-tip",
+		"Find in cpp, cxx, h, hxx && hpp:\n*.cpp *.cxx *.h *.hxx *.hpp\n\n"
+		"Find in all files except exe, obj && log:\n*.* !*.exe !*.obj !*.log\n\n"
+		"Find in all files but exclude folders tests, bin && bin64:\n*.* !\\tests !\\bin*\n\n"
+		"Find in all files but exclude all folders log or logs recursively:\n*.* !+\\log*").replace("&&", "&");
+	_filtersTip->setToolTip(syntax);
+	_filterLabel->setToolTip(syntax);
+	if (auto *browse = findChild<QPushButton *>(QStringLiteral("browseFindDirectory")))
+		browse->setAccessibleName(NppUiLanguage::misc("find-in-files-select-folder", "Select a folder to search from"));
+	if (auto *fromDocument = findChild<QPushButton *>(QStringLiteral("useDocumentDirectory")))
+	{
+		fromDocument->setToolTip(NppUiLanguage::misc("find-in-files-dir-from-active-doc-tip", "Fill Directory field based on active document"));
+		fromDocument->setAccessibleName(fromDocument->toolTip());
+	}
+
+	_findFiles->setText(caption(label(IDD_FINDINFILES_FIND_BUTTON, "Find All"), false));
+	_replaceFiles->setText(caption(label(IDD_FINDINFILES_REPLACEINFILES, "Replace in Files"), false));
+	_replaceProjects->setText(caption(label(IDD_FINDINFILES_REPLACEINPROJECTS, "Replace in Projects"), false));
+	_subfolders->setText(label(IDD_FINDINFILES_RECURSIVE_CHECK, "In all su&b-folders"));
+	_hiddenFolders->setText(label(IDD_FINDINFILES_INHIDDENDIR_CHECK, "In &hidden folders"));
+	for (int i = 0; i < 3; ++i)
+		if (_projectChecks[i])
+			_projectChecks[i]->setText(label(IDD_FINDINFILES_PROJECT1_CHECK + i, "Project Panel " + QString::number(i + 1)));
+
+	// The width-driving captions changed: re-apply the construction-time
+	// column constraints so the grid re-negotiates them for the new language.
+	_body->setColumnMinimumWidth(0, _replacementLabel->sizeHint().width());
+	_markButtons->setColumnMinimumWidth(1, _inSelection->sizeHint().width() + fontMetrics().horizontalAdvance(QLatin1Char('0')) * 7);
+	_body->invalidate();
 }
 
 inline void FindDialog::setTab(int index)

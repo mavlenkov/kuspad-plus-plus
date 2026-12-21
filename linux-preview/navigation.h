@@ -30,10 +30,10 @@ public:
 		setWindowFlag(Qt::WindowContextHelpButtonHint, false);
 		auto *layout = new QGridLayout(this);
 		_line = new QRadioButton(controlText(2007), this);
-		auto *offset = new QRadioButton(controlText(2008), this);
+		_offset = new QRadioButton(controlText(2008), this);
 		_line->setChecked(true);
 		layout->addWidget(_line, 0, 0);
-		layout->addWidget(offset, 0, 1);
+		layout->addWidget(_offset, 0, 1);
 
 		_current = new QLineEdit(this);
 		_current->setReadOnly(true);
@@ -48,20 +48,21 @@ public:
 			field->setAccessibleName(NppUiLanguage::plainCaption(label));
 			layout->addWidget(caption, row, 0);
 			layout->addWidget(field, row, 1);
+			return caption;
 		};
-		addRow(1, controlText(2004), _current);
-		addRow(2, controlText(2005), _target);
-		addRow(3, controlText(2006), _limit);
-		auto *go = new QPushButton(controlText(1), this);
-		auto *cancel = new QPushButton(controlText(2), this);
-		go->setDefault(true);
-		cancel->setAutoDefault(false);
-		layout->addWidget(go, 2, 2);
-		layout->addWidget(cancel, 3, 2);
+		_rowCaptions[0] = addRow(1, controlText(2004), _current);
+		_rowCaptions[1] = addRow(2, controlText(2005), _target);
+		_rowCaptions[2] = addRow(3, controlText(2006), _limit);
+		_go = new QPushButton(controlText(1), this);
+		_cancel = new QPushButton(controlText(2), this);
+		_go->setDefault(true);
+		_cancel->setAutoDefault(false);
+		layout->addWidget(_go, 2, 2);
+		layout->addWidget(_cancel, 3, 2);
 		layout->setSizeConstraint(QLayout::SetFixedSize);
 		connect(_line, &QRadioButton::toggled, this, &NppNavigation::updateNumbers);
-		connect(go, &QPushButton::clicked, this, &NppNavigation::goToTarget);
-		connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+		connect(_go, &QPushButton::clicked, this, &NppNavigation::goToTarget);
+		connect(_cancel, &QPushButton::clicked, this, &QDialog::reject);
 		connect(menus.activate(IDM_SEARCH_GOTOLINE), &QAction::triggered, this, [this] {
 			updateNumbers();
 			show();
@@ -74,6 +75,31 @@ public:
 		connect(_goToBrace, &QAction::triggered, this, [this] { moveToBrace(false); });
 		connect(_selectBraces, &QAction::triggered, this, [this] { moveToBrace(true); });
 		refresh();
+	}
+
+	// changeDlgLang("GoToLine") of the original (Notepad_plus.cpp:7504): every
+	// caption is re-read from the active catalog in place — the created dialog,
+	// open or hidden, follows a live language switch. Only captions change:
+	// the target input and its caret, the checked mode radio, the numbers and
+	// all connections are runtime state and stay exactly as they are.
+	void retranslate()
+	{
+		setWindowTitle(NppUiLanguage::attribute("GoToLine", "title"));
+		const auto controlText = [](int id) { return NppUiLanguage::dialog("GoToLine", id); };
+		_line->setText(controlText(2007));
+		_offset->setText(controlText(2008));
+		const std::pair<QLabel *, QWidget *> rows[3] = {
+			{_rowCaptions[0], _current}, {_rowCaptions[1], _target}, {_rowCaptions[2], _limit}
+		};
+		const int ids[3] = {2004, 2005, 2006};
+		for (int row = 0; row < 3; ++row)
+		{
+			const auto caption = controlText(ids[row]);
+			rows[row].first->setText(caption);
+			rows[row].second->setAccessibleName(NppUiLanguage::plainCaption(caption));
+		}
+		_go->setText(controlText(1));
+		_cancel->setText(controlText(2));
 	}
 
 	void refresh()
@@ -102,6 +128,11 @@ protected:
 	}
 
 private:
+	QRadioButton *_offset = nullptr;
+	QLabel *_rowCaptions[3] = {};
+	QPushButton *_go = nullptr;
+	QPushButton *_cancel = nullptr;
+
 	static std::pair<sptr_t, sptr_t> bracePair(ScintillaEditBase &editor)
 	{
 		const auto caret = editor.send(SCI_GETCURRENTPOS);

@@ -1,9 +1,11 @@
 #include "menuCmdID.h"
 #include "ui-language.h"
+#include "navigation.h"
 #include "ScintillaEditBase.h"
 
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDialog>
@@ -12,6 +14,7 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMainWindow>
 #include <QMenuBar>
@@ -137,6 +140,13 @@ void verify(QMainWindow &window, const Labels &labels)
 	// second view. Nothing of it may be lost or reset by the retranslation.
 	ScintillaEditBase *editor = nullptr;
 	QString editedContent;
+	// The dialog state captured across the timers: the dialogs themselves are
+	// created once and only retranslated in place, so the pointers stay valid
+	// for the whole scenario.
+	QDialog *findDialog = nullptr;
+	NppNavigation *navigation = nullptr;
+	QComboBox *findWhat = nullptr;
+	QLineEdit *targetInput = nullptr;
 	if (integrity)
 	{
 		auto *mainTabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
@@ -172,6 +182,46 @@ void verify(QMainWindow &window, const Labels &labels)
 		menu->hide();
 		qApp->processEvents();
 	}
+	if (integrity)
+	{
+		// The two modeless dialogs of changeFindReplaceDlgLang/changeDlgLang of
+		// the original: both open with real user input in the startup (German)
+		// language — Find on the Replace tab with needle/replacement/filter/
+		// directory/checkbox state, Go To with a typed target and caret.
+		command(window, IDM_SEARCH_FIND);
+		findDialog = window.findChild<QDialog *>(QStringLiteral("findDialog"));
+		check(findDialog && findDialog->isVisible(), "Find dialog open before the switch");
+		findWhat = findDialog->findChild<QComboBox *>(QStringLiteral("findWhat"));
+		auto *replaceWith = findDialog->findChild<QComboBox *>(QStringLiteral("replaceWith"));
+		auto *filters = findDialog->findChild<QComboBox *>(QStringLiteral("findFilters"));
+		auto *directory = findDialog->findChild<QComboBox *>(QStringLiteral("findDirectory"));
+		auto *matchCase = findDialog->findChild<QCheckBox *>(QStringLiteral("matchCase"));
+		auto *findTabs = findDialog->findChild<QTabBar *>();
+		check(findWhat && replaceWith && filters && directory && matchCase && findTabs, "Find dialog input controls");
+		findWhat->setEditText(QStringLiteral("needle"));
+		findWhat->lineEdit()->setCursorPosition(3);
+		replaceWith->setEditText(QStringLiteral("Ersatz"));
+		filters->setEditText(QStringLiteral("*.cpp *.h"));
+		directory->setEditText(QStringLiteral("/tmp/stage88"));
+		matchCase->setChecked(true);
+		findTabs->setCurrentIndex(1);
+		check(findDialog->windowTitle() == QStringLiteral("Ersetzen"), "Replace tab caption in the startup language");
+		check(findTabs->tabText(0) == QStringLiteral("Suchen") && findTabs->tabText(1) == QStringLiteral("Ersetzen")
+			&& findTabs->tabText(2) == QStringLiteral("In Dateien suchen") && findTabs->tabText(3) == QStringLiteral("In Projekten suchen")
+			&& findTabs->tabText(4) == QStringLiteral("Hervorheben"), "all five tab captions in the startup language");
+		command(window, IDM_SEARCH_GOTOLINE);
+		for (auto *child : window.findChildren<QDialog *>())
+			if (auto *nav = dynamic_cast<NppNavigation *>(child))
+				navigation = nav; // no Q_OBJECT in the class: dynamic_cast instead of findChild
+		check(navigation && navigation->isVisible(), "Go To dialog open before the switch");
+		check(navigation->windowTitle() == QStringLiteral("Gehe zu"), "Go To title in the startup language");
+		for (auto *field : navigation->findChildren<QLineEdit *>())
+			if (!field->isReadOnly())
+				targetInput = field;
+		check(targetInput, "Go To target input");
+		targetInput->setText(QStringLiteral("12"));
+		targetInput->setCursorPosition(2);
+	}
 
 	// Snapshot of every shortcut before the switch: the retranslation must not
 	// gain, lose or alter a single binding.
@@ -181,7 +231,7 @@ void verify(QMainWindow &window, const Labels &labels)
 			if (action->data().toInt() > 0)
 				shortcutsBefore.insert(action->data().toInt(), action->shortcut().toString());
 
-	QTimer::singleShot(0, [&window, select, target, targetMenu, targetPreference, integrity, editor, editedContent, shortcutsBefore, labels] {
+	QTimer::singleShot(0, [&window, select, target, targetMenu, targetPreference, integrity, editor, editedContent, shortcutsBefore, labels, findDialog, navigation, findWhat, targetInput] {
 		auto *preferences = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 		check(preferences, "Preferences opens from the translated Settings menu");
 		preferences->findChild<QListWidget *>()->setCurrentRow(0);
@@ -198,13 +248,18 @@ void verify(QMainWindow &window, const Labels &labels)
 			check(intermediate >= 0 && intermediate != index, "intermediate language for the repeated switch");
 			list->setCurrentIndex(intermediate);
 			check(window.menuBar()->actions().first()->text() == QLatin1String("&File"), "intermediate switch retranslates live");
+			check(navigation->windowTitle() == QLatin1String("Go to..."), "Go To retranslated at the intermediate EN switch");
+			check(findDialog->findChild<QTabBar *>()->tabText(0) == QLatin1String("Find"), "Find tab retranslated at the intermediate EN switch");
 			// The rebuild replaces the selector itself; the stale one is still
 			// pending its deferred deletion, so let it die before re-fetching.
 			qApp->processEvents();
 			list = preferences->findChild<QComboBox *>("uiLanguage");
 			check(list, "selector re-created by the rebuild");
 		}
+		preferences->setFocus();
+		auto *focusBefore = QApplication::focusWidget();
 		list->setCurrentIndex(index);
+		check(QApplication::focusWidget() == focusBefore, "the live switch itself does not move the focus");
 
 		// The IDC_COMBO_LOCALIZATION moment of the original, verified while the
 		// dialog is still open: the menu bar already speaks the new language,
@@ -221,7 +276,7 @@ void verify(QMainWindow &window, const Labels &labels)
 		check(preferences->findChild<QComboBox *>("uiLanguage"), "the rebuilt General page still has the selector");
 		preferences->accept();
 
-		QTimer::singleShot(150, [&window, target, targetMenu, integrity, editor, editedContent, shortcutsBefore, labels] {
+		QTimer::singleShot(150, [&window, target, targetMenu, integrity, editor, editedContent, shortcutsBefore, labels, findDialog, navigation, findWhat, targetInput] {
 			// Menus keep every command and binding: same action count, same ids,
 			// same shortcuts — and triggering one command fires exactly one slot.
 			if (integrity)
@@ -314,6 +369,53 @@ void verify(QMainWindow &window, const Labels &labels)
 					auto *cancelButton = box.button(QMessageBox::Cancel);
 					check(cancelButton && NppUiLanguage::plainCaption(cancelButton->text()) == QStringLiteral("Отмена"),
 						"Qt standard Cancel button of a new dialog in Russian");
+
+					// changeFindReplaceDlgLang/changeDlgLang of the original: the two
+					// open modeless dialogs retranslated in place — captions, input,
+					// caret positions, flags, visibility and the current tab intact.
+					check(navigation->isVisible() && navigation->windowTitle() == QStringLiteral("Перейти к..."), "open Go To retranslated live");
+					bool lineRadio = false, offsetRadio = false;
+					for (auto *radio : navigation->findChildren<QRadioButton *>())
+					{
+						lineRadio |= radio->text() == QStringLiteral("Строка");
+						offsetRadio |= radio->text() == QStringLiteral("Символ");
+					}
+					check(lineRadio && offsetRadio, "Go To mode radios retranslated live");
+					QPushButton *goButton = nullptr;
+					for (auto *button : navigation->findChildren<QPushButton *>())
+						if (NppUiLanguage::plainCaption(button->text()) == QStringLiteral("Вперед!"))
+							goButton = button;
+					check(goButton, "Go button retranslated live");
+					check(targetInput->text() == QStringLiteral("12") && targetInput->cursorPosition() == 2, "Go To input and caret survive the switch");
+					check(findDialog->isVisible(), "Find visibility survives the switch");
+					auto *findTabs = findDialog->findChild<QTabBar *>();
+					check(findTabs->tabText(0) == QStringLiteral("Найти") && findTabs->tabText(1) == QStringLiteral("Замена")
+						&& findTabs->tabText(2) == QStringLiteral("Найти в файлах") && findTabs->tabText(3) == QStringLiteral("Найти в Проектах")
+						&& findTabs->tabText(4) == QStringLiteral("Пометки"), "all five tabs retranslated live");
+					check(findTabs->currentIndex() == 1 && findDialog->windowTitle() == QStringLiteral("Замена"), "current tab and window title survive the switch");
+					check(findWhat->currentText() == QStringLiteral("needle") && findWhat->lineEdit()->cursorPosition() == 3, "find input and caret survive the switch");
+					check(findDialog->findChild<QComboBox *>(QStringLiteral("replaceWith"))->currentText() == QStringLiteral("Ersatz"), "replace input survives the switch");
+					check(findDialog->findChild<QComboBox *>(QStringLiteral("findFilters"))->currentText() == QStringLiteral("*.cpp *.h"), "filters input survives the switch");
+					check(findDialog->findChild<QComboBox *>(QStringLiteral("findDirectory"))->currentText() == QStringLiteral("/tmp/stage88"), "directory input survives the switch");
+					check(findDialog->findChild<QCheckBox *>(QStringLiteral("matchCase"))->isChecked(), "match case flag survives the switch");
+					auto *nextButton = findDialog->findChild<QPushButton *>(QStringLiteral("findNext"));
+					check(nextButton && NppUiLanguage::plainCaption(nextButton->text()) == QStringLiteral("Найти Далее"), "Find Next retranslated live");
+					auto *countButton = findDialog->findChild<QPushButton *>(QStringLiteral("countAll"));
+					check(countButton && NppUiLanguage::plainCaption(countButton->text()) == QStringLiteral("Подсчитать"), "Count retranslated live");
+
+					// Repeated work after the switch: a counted search reports in the
+					// new language, Go To navigates and clears its input on accept.
+					findTabs->setCurrentIndex(0);
+					findWhat->setEditText(QStringLiteral("fn"));
+					countButton->click();
+					check(findDialog->findChild<QLabel *>(QStringLiteral("findStatus"))->text().startsWith(QStringLiteral("Подсчёт: 2")),
+						"counted search reports in Russian after the switch");
+					targetInput->setText(QStringLiteral("2"));
+					goButton->click();
+					check(!navigation->isVisible() && targetInput->text().isEmpty(), "Go To accepts and clears input after the switch");
+					check(editor->send(SCI_LINEFROMPOSITION, editor->send(SCI_GETCURRENTPOS)) == 1, "Go To navigates to the line after the switch");
+					const QString afterGoto = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
+					check(afterGoto == editedContent, "document bytes unchanged by the post-switch navigation");
 				}
 				// Saving writes the file and reports in the new language.
 				command(window, IDM_FILE_SAVE);
@@ -328,7 +430,9 @@ void verify(QMainWindow &window, const Labels &labels)
 					// path: every retranslated surface switches back. The timer
 					// is armed before the trigger because exec() of the modal
 					// dialog does not return until it closes.
-					QTimer::singleShot(100, [&window, editor] {
+					findDialog->reject();
+					check(!findDialog->isVisible() && !navigation->isVisible(), "both dialogs hidden for the hidden-dialog switch");
+					QTimer::singleShot(100, [&window, editor, navigation, findDialog, findWhat] {
 						auto *back = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 						check(back, "Preferences reopens in the new language");
 						back->findChild<QListWidget *>()->setCurrentRow(0);
@@ -339,7 +443,7 @@ void verify(QMainWindow &window, const Labels &labels)
 						combo->setCurrentIndex(englishIndex);
 						check(window.menuBar()->actions().first()->text() == QLatin1String("&File"), "reverse switch retranslates the menu bar");
 						back->accept();
-						QTimer::singleShot(150, [&window, editor] {
+						QTimer::singleShot(150, [&window, editor, navigation, findDialog, findWhat] {
 							QString saveTip;
 							for (auto *action : window.findChildren<QAction *>())
 								if (action->data().toInt() == IDM_FILE_SAVE)
@@ -366,6 +470,32 @@ void verify(QMainWindow &window, const Labels &labels)
 								menu->hide();
 								qApp->processEvents();
 							}
+							// The hidden dialogs retranslated in place: captions
+							// follow English while the widgets were never shown,
+							// the field input is exactly what the user left.
+							check(!navigation->isVisible() && navigation->windowTitle() == QLatin1String("Go to..."), "hidden Go To retranslated in place");
+							bool lineRadio = false, offsetRadio = false;
+							for (auto *radio : navigation->findChildren<QRadioButton *>())
+							{
+								lineRadio |= NppUiLanguage::plainCaption(radio->text()) == QLatin1String("Line");
+								offsetRadio |= NppUiLanguage::plainCaption(radio->text()) == QLatin1String("Offset");
+							}
+							check(lineRadio && offsetRadio, "hidden Go To radios retranslated in place");
+							check(!findDialog->isVisible() && findDialog->findChild<QTabBar *>()->tabText(0) == QLatin1String("Find"),
+								"hidden Find retranslated in place");
+							check(findWhat->currentText() == QStringLiteral("fn"), "hidden find input preserved");
+							check(findDialog->findChild<QComboBox *>(QStringLiteral("replaceWith"))->currentText() == QStringLiteral("Ersatz"),
+								"hidden replace input preserved");
+							auto *nextEn = findDialog->findChild<QPushButton *>(QStringLiteral("findNext"));
+							check(nextEn && NppUiLanguage::plainCaption(nextEn->text()) == QLatin1String("Find Next"), "Find Next back in English while hidden");
+							// Reopened after the hidden switch: visible, English, and
+							// the find history still offers the earlier needle entry.
+							command(window, IDM_SEARCH_GOTOLINE);
+							check(navigation->isVisible() && navigation->windowTitle() == QLatin1String("Go to..."), "Go To reopens in English");
+							bool fnInHistory = false;
+							for (int i = 0; i < findWhat->count(); ++i)
+								fnInHistory |= findWhat->itemText(i) == QStringLiteral("fn");
+							check(fnInHistory, "find history of the counted search survives the switches");
 							QMessageBox box(QMessageBox::Question, {}, {}, QMessageBox::Ok | QMessageBox::Cancel, &window);
 							auto *cancelButton = box.button(QMessageBox::Cancel);
 							check(cancelButton && NppUiLanguage::plainCaption(cancelButton->text()) == QLatin1String("Cancel"),
@@ -374,7 +504,7 @@ void verify(QMainWindow &window, const Labels &labels)
 							// PERSIST the target language for the next launch:
 							// restore it through the same combo — a third live
 							// switch in the same session.
-							QTimer::singleShot(100, [&window] {
+							QTimer::singleShot(100, [&window, navigation] {
 								auto *restore = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 								check(restore, "Preferences reopens for the restore switch");
 								restore->findChild<QListWidget *>()->setCurrentRow(0);
@@ -385,6 +515,7 @@ void verify(QMainWindow &window, const Labels &labels)
 								combo->setCurrentIndex(russianIndex);
 								check(window.menuBar()->actions().first()->text() == QStringLiteral("&Файл"),
 									"third consecutive switch retranslates the menu bar");
+								check(navigation->windowTitle() == QStringLiteral("Перейти к..."), "third switch retranslates Go To back to Russian");
 								restore->accept();
 								std::printf("PASS reverse switch RU->EN: menus, toolbar, context folders, standard buttons\n");
 								qApp->quit();
