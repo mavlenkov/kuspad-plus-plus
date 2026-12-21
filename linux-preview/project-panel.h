@@ -26,6 +26,7 @@
 #include <QXmlStreamWriter>
 
 #include "../PowerEditor/src/WinControls/ProjectPanel/ProjectPanel_rc.h"
+#include "file-status.h"
 #include "find-file-paths.h"
 #include "user-extension.h"
 #include "ui-language.h"
@@ -268,6 +269,9 @@ public:
 			updateIcon(*it);
 		setDirty(false);
 		root->setExpanded(true);
+		// The content revision of exactly what was read becomes the overwrite
+		// base: a later save may replace only these proven bytes.
+		_base = captureTarget(_workspaceFilePath);
 		return true;
 	}
 
@@ -276,6 +280,7 @@ public:
 		clearTree();
 		addRoot(attribute("WorkspaceRootName", QStringLiteral("Workspace")));
 		_workspaceFilePath.clear();
+		_base = {};
 		setDirty(false);
 	}
 
@@ -322,6 +327,7 @@ public:
 		if (!extension.isEmpty())
 			dialog.setDefaultSuffix(extension.mid(1));
 		QString path;
+		TargetState approved;
 		for (;;)
 		{
 			if (dialog.exec() != QDialog::Accepted)
@@ -338,11 +344,17 @@ public:
 				return false;
 			}
 			path = selected.constFirst();
+			// The exact target state the user is about to approve: existing
+			// bytes captured BEFORE the confirmation is shown, or the proven
+			// absence. Capturing after the confirmation would silently approve
+			// whatever changed while the user was reading it; instead the write
+			// verifies this exact state twice and refuses any difference.
+			approved = captureTarget(path);
 			if (!QFileInfo::exists(path) || confirmWorkspaceOverwrite(path))
 				break;
 			dialog.selectFile(path);
 		}
-		if (!writeWorkspace(path, !copy))
+		if (!writeWorkspace(path, !copy, false, approved))
 			return false;
 		// The memory carries the visited folder, not the typed target.
 		visitDir(dialog.directory().absolutePath());
@@ -444,6 +456,17 @@ protected:
 	}
 
 private:
+	// Data protection the original does not have (ProjectPanel.cpp writeWorkSpace
+	// overwrites unconditionally): the panel may replace only the exact content it
+	// read or wrote itself — or the exact bytes the user just confirmed in the
+	// overwrite prompt. The base is the content revision of the file, never only
+	// its size or mtime, so an in-place rewrite of the same length is caught too.
+	struct TargetState
+	{
+		QString revision;
+		QString canonical;
+	};
+
 	int _index;
 	std::function<void(const QString &)> _openFile;
 	std::function<void(int)> _findProjects;
@@ -452,6 +475,7 @@ private:
 	QMenu *_workspaceMenu, *_projectMenu, *_folderMenu, *_fileMenu;
 	QToolButton *_workspaceButton, *_editButton;
 	QString _workspaceFilePath, _lastDirectory;
+	TargetState _base;
 	std::function<QString()> _initialDir;
 	std::function<void(const QString &)> _visitedDir;
 	// The fallback folder of the original CustomFileDialog: the Default
@@ -678,7 +702,60 @@ private:
 		box.exec();
 		return box.clickedButton() == overwrite;
 	}
+	// Any external change, deletion, replacement or symlink retargeting is a safe
+	// localized refusal that keeps the tree, the dirty flag and the path, and the
+	// user can still Save As explicitly. The target is verified again right before
+	// the atomic commit; the race window after that last check remains, as with
+	// every QSaveFile writer.
+	static TargetState captureTarget(const QString &path)
+	{
+		TargetState state;
+		auto disk = NppFileStatus::inspect(path);
+		state.revision = NppFileStatus::revision(path, disk);
+		state.canonical = QFileInfo(path).canonicalFilePath();
+		return state;
+	}
+
+	enum class TargetVerdict { Ok, Changed, Missing };
+
+	static TargetVerdict verifyTarget(const QString &path, const TargetState &expected)
+	{
+		auto disk = NppFileStatus::inspect(path);
+		const bool wasMissing = expected.revision == QLatin1String("missing");
+		if (disk.state == NppFileStatus::State::Missing)
+			return wasMissing ? TargetVerdict::Ok : TargetVerdict::Missing;
+		// An external appearance, an unreadable target or a never captured base
+		// is never overwritten without an explicit fresh confirmation.
+		if (wasMissing || expected.revision.isEmpty() || disk.state != NppFileStatus::State::Present)
+			return TargetVerdict::Changed;
+		// A retargeted symlink must not redirect the write into a foreign file.
+		if (QFileInfo(path).canonicalFilePath() != expected.canonical)
+			return TargetVerdict::Changed;
+		QString known = expected.revision;
+		return NppFileStatus::matchesRevision(path, disk, known) ? TargetVerdict::Ok : TargetVerdict::Changed;
+	}
+
+	bool refuseSave(const QString &target, TargetVerdict verdict)
+	{
+		QMessageBox box(QMessageBox::Warning, NppUiLanguage::port("project.save-refused-title"),
+			NppUiLanguage::port(verdict == TargetVerdict::Missing ? "project.save-refused-missing" : "project.save-refused-changed"),
+			QMessageBox::Ok, window());
+		box.setObjectName(QStringLiteral("workspaceSaveRefused"));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+		box.setOption(QMessageBox::Option::DontUseNativeDialog);
+#endif
+		box.setTextFormat(Qt::PlainText);
+		box.setInformativeText(target);
+		box.exec();
+		return false;
+	}
+
 	bool writeWorkspace(const QString &target, bool updateRoot)
+	{
+		return writeWorkspace(target, updateRoot, true, {});
+	}
+
+	bool writeWorkspace(const QString &target, bool updateRoot, bool trackedBase, const TargetState &confirmed)
 	{
 		QByteArray data;
 		QXmlStreamWriter xml(&data);
@@ -690,14 +767,44 @@ private:
 		xml.writeEndElement();
 		if (xml.hasError())
 			return false;
-		QSaveFile output(target);
-		if (!output.open(QIODevice::WriteOnly) || output.write(data) != data.size() || !output.commit())
+		// The base of a plain save is the revision this panel read or wrote;
+		// the base of Save As/Save a Copy As is the exact state confirmed in
+		// the overwrite prompt. A change made while the user was reading the
+		// confirmation is never overwritten either.
+		const TargetState expected = trackedBase && target == _workspaceFilePath ? _base : confirmed;
+		const QString title = !_workspaceFilePath.isEmpty() ? QFileInfo(_workspaceFilePath).fileName() : windowTitle();
+		const auto initialVerdict = verifyTarget(target, expected);
+		if (initialVerdict != TargetVerdict::Ok)
+			return refuseSave(target, initialVerdict);
+		// Writing through the resolved target preserves the symlink entry
+		// itself; a broken symlink is never silently replaced by a regular file.
+		QString writePath = target;
+		const QFileInfo targetInfo(target);
+		if (targetInfo.isSymLink())
 		{
-			const QString title = !_workspaceFilePath.isEmpty() ? QFileInfo(_workspaceFilePath).fileName() : windowTitle();
+			const QString canonical = targetInfo.canonicalFilePath();
+			if (canonical.isEmpty())
+				return refuseSave(target, TargetVerdict::Changed);
+			writePath = canonical;
+		}
+		QSaveFile output(writePath);
+		if (!output.open(QIODevice::WriteOnly) || output.write(data) != data.size())
+		{
+			showMessage("ProjectPanelSaveError", title, QMessageBox::Ok);
+			return false;
+		}
+		// The last verification before the atomic commit: the bytes on disk
+		// must still be exactly the approved ones.
+		const auto verdict = verifyTarget(target, expected);
+		if (verdict != TargetVerdict::Ok)
+			return refuseSave(target, verdict);
+		if (!output.commit())
+		{
 			showMessage("ProjectPanelSaveError", title, QMessageBox::Ok);
 			return false;
 		}
 		if (updateRoot)
+		{
 			if (auto *root = _tree->root())
 			{
 				_updating = true;
@@ -705,6 +812,11 @@ private:
 				root->setToolTip(0, target);
 				_updating = false;
 			}
+			// Only a successful save advances the base — neither a refusal nor
+			// Save a Copy As to another path does. updateRoot is exactly the
+			// case of the target being or becoming the workspace file.
+			_base = captureTarget(target);
+		}
 		return true;
 	}
 

@@ -1,5 +1,8 @@
 #include "ScintillaEditBase.h"
 #include "dialog-drive.h"
+#include <sys/stat.h>
+#include <stdio.h>
+#include <fcntl.h>
 #include "menuCmdID.h"
 #include "../project-panel.h"
 #include "../../PowerEditor/src/WinControls/ProjectPanel/ProjectPanel_rc.h"
@@ -136,6 +139,51 @@ void closeWindow(QMainWindow &window)
 			qFatal("Unexpected exit dialog: %s", qPrintable(dialog->text()));
 	});
 	check(window.close(), "window close accepted");
+}
+
+// A chain of expected modal boxes answered in order: every tick inspects the
+// active modal, and only the box matching the front of the queue is answered —
+// a missing or unexpected modal fails the test by timeout instead of silently
+// passing. capture (when set) receives the exact text of the answered box.
+struct ModalStep
+{
+	QString objectName;
+	QMessageBox::StandardButton button;
+	QString *capture = nullptr;
+	bool clicked = false;
+};
+
+void answerSequence(std::shared_ptr<QVector<ModalStep>> steps)
+{
+	auto *timer = new QTimer(qApp);
+	QObject::connect(timer, &QTimer::timeout, qApp, [steps, timer] {
+		if (steps->isEmpty())
+		{
+			timer->stop();
+			timer->deleteLater();
+			return;
+		}
+		auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+		if (!box)
+			return;
+		auto &step = steps->first();
+		if (step.clicked)
+			return; // the click is processed; wait for the box to close
+		if (!step.objectName.isEmpty() && box->objectName() != step.objectName)
+			qFatal("Modal sequence: expected %s, active %s", qPrintable(step.objectName), qPrintable(box->objectName()));
+		auto *button = box->button(step.button);
+		if (!button)
+			qFatal("Modal sequence: missing button in %s", qPrintable(box->objectName()));
+		if (step.capture)
+			*step.capture = box->text();
+		step.clicked = true;
+		button->click();
+		QTimer::singleShot(0, [steps] {
+			if (!steps->isEmpty() && steps->first().clicked)
+				steps->removeFirst();
+		});
+	});
+	timer->start(15);
 }
 
 void exercisePanels(QMainWindow &window)
@@ -557,6 +605,250 @@ void verifyRecognizedWorkspace(QMainWindow &window, const QString &file)
 	closeWindow(window);
 }
 
+// Stage 92: overwrite protection of the workspace file. The original
+// writeWorkSpace replaces the target unconditionally; the port must replace
+// only the exact content the panel read or wrote itself — anything else is a
+// safe localized refusal that keeps the tree, the dirty flag and the path.
+void renameProjectNode(ProjectPanel &panel, const QString &name)
+{
+	auto *project = panel.tree()->root()->child(0);
+	panel.tree()->setCurrentItem(project);
+	panel.tree()->setFocus();
+	key(*panel.tree(), Qt::Key_F2);
+	waitFor([&] { return !panel.tree()->findChildren<QLineEdit *>().isEmpty(); }, "F2 opens the inline tree editor");
+	auto editors = panel.tree()->findChildren<QLineEdit *>();
+	editors.first()->setText(name);
+	editors.first()->setFocus();
+	QApplication::processEvents();
+	QFocusEvent focusOut(QEvent::FocusOut, Qt::OtherFocusReason);
+	QApplication::sendEvent(editors.first(), &focusOut);
+	panel.tree()->setFocus();
+	QApplication::processEvents();
+	waitFor([&] { return project->text(0) == name && panel.isDirty(); }, "inline rename marks the workspace dirty");
+}
+
+void exerciseWorkspaceExternal(QMainWindow &window)
+{
+	auto &first = panel(window, 1), &second = panel(window, 2);
+	command(window, IDM_VIEW_PROJECT_PANEL_1).trigger();
+	command(window, IDM_VIEW_PROJECT_PANEL_2).trigger();
+	QApplication::processEvents();
+	check(first.openWorkspace(absolute("панель-1.xml"), true), "fixture workspace loaded in the first panel");
+	check(second.openWorkspace(absolute("панель-1.xml"), true), "same file loaded in the second panel");
+	const QByteArray original = bytes("панель-1.xml");
+	check(original.contains("Проект один"), "fixture project content");
+	struct stat originalStat {};
+	check(::stat(QFile::encodeName(absolute("панель-1.xml")).constData(), &originalStat) == 0, "fixture stat");
+
+	// A local draft in the first panel, then an external in-place rewrite of
+	// the SAME byte length with the SAME restored mtime: only the content
+	// revision can catch it — exactly the acceptance scenario.
+	renameProjectNode(first, QStringLiteral("Local draft"));
+	QByteArray external = "<NotepadPlus>\n    <Project name=\"External change\">\n        <File name=\"external.rs\" />\n    </Project>\n</NotepadPlus>\n";
+	if (external.size() < original.size())
+		external.append(QByteArray(original.size() - external.size(), ' '));
+	external.truncate(original.size());
+	{
+		QFile victim(QStringLiteral("панель-1.xml"));
+		check(victim.open(QIODevice::WriteOnly | QIODevice::Truncate) && victim.write(external) == external.size(), "external in-place rewrite");
+	}
+	// Restore the exact mtime of the original: the length is already identical.
+	struct timespec times[2] = {{originalStat.st_atim.tv_sec, originalStat.st_atim.tv_nsec}, {originalStat.st_mtim.tv_sec, originalStat.st_mtim.tv_nsec}};
+	check(::utimensat(AT_FDCWD, QFile::encodeName(absolute("панель-1.xml")).constData(), times, 0) == 0, "mtime restored externally");
+	struct stat fooled {};
+	check(::stat(QFile::encodeName(absolute("панель-1.xml")).constData(), &fooled) == 0 &&
+		fooled.st_size == originalStat.st_size && fooled.st_mtim.tv_sec == originalStat.st_mtim.tv_sec && fooled.st_mtim.tv_nsec == originalStat.st_mtim.tv_nsec,
+		"same length and mtime after the external rewrite — metadata alone cannot tell");
+
+	QString refusedText;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{QStringLiteral("workspaceSaveRefused"), QMessageBox::Ok, &refusedText}}));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !refusedText.isEmpty(); }, "plain Save of the externally rewritten workspace is refused");
+	check(bytes("панель-1.xml") == external, "external bytes untouched by the refused save");
+	check(first.isDirty() && first.workspaceFilePath() == absolute("панель-1.xml") && first.tree()->root()->child(0)->text(0) == QStringLiteral("Local draft"),
+		"refusal keeps the tree, the dirty flag and the path");
+	check(refusedText == localized(
+		"The workspace file was changed or replaced outside the editor. It was left unchanged. Use Save As to save the workspace under a different name.",
+		"Файл рабочей области был изменён или заменён вне редактора. Он оставлен без изменений. Используйте «Сохранить как», чтобы записать рабочую область под другим именем."),
+		"localized refusal with the Save As hint: " + refusedText);
+
+	// A repeated Save is refused again: the refusal itself never advances the base.
+	QString secondRefusal;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{QStringLiteral("workspaceSaveRefused"), QMessageBox::Ok, &secondRefusal}}));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !secondRefusal.isEmpty(); }, "repeated Save is refused again");
+	check(bytes("панель-1.xml") == external, "external bytes still untouched");
+
+	// Save a Copy As to a fresh path succeeds and never refreshes the base:
+	// the plain Save keeps refusing afterwards.
+	driveFileDialog({}, true, "workspace copy during external protection", [](QFileDialog &dialog, QLineEdit &edit) {
+		typeFileNameKeys(&edit, QStringLiteral("копия-защиты"));
+		QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+		return true;
+	});
+	check(first.saveWorkspaceAs(true), "copy-as to a fresh path succeeds");
+	check(bytes(QStringLiteral("копия-защиты.nppwsp")).contains("Local draft"), "copy carries the local draft");
+	check(first.workspaceFilePath() == absolute("панель-1.xml"), "copy-as never switches the workspace");
+	QString thirdRefusal;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{QStringLiteral("workspaceSaveRefused"), QMessageBox::Ok, &thirdRefusal}}));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !thirdRefusal.isEmpty(); }, "plain Save still refused after the copy — base not advanced");
+
+	// Recovery through the real Reload command: the local draft is consciously
+	// discarded, the external content loads and the base follows it.
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{{}, QMessageBox::Yes, nullptr}}));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_RELOADWS).trigger();
+	waitFor([&] { return first.tree()->root()->child(0)->text(0) == QStringLiteral("External change") && !first.isDirty(); },
+		"Reload adopts the external content");
+	renameProjectNode(first, QStringLiteral("Recovered"));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	QApplication::processEvents();
+	check(!first.isDirty() && bytes("панель-1.xml").contains("Recovered"), "save after the successful reload writes again");
+	const QByteArray recovered = bytes("панель-1.xml");
+
+	// The second panel never reloaded: its base is the pre-rewrite content, so
+	// its save is refused even though the file is perfectly readable.
+	renameProjectNode(second, QStringLiteral("Panel two draft"));
+	QString otherPanelRefusal;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{QStringLiteral("workspaceSaveRefused"), QMessageBox::Ok, &otherPanelRefusal}}));
+	menuAction(second, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !otherPanelRefusal.isEmpty(); }, "stale base of the second panel is refused");
+	check(bytes("панель-1.xml") == recovered, "the recovered bytes survive the refused save of the other panel");
+
+	// Workspace switching protection: the dirty-prompt Yes path hits the same
+	// refusal and the switch never happens.
+	QString switchRefusal;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{
+		{{}, QMessageBox::Yes, nullptr},
+		{QStringLiteral("workspaceSaveRefused"), QMessageBox::Ok, &switchRefusal}}));
+	second.openWorkspace(absolute("панель-2.xml"));
+	waitFor([&] { return !switchRefusal.isEmpty(); }, "refusal surfaced through the workspace switch prompt");
+	check(second.workspaceFilePath() == absolute("панель-1.xml") && second.tree()->root()->child(0)->text(0) == QStringLiteral("Panel two draft"),
+		"failed switch keeps the previous workspace and its draft");
+
+	// Atomic replacement (write temp + rename over — how other editors save):
+	// a different inode with different content is refused the same way.
+	second.openWorkspace(absolute("панель-1.xml"), true);
+	QByteArray atomicBytes;
+	{
+		QFile staging(QStringLiteral("панель-1.xml.tmp"));
+		atomicBytes = "<NotepadPlus>\n    <Project name=\"Atomic replacement\">\n        <File name=\"atomic.rs\" />\n    </Project>\n</NotepadPlus>\n";
+		check(staging.open(QIODevice::WriteOnly) && staging.write(atomicBytes) == atomicBytes.size(), "atomic staging written");
+		staging.close();
+		check(::rename("панель-1.xml.tmp", "панель-1.xml") == 0, "atomic replacement over the workspace");
+	}
+	renameProjectNode(second, QStringLiteral("After atomic"));
+	QString atomicRefusal;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{QStringLiteral("workspaceSaveRefused"), QMessageBox::Ok, &atomicRefusal}}));
+	menuAction(second, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !atomicRefusal.isEmpty(); }, "save over the atomically replaced workspace is refused");
+	check(bytes("панель-1.xml") == atomicBytes, "the replacement bytes are never overwritten");
+
+	// External deletion: nothing is recreated, the missing-variant message shows.
+	second.openWorkspace(absolute("панель-1.xml"), true);
+	check(QFile(QStringLiteral("панель-1.xml")).remove(), "external deletion");
+	QString missingText;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{QStringLiteral("workspaceSaveRefused"), QMessageBox::Ok, &missingText}}));
+	menuAction(second, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !missingText.isEmpty(); }, "save of the externally deleted workspace is refused");
+	check(!QFileInfo::exists(QStringLiteral("панель-1.xml")), "nothing recreated after the external deletion");
+	check(missingText == localized(
+		"The workspace file was removed outside the editor. It was not recreated. Use Save As to save the workspace under a different name.",
+		"Файл рабочей области был удалён вне редактора. Он не воссоздан. Используйте «Сохранить как», чтобы записать рабочую область под другим именем."),
+		"localized missing-variant refusal: " + missingText);
+
+	// Symlinks: saving through a link writes the target and keeps the link a
+	// link; retargeting the link is a refusal that protects the new target.
+	{
+		QFile real(QStringLiteral("настоящая.xml"));
+		check(real.open(QIODevice::WriteOnly) && real.write(original) == original.size(), "symlink target seeded");
+	}
+	check(QFile::link(QStringLiteral("настоящая.xml"), QStringLiteral("ссылка.xml")), "symlink created");
+	check(first.openWorkspace(absolute("ссылка.xml"), true), "workspace opened through the symlink");
+	renameProjectNode(first, QStringLiteral("Through link"));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	QApplication::processEvents();
+	check(!first.isDirty(), "save through the symlink succeeds");
+	check(QFileInfo(QStringLiteral("ссылка.xml")).isSymLink(), "the symlink entry itself is preserved");
+	check(bytes(QStringLiteral("настоящая.xml")).contains("Through link"), "the target received the save");
+	{
+		QFile foreign(QStringLiteral("чужая.xml"));
+		check(foreign.open(QIODevice::WriteOnly) && foreign.write("foreign") == 7, "foreign target seeded");
+	}
+	check(QFile(QStringLiteral("ссылка.xml")).remove() && QFile::link(QStringLiteral("чужая.xml"), QStringLiteral("ссылка.xml")), "symlink retargeted externally");
+	renameProjectNode(first, QStringLiteral("After retarget"));
+	QString linkRefusal;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{QStringLiteral("workspaceSaveRefused"), QMessageBox::Ok, &linkRefusal}}));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !linkRefusal.isEmpty(); }, "save after symlink retargeting is refused");
+	check(bytes(QStringLiteral("чужая.xml")) == "foreign", "the foreign new target is never written");
+	check(QFileInfo(QStringLiteral("ссылка.xml")).isSymLink(), "the retargeted symlink itself is untouched");
+
+	// A change made while the overwrite confirmation of Save a Copy As is
+	// shown: the confirmed bytes are never overwritten — exact refusal.
+	{
+		QFile target(QStringLiteral("during.nppwsp"));
+		check(target.open(QIODevice::WriteOnly) && target.write("confirmed-one") == 13, "overwrite target planted");
+	}
+	auto state = std::make_shared<std::pair<int, QString>>(0, QString());
+	auto *driver = new QTimer(qApp);
+	QObject::connect(driver, &QTimer::timeout, qApp, [state, driver] {
+		auto &phase = state->first;
+		check(phase < 400, "during-confirmation round resolves in bounded time");
+		++phase;
+		if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+		{
+			if (box->objectName() == QStringLiteral("workspaceOverwriteConfirm") && phase < 300)
+			{
+				// The external interference exactly while the user reads the prompt.
+				QFile target(QStringLiteral("during.nppwsp"));
+				if (!target.open(QIODevice::WriteOnly) || target.write("changed-during-confirm") != 22)
+					qFatal("interference write failed");
+				target.close();
+				phase = 300;
+				for (auto *button : box->buttons())
+					if (box->buttonRole(button) == QMessageBox::AcceptRole)
+					{
+						button->click();
+						return;
+					}
+				qFatal("overwrite confirm misses the accept button");
+			}
+			if (box->objectName() == QStringLiteral("workspaceSaveRefused") && phase >= 300)
+			{
+				state->second = box->text();
+				box->button(QMessageBox::Ok)->click();
+				driver->stop();
+				return;
+			}
+			return;
+		}
+		auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+		if (!chooser || !chooser->isVisible() || phase >= 100)
+			return;
+		auto *edit = chooser->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+		if (!edit || edit->text().isEmpty())
+			return;
+		phase = 100;
+		chooser->selectNameFilter(NppUiLanguage::port("project.all-files-filter"));
+		typeFileNameKeys(edit, QStringLiteral("during"));
+		QMetaObject::invokeMethod(chooser, "accept", Qt::DirectConnection);
+	});
+	driver->start(20);
+	check(!first.saveWorkspaceAs(true), "copy-as refused: the target changed while the confirmation was shown");
+	driver->stop();
+	driver->deleteLater();
+	check(state->second == localized(
+		"The workspace file was changed or replaced outside the editor. It was left unchanged. Use Save As to save the workspace under a different name.",
+		"Файл рабочей области был изменён или заменён вне редактора. Он оставлен без изменений. Используйте «Сохранить как», чтобы записать рабочую область под другим именем."),
+		"during-confirmation refusal message");
+	check(bytes(QStringLiteral("during.nppwsp")) == "changed-during-confirm", "the interference bytes are never overwritten");
+	// The drafts proven to survive are consciously discarded for a clean exit.
+	first.newWorkspace();
+	second.newWorkspace();
+	closeWindow(window);
+}
+
 void verify()
 {
 	QMainWindow *window = nullptr;
@@ -587,6 +879,8 @@ void verify()
 		verifyRecognizedWorkspace(*window, QStringLiteral(".nppwsp"));
 	else if (stage == "wsunicode-open")
 		verifyRecognizedWorkspace(*window, QString::fromUtf8(u8"запуск.область"));
+	else if (stage == "wsave-external")
+		exerciseWorkspaceExternal(*window);
 	else
 		qFatal("unknown project panel stage %s", stage.constData());
 }

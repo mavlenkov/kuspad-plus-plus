@@ -77,6 +77,21 @@ def exercise(root, env):
     workspace(valid.directory / "панель-1.xml", "Проект сохранения", ["файл.rs"])
     valid.run("wsave-overwrite", "-nosession")
     assert b"<Project" in (valid.directory / "existing.nppwsp").read_bytes()
+    # Overwrite protection of the workspace file itself: an external in-place
+    # rewrite of the same length and mtime, atomic replacement, deletion,
+    # symlink retargeting or a change during the overwrite confirmation is a
+    # localized refusal that never touches the target, while reload and
+    # successful saves advance the base.
+    for language in ("english", "russian"):
+        ext = Profile(root / ("wsext-" + language), env)
+        use_workspace_extension(ext)
+        ext.env["NPP_UI_LANGUAGE"] = language
+        workspace(ext.directory / "панель-1.xml", "Проект один", [
+            ("каталог", ["каталог\\один.rs", "каталог\\один.txt"]), "корень.rs", "отсутствует.rs"])
+        workspace(ext.directory / "панель-2.xml", "Проект два", ["два.rs"])
+        ext.run("wsave-external", "-nosession")
+        print(f"PASS {language}: workspace overwrite protection — external rewrite/deletion/retarget refused, reload and copy-as semantics", flush=True)
+
     # A lone dot must never capture extensionless names; correct hidden and
     # Unicode values keep working for recognition and saving.
     dot = Profile(root / "wsdot", env)
