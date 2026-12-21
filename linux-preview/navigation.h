@@ -77,7 +77,7 @@ public:
 		refresh();
 	}
 
-	// changeDlgLang("GoToLine") of the original (Notepad_plus.cpp:7504): every
+	// changeDlgLang("GoToLine") of the original (Notepad_plus.cpp:7508): every
 	// caption is re-read from the active catalog in place — the created dialog,
 	// open or hidden, follows a live language switch. Only captions change:
 	// the target input and its caret, the checked mode radio, the numbers and

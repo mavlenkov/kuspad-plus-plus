@@ -2542,7 +2542,7 @@ void PreviewWindow::retranslateUi()
 	if (_aboutDialog)
 		_aboutDialog->retranslate();
 	// changeFindReplaceDlgLang/changeDlgLang("GoToLine") of the original
-	// (Notepad_plus.cpp:7500-7504): the already created Find and Go To dialogs
+	// (Notepad_plus.cpp:7503 and 7508): the already created Find and Go To dialogs
 	// — open or hidden — re-read their captions from the new catalog in place.
 	if (_findDialog)
 		_findDialog->retranslate();

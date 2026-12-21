@@ -144,7 +144,7 @@ public:
 	void repeat(bool backwards, Query query = Query::Field);
 	void findSelection(const QString &pattern, bool backwards, bool setFindText);
 	void applyStatusColour();
-	// changeFindReplaceDlgLang of the original (Notepad_plus.cpp:7500): the
+	// changeFindReplaceDlgLang of the original (Notepad_plus.cpp:7503): the
 	// created dialog — open or hidden — re-reads every caption from the active
 	// catalog in place on a live language switch. Only captions, accessible
 	// names and tool tips change: the field contents and histories, caret
@@ -312,7 +312,11 @@ inline FindDialog::FindDialog(QWidget *owner, Handler handler, std::function<voi
 
 	_next = makeButton(label(1, "Find Next"));
 	_next->setObjectName("findNext");
-	_next->setAccessibleName(NppUiLanguage::plainCaption(_next->text()));
+	// The accessible name never follows the visible caption: in the split
+	// two-button mode the caption is the bare arrow of IDC_FINDNEXT (Russian
+	// catalogs carry literally "▼"), so the stable meaningful id-1 caption
+	// without any arrow is the name in both modes.
+	_next->setAccessibleName(NppUiLanguage::plainCaption(label(1, "Find Next")));
 	_next->setDefault(true);
 	_previous = makeButton(label(IDC_FINDPREV, "▲"));
 	_previous->setObjectName("findPrevious");
@@ -958,7 +962,12 @@ inline void FindDialog::retranslate()
 	_tabs->setTabText(FilesTab, title("titleFindInFiles", "Find in Files"));
 	_tabs->setTabText(ProjectsTab, title("titleFindInProjects", "Find in Projects"));
 	_tabs->setTabText(MarkTab, title("titleMark", "Mark"));
-	setWindowTitle(_tabs->tabText(_tabs->currentIndex()));
+	// changeDlgLang of localization.cpp:1253-1257: the window title is the
+	// non-empty dialog/Find/@title of the catalog ("Suchen und ersetzen" in
+	// German); with an empty title attribute the caption keeps following the
+	// current tab, exactly as upstream leaves it untouched.
+	const auto findTitle = NppUiLanguage::attribute("Find", "title");
+	setWindowTitle(findTitle.isEmpty() ? _tabs->tabText(_tabs->currentIndex()) : findTitle);
 
 	_findLabel->setText(label(IDFINDWHAT_STATIC, "&Find what:"));
 	_replacementLabel->setText(label(ID_STATICTEXT_REPLACE, "Rep&lace with:"));
@@ -990,7 +999,7 @@ inline void FindDialog::retranslate()
 
 	_next->setText(caption(label(_twoDirections->isChecked() ? IDC_FINDNEXT : 1,
 		_twoDirections->isChecked() ? "▼ Find Next" : "Find Next"), false));
-	_next->setAccessibleName(NppUiLanguage::plainCaption(_next->text()));
+	_next->setAccessibleName(NppUiLanguage::plainCaption(label(1, "Find Next")));
 	_previous->setText(caption(label(IDC_FINDPREV, "▲"), false));
 	_previous->setAccessibleName(NppUiLanguage::plainCaption(NppUiLanguage::menu("Commands", QStringLiteral("43010"), "Find &Previous")));
 	_previous->setToolTip(_previous->accessibleName() + " (" + QKeySequence(Qt::SHIFT | Qt::Key_F3).toString(QKeySequence::NativeText) + ')');
