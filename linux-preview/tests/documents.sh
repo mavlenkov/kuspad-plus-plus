@@ -787,6 +787,15 @@ if [[ $probe == ui-language ]]; then
     # probe still passes, while the integrity scenario edits and saves a document
     # in a non-trivial encoding through the live switch.
     python3 -c 'import sys; open("livetest.txt", "wb").write(b"\xff\xfe" + "alpha fn beta\ngamma fn delta\nomega\n".encode("utf-16-le"))'
+    # Seeded user-defined language of the stage-91 live-retranslation scenario:
+    # the panel edits its draft through every switch, but the language switch
+    # itself never writes — the file must stay byte-exact across all launches.
+    mkdir -p "$XDG_CONFIG_HOME/kuspad-plus-plus/userDefineLangs"
+    cat > "$XDG_CONFIG_HOME/kuspad-plus-plus/userDefineLangs/mini.xml" <<'UDLMINI'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><UserLang name="mini" ext="mini" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">alpha</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /><WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" colorStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+UDLMINI
+    sha256sum "$XDG_CONFIG_HOME/kuspad-plus-plus/userDefineLangs/mini.xml" > udl-mini-before.sha
     for expected in german russian welsh arabic english; do
         case $expected in
             german) choice=russian ;;
@@ -802,6 +811,9 @@ if [[ $probe == ui-language ]]; then
         timeout 30s "${probe_env[@]}" LC_ALL="$locale_name" PREVIEW_EXPECT_LANGUAGE="$expected" "${integrity_env[@]}" \
             PREVIEW_SELECT_LANGUAGE="$choice" "$preview/work/kuspad-plus-plus" -nosession livetest.txt
     done
+    # Byte-exact proof: neither the live retranslation nor the panel work of
+    # the integrity chain ever wrote the seeded definition file.
+    sha256sum -c udl-mini-before.sha
     exit 0
 fi
 if [[ $probe == auto-insert ]]; then

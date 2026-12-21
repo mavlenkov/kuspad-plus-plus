@@ -2523,6 +2523,11 @@ void PreviewWindow::retranslateUi()
 		_results->setWindowTitle(NppUiLanguage::misc("find-result-caption"));
 	if (_userDefineDock)
 		_userDefineDock->setWindowTitle(NppUiLanguage::attribute("UserDefine", "title", QStringLiteral("User Defined Language v2.1")));
+	// changeUserDefineLang of the original (Notepad_plus.cpp:7569): the already
+	// created UDL panel — open or hidden, docked or floating — re-reads every
+	// caption in place; user content, selection and docking state are untouched.
+	if (_userDefineEditor)
+		_userDefineEditor->retranslate();
 	for (int i = 0; i < 3; ++i)
 		if (_projects[i])
 			_projects[i]->setWindowTitle(NppUiLanguage::panel("ProjectManager", "PanelTitle") + u' ' + QString::number(i + 1));

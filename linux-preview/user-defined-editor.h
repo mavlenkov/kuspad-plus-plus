@@ -53,15 +53,19 @@ public:
 		const auto label = [](int id) { return NppUiLanguage::dialog("UserDefine", id); };
 		_combo = new QComboBox(this);
 		_combo->setObjectName(QStringLiteral("udlLanguageCombo"));
-		top->addWidget(new QLabel(label(20007), this), 0, 0);
+		_langLabel = new QLabel(label(20007), this);
+		top->addWidget(_langLabel, 0, 0);
+		track(_langLabel, "UserDefine", 20007);
 		top->addWidget(_combo, 0, 1, 1, 3);
 		_ext = new QLineEdit(this);
 		_ext->setObjectName(QStringLiteral("udlExtensions"));
 		_extLabel = new QLabel(label(20009), this);
+		track(_extLabel, "UserDefine", 20009);
 		top->addWidget(_extLabel, 1, 0);
 		top->addWidget(_ext, 1, 1);
 		_caseIgnored = new QCheckBox(label(20012), this);
 		_caseIgnored->setObjectName(QStringLiteral("udlCaseIgnored"));
+		track(_caseIgnored, "UserDefine", 20012);
 		top->addWidget(_caseIgnored, 1, 2, 1, 2);
 
 		_tabs = new QTabWidget(this);
@@ -78,6 +82,7 @@ public:
 		auto addButton = [&](const QString &object, int id, int row, int column) {
 			auto *button = new QPushButton(label(id), this);
 			button->setObjectName(object);
+			track(button, "UserDefine", id);
 			buttons->addWidget(button, row, column);
 			return button;
 		};
@@ -92,6 +97,7 @@ public:
 		buttons->addWidget(_dock, 1, 2);
 		_close = new QPushButton(NppUiLanguage::dialog("Preference", 6001, QStringLiteral("Close")), this);
 		_close->setObjectName(QStringLiteral("udlClose"));
+		track(_close, "Preference", 6001, QStringLiteral("Close"));
 		buttons->addWidget(_close, 1, 3);
 		updateDockText();
 
@@ -207,10 +213,62 @@ public:
 		_dock->setText(NppUiLanguage::dialog("UserDefine", floating ? 20001 : 20017));
 	}
 
+	// changeUserDefineLang of the original (localization.cpp:768): every caption
+	// of the already created panel — open or hidden, docked or floating — re-reads
+	// the new catalog in place. Only chrome is touched: user language names,
+	// keywords, field contents, check states, the selected row and tab, the
+	// scroll positions and the docking state are runtime data and stay exactly
+	// as they are; nothing here writes, imports, exports or re-applies a file.
+	void retranslate()
+	{
+		for (const auto &entry : std::as_const(_texts))
+		{
+			if (!entry.widget)
+				continue;
+			const QString text = NppUiLanguage::dialog(entry.section.constData(), entry.id, entry.fallback);
+			if (auto *box = qobject_cast<QGroupBox *>(entry.widget))
+				box->setTitle(text);
+			else if (auto *button = qobject_cast<QAbstractButton *>(entry.widget))
+				button->setText(text);
+			else if (auto *label = qobject_cast<QLabel *>(entry.widget))
+			{
+				label->setText(text);
+				if (auto *buddy = label->buddy())
+					buddy->setAccessibleName(NppUiLanguage::plainCaption(text));
+			}
+		}
+		static const char *sections[5] = {"Folder", "Keywords", "Comment", "Operator", "StylerDialog"};
+		static const char *fallbacks[5] = {"Folder && Default", "Keywords Lists", "Comment && Number", "Operators && Delimiter", "Styler Dialog"};
+		for (int i = 0; i < 5; ++i)
+			_tabs->setTabText(i, NppUiLanguage::attribute((QStringLiteral("UserDefine/") + QLatin1String(sections[i])).toLatin1().constData(), "title", QString::fromLatin1(fallbacks[i])));
+		_styles->setHorizontalHeaderLabels({
+			sectionLabel("StylerDialog", 25006), sectionLabel("StylerDialog", 25007), sectionLabel("StylerDialog", 25030),
+			sectionLabel("StylerDialog", 25032), sectionLabel("StylerDialog", 25029), sectionLabel("StylerDialog", 25031), NppUiLanguage::port("udl.color-style")});
+		updateDockText();
+	}
+
 private:
+	// Every catalog-fed caption registered at construction: widget, catalog
+	// section and item id. retranslate() walks this list — a caption added to
+	// the panel without registration simply never follows a language switch.
+	struct TrackedText
+	{
+		QPointer<QWidget> widget;
+		QByteArray section;
+		int id = 0;
+		QString fallback;
+	};
+	QVector<TrackedText> _texts;
+
+	void track(QWidget *widget, const QByteArray &section, int id, const QString &fallback = {})
+	{
+		_texts.append({widget, section, id, fallback});
+	}
+
 	Changed _changed;
 	Preview _preview;
 	QComboBox *_combo = nullptr;
+	QLabel *_langLabel = nullptr;
 	QLabel *_extLabel = nullptr;
 	QLineEdit *_ext = nullptr;
 	QCheckBox *_caseIgnored = nullptr;
@@ -267,7 +325,12 @@ private:
 
 	void addRow(QFormLayout *form, const char *section, int labelId, int keywordId)
 	{
-		form->addRow(sectionLabel(section, labelId), field(keywordId));
+		auto *edit = field(keywordId);
+		auto *caption = new QLabel(sectionLabel(section, labelId));
+		caption->setBuddy(edit);
+		edit->setAccessibleName(NppUiLanguage::plainCaption(caption->text()));
+		track(caption, (QStringLiteral("UserDefine/") + QLatin1String(section)).toLatin1(), labelId);
+		form->addRow(caption, edit);
 	}
 
 	QWidget *scrollable(QWidget *page)
@@ -284,6 +347,7 @@ private:
 		auto *grid = new QGridLayout(page);
 		_foldCompact = new QCheckBox(sectionLabel("Folder", 21106), page);
 		_foldCompact->setObjectName(QStringLiteral("udlFoldCompact"));
+		track(_foldCompact, "UserDefine/Folder", 21106);
 		grid->addWidget(_foldCompact, 0, 0, 1, 3);
 		connect(_foldCompact, &QCheckBox::toggled, this, [this] { edited(); });
 		const struct { const char *section; int group; int keyword; int row; } specs[] = {
@@ -294,6 +358,7 @@ private:
 		for (const auto &spec : specs)
 		{
 			auto *group = new QGroupBox(sectionLabel(spec.section, spec.group), page);
+			track(group, "UserDefine/Folder", spec.group);
 			auto *form = new QFormLayout(group);
 			addRow(form, spec.section, spec.group + 4, spec.keyword);
 			addRow(form, spec.section, spec.group + 5, spec.keyword + 1);
@@ -313,6 +378,7 @@ private:
 		for (int i = 0; i < 8; ++i)
 		{
 			auto *group = new QGroupBox(sectionLabel("Keywords", groupIds[i]), page);
+			track(group, "UserDefine/Keywords", groupIds[i]);
 			auto *form = new QFormLayout(group);
 			auto *edit = field(SCE_USER_KWLIST_KEYWORDS1 + i);
 			if (i == 0)
@@ -320,6 +386,7 @@ private:
 			form->addRow(edit);
 			auto *prefix = new QCheckBox(sectionLabel("Keywords", prefixIds[i]), group);
 			prefix->setObjectName(QStringLiteral("udlPrefix%1").arg(i + 1));
+			track(prefix, "UserDefine/Keywords", prefixIds[i]);
 			connect(prefix, &QCheckBox::toggled, this, [this] { edited(); });
 			_prefix[i] = prefix;
 			form->addRow(prefix);
@@ -334,14 +401,19 @@ private:
 		auto *grid = new QGridLayout(page);
 		_allowFoldComments = new QCheckBox(sectionLabel("Comment", 23001), page);
 		_allowFoldComments->setObjectName(QStringLiteral("udlAllowFoldComments"));
+		track(_allowFoldComments, "UserDefine/Comment", 23001);
 		connect(_allowFoldComments, &QCheckBox::toggled, this, [this] { edited(); });
 		grid->addWidget(_allowFoldComments, 0, 1);
 
 		auto *position = new QGroupBox(sectionLabel("Comment", 23003), page);
+		track(position, "UserDefine/Comment", 23003);
 		auto *positionBox = new QVBoxLayout(position);
 		_forceAnywhere = new QRadioButton(sectionLabel("Comment", 23004), position);
 		_forceBol = new QRadioButton(sectionLabel("Comment", 23005), position);
 		_forceWhitespace = new QRadioButton(sectionLabel("Comment", 23006), position);
+		track(_forceAnywhere, "UserDefine/Comment", 23004);
+		track(_forceBol, "UserDefine/Comment", 23005);
+		track(_forceWhitespace, "UserDefine/Comment", 23006);
 		_forceAnywhere->setObjectName(QStringLiteral("udlLineCommentAnywhere"));
 		_forceBol->setObjectName(QStringLiteral("udlLineCommentBol"));
 		_forceWhitespace->setObjectName(QStringLiteral("udlLineCommentWhitespace"));
@@ -352,27 +424,34 @@ private:
 		}
 		grid->addWidget(position, 0, 0);
 
-		auto addPart = [&](QVector<QLineEdit *> &target, int index, const QString &object, QWidget *parent, QFormLayout *form, const QString &caption) {
+		auto addPart = [&](QVector<QLineEdit *> &target, int index, const QString &object, QWidget *parent, QFormLayout *form, int labelId) {
 			auto *edit = new QLineEdit(parent);
 			edit->setObjectName(object);
 			target[index] = edit;
+			auto *caption = new QLabel(sectionLabel("Comment", labelId));
+			caption->setBuddy(edit);
+			edit->setAccessibleName(NppUiLanguage::plainCaption(caption->text()));
+			track(caption, "UserDefine/Comment", labelId);
 			form->addRow(caption, edit);
 			connect(edit, &QLineEdit::textChanged, this, [this] { edited(); });
 		};
 		_commentParts.resize(5);
 		auto *line = new QGroupBox(sectionLabel("Comment", 23301), page);
+		track(line, "UserDefine/Comment", 23301);
 		auto *lineForm = new QFormLayout(line);
-		addPart(_commentParts, 0, QStringLiteral("udlCommentLineOpen"), line, lineForm, sectionLabel("Comment", 23323));
-		addPart(_commentParts, 1, QStringLiteral("udlCommentLineContinue"), line, lineForm, sectionLabel("Comment", 23324));
-		addPart(_commentParts, 2, QStringLiteral("udlCommentLineClose"), line, lineForm, sectionLabel("Comment", 23325));
+		addPart(_commentParts, 0, QStringLiteral("udlCommentLineOpen"), line, lineForm, 23323);
+		addPart(_commentParts, 1, QStringLiteral("udlCommentLineContinue"), line, lineForm, 23324);
+		addPart(_commentParts, 2, QStringLiteral("udlCommentLineClose"), line, lineForm, 23325);
 		grid->addWidget(line, 1, 0);
 		auto *block = new QGroupBox(sectionLabel("Comment", 23101), page);
+		track(block, "UserDefine/Comment", 23101);
 		auto *blockForm = new QFormLayout(block);
-		addPart(_commentParts, 3, QStringLiteral("udlCommentOpen"), block, blockForm, sectionLabel("Comment", 23122));
-		addPart(_commentParts, 4, QStringLiteral("udlCommentClose"), block, blockForm, sectionLabel("Comment", 23123));
+		addPart(_commentParts, 3, QStringLiteral("udlCommentOpen"), block, blockForm, 23122);
+		addPart(_commentParts, 4, QStringLiteral("udlCommentClose"), block, blockForm, 23123);
 		grid->addWidget(block, 1, 1);
 
 		auto *numbers = new QGroupBox(sectionLabel("Comment", 23201), page);
+		track(numbers, "UserDefine/Comment", 23201);
 		auto *numberForm = new QFormLayout(numbers);
 		addRow(numberForm, "Comment", 23230, SCE_USER_KWLIST_NUMBER_PREFIX1);
 		addRow(numberForm, "Comment", 23232, SCE_USER_KWLIST_NUMBER_PREFIX2);
@@ -382,10 +461,14 @@ private:
 		addRow(numberForm, "Comment", 23240, SCE_USER_KWLIST_NUMBER_SUFFIX2);
 		addRow(numberForm, "Comment", 23242, SCE_USER_KWLIST_NUMBER_RANGE);
 		auto *decimal = new QGroupBox(sectionLabel("Comment", 23244), numbers);
+		track(decimal, "UserDefine/Comment", 23244);
 		auto *decimalBox = new QHBoxLayout(decimal);
 		_decimalDot = new QRadioButton(sectionLabel("Comment", 23245), decimal);
 		_decimalComma = new QRadioButton(sectionLabel("Comment", 23246), decimal);
 		_decimalBoth = new QRadioButton(sectionLabel("Comment", 23247), decimal);
+		track(_decimalDot, "UserDefine/Comment", 23245);
+		track(_decimalComma, "UserDefine/Comment", 23246);
+		track(_decimalBoth, "UserDefine/Comment", 23247);
 		_decimalDot->setObjectName(QStringLiteral("udlDecimalDot"));
 		_decimalComma->setObjectName(QStringLiteral("udlDecimalComma"));
 		_decimalBoth->setObjectName(QStringLiteral("udlDecimalBoth"));
@@ -414,6 +497,7 @@ private:
 		auto *page = new QWidget(this);
 		auto *grid = new QGridLayout(page);
 		auto *operators = new QGroupBox(sectionLabel("Operator", 24101), page);
+		track(operators, "UserDefine/Operator", 24101);
 		auto *operatorForm = new QFormLayout(operators);
 		addRow(operatorForm, "Operator", 24116, SCE_USER_KWLIST_OPERATORS1);
 		addRow(operatorForm, "Operator", 24117, SCE_USER_KWLIST_OPERATORS2);
@@ -423,22 +507,24 @@ private:
 		for (int i = 0; i < 8; ++i)
 		{
 			auto *group = new QGroupBox(sectionLabel("Operator", base[i]), page);
+			track(group, "UserDefine/Operator", base[i]);
 			auto *form = new QFormLayout(group);
-			const int labelBase = i < 3 ? base[i] + 19 : base[i] + 19;
-			const QString open = sectionLabel("Operator", labelBase);
-			const QString escape = sectionLabel("Operator", labelBase + 1);
-			const QString close = sectionLabel("Operator", labelBase + 2);
+			const int labelBase = base[i] + 19;
 			const int part = i * 3;
-			auto make = [&](int offset, const QString &kind, const QString &caption) {
+			auto make = [&](int offset, const QString &kind, int labelId) {
 				auto *edit = new QLineEdit(group);
 				edit->setObjectName(QStringLiteral("udlDelimiter%1%2").arg(i + 1).arg(kind));
 				_delimiterParts[part + offset] = edit;
+				auto *caption = new QLabel(sectionLabel("Operator", labelId));
+				caption->setBuddy(edit);
+				edit->setAccessibleName(NppUiLanguage::plainCaption(caption->text()));
+				track(caption, "UserDefine/Operator", labelId);
 				form->addRow(caption, edit);
 				connect(edit, &QLineEdit::textChanged, this, [this] { edited(); });
 			};
-			make(0, QStringLiteral("Open"), open);
-			make(1, QStringLiteral("Escape"), escape);
-			make(2, QStringLiteral("Close"), close);
+			make(0, QStringLiteral("Open"), labelBase);
+			make(1, QStringLiteral("Escape"), labelBase + 1);
+			make(2, QStringLiteral("Close"), labelBase + 2);
 			grid->addWidget(group, 1 + i / 2, i % 2);
 		}
 		_rawDelimiters = new QLineEdit(this);
@@ -465,6 +551,7 @@ private:
 		top->addWidget(_styleSelect, 1);
 		auto *styler = new QPushButton(sectionLabel("Folder", 21102), page);
 		styler->setObjectName(QStringLiteral("udlStyler"));
+		track(styler, "UserDefine/Folder", 21102);
 		top->addWidget(styler);
 		layout->addLayout(top);
 		_styles = new QTableWidget(24, 7, page);

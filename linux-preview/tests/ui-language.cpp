@@ -12,6 +12,9 @@
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDialog>
+#include <QDockWidget>
+#include <QGroupBox>
+#include <QTableWidget>
 #include <QMenu>
 #include <QMessageBox>
 #include <QToolBar>
@@ -111,6 +114,9 @@ struct Stage90
 	QDialog *column = nullptr;
 	QString statusEn;
 	QString bitsEn;
+	// Stage 91: the User Defined Language panel of changeUserDefineLang.
+	QWidget *udl = nullptr;
+	QDockWidget *udlDock = nullptr;
 };
 
 void command(QMainWindow &window, int id)
@@ -289,6 +295,50 @@ void verify(QMainWindow &window, const Labels &labels)
 		check(stage90->column->windowTitle() == QStringLiteral("Block-Editor"), "Column Editor title in the startup language");
 		stage90->column->findChild<QLineEdit *>(QStringLiteral("columnInitial"))->setText(QStringLiteral("15"));
 		stage90->column->findChild<QLineEdit *>(QStringLiteral("columnIncrement"))->setText(QStringLiteral("2"));
+
+		// Stage 91: the UDL panel of changeUserDefineLang — opened with real
+		// work in the startup language: the stored mini language selected, a
+		// keyword draft typed over its content, the case flag armed, a non-zero
+		// tab current. The panel work is never committed by this scenario, so
+		// the seeded definition file must stay byte-exact — verified by the
+		// probe shell around the whole chain.
+		command(window, IDM_LANG_USER_DLG);
+		stage90->udlDock = window.findChild<QDockWidget *>(QStringLiteral("userDefineDock"));
+		stage90->udl = window.findChild<QWidget *>(QStringLiteral("userDefineDialog"));
+		check(stage90->udlDock && stage90->udl && stage90->udlDock->isVisible(), "UDL panel open before the switch");
+		check(stage90->udlDock->windowTitle() == QStringLiteral("Benutzerdefinierte Sprache"), "UDL dock title in the startup language");
+		auto *udlTabs = stage90->udl->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		check(udlTabs && udlTabs->count() == 5, "five UDL tabs");
+		check(udlTabs->tabText(0) == QStringLiteral("Textblöcke && Voreinstellung") && udlTabs->tabText(1) == QStringLiteral("Schlüsselwörter")
+			&& udlTabs->tabText(2) == QStringLiteral("Kommentare && Zahlen") && udlTabs->tabText(3) == QStringLiteral("Operatoren && Trenner")
+			&& udlTabs->tabText(4) == QStringLiteral("Stiloptionen für benutzerdefinierte Sprache"), "all five UDL tab captions in the startup language");
+		check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlCreate"))->text() == QStringLiteral("Neue erstellen …"), "create button in the startup language");
+		check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->text() == QStringLiteral("Groß/klein ignorieren"), "case checkbox in the startup language");
+		check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlFoldCompact"))->text() == QStringLiteral("Leerzeilen mit einfalten (kompakte Faltung)"), "fold checkbox in the startup language");
+		auto *udlCombo = stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"));
+		check(udlCombo && udlCombo->count() == 2 && udlCombo->itemText(1) == QStringLiteral("mini"), "seeded mini language in the selector");
+		// The draft lives in the scratch row of the never-saved generic UDL:
+		// hiding the dock shell commits panel state exactly like the upstream
+		// dialog close, and only the scratch row commits without touching any
+		// file — the seeded mini.xml stays byte-exact by construction of the
+		// scenario, while every preservation check still runs on real input.
+		auto *udlKeywords = stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
+		check(udlKeywords && udlKeywords->text().isEmpty(), "empty scratch keywords before the draft");
+		udlKeywords->setText(QStringLiteral("draftword"));
+		udlKeywords->setCursorPosition(5);
+		stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->setChecked(true);
+		udlTabs->setCurrentIndex(1);
+		// Docking state is runtime chrome: the switchable caption of the dock
+		// button already follows the floating state in the startup language.
+		auto *dockButton = stage90->udl->findChild<QPushButton *>(QStringLiteral("udlDock"));
+		check(dockButton->text() == QStringLiteral("Abdocken"), "docked dock-button caption in the startup language");
+		dockButton->click();
+		check(stage90->udlDock->isFloating() && dockButton->text() == QStringLiteral("Andocken"), "floating flips the dock-button caption");
+		dockButton->click();
+		check(!stage90->udlDock->isFloating() && dockButton->text() == QStringLiteral("Abdocken"), "redocked dock-button caption");
+		auto *styleTable = stage90->udl->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"));
+		check(styleTable && styleTable->horizontalHeaderItem(0)->text() == QStringLiteral("Vordergrundfarbe:"), "style table header in the startup language");
+		check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlStyler"))->text() == QStringLiteral("Stil …"), "styler button in the startup language");
 	}
 
 	// Snapshot of every shortcut before the switch: the retranslation must not
@@ -324,6 +374,38 @@ void verify(QMainWindow &window, const Labels &labels)
 			// English when first opened: the hidden case of Notepad_plus.cpp:7544.
 			check(stage90->findChars->windowTitle() == QLatin1String("Find Characters in Range..."), "FindCharsInRange retranslated at the intermediate EN switch");
 			check(stage90->column->windowTitle() == QLatin1String("Column Editor"), "Column Editor retranslated at the intermediate EN switch");
+			// Stage 91: the open UDL panel retranslated at the visible switch —
+			// captions, tabs, groups, table headers and the switchable dock
+			// caption in English, user content and runtime state untouched.
+			check(stage90->udlDock->windowTitle() == QLatin1String("User-Defined"), "UDL dock title retranslated at the intermediate EN switch");
+			auto *udlTabsEn = stage90->udl->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+			check(udlTabsEn->tabText(0) == QLatin1String("Folder && Default") && udlTabsEn->tabText(4) == QLatin1String("Styler Dialog"),
+				"UDL tabs retranslated at the intermediate EN switch");
+			check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlCreate"))->text() == QLatin1String("Create new..."), "create button retranslated live");
+			check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->text() == QLatin1String("Ignore case"), "case checkbox retranslated live");
+			check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlDock"))->text() == QLatin1String("Undock"), "docked caption retranslated live");
+			check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlStyler"))->text() == QLatin1String("Styler"), "styler button retranslated live");
+			bool firstGroupEn = false;
+			for (auto *group : stage90->udl->findChildren<QGroupBox *>())
+				firstGroupEn |= group->title() == QLatin1String("1st Group");
+			check(firstGroupEn, "keyword group titles retranslated live");
+			check(stage90->udl->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"))->horizontalHeaderItem(0)->text() == QLatin1String("Foreground color"),
+				"style table header retranslated live");
+			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"))->text() == QLatin1String("draftword"), "keyword draft survives the visible switch");
+			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"))->cursorPosition() == 5, "keyword caret survives the visible switch");
+			check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->isChecked(), "case flag survives the visible switch");
+			check(udlTabsEn->currentIndex() == 1, "current UDL tab survives the visible switch");
+			check(stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"))->currentIndex() == 0, "scratch selection survives the visible switch");
+			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlCommentLineOpen"))->accessibleName() == QLatin1String("Open"),
+				"row caption accessible name in English");
+			// Real selection work after the switch: the stored mini language
+			// loads its own keywords, and the round trip back to the scratch
+			// row restores the uncommitted draft — no write either way.
+			auto *udlComboEn = stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"));
+			udlComboEn->setCurrentIndex(1);
+			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"))->text() == QLatin1String("alpha"), "mini keywords load after the switch");
+			udlComboEn->setCurrentIndex(0);
+			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"))->text() == QLatin1String("draftword"), "scratch draft survives the selection round trip");
 			editor->send(SCI_GOTOPOS, editor->send(SCI_GETLENGTH));
 			command(window, IDM_SEARCH_FINDINCREMENT);
 			stage90->bar = window.findChild<QWidget *>(QStringLiteral("incrementalFindBar"));
@@ -347,6 +429,24 @@ void verify(QMainWindow &window, const Labels &labels)
 			check(NppUiLanguage::plainCaption(stage90->bar->findChild<QCheckBox *>(QStringLiteral("incrementalMatchCase"))->text()) == QStringLiteral("Groß-/Kleinschreibung"), "bar checkbox in German");
 			check(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalNext"))->toolTip() == QStringLiteral("Weitersuchen"), "bar next tooltip exact in German — no mnemonic literal");
 			check(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalPrevious"))->toolTip() == QStringLiteral("Finde vorherige"), "bar previous tooltip exact in German — no mnemonic literal");
+			check(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalNext"))->accessibleName() == QStringLiteral("Weitersuchen"), "bar next accessible name exact in German — no mnemonic literal");
+			check(stage90->bar->findChild<QToolButton *>(QStringLiteral("incrementalPrevious"))->accessibleName() == QStringLiteral("Finde vorherige"), "bar previous accessible name exact in German — no mnemonic literal");
+			// Stage 91: the still open UDL panel back in German at the second
+			// visible switch — same captions as at startup, same user draft.
+			check(stage90->udlDock->windowTitle() == QStringLiteral("Benutzerdefinierte Sprache"), "UDL dock title back in German on the visible switch");
+			check(stage90->udl->findChild<QTabWidget *>(QStringLiteral("udlTabs"))->tabText(2) == QStringLiteral("Kommentare && Zahlen"), "comment tab back in German");
+			check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlCreate"))->text() == QStringLiteral("Neue erstellen …"), "create button back in German");
+			check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlDock"))->text() == QStringLiteral("Abdocken"), "docked caption back in German");
+			bool firstGroupDe = false;
+			for (auto *group : stage90->udl->findChildren<QGroupBox *>())
+				firstGroupDe |= group->title() == QStringLiteral("1. Gruppe");
+			check(firstGroupDe, "keyword group titles back in German");
+			check(stage90->udl->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"))->horizontalHeaderItem(0)->text() == QStringLiteral("Vordergrundfarbe:"),
+				"style table header back in German");
+			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlCommentLineOpen"))->accessibleName() == QStringLiteral("Kommentaranfang:"),
+				"row caption accessible name back in German");
+			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"))->text() == QStringLiteral("draftword"), "keyword draft survives the second visible switch");
+			check(stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"))->currentIndex() == 0, "scratch selection survives the second visible switch");
 			check(stage90->findChars->windowTitle() == QStringLiteral("Suche nach Zeichencodes"), "FindCharsInRange back in German on the visible switch");
 			check(stage90->column->windowTitle() == QStringLiteral("Block-Editor"), "Column Editor back in German on the visible switch");
 			check(stage90->column->findChild<QLineEdit *>(QStringLiteral("columnInitial"))->text() == QStringLiteral("15"), "column input survives the intermediate switches");
@@ -367,6 +467,10 @@ void verify(QMainWindow &window, const Labels &labels)
 			check(!stage90->findChars->isVisible(), "FindCharsInRange hidden for the final switch");
 			stage90->column->findChild<QPushButton *>(QStringLiteral("columnCancel"))->click();
 			check(!stage90->column->isVisible(), "Column Editor hidden for the final switch");
+			// Stage 91 hidden case: the dock shell itself is hidden — no close
+			// button of the panel involved, so nothing is committed or written.
+			stage90->udlDock->hide();
+			check(!stage90->udlDock->isVisible(), "UDL panel hidden for the final switch");
 			// The incremental search legitimately moved the selection; the work
 			// selection of the integrity scenario is restored before the switch.
 			editor->send(SCI_SETSEL, 0, 3);
@@ -628,6 +732,47 @@ void verify(QMainWindow &window, const Labels &labels)
 					check(columnInitial->text() == QStringLiteral("F"), "uppercase hex after the switch");
 					const QString afterDialogs = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
 					check(afterDialogs == editedContent, "document bytes unchanged by all post-switch dialog commands");
+
+					// Stage 91: the UDL panel retranslated while hidden — every
+					// caption family in Russian, user work and docking state
+					// exactly as they were left in German.
+					check(!stage90->udlDock->isVisible(), "UDL panel still hidden after the switch");
+					check(stage90->udlDock->windowTitle() == QStringLiteral("Пользовательский Синтаксис"), "hidden UDL dock title retranslated in place");
+					auto *udlTabsRu = stage90->udl->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+					check(udlTabsRu->tabText(0) == QStringLiteral("Стандартный") && udlTabsRu->tabText(1) == QStringLiteral("Ключевые слова")
+						&& udlTabsRu->tabText(2) == QStringLiteral("Комментарии и Числа") && udlTabsRu->tabText(3) == QStringLiteral("Операторы и разделители")
+						&& udlTabsRu->tabText(4) == QStringLiteral("Настройки Стиля"), "hidden UDL tabs retranslated in place");
+					check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlCreate"))->text() == QStringLiteral("Создать..."), "hidden create button retranslated");
+					check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->text() == QStringLiteral("Любой регистр"), "hidden case checkbox retranslated");
+					check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlFoldCompact"))->text() == QStringLiteral("Компакт. свёрт. (пустые линии тоже)"), "hidden fold checkbox retranslated");
+					check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlDock"))->text() == QStringLiteral("Открепить"), "hidden docked caption retranslated");
+					check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlStyler"))->text() == QStringLiteral("Настроить"), "hidden styler button retranslated");
+					bool firstGroupRu = false, operatorsRu = false;
+					for (auto *group : stage90->udl->findChildren<QGroupBox *>())
+					{
+						firstGroupRu |= group->title() == QStringLiteral("1-я группа");
+						operatorsRu |= group->title() == QStringLiteral("Активные операторы");
+					}
+					check(firstGroupRu && operatorsRu, "hidden group titles retranslated");
+					check(stage90->udl->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"))->horizontalHeaderItem(0)->text() == QStringLiteral("Цвет текста"),
+						"hidden style table header retranslated");
+					check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlCommentLineOpen"))->accessibleName() == QStringLiteral("Открытие"),
+						"hidden row caption accessible name retranslated");
+					check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"))->text() == QStringLiteral("draftword"), "keyword draft survives the hidden switch");
+					check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->isChecked(), "case flag survives the hidden switch");
+					check(udlTabsRu->currentIndex() == 1, "current UDL tab survives the hidden switch");
+					check(stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"))->currentIndex() == 0, "scratch selection survives the hidden switch");
+					check(!stage90->udlDock->isFloating(), "docking state survives the hidden switch");
+					// Continued work after the switch: the panel reopens in
+					// Russian with every bit of the draft, accepts more input —
+					// still without any write to the definition file.
+					command(window, IDM_LANG_USER_DLG);
+					check(stage90->udlDock->isVisible(), "UDL panel reopens after the hidden switch");
+					auto *keywordsRu = stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
+					check(keywordsRu->text() == QStringLiteral("draftword"), "draft intact when the panel reopens");
+					keywordsRu->setText(QStringLiteral("draftwordx"));
+					const QString afterUdl = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
+					check(afterUdl == editedContent, "document bytes unchanged by the UDL work after the switch");
 				}
 				// Saving writes the file and reports in the new language.
 				command(window, IDM_FILE_SAVE);
@@ -717,6 +862,20 @@ void verify(QMainWindow &window, const Labels &labels)
 							check(stage90->column->windowTitle() == QLatin1String("Column Editor"), "Column Editor back in English");
 							check(stage90->column->findChild<QLineEdit *>(QStringLiteral("columnIncrement"))->text() == QLatin1String("2"), "column input survives the reverse switch");
 							check(stage90->bar->findChild<QLineEdit *>(QStringLiteral("incrementalField"))->text() == QLatin1String("fn"), "bar query survives the reverse switch");
+						// Stage 91 reverse: the panel — visible since the
+						// post-switch reopen — speaks English again, the draft
+						// typed in Russian is exactly preserved.
+						check(stage90->udlDock->windowTitle() == QLatin1String("User-Defined"), "UDL dock title back in English");
+						check(stage90->udl->findChild<QTabWidget *>(QStringLiteral("udlTabs"))->tabText(0) == QLatin1String("Folder && Default"), "UDL tabs back in English");
+						check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlCreate"))->text() == QLatin1String("Create new..."), "create button back in English");
+						check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlDock"))->text() == QLatin1String("Undock"), "docked caption back in English");
+						check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->text() == QLatin1String("Ignore case"), "case checkbox back in English");
+						check(stage90->udl->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"))->horizontalHeaderItem(0)->text() == QLatin1String("Foreground color"),
+							"style table header back in English");
+						check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"))->text() == QLatin1String("draftwordx"), "keyword draft survives the reverse switch");
+						check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->isChecked(), "case flag survives the reverse switch");
+						check(stage90->udl->findChild<QTabWidget *>(QStringLiteral("udlTabs"))->currentIndex() == 1, "current UDL tab survives the reverse switch");
+						check(stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"))->currentIndex() == 0, "scratch selection survives the reverse switch");
 							// Reopened after the hidden switch: visible, English, and
 							// the find history still offers the earlier needle entry.
 							command(window, IDM_SEARCH_GOTOLINE);
