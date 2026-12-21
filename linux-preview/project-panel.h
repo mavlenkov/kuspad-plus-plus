@@ -238,7 +238,25 @@ public:
 		QFile input(path);
 		if (!input.open(QIODevice::ReadOnly))
 			return false;
-		QXmlStreamReader document(&input);
+		// The candidate is read into memory exactly once: a streaming parse
+		// could mix the bytes of an in-place rewrite happening mid-read, and
+		// anything captured after the parse may describe another file entirely.
+		// The open descriptor pins the inode, so identical stat stamps around
+		// the read prove the snapshot is consistent.
+		struct stat readBefore {}, readAfter {};
+		if (::fstat(input.handle(), &readBefore) != 0)
+			return false;
+		const QByteArray content = input.readAll();
+		if (::fstat(input.handle(), &readAfter) != 0 ||
+			NppFileStatus::stampFromStat(readBefore) != NppFileStatus::stampFromStat(readAfter))
+			return false;
+		// The overwrite base is the revision of exactly these parsed bytes —
+		// the digest is computed from the snapshot, never re-read afterwards.
+		TargetState readBase;
+		readBase.canonical = QFileInfo(path).canonicalFilePath();
+		readBase.revision = NppFileStatus::stampWithDigest(NppFileStatus::stampFromStat(readAfter),
+			QCryptographicHash::hash(content, QCryptographicHash::Sha256));
+		QXmlStreamReader document(content);
 		if (!document.readNextStartElement() || document.qualifiedName() != QLatin1String("NotepadPlus"))
 			return false;
 		ProjectTree scratch;
@@ -260,6 +278,17 @@ public:
 			qDeleteAll(projects);
 			return false;
 		}
+		// Before anything is published the file at the path must still be
+		// exactly the parsed bytes: a replacement, deletion or truncation that
+		// raced the parse fails the open instead of letting a later save adopt
+		// foreign content as the overwrite base. The previous tree and the
+		// previous base survive a failed open untouched.
+		auto disk = NppFileStatus::inspect(path);
+		if (!NppFileStatus::matchesRevision(path, disk, readBase.revision))
+		{
+			qDeleteAll(projects);
+			return false;
+		}
 		clearTree();
 		_workspaceFilePath = absolute;
 		auto *root = addRoot(QFileInfo(_workspaceFilePath).fileName());
@@ -271,7 +300,7 @@ public:
 		root->setExpanded(true);
 		// The content revision of exactly what was read becomes the overwrite
 		// base: a later save may replace only these proven bytes.
-		_base = captureTarget(_workspaceFilePath);
+		_base = readBase;
 		return true;
 	}
 
@@ -350,7 +379,10 @@ public:
 			// whatever changed while the user was reading it; instead the write
 			// verifies this exact state twice and refuses any difference.
 			approved = captureTarget(path);
-			if (!QFileInfo::exists(path) || confirmWorkspaceOverwrite(path))
+			// The confirmation decision uses exactly this captured state —
+			// not a separate racy exists() probe: a proven absence skips the
+			// question, anything present or uncertain is confirmed exactly once.
+			if (approved.revision == QLatin1String("missing") || confirmWorkspaceOverwrite(path))
 				break;
 			dialog.selectFile(path);
 		}
@@ -737,9 +769,11 @@ private:
 
 	bool refuseSave(const QString &target, TargetVerdict verdict)
 	{
+		const QString text = verdict == TargetVerdict::Missing
+			? NppUiLanguage::port("project.save-refused-missing")
+			: NppUiLanguage::port("project.save-refused-changed");
 		QMessageBox box(QMessageBox::Warning, NppUiLanguage::port("project.save-refused-title"),
-			NppUiLanguage::port(verdict == TargetVerdict::Missing ? "project.save-refused-missing" : "project.save-refused-changed"),
-			QMessageBox::Ok, window());
+			text, QMessageBox::Ok, window());
 		box.setObjectName(QStringLiteral("workspaceSaveRefused"));
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
 		box.setOption(QMessageBox::Option::DontUseNativeDialog);
@@ -803,6 +837,25 @@ private:
 			showMessage("ProjectPanelSaveError", title, QMessageBox::Ok);
 			return false;
 		}
+		// The commit is not the end of the proof: the file is re-read and its
+		// content digest — never metadata alone — must be exactly the digest of
+		// the written bytes, at exactly the approved canonical target. A
+		// replacement, rename or deletion racing the commit, an unreadable
+		// result or a missing digest is uncertainty, and uncertainty is a
+		// refusal without advancing the base and without clearing the dirty
+		// flag — never an adoption of foreign bytes as this panel's own version.
+		const QString writtenDigest = QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+		TargetState written;
+		{
+			auto disk = NppFileStatus::inspect(writePath);
+			const QString observed = NppFileStatus::revision(writePath, disk);
+			if (observed.isEmpty() || observed == QLatin1String("missing") || observed.section(':', 7) != writtenDigest)
+				return refuseSave(target, TargetVerdict::Changed);
+			written.revision = observed;
+			written.canonical = QFileInfo(target).canonicalFilePath();
+			if (targetInfo.isSymLink() && written.canonical != writePath)
+				return refuseSave(target, TargetVerdict::Changed);
+		}
 		if (updateRoot)
 		{
 			if (auto *root = _tree->root())
@@ -815,7 +868,18 @@ private:
 			// Only a successful save advances the base — neither a refusal nor
 			// Save a Copy As to another path does. updateRoot is exactly the
 			// case of the target being or becoming the workspace file.
-			_base = captureTarget(target);
+			_base = written;
+		}
+		else if (!trackedBase && !written.canonical.isEmpty() && written.canonical == _base.canonical &&
+			written.canonical == QFileInfo(_workspaceFilePath).canonicalFilePath())
+		{
+			// Save a Copy As onto the workspace file itself (the same path or
+			// the same resolved target): the bytes on disk are now exactly the
+			// proven written ones, so the base follows them — the path is not
+			// switched and the dirty flag is not cleared. A retargeted symlink
+			// is a different file than the one this panel opened: the base is
+			// not advanced and the next plain save is refused.
+			_base = written;
 		}
 		return true;
 	}

@@ -849,6 +849,213 @@ void exerciseWorkspaceExternal(QMainWindow &window)
 	closeWindow(window);
 }
 
+
+// Stage 92a: the overwrite base must be the revision of exactly the parsed or
+// written bytes — never of whatever happens to be at the path afterwards.
+void exerciseWorkspaceRace(QMainWindow &window)
+{
+	auto &first = panel(window, 1);
+	command(window, IDM_VIEW_PROJECT_PANEL_1).trigger();
+	QApplication::processEvents();
+
+	// 1. The file is replaced inside the synchronous rowsInserted of the tree
+	// publication during Reload. The base must stay the revision of the parsed
+	// bytes, so the following save is refused instead of adopting foreign content.
+	check(first.openWorkspace(absolute("панель-1.xml"), true), "race fixture loaded");
+	const QByteArray external = "<NotepadPlus>\n    <Project name=\"Inserted external\">\n        <File name=\"ext.rs\" />\n    </Project>\n</NotepadPlus>\n";
+	auto fired = std::make_shared<bool>(false);
+	const QMetaObject::Connection hook = QObject::connect(first.tree()->model(), &QAbstractItemModel::rowsInserted, qApp,
+		[fired, external](const QModelIndex &, int, int) {
+			if (*fired)
+				return;
+			*fired = true;
+			QSaveFile victim(QStringLiteral("панель-1.xml"));
+			if (!victim.open(QIODevice::WriteOnly) || victim.write(external) != external.size() || !victim.commit())
+				qFatal("rowsInserted interference write failed");
+		});
+	check(menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_RELOADWS).isEnabled(), "reload command present");
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_RELOADWS).trigger();
+	QApplication::processEvents();
+	QObject::disconnect(hook);
+	check(*fired, "the interference fired inside the tree publication");
+	check(first.tree()->root()->child(0)->text(0) == QString::fromUtf8("Проект один"), "the tree shows the parsed bytes, not the replacement");
+	check(bytes("панель-1.xml") == external, "the replacement is on disk");
+	renameProjectNode(first, QStringLiteral("After insert race"));
+	QString insertRefusal;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{QStringLiteral("workspaceSaveRefused"), QMessageBox::Ok, &insertRefusal}}));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !insertRefusal.isEmpty(); }, "save after the rowsInserted replacement is refused");
+	check(bytes("панель-1.xml") == external, "the replacement bytes survive the refused save");
+
+	// A failed open — here a truncation to broken XML — never destroys the
+	// previous tree, the previous base or the workspace path.
+	check(first.openWorkspace(absolute("панель-1.xml"), true), "reloaded for the broken-xml check");
+	{
+		QFile victim(QStringLiteral("панель-1.xml"));
+		check(victim.open(QIODevice::WriteOnly | QIODevice::Truncate) && victim.write("<NotepadPlus><Project name=") > 0, "broken xml written");
+	}
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_RELOADWS).trigger();
+	QApplication::processEvents();
+	check(first.tree()->root()->child(0)->text(0) == QString::fromUtf8("Inserted external"), "the previous tree survives the failed reload");
+	check(first.workspaceFilePath() == absolute("панель-1.xml"), "the path survives the failed reload");
+	renameProjectNode(first, QStringLiteral("Tree intact"));
+	QString brokenRefusal;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{QStringLiteral("workspaceSaveRefused"), QMessageBox::Ok, &brokenRefusal}}));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !brokenRefusal.isEmpty(); }, "save after the failed reload is refused — base not adopted from broken bytes");
+
+		// 2. Save a Copy As onto the workspace file itself: exactly one overwrite
+	// confirmation, the write succeeds, the base follows the written bytes —
+	// the path is not switched and the dirty flag is not cleared.
+	check(first.openWorkspace(absolute("собственная.nppwsp"), true), "own-file fixture loaded");
+	renameProjectNode(first, QStringLiteral("Self copy"));
+	driveFileDialog({}, true, "copy-as onto the workspace file itself", [](QFileDialog &dialog, QLineEdit &edit) {
+		typeFileNameKeys(&edit, QString::fromUtf8("собственная"));
+		QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+		return true;
+	});
+	int overwriteCount = 0;
+	// The confirm uses custom AcceptRole buttons, not standard buttons — answer directly.
+	auto *confirmDriver = new QTimer(qApp);
+	QObject::connect(confirmDriver, &QTimer::timeout, qApp, [confirmDriver, &overwriteCount] {
+		auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+		if (!box || box->objectName() != QStringLiteral("workspaceOverwriteConfirm"))
+			return;
+		++overwriteCount;
+		for (auto *button : box->buttons())
+			if (box->buttonRole(button) == QMessageBox::AcceptRole)
+			{
+				button->click();
+				confirmDriver->stop();
+				confirmDriver->deleteLater();
+				return;
+			}
+		qFatal("overwrite confirm misses the accept button");
+	});
+	confirmDriver->start(15);
+	check(first.saveWorkspaceAs(true), "copy-as onto the own file succeeds");
+	check(overwriteCount == 1, "exactly one overwrite confirmation for the own-file copy");
+	check(first.isDirty(), "copy-as never clears the dirty flag");
+	check(first.workspaceFilePath() == absolute("собственная.nppwsp"), "copy-as never switches the path");
+	// The following plain save must succeed because the base was advanced:
+	// any modal refusal here fails the waitFor timeout.
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	QTimer::singleShot(0, [] {
+		if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+			qFatal("unexpected refusal after own-file copy: %s", qPrintable(box->text()));
+	});
+	waitFor([&] { return !first.isDirty(); }, "plain save after the own-file copy succeeds");
+	check(bytes("собственная.nppwsp").contains("Self copy"), "the written bytes are the panel content");
+
+	// 3. The same write through a retargeted symlink must NOT advance the base:
+	// the bytes land in a different file than the one this panel opened.
+	{
+		QFile seed(QStringLiteral("цель-копии.xml"));
+		const QByteArray valid = "<NotepadPlus>\n    <Project name=\"Link target\">\n        <File name=\"x.rs\" />\n    </Project>\n</NotepadPlus>\n";
+		check(seed.open(QIODevice::WriteOnly) && seed.write(valid) == valid.size(), "link target seeded");
+	}
+	{
+		QFile other(QStringLiteral("другая-цель.xml"));
+		const QByteArray valid = "<NotepadPlus>\n    <Project name=\"Other target\">\n        <File name=\"y.rs\" />\n    </Project>\n</NotepadPlus>\n";
+		check(other.open(QIODevice::WriteOnly) && other.write(valid) == valid.size(), "other target seeded");
+	}
+	check(QFile::link(QStringLiteral("цель-копии.xml"), QStringLiteral("связь.nppwsp")), "copy symlink created");
+	check(first.openWorkspace(absolute("связь.nppwsp"), true), "workspace opened through the copy symlink");
+	check(QFile(QStringLiteral("связь.nppwsp")).remove() && QFile::link(QStringLiteral("другая-цель.xml"), QStringLiteral("связь.nppwsp")), "copy symlink retargeted");
+	renameProjectNode(first, QStringLiteral("Link copy"));
+	driveFileDialog({}, true, "copy-as onto the retargeted symlink", [](QFileDialog &dialog, QLineEdit &edit) {
+		typeFileNameKeys(&edit, QString::fromUtf8("связь"));
+		QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+		return true;
+	});
+	auto *linkConfirmDriver = new QTimer(qApp);
+	QObject::connect(linkConfirmDriver, &QTimer::timeout, qApp, [linkConfirmDriver] {
+		auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+		if (!box || box->objectName() != QStringLiteral("workspaceOverwriteConfirm"))
+			return;
+		for (auto *button : box->buttons())
+			if (box->buttonRole(button) == QMessageBox::AcceptRole)
+			{
+				button->click();
+				linkConfirmDriver->stop();
+				linkConfirmDriver->deleteLater();
+				return;
+			}
+		qFatal("overwrite confirm misses the accept button");
+	});
+	linkConfirmDriver->start(15);
+	check(first.saveWorkspaceAs(true), "copy-as onto the retargeted link still writes what the user confirmed");
+	check(bytes("другая-цель.xml").contains("Link copy"), "the confirmed write landed in the new target");
+	QString linkCopyRefusal;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{QStringLiteral("workspaceSaveRefused"), QMessageBox::Ok, &linkCopyRefusal}}));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !linkCopyRefusal.isEmpty(); }, "base not advanced through the retargeted link: plain save refused");
+
+	// 4. Save As with switching: the base follows the new path and the next
+	// plain save succeeds without any prompt.
+	check(first.openWorkspace(absolute("панель-2.xml"), true), "second fixture loaded");
+	renameProjectNode(first, QStringLiteral("Switch draft"));
+	driveFileDialog({}, true, "save as with switching", [](QFileDialog &dialog, QLineEdit &edit) {
+		typeFileNameKeys(&edit, QString::fromUtf8("переход-новый"));
+		QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+		return true;
+	});
+	check(first.saveWorkspaceAs(false), "save as to a fresh path succeeds");
+	check(first.workspaceFilePath() == absolute("переход-новый.nppwsp"), "save as switches the workspace path");
+	check(!first.isDirty(), "save as clears the dirty flag");
+	renameProjectNode(first, QStringLiteral("After switch"));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	QTimer::singleShot(0, [] {
+		if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+			qFatal("unexpected refusal after save-as switch: %s", qPrintable(box->text()));
+	});
+	waitFor([&] { return !first.isDirty(); }, "plain save after the switch succeeds");
+	check(bytes("переход-новый.nppwsp").contains("After switch"), "the new path carries the edit");
+
+	// 5. A dangling symlink: the save is refused and nothing is created —
+	// neither the missing target nor a regular file at the link.
+	// Open through a valid link first, then break it.
+	QFile::remove(QStringLiteral("висячая-цель.xml"));
+	QFile::remove(QStringLiteral("висячая.xml"));
+	{
+		QFile seed(QStringLiteral("живая-цель.xml"));
+		const QByteArray valid = "<NotepadPlus>\n    <Project name=\"Live target\">\n        <File name=\"z.rs\" />\n    </Project>\n</NotepadPlus>\n";
+		check(seed.open(QIODevice::WriteOnly) && seed.write(valid) == valid.size(), "live target seeded");
+	}
+	QFile::remove(QStringLiteral("висячая.xml"));
+	check(QFile::link(QStringLiteral("живая-цель.xml"), QStringLiteral("висячая.xml")), "live symlink created");
+	check(first.openWorkspace(absolute("висячая.xml"), true), "workspace opened through the live link");
+	check(QFile(QStringLiteral("висячая.xml")).remove() && QFile::link(QStringLiteral("висячая-цель.xml"), QStringLiteral("висячая.xml")),
+		"link retargeted to a missing file");
+	renameProjectNode(first, QStringLiteral("Dangling draft"));
+	QString danglingRefusal;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{QStringLiteral("workspaceSaveRefused"), QMessageBox::Ok, &danglingRefusal}}));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !danglingRefusal.isEmpty(); }, "save through the dangling symlink is refused");
+	check(!QFileInfo::exists(QStringLiteral("висячая-цель.xml")), "the missing target is not created");
+	check(QFileInfo(QStringLiteral("висячая.xml")).isSymLink(), "the dangling symlink itself is untouched");
+
+	// 6. Yes at the close prompt hits the same protection: the refused save
+	// aborts the close and the window — with the draft — survives.
+	check(first.openWorkspace(absolute("закрытие.xml"), true), "close fixture loaded");
+	const QByteArray closeExternal = "<NotepadPlus>\n    <Project name=\"Close external\">\n        <File name=\"c.rs\" />\n    </Project>\n</NotepadPlus>\n";
+	{
+		QFile victim(QStringLiteral("закрытие.xml"));
+		check(victim.open(QIODevice::WriteOnly | QIODevice::Truncate) && victim.write(closeExternal) == closeExternal.size(), "close external rewrite");
+	}
+	renameProjectNode(first, QStringLiteral("Close draft"));
+	QString closeRefusal;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{
+		{{}, QMessageBox::Yes, nullptr},
+		{QStringLiteral("workspaceSaveRefused"), QMessageBox::Ok, &closeRefusal}}));
+	check(!window.close(), "the close is aborted by the refused save");
+	waitFor([&] { return !closeRefusal.isEmpty(); }, "refusal surfaced through the close prompt");
+	check(bytes("закрытие.xml") == closeExternal, "close-prompt refusal never overwrites");
+	check(first.isDirty() && first.tree()->root()->child(0)->text(0) == QStringLiteral("Close draft"), "the draft survives the aborted close");
+	first.newWorkspace();
+	closeWindow(window);
+}
+
 void verify()
 {
 	QMainWindow *window = nullptr;
@@ -881,6 +1088,8 @@ void verify()
 		verifyRecognizedWorkspace(*window, QString::fromUtf8(u8"запуск.область"));
 	else if (stage == "wsave-external")
 		exerciseWorkspaceExternal(*window);
+	else if (stage == "wsave-race")
+		exerciseWorkspaceRace(*window);
 	else
 		qFatal("unknown project panel stage %s", stage.constData());
 }

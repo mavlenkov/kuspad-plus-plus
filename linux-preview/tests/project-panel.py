@@ -92,6 +92,21 @@ def exercise(root, env):
         ext.run("wsave-external", "-nosession")
         print(f"PASS {language}: workspace overwrite protection — external rewrite/deletion/retarget refused, reload and copy-as semantics", flush=True)
 
+    # The overwrite base is the revision of exactly the parsed or written
+    # bytes: replacement inside the rowsInserted publication, copy-as onto the
+    # own file advancing the base, no advance through a retargeted symlink,
+    # save-as switching, dangling symlinks and the Yes-at-close refusal.
+    race = Profile(root / "wsrace", env)
+    use_workspace_extension(race)
+    race.env["NPP_UI_LANGUAGE"] = "english"
+    workspace(race.directory / "панель-1.xml", "Проект один", [
+        ("каталог", ["каталог\\один.rs"]), "корень.rs"])
+    workspace(race.directory / "панель-2.xml", "Проект два", ["два.rs"])
+    workspace(race.directory / "собственная.nppwsp", "Собственный проект", ["файл.rs"])
+    workspace(race.directory / "закрытие.xml", "Проект закрытия", ["файл.rs"])
+    race.run("wsave-race", "-nosession")
+    print("PASS workspace base exactness: rowsInserted replacement refused, own-file copy advances, retargeted link does not, save-as switch, dangling link, Yes-at-close", flush=True)
+
     # A lone dot must never capture extensionless names; correct hidden and
     # Unicode values keep working for recognition and saving.
     dot = Profile(root / "wsdot", env)
