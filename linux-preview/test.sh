@@ -51,6 +51,7 @@ python3 -B "$preview/tests/run-native-lifecycle.py"
 "$preview/tests/documents.sh" multiselect
 "$preview/tests/documents.sh" binary-clipboard
 "$preview/tests/documents.sh" binary-refusal
+"$preview/tests/documents.sh" binary-asis
 "$preview/tests/documents.sh" edit-extras
 "$preview/tests/documents.sh" hash-tools
 "$preview/tests/documents.sh" about-tools

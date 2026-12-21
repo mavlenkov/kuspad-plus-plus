@@ -30,7 +30,7 @@ type Search =
 type Load = extern "C" fn(View, *const c_char, FileReadOptions, *mut DocumentInfo) -> *const c_char;
 type Restore =
     extern "C" fn(View, *const u8, usize, Encoding, u32, *const c_char, *const u8, usize, *mut DocumentInfo) -> *const c_char;
-type Save = extern "C" fn(View, *mut c_void, *mut DocumentInfo, bool) -> *const c_char;
+type Save = extern "C" fn(View, *mut c_void, *mut DocumentInfo, bool, bool) -> *const c_char;
 type SortLines = unsafe extern "C" fn(
     *const *const c_char,
     *const usize,
@@ -1055,6 +1055,7 @@ extern "C" fn save_document(
     file: *mut c_void,
     info: *mut DocumentInfo,
     mark_saved: bool,
+    raw_bytes: bool,
 ) -> *const c_char {
     let send = |id, value, data| unsafe { send_message(view, id, value, data) };
     let Ok(length) = usize::try_from(send(SCI_GETLENGTH, 0, 0)) else {
@@ -1071,6 +1072,25 @@ extern "C" fn save_document(
         }
         unsafe { slice::from_raw_parts(data, length) }
     };
+    // The explicit as-is write of the Save As warning: the caller has already
+    // proven the buffer invalid UTF-8 through the refused standard attempt and
+    // the user consented to the exact bytes. No validation, no transcoding, no
+    // BOM prefix and no spelling logic — the Scintilla buffer by its length.
+    if raw_bytes {
+        let info = unsafe { &mut *info };
+        if !unsafe { commit_bytes(file, text.as_ptr(), text.len(), ptr::null(), 0) } {
+            return c"io.write-document".as_ptr();
+        }
+        if mark_saved {
+            info.non_roundtrip_encoding = 0;
+            info.digest = file_digest(&[], text);
+            let (eol, endings) = line_endings(text, default_mode);
+            info.endings = endings.as_ptr();
+            send(SCI_SETEOLMODE, eol as usize, 0);
+            send(SCI_SETSAVEPOINT, 0, 0);
+        }
+        return ptr::null();
+    }
     let Ok(source) = std::str::from_utf8(text) else {
         return c"io.buffer-utf8".as_ptr();
     };

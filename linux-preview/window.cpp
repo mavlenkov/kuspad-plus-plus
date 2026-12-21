@@ -255,7 +255,7 @@ using TrackEdit = void (*)(ptrdiff_t document, ptrdiff_t view, ptrdiff_t positio
 using EditorGone = void (*)(ptrdiff_t view);
 using ForgetDocument = void (*)(ptrdiff_t document);
 using ExportSpellings = const unsigned char *(*)(ptrdiff_t document, size_t *length);
-using Save = const char *(*)(void *, void *, DocumentInfo *, bool);
+using Save = const char *(*)(void *, void *, DocumentInfo *, bool, bool);
 using Search = const char *(*)(void *, unsigned, unsigned, unsigned, const char *, const char *, intptr_t *);
 
 int sciColor(QColor color)
@@ -1914,7 +1914,7 @@ private:
 	bool saveDocument(DocumentPage *page);
 	void saveAll();
 	bool saveAs(DocumentPage *page);
-	bool writeFile(DocumentPage *page, const QString &path, bool copy = false);
+	bool writeFile(DocumentPage *page, const QString &path, bool copy = false, bool saveAsFlow = false);
 	void renameDocument();
 	void trashDocument();
 	void openContainingFolder(int command);
@@ -8496,7 +8496,7 @@ bool PreviewWindow::saveAs(DocumentPage *page)
 	rememberUsedDir(!path.isEmpty() ? QFileInfo(path).absolutePath() : dialog.directory().absolutePath());
 	if (path.isEmpty())
 		return false;
-	return writeFile(page, path);
+	return writeFile(page, path, false, true);
 }
 
 void PreviewWindow::renameDocument()
@@ -10421,7 +10421,7 @@ void PreviewWindow::trashDocument()
 	periodicSnapshot();
 }
 
-bool PreviewWindow::writeFile(DocumentPage *page, const QString &path, bool copy)
+bool PreviewWindow::writeFile(DocumentPage *page, const QString &path, bool copy, bool saveAsFlow)
 {
 	if (page->doc->unavailable)
 		return false;
@@ -10498,7 +10498,58 @@ bool PreviewWindow::writeFile(DocumentPage *page, const QString &path, bool copy
 	}
 
 	SaveDestination destination(path, approved);
-	if (const char *error = _save(page, &destination, &page->doc->info, !copy))
+	const char *error = _save(page, &destination, &page->doc->info, !copy, false);
+	if (error && qstrcmp(error, "io.buffer-utf8") == 0 && saveAsFlow && !copy)
+	{
+		// User-refined first-release policy: a Save As (including Ctrl+S of an
+		// untitled document, which opens the Save As dialog) is no dead end for
+		// invalid UTF-8 bytes — after an explicit warning the current buffer may
+		// be written exactly as it is. Only this flow asks; the regular save of
+		// a named file, Save a Copy, every batch write and the automatic backup
+		// keep the plain refusal, and nothing is written before the consent
+		// (the validation fails before the destination file is even opened).
+		// The proof hash of the exact buffer is taken now: a modification, a
+		// closed tab or a newly opened collision during the question aborts the
+		// write, and the atomic revision check inside commit_bytes still guards
+		// the target itself.
+		const auto length = page->send(SCI_GETLENGTH);
+		const auto *bytes = reinterpret_cast<const char *>(page->send(SCI_GETCHARACTERPOINTER));
+		unsigned char proof[32]{};
+		if (bytes)
+			hash_file_bytes(nullptr, 0, bytes, static_cast<size_t>(length), proof);
+		QPointer<DocumentPage> guard(page);
+		QMessageBox ask(QMessageBox::Warning, NppUiLanguage::port("save-asis.title"),
+			NppUiLanguage::port("save-asis.message"), QMessageBox::NoButton, this);
+		ask.setTextFormat(Qt::PlainText);
+		ask.setInformativeText(path);
+		auto *write = ask.addButton(NppUiLanguage::port("save-asis.write"), QMessageBox::AcceptRole);
+		auto *cancel = ask.addButton(NppUiLanguage::port("save-asis.cancel"), QMessageBox::RejectRole);
+		ask.setDefaultButton(cancel);
+		ask.setEscapeButton(cancel);
+		ask.exec();
+		if (ask.clickedButton() != write)
+			return false;
+		if (!guard || !tabsFor(page))
+			return false;
+		const auto afterLength = page->send(SCI_GETLENGTH);
+		const auto *afterBytes = reinterpret_cast<const char *>(page->send(SCI_GETCHARACTERPOINTER));
+		unsigned char after[32]{};
+		if (afterBytes)
+			hash_file_bytes(nullptr, 0, afterBytes, static_cast<size_t>(afterLength), after);
+		if (afterLength != length || std::memcmp(after, proof, sizeof proof) != 0)
+		{
+			showFileError(NppUiLanguage::message("FileLockedWarning", "title"), NppUiLanguage::port("save-asis.changed"), path);
+			return false;
+		}
+		if (auto *existing = findFile(path, page))
+		{
+			showFileError(NppUiLanguage::message("FileLockedWarning", "title"), NppUiLanguage::message("FileAlreadyOpenedInNpp", "message"), path);
+			activatePage(existing);
+			return false;
+		}
+		error = _save(page, &destination, &page->doc->info, !copy, true);
+	}
+	if (error)
 	{
 		QString reason = NppUiLanguage::port(error);
 		if (destination.targetChanged)
@@ -13808,7 +13859,7 @@ bool PreviewWindow::saveReplacedFile(ScintillaEditBase &editor, const QString &p
 	}
 	SaveDestination destination(path, approved);
 	destination.strictRevision = true;
-	if (const char *error = _save(&editor, &destination, &info, true))
+	if (const char *error = _save(&editor, &destination, &info, true, false))
 	{
 		if (failureReason)
 		{

@@ -1,0 +1,553 @@
+#include "ScintillaEditBase.h"
+#include "menuCmdID.h"
+
+#include <QAbstractButton>
+#include <QAction>
+#include <QApplication>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QMainWindow>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QTabWidget>
+#include <QTimer>
+#include <cstdio>
+#include <functional>
+#include <unistd.h>
+
+// The refined first-release policy: a Save As (including Ctrl+S of an untitled
+// document) is no dead end for invalid UTF-8 bytes — after an explicit warning
+// the exact current bytes may be written as they are. The regular save of a
+// named file, Save a Copy and the automatic backup keep the plain refusal.
+// Everything here uses synthetic data produced by the real MIME Tools decode.
+namespace {
+void step(const char *marker)
+{
+	std::fprintf(stderr, "asis-step: %s\n", marker);
+}
+void check(bool ok, const char *message)
+{
+	if (!ok)
+		qFatal("binary-asis: %s", message);
+}
+
+const QByteArray payload()
+{
+	return QByteArray::fromHex("feff0025504446000102ff1000746573742020");
+}
+
+QByteArray contents(ScintillaEditBase &page)
+{
+	return {reinterpret_cast<const char *>(page.send(SCI_GETCHARACTERPOINTER)), page.send(SCI_GETLENGTH)};
+}
+
+QByteArray diskBytes(const QString &path)
+{
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly))
+		return {};
+	return file.readAll();
+}
+
+void settle(int ms = 30)
+{
+	for (int spin = 0; spin < ms; ++spin)
+	{
+		QCoreApplication::processEvents();
+		usleep(10000);
+	}
+}
+
+QAction &action(QMainWindow &window, int id)
+{
+	for (auto *item : window.findChildren<QAction *>())
+		if (item->data().toInt() == id)
+			return *item;
+	qFatal("binary-asis: missing menu command %d", id);
+}
+
+void command(QMainWindow &window, int id)
+{
+	auto &item = action(window, id);
+	if (!item.isEnabled())
+		qFatal("binary-asis: disabled command %d", id);
+	item.trigger();
+	settle();
+}
+
+QMenu *mimeMenu(QMainWindow &window)
+{
+	for (QMenu *menu : window.menuBar()->findChildren<QMenu *>())
+		if (menu->title().contains(QLatin1String("MIME")))
+			return menu;
+	return nullptr;
+}
+
+void mimeDecode(QMainWindow &window)
+{
+	auto *menu = mimeMenu(window);
+	check(menu, "MIME Tools menu missing");
+	for (auto *item : menu->actions())
+		if (item->text().contains(QLatin1String("Base64 Decode")) && !item->text().contains(QLatin1String("strict")) && !item->text().contains(QLatin1String("line")))
+		{
+			item->trigger();
+			settle();
+			return;
+		}
+	check(false, "Base64 Decode action missing");
+}
+
+QTimer *autoAcceptErrors(QMainWindow &window)
+{
+	auto *timer = new QTimer(&window);
+	QObject::connect(timer, &QTimer::timeout, [] {
+		for (auto *widget : QApplication::topLevelWidgets())
+			if (auto *box = qobject_cast<QMessageBox *>(widget))
+				if (box->isModal() && box->isVisible() && box->buttons().size() == 1)
+				{
+					std::fprintf(stderr, "asis-autoaccept: %s | %s\n", qPrintable(box->windowTitle()), qPrintable(box->text().left(80)));
+					box->buttons().first()->click();
+				}
+	});
+	timer->start(40);
+	return timer;
+}
+
+void drainModals(int spins)
+{
+	for (int spin = 0; spin < spins; ++spin)
+	{
+		QCoreApplication::processEvents();
+		usleep(20000);
+		for (auto *widget : QApplication::topLevelWidgets())
+			if (auto *box = qobject_cast<QMessageBox *>(widget))
+				if (box->isModal() && box->isVisible())
+				{
+					std::fprintf(stderr, "asis-drain: %s | %s\n", qPrintable(box->windowTitle()), qPrintable(box->text().left(80)));
+					box->accept();
+				}
+	}
+}
+
+// Answers the next modal message box by clicking the button whose caption
+// matches, or by rejecting the dialog when the caption is empty (the Escape
+// and window-close path — cancel is the default). Returns what happened.
+struct Answer
+{
+	explicit Answer(QString caption) : wanted(std::move(caption)) {}
+	QString wanted;
+	bool saw = false;
+	QStringList captions;
+	QString text;
+	QString title;
+};
+void answerNextDialog(QMainWindow &window, Answer &answer)
+{
+	QTimer::singleShot(150, [&window, &answer] {
+		for (int spin = 0; spin < 100 && !answer.saw; ++spin)
+		{
+			QCoreApplication::processEvents();
+			usleep(20000);
+			for (auto *widget : QApplication::topLevelWidgets())
+				if (auto *box = qobject_cast<QMessageBox *>(widget))
+					if (box->isModal() && box->isVisible())
+					{
+						answer.saw = true;
+						answer.text = box->text();
+						answer.title = box->windowTitle();
+						for (auto *button : box->buttons())
+							answer.captions << button->text();
+						if (answer.wanted.isEmpty())
+							box->reject();
+						else
+						{
+							bool clicked = false;
+							for (auto *button : box->buttons())
+								if (button->text() == answer.wanted)
+								{
+									button->click();
+									clicked = true;
+									break;
+								}
+							if (!clicked)
+								qFatal("binary-asis: wanted button missing, have %s", qPrintable(answer.captions.join('|')));
+						}
+						break;
+					}
+		}
+	});
+}
+
+// Polls for the warning dialog, runs the interference exactly once while it is
+// open, and only afterwards clicks the write button — the write then provably
+// happens after the interference.
+void interfereThenClick(QMainWindow &window, const QString &writeCaption, const std::function<void()> &interfere, bool *saw)
+{
+	QTimer::singleShot(150, [&window, writeCaption, interfere, saw] {
+		bool disturbed = false;
+		for (int spin = 0; spin < 140; ++spin)
+		{
+			QCoreApplication::processEvents();
+			usleep(20000);
+			for (auto *widget : QApplication::topLevelWidgets())
+				if (auto *box = qobject_cast<QMessageBox *>(widget))
+					if (box->isModal() && box->isVisible())
+					{
+						*saw = true;
+						if (!disturbed)
+						{
+							disturbed = true;
+							std::fprintf(stderr, "asis-step: interfering\n");
+							interfere();
+							break;
+						}
+						std::fprintf(stderr, "asis-step: clicking write\n");
+						for (auto *button : box->buttons())
+							if (button->text() == writeCaption)
+							{
+								button->click();
+								return;
+							}
+						qFatal("binary-asis: write button missing in the interference dialog");
+					}
+		}
+	});
+}
+
+void saveAsTo(QMainWindow &window, const QString &name)
+{
+	QTimer::singleShot(0, [name] {
+		// Type the name into the file-name line edit exactly like a user:
+		// selectFile races the dialog's initial seed restore on save dialogs,
+		// while the line edit is what accept() actually reads. The directory is
+		// the seeded initial one — the case working directory here.
+		for (int spin = 0; spin < 100; ++spin)
+		{
+			QCoreApplication::processEvents();
+			usleep(20000);
+			auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+			if (!dialog)
+				continue;
+			auto *edit = dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+			if (!edit)
+			{
+				const auto edits = dialog->findChildren<QLineEdit *>();
+				if (!edits.isEmpty())
+					edit = edits.first();
+			}
+			if (!edit)
+				continue;
+			if (!edit->isVisible())
+				continue;
+			edit->setFocus();
+			edit->selectAll();
+			edit->setText(name);
+			QCoreApplication::processEvents();
+			usleep(20000);
+			QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+			return;
+		}
+		qFatal("binary-asis: save-as dialog did not appear");
+	});
+	command(window, IDM_FILE_SAVEAS);
+}
+
+ScintillaEditBase *freshEmptyTab(QMainWindow &window)
+{
+	// After a clone exists the new tab may land in either view: find the empty
+	// editor across all tab widgets instead of trusting one widget's current.
+	for (auto *view : window.findChildren<QTabWidget *>())
+		for (int i = 0; i < view->count(); ++i)
+			if (auto *peer = qobject_cast<ScintillaEditBase *>(view->widget(i)))
+				if (peer->send(SCI_GETLENGTH) == 0)
+					return peer;
+	return nullptr;
+}
+
+void decodePayloadInto(QMainWindow &window, ScintillaEditBase &page)
+{
+	page.send(SCI_SETREADONLY, 0);
+	page.send(SCI_SETTARGETSTART, 0);
+	page.send(SCI_SETTARGETEND, page.send(SCI_GETLENGTH));
+	const QByteArray encoded = "/v8AJVBERgABAv8QAHRlc3QgIA==";
+	page.send(SCI_REPLACETARGET, static_cast<uptr_t>(encoded.size()), reinterpret_cast<sptr_t>(encoded.constData()));
+	page.send(SCI_SETSEL, 0, page.send(SCI_GETLENGTH));
+	mimeDecode(window);
+	check(contents(page) == payload(), "MIME Tools decode did not produce the exact synthetic payload");
+	check(contents(page).contains('\xFE'), "payload carries invalid UTF-8 bytes");
+	check(contents(page).contains('\0'), "payload carries NUL bytes");
+}
+
+QString expectedWrite(const QByteArray &ui)
+{
+	return ui == "russian" ? QString::fromUtf8("Сохранить как есть") : QStringLiteral("Save as is");
+}
+QString expectedCancel(const QByteArray &ui)
+{
+	return ui == "russian" ? QString::fromUtf8("Отмена") : QStringLiteral("Cancel");
+}
+
+void verify(QMainWindow &window, QTabWidget &tabs)
+{
+	const QByteArray ui = qgetenv("NPP_UI_LANGUAGE");
+	check(ui == "english" || ui == "russian", "interface language env missing");
+	auto *page = qobject_cast<ScintillaEditBase *>(tabs.currentWidget());
+	check(page, "fixture tab open");
+
+	// --- Scenario 1: new document, MIME Tools binary, cancel keeps everything.
+	command(window, IDM_FILE_NEW);
+	settle();
+	auto *binary = freshEmptyTab(window);
+	check(binary && binary != page, "new document tab");
+	decodePayloadInto(window, *binary);
+	const QString target = QDir::current().filePath("decoded.pdf");
+	const QByteArray undoProbeBefore = contents(*binary);
+
+	const QString untitledCaption = tabs.tabText(tabs.currentIndex());
+	// In one interface language the cancel coverage is the explicit button, in
+	// the other the reject path shared by Escape and the window close.
+	Answer cancel{ui == "russian" ? QString() : expectedCancel(ui)};
+	answerNextDialog(window, cancel);
+	saveAsTo(window, "decoded.pdf");
+	for (int spin = 0; spin < 60 && !cancel.saw; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
+	check(cancel.saw, "warning shown for the invalid Save As bytes");
+	check(cancel.text.contains("UTF-8"), "warning text names UTF-8");
+	check(cancel.text.length() > 60, "warning explains the outcome");
+	check(cancel.captions.contains(expectedWrite(ui)), "write-as-is button caption localized");
+	check(cancel.captions.contains(expectedCancel(ui)), "cancel button caption localized");
+	check(cancel.captions.size() == 2, "exactly the two explicit choice buttons");
+	check(!QFile::exists(target), "cancel wrote nothing");
+	check(binary->send(SCI_GETMODIFY), "tab still dirty after cancel");
+	check(contents(*binary) == undoProbeBefore, "buffer bytes intact after cancel");
+	check(tabs.tabText(tabs.currentIndex()) == untitledCaption, "untitled path unchanged after cancel");
+
+	// --- Scenario 5: regular save of a named file and Save a Copy never ask.
+	// The named fixture tab holds valid text; add the binary payload, then
+	// Ctrl+S must show the plain refusal — no as-is choice.
+	tabs.setCurrentIndex(0);
+	settle();
+	auto *named = qobject_cast<ScintillaEditBase *>(tabs.currentWidget());
+	check(named && contents(*named).contains("plain fixture"), "named fixture tab");
+	named->send(SCI_GOTOPOS, named->send(SCI_GETLENGTH));
+	named->send(SCI_SETSEL, named->send(SCI_GETLENGTH), named->send(SCI_GETLENGTH));
+	const QByteArray encoded = "/v8AJVBERgABAv8QAHRlc3QgIA==";
+	named->sends(SCI_REPLACESEL, 0, encoded.constData());
+	named->send(SCI_SETSEL, named->send(SCI_GETLENGTH) - encoded.size(), named->send(SCI_GETLENGTH));
+	mimeDecode(window);
+	check(contents(*named).contains('\xFE'), "named fixture carries invalid bytes");
+	const QString namedPath = QDir::current().filePath("plain.txt");
+	const QByteArray namedBefore = diskBytes(namedPath);
+	Answer refusal{QString()};
+	// Whatever appears: it must be the one-button refusal, not the two-button choice.
+	answerNextDialog(window, refusal);
+	command(window, IDM_FILE_SAVE);
+	for (int spin = 0; spin < 80 && !refusal.saw; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
+	check(refusal.saw, "regular save of a named file shows the refusal");
+	check(!refusal.captions.contains(expectedWrite(ui)), "regular save wrongly offers the as-is bypass");
+	check(refusal.captions.size() == 1, "refusal is a single acknowledgment, not a choice");
+	check(diskBytes(namedPath) == namedBefore, "named file bytes intact after the refusal");
+	check(named->send(SCI_GETMODIFY), "named tab keeps its changes after the refusal");
+	std::puts("PASS regular save of a named file keeps the plain refusal");
+	std::fflush(stdout);
+
+	// Save a Copy: same refusal, never the question.
+	Answer copyRefusal{QString()};
+	answerNextDialog(window, copyRefusal);
+	QTimer::singleShot(0, [] {
+		for (int spin = 0; spin < 100; ++spin)
+		{
+			QCoreApplication::processEvents();
+			usleep(20000);
+			if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget()))
+			{
+				if (auto *edit = dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit")))
+				{
+					edit->setText("copy.bin");
+					QCoreApplication::processEvents();
+					QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+					return;
+				}
+			}
+		}
+		qFatal("binary-asis: copy dialog did not appear");
+	});
+	command(window, IDM_FILE_SAVECOPYAS);
+	for (int spin = 0; spin < 100 && !copyRefusal.saw; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
+	check(copyRefusal.saw, "save a copy shows the refusal");
+	check(!copyRefusal.captions.contains(expectedWrite(ui)), "save a copy wrongly offers the as-is bypass");
+	check(!QFile::exists(QDir::current().filePath("copy.bin")), "refused copy wrote bytes");
+	std::puts("PASS save a copy keeps the plain refusal");
+	std::fflush(stdout);
+
+	step("scenario6 valid begin");
+	// --- Scenario 6: valid text Save As never asks.
+	command(window, IDM_FILE_NEW);
+	settle();
+	auto *valid = freshEmptyTab(window);
+	check(valid, "valid tab");
+	const QByteArray plainText = "ordinary valid UTF-8 text \xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82\n";
+	valid->sends(SCI_ADDTEXT, static_cast<uptr_t>(plainText.size()), plainText.constData());
+	bool unexpectedQuestion = false;
+	QTimer::singleShot(150, [&unexpectedQuestion] {
+		for (int spin = 0; spin < 40; ++spin)
+		{
+			QCoreApplication::processEvents();
+			usleep(20000);
+			for (auto *widget : QApplication::topLevelWidgets())
+				if (auto *box = qobject_cast<QMessageBox *>(widget))
+					if (box->isModal() && box->isVisible())
+					{
+						unexpectedQuestion = true;
+						box->reject();
+					}
+		}
+	});
+	saveAsTo(window, "valid.txt");
+	settle(80);
+	check(!unexpectedQuestion, "valid text Save As showed the warning");
+	check(diskBytes(QDir::current().filePath("valid.txt")) == plainText, "valid text saved incorrectly");
+	std::puts("PASS valid text Save As never asks and writes normally");
+	std::fflush(stdout);
+
+	// --- Scenario 2: accept writes the exact bytes through the real dialog.
+	// The document is cloned into the other view first: the Save As semantics
+	// is the shared one — the path switch and the clean state reach the clone.
+	int binaryIndex = -1;
+	for (int i = 0; i < tabs.count(); ++i)
+		if (tabs.widget(i) == binary) { binaryIndex = i; break; }
+	check(binaryIndex >= 0, "binary tab still present in the main view");
+	tabs.setCurrentIndex(binaryIndex);
+	settle();
+	for (auto *candidate : window.findChildren<QAction *>())
+		if (candidate->data().toInt() == IDM_VIEW_CLONE_TO_ANOTHER_VIEW) { candidate->trigger(); break; }
+	settle();
+	int cloneCount = 0;
+	for (auto *view : window.findChildren<QTabWidget *>())
+		for (int i = 0; i < view->count(); ++i)
+			if (auto *peer = qobject_cast<ScintillaEditBase *>(view->widget(i)))
+				if (contents(*peer) == payload())
+					++cloneCount;
+	check(cloneCount == 2, "clone of the binary document missing in the second view");
+	Answer write{expectedWrite(ui)};
+	answerNextDialog(window, write);
+	saveAsTo(window, "decoded.pdf");
+	for (int spin = 0; spin < 80 && !write.saw; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
+	check(write.saw, "warning shown again on the second Save As — explicit choice every time");
+	settle(60);
+	if (!QFile::exists(target))
+	{
+		QString stuck;
+		for (auto *widget : QApplication::topLevelWidgets())
+			if (auto *box = qobject_cast<QMessageBox *>(widget))
+				if (box->isVisible())
+					stuck = box->windowTitle() + " / " + box->text() + " / " + box->informativeText();
+		QStringList listing;
+		for (const auto &entry : QDir::current().entryInfoList(QDir::Files))
+			listing << entry.fileName() + "=" + QByteArray::number(entry.size());
+		qFatal("binary-asis: accepted as-is write did not create the target; stuck dialog: %s; cwd files: %s",
+			qPrintable(stuck), qPrintable(listing.join(',')));
+	}
+	const QByteArray written = diskBytes(target);
+	check(written == payload(), "written bytes differ from the exact Scintilla buffer");
+	check(written.size() == payload().size(), "written length exact — no trimming or truncation");
+	check(written.endsWith("  "), "trailing spaces preserved");
+	check(!written.startsWith("\xEF\xBB\xBF"), "no BOM prepended to the raw bytes");
+	check(!binary->send(SCI_GETMODIFY), "tab clean after the successful write");
+	check(tabs.tabText(tabs.currentIndex()).contains("decoded.pdf"), "tab took the saved path");
+	check(contents(*binary) == payload(), "no transcoding or re-reading after the write");
+	// The clone shares the clean saved state: same path, no dirty peer.
+	int cleanPeers = 0;
+	for (auto *view : window.findChildren<QTabWidget *>())
+		for (int i = 0; i < view->count(); ++i)
+			if (auto *peer = qobject_cast<ScintillaEditBase *>(view->widget(i)))
+				if (contents(*peer) == payload() && !peer->send(SCI_GETMODIFY) && view->tabText(i).contains("decoded.pdf"))
+					++cleanPeers;
+	check(cleanPeers == 2, "clone did not share the clean saved path state");
+	// Undo survives the save: the decode itself is undoable afterwards.
+	binary->send(SCI_UNDO);
+	check(contents(*binary) != payload(), "undo after the as-is save reverts the decode");
+	binary->send(SCI_REDO);
+	check(contents(*binary) == payload(), "redo restores the payload");
+	// A successful save makes the document dirty only through the redo above;
+	// save again without questions? No — the redo dirtied it, so leave it.
+	std::puts("PASS as-is write: cancel then accept, exact bytes, undo survives");
+	std::fflush(stdout);
+
+	step("scenario3 race begin");
+	auto *autoErrors = autoAcceptErrors(window);
+	// --- Scenario 3: target appears while the warning is open — never overwritten.
+	command(window, IDM_FILE_NEW);
+	settle();
+	auto *race = freshEmptyTab(window);
+	check(race, "race tab");
+	decodePayloadInto(window, *race);
+	const QString raceTarget = QDir::current().filePath("race.bin");
+	const QByteArray foreign("foreign bytes written during the warning");
+	bool raceSaw = false;
+	interfereThenClick(window, expectedWrite(ui), [&raceTarget, &foreign] {
+		// The warning is already modal: an outside writer claims the target.
+		QFile out(raceTarget);
+		if (out.open(QIODevice::WriteOnly))
+		{
+			out.write(foreign);
+			out.close();
+		}
+	}, &raceSaw);
+	saveAsTo(window, "race.bin");
+	for (int spin = 0; spin < 100 && !raceSaw; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
+	check(raceSaw, "race warning shown");
+	// The failure error box may follow; drain any modal dialog.
+	step("race before drain");
+	drainModals(80);
+	step("race after drain");
+	check(diskBytes(raceTarget) == foreign, "target created during the warning was overwritten");
+	check(race->send(SCI_GETMODIFY), "race tab keeps its changes after the refused overwrite");
+	std::puts("PASS target appearing during the warning is never overwritten");
+	std::fflush(stdout);
+
+	step("scenario4 shift begin");
+	// --- Scenario 4: content change during the warning aborts the write.
+	auto *shift = race;
+	const QString shiftTarget = QDir::current().filePath("shift.bin");
+	bool shiftSaw = false;
+	interfereThenClick(window, expectedWrite(ui), [shift] {
+		shift->send(SCI_GOTOPOS, shift->send(SCI_GETLENGTH));
+		shift->sends(SCI_ADDTEXT, 1, "x");
+	}, &shiftSaw);
+	saveAsTo(window, "shift.bin");
+	for (int spin = 0; spin < 100 && !shiftSaw; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
+	check(shiftSaw, "shift warning shown");
+	step("shift before drain");
+	drainModals(80);
+	step("shift after drain");
+	check(!QFile::exists(shiftTarget), "content change during the warning still wrote the file");
+	autoErrors->stop();
+	autoErrors->deleteLater();	std::puts("PASS content change during the warning aborts the write");
+	std::fflush(stdout);
+
+	step("scenario5 refusals begin");
+	std::puts("PASS binary-asis: all scenarios");
+	std::fflush(stdout);
+	std::fflush(stderr);
+	QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+	QTimer::singleShot(4000, [] { ::_exit(0); });
+}
+
+void run()
+{
+	QMainWindow *window = nullptr;
+	for (auto *widget : QApplication::topLevelWidgets())
+		if (auto *main = qobject_cast<QMainWindow *>(widget))
+			window = main;
+	check(window, "real preview window");
+	auto *tabs = window->findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->count() >= 1, "fixture document open");
+	verify(*window, *tabs);
+}
+void schedule() { QTimer::singleShot(3000, run); }
+}
+Q_COREAPP_STARTUP_FUNCTION(schedule)

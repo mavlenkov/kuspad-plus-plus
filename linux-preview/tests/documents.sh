@@ -1238,6 +1238,19 @@ if [[ $probe == binary-refusal ]]; then
     done
     exit 0
 fi
+if [[ $probe == binary-asis ]]; then
+    # The refined as-is policy of Save As: synthetic binary payload produced by
+    # the real MIME Tools decode, never a file of the repository. One isolated
+    # profile per interface language, no session involvement.
+    printf 'plain fixture text\n' > plain.txt
+    for run in english russian; do
+        rm -rf "asicfg-$run" && mkdir -p "asicfg-$run"
+        timeout 90s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/asicfg-$run" NPP_UI_LANGUAGE="$run" \
+            "$preview/work/kuspad-plus-plus" -nosession plain.txt
+        rm -f decoded.pdf race.bin shift.bin copy.bin valid.txt
+    done
+    exit 0
+fi
 if [[ $probe == edit-extras ]]; then
     printf 'keep ab cd tail\n' > cp1251red.txt
     printf 'keep ab cd tail\n' > cp932red.txt
