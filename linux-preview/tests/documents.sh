@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == autocompletion || $probe == style-configurator || $probe == mute-sounds || $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 || $probe == margins || $probe == document-peeker || $probe == short-title || $probe == dark-mode ]]; then
+if [[ $probe == data-safety || $probe == autocompletion || $probe == style-configurator || $probe == mute-sounds || $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == editing1 || $probe == editing2 || $probe == margins || $probe == document-peeker || $probe == short-title || $probe == dark-mode ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -755,6 +755,28 @@ INI
     runp "$(fresh)" picker-accent-dark english
     # The picker write across a mid-dialog theme flip: open-time slot only.
     runp "$(fresh)" picker-flip english
+    exit 0
+fi
+if [[ $probe == data-safety ]]; then
+    # Close-command fixtures: clean pair, one to be dirtied in the editor.
+    printf 'alpha-first\n' > clean1.txt
+    printf 'beta-second\n' > clean2.txt
+    printf 'gamma-dirty\n' > dirty-file.txt
+    timeout 30s "${probe_env[@]}" NPP_DS_STAGE=unchanged NPP_UI_LANGUAGE=english         "$preview/work/kuspad-plus-plus" -multiInst -nosession clean1.txt clean2.txt dirty-file.txt
+    # Right-of-current fixtures: r3 is dirtied in the editor, r4 clean.
+    printf 'r1-left\n' > r1.txt
+    printf 'r2-current-neighbour\n' > r2.txt
+    printf 'r3-dirty\n' > r3.txt
+    printf 'r4-clean\n' > r4.txt
+    timeout 30s "${probe_env[@]}" NPP_DS_STAGE=toright NPP_UI_LANGUAGE=english         "$preview/work/kuspad-plus-plus" -multiInst -nosession r1.txt r2.txt r3.txt r4.txt
+    # Read-only fixtures.
+    printf 'ro-one\n' > ro1.txt
+    printf 'ro-two\n' > ro2.txt
+    timeout 30s "${probe_env[@]}" NPP_DS_STAGE=readonly NPP_UI_LANGUAGE=english         "$preview/work/kuspad-plus-plus" -multiInst -nosession ro1.txt ro2.txt
+    # Encoding conversions write their fixtures inside the first run; the
+    # second launch re-reads them through the real open path.
+    timeout 30s "${probe_env[@]}" NPP_DS_STAGE=encodings NPP_UI_LANGUAGE=english         "$preview/work/kuspad-plus-plus" -multiInst -nosession
+    timeout 30s "${probe_env[@]}" NPP_DS_STAGE=verify NPP_UI_LANGUAGE=english         "$preview/work/kuspad-plus-plus" -multiInst -nosession crlf-out.txt utf16le-out.txt utf16be-out.txt
     exit 0
 fi
 if [[ $probe == ui-language ]]; then

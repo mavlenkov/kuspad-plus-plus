@@ -4,8 +4,8 @@
 
 | Счётчик | Единиц |
 | --- | ---: |
-| есть ссылка в тесте (не доказательство поведения) | 291 |
-| ссылка в логике порта, тест не именует | 76 |
+| есть ссылка в тесте (не доказательство поведения) | 297 |
+| ссылка в логике порта, тест не именует | 70 |
 | динамическое семейство | 0 |
 | согласованное отложенное поведение первого выпуска | 2 |
 | пробел: нет обработчика | 0 |
@@ -38,21 +38,16 @@
 | Команда | Меню | Строка ресурса | Сочетание по умолчанию |
 | --- | --- | --- | --- |
 
-## Ссылка в логике без именующего теста (75 отдельных команд, без семейств)
+## Ссылка в логике без именующего теста (69 отдельных команд, без семейств)
 
-Сводный счётчик выше считает единицами: всего logic-only единиц 76 — 75 отдельных команд (перечислены ниже) и 1 сгруппированных семейств по одной единице каждое, чьё покрытие отчитано разделом «Семейства», а не построчно.
+Сводный счётчик выше считает единицами: всего logic-only единиц 70 — 69 отдельных команд (перечислены ниже) и 1 сгруппированных семейств по одной единице каждое, чьё покрытие отчитано разделом «Семейства», а не построчно.
 
 | Команда | Меню | Строка ресурса | Связь |
 | --- | --- | --- | --- |
-| IDM_FORMAT_TOMAC | &Edit › &EOL Conversion | Macintosh (CR) | window.cpp |
-| IDM_FORMAT_TODOS | &Edit › &EOL Conversion | Windows (CR LF) | window.cpp |
 | IDM_EDIT_SPLIT_LINES | &Edit › &Line Operations | Split Lines | edit-commands.h |
 | IDM_EDIT_CURRENTDIRTOCLIP | &Edit › Cop&y to Clipboard | Copy Current Dir. Path | window.cpp |
 | IDM_EDIT_FILENAMETOCLIP | &Edit › Cop&y to Clipboard | Copy Current Filename | window.cpp |
 | IDM_EDIT_FULLPATHTOCLIP | &Edit › Cop&y to Clipboard | Copy Current Full File path | window.cpp |
-| IDM_EDIT_SETREADONLYFORALLDOCS | &Edit › Read-&Only in Notepad++ | Read-Only for All Documents | window.cpp |
-| IDM_FILE_CLOSEALL_UNCHANGED | &File › Close &Multiple Documents | Close All Unchanged | window.cpp |
-| IDM_FILE_CLOSEALL_TORIGHT | &File › Close &Multiple Documents | Close All to the Right | window.cpp |
 | IDM_FOCUS_ON_FOUND_RESULTS | &Search | Search Results &Window | window.cpp |
 | IDM_SEARCH_NEXT_BOOKMARK | &Search › &Bookmark | Next Bookmark | bookmarks.h |
 | IDM_SEARCH_PREV_BOOKMARK | &Search › &Bookmark | Previous Bookmark | bookmarks.h |
@@ -98,7 +93,6 @@
 | IDM_WINDOW_SORT_FP_DSC | &Window › Sort By | Path Z to A | арифметический цикл по диапазону id |
 | IDM_WINDOW_SORT_FT_ASC | &Window › Sort By | Type A to Z | арифметический цикл по диапазону id |
 | IDM_WINDOW_SORT_FT_DSC | &Window › Sort By | Type Z to A | арифметический цикл по диапазону id |
-| IDM_FORMAT_CONV2_UTF_16LE | E&ncoding | Convert to UTF-16 LE BOM | window.cpp |
 | IDM_FORMAT_UTF_16BE | E&ncoding | UTF-16 BE BOM | window.cpp |
 | IDM_FILEBROWSER_ADDROOT | Папка как Проект | IDM_FILEBROWSER_ADDROOT | workspace-panel.h |
 | IDM_FILEBROWSER_CMDHERE | Папка как Проект | IDM_FILEBROWSER_CMDHERE | workspace-panel.h |
