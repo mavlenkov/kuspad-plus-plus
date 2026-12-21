@@ -3140,6 +3140,20 @@ bool PreviewWindow::startSession(bool bypass, bool demo, bool monitorOnOpen)
 						continue;
 					}
 					applySessionFile(page, entry);
+					if (entry.manualLanguage && !entry.lang.isEmpty())
+					{
+						// The caption is the final word on the restored language — it
+						// corrects the numeric id whenever the collection drifted, and it
+						// alone decides whether a real menu language survived: a colliding
+						// named entry shadowed by the generic caption is downgraded to plain
+						// text by applySessionFile, so the manual flag of its numeric
+						// application must not keep blocking the Save As re-detection (same
+						// rule as the session-file import below). A caption resolving to
+						// nothing leaves the numeric restore standing, flag included.
+						const int resolved = Languages::fromSessionName(entry.lang);
+						if (resolved)
+							page->doc->manualLanguage = entry.lang != NppUiLanguage::commandCaption(IDM_LANG_USER);
+					}
 					tabs->setPinned(page, entry.tabPinned);
 					if (i == view.activeIndex)
 						selected[group] = page;

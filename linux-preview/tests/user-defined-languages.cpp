@@ -1297,6 +1297,19 @@ QString statusLanguage(QMainWindow &window)
 	return label ? label->text() : QString();
 }
 
+void saveAsTo(QMainWindow &window, const QString &name)
+{
+	QTimer::singleShot(0, [name] {
+		auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+		need(dialog, "save-as dialog did not appear");
+		dialog->selectFile(QDir::current().filePath(name));
+		QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+	});
+	for (auto *action : window.findChildren<QAction *>())
+		if (action->data().toInt() == IDM_FILE_SAVEAS) { action->trigger(); return; }
+	need(false, "save-as command missing");
+}
+
 // Collision contract of getLangFromMenuName (Notepad_plus.cpp:7369-7392): the
 // comparison walks built-ins and the generic item first, so a named language
 // literally carrying the generic caption of the RUNNING localization is
@@ -1317,6 +1330,12 @@ void genericCollisionStage()
 	need(bytes(*editor).contains("collide-sample"), "first tab is not the collision fixture");
 	auto *named = udlCommandAction(*window, collision);
 	need(named, "dynamic action of the colliding named language missing");
+	// lstrcmp of the original menu walk is case-sensitive: a differently cased
+	// user language name is not the caption of any menu item and must not
+	// resolve — while the exact spelling of an unrelated language still does.
+	need(Languages::fromSessionName(QStringLiteral("regexGlobalTest")) > IDM_LANG_USER, "exactly cased named language does not resolve");
+	need(Languages::fromSessionName(QStringLiteral("regexglobaltest")) == 0, "differently cased named language wrongly resolves");
+	need(Languages::fromSessionName(QStringLiteral("user-defined")) == 0, "differently cased colliding caption wrongly resolves");
 	named->trigger();
 	settle();
 	need(named->isChecked(), "colliding named language not applied");
@@ -1347,16 +1366,31 @@ void genericCollisionRestartStage()
 	need(named, "dynamic action of the colliding named language missing after restart");
 	tabs->setCurrentIndex(plainRow);
 	settle();
+	auto *cppAction = udlCommandAction(*window, IDM_LANG_CPP);
+	need(cppAction, "C++ menu action missing");
 	if (russian)
 	{
 		// The caption is no caption of the Russian generic item, so the named
 		// language wins the comparison here exactly like in the original.
 		need(named->isChecked(), "colliding named language did not restore under another interface language");
+		// A genuine manual setting: re-saving under a .cpp name must not re-detect.
+		saveAsTo(*window, QStringLiteral("collision-kept.cpp"));
+		settle(250);
+		need(named->isChecked(), "surviving colliding named language lost its manual flag at save-as");
+		need(!cppAction->isChecked(), "surviving colliding named language wrongly re-detected at save-as");
 	}
 	else
 	{
 		need(!named->isChecked(), "colliding named language wrongly beat the generic caption");
 		need(statusLanguage(*window) == Languages::description(IDM_LANG_TEXT), "shadowed collision did not restore as plain text");
+		// The internal snapshot first applies the colliding named language by its
+		// numeric id and only then downgrades it through the caption — the manual
+		// flag of that numeric application must not survive, or the real Save As
+		// below could never re-detect the language of the new extension.
+		saveAsTo(*window, QStringLiteral("collision-renamed.cpp"));
+		settle(250);
+		need(cppAction->isChecked(), "save-as did not re-detect C++ after the shadowed collision downgrade");
+		need(statusLanguage(*window) == Languages::description(IDM_LANG_CPP), "status bar does not show the re-detected collision language");
 	}
 	// Other named languages are untouched by the collision in every interface language.
 	tabs->setCurrentIndex(controlRow);
@@ -1393,19 +1427,6 @@ void genericSaveAsStage()
 		if (action->data().toInt() == IDM_LANG_CPP) { action->trigger(); break; }
 	settle();
 	finish(editor);
-}
-
-void saveAsTo(QMainWindow &window, const QString &name)
-{
-	QTimer::singleShot(0, [name] {
-		auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-		need(dialog, "save-as dialog did not appear");
-		dialog->selectFile(QDir::current().filePath(name));
-		QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
-	});
-	for (auto *action : window.findChildren<QAction *>())
-		if (action->data().toInt() == IDM_FILE_SAVEAS) { action->trigger(); return; }
-	need(false, "save-as command missing");
 }
 
 void genericSaveAsRestartStage()

@@ -422,10 +422,10 @@ public:
 				return &def;
 		return nullptr;
 	}
-	int indexOfName(const QString &name) const
+	int indexOfName(const QString &name, Qt::CaseSensitivity sensitivity = Qt::CaseInsensitive) const
 	{
 		for (int i = 0; i < _definitions.size(); ++i)
-			if (_definitions[i].name.compare(name, Qt::CaseInsensitive) == 0)
+			if (_definitions[i].name.compare(name, sensitivity) == 0)
 				return i;
 		return -1;
 	}
@@ -435,9 +435,9 @@ public:
 		const auto *def = at(index);
 		return def ? def->name : QString();
 	}
-	int commandForName(const QString &name) const
+	int commandForName(const QString &name, Qt::CaseSensitivity sensitivity = Qt::CaseInsensitive) const
 	{
-		const int index = indexOfName(name);
+		const int index = indexOfName(name, sensitivity);
 		return index >= 0 ? IDM_LANG_USER + 1 + index : 0;
 	}
 	QString detect(const QString &path) const

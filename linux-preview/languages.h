@@ -238,7 +238,9 @@ inline int fromSessionName(const QString &name)
 	for (const auto &entry : Detail::sessionNames)
 		if (utf8 == entry.pattern)
 			return entry.command;
-	if (const int udl = NppUdl::Store::instance().commandForName(name))
+	// lstrcmp of the original menu walk is case-sensitive: a differently
+	// cased user language name is not the caption of any menu item.
+	if (const int udl = NppUdl::Store::instance().commandForName(name, Qt::CaseSensitive))
 		return udl;
 	return 0;
 }
