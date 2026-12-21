@@ -775,8 +775,10 @@ if [[ $probe == data-safety ]]; then
     timeout 30s "${probe_env[@]}" NPP_DS_STAGE=readonly NPP_UI_LANGUAGE=english         "$preview/work/kuspad-plus-plus" -multiInst -nosession ro1.txt ro2.txt
     # Encoding conversions write their fixtures inside the first run; the
     # second launch re-reads them through the real open path.
-    timeout 30s "${probe_env[@]}" NPP_DS_STAGE=encodings NPP_UI_LANGUAGE=english         "$preview/work/kuspad-plus-plus" -multiInst -nosession
-    timeout 30s "${probe_env[@]}" NPP_DS_STAGE=verify NPP_UI_LANGUAGE=english         "$preview/work/kuspad-plus-plus" -multiInst -nosession crlf-out.txt utf16le-out.txt utf16be-out.txt
+    # Clean non-empty UTF-8 fixture of the encoding-selection scenario.
+    python3 -c 'open("utf8-select.txt", "wb").write("sel-Я-\U0001F30D\nrow2".encode("utf-8") + b"\x00tail")'
+    timeout 30s "${probe_env[@]}" NPP_DS_STAGE=encodings NPP_UI_LANGUAGE=english         "$preview/work/kuspad-plus-plus" -multiInst -nosession utf8-select.txt
+    timeout 30s "${probe_env[@]}" NPP_DS_STAGE=verify NPP_UI_LANGUAGE=english         "$preview/work/kuspad-plus-plus" -multiInst -nosession crlf-out.txt cr-out.txt utf16le-out.txt utf16be-out.txt utf8-select.txt
     exit 0
 fi
 if [[ $probe == ui-language ]]; then

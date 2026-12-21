@@ -74,13 +74,24 @@ QByteArray diskBytes(const QString &name)
 	return file.readAll();
 }
 
-// The close prompt is modal: the answer is armed before the trigger and
-// clicks the reject-role Keep/Cancel button — the user refusing every save.
-void armCancel()
+// The close prompt is modal: a repeating answerer counts every prompt of the
+// mass close, remembers its text and clicks the reject-role Keep/Cancel
+// button — the user refusing every save. Exactly one prompt for exactly the
+// dirty document is the verified contract, never zero, never two.
+int g_closePrompts = 0;
+QString g_closePromptText;
+
+QTimer *armCountingCancel()
 {
-	QTimer::singleShot(0, [] {
+	g_closePrompts = 0;
+	g_closePromptText.clear();
+	auto *timer = new QTimer(window());
+	QObject::connect(timer, &QTimer::timeout, [] {
 		auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-		require(box, "the close prompt appears");
+		if (!box)
+			return;
+		++g_closePrompts;
+		g_closePromptText = box->text();
 		for (auto *button : box->buttons())
 			if (box->buttonRole(button) == QMessageBox::RejectRole)
 			{
@@ -89,6 +100,8 @@ void armCancel()
 			}
 		qFatal("Data safety: close prompt has no cancel button");
 	});
+	timer->start(25);
+	return timer;
 }
 
 void saveAsInto(const QString &name)
@@ -191,9 +204,14 @@ void stageUnchanged()
 	require(dirty->send(SCI_GETMODIFY) && dirty->send(SCI_CANUNDO), "dirty state and undo depth survive");
 	require(dirty->send(SCI_GETSELECTIONSTART) == 0 && dirty->send(SCI_GETSELECTIONEND) == 2, "selection survives");
 	require(untitled->send(SCI_GETMODIFY), "untitled draft still dirty");
+	require(bytes(untitled) == QByteArray("draft"), "untitled draft body exact");
 	require(diskBytes("dirty-file.txt") == diskBefore, "no unrequested write to the dirty file");
 	require(diskBytes("clean1.txt") == QByteArray("alpha-first\n") && diskBytes("clean2.txt") == QByteArray("beta-second\n"),
 		"clean fixtures byte-identical — nothing was written");
+	require(names(sub).first() == "clean1.txt", "the clone tab is clean1");
+	require(bytes(editor(sub->widget(0))) == QByteArray("alpha-first\n"), "the clone keeps the clean1 buffer bytes");
+	dirty->send(SCI_UNDO);
+	require(bytes(dirty) == QByteArray("gamma-dirty\n"), "one real undo restores the original dirty-file bytes");
 	markAllClean();
 	std::puts("PASS close-all-unchanged: clean closed, dirty existing+untitled and clone survive, no writes");
 }
@@ -210,12 +228,17 @@ void stageToRight()
 	dirty->send(SCI_SETSEL, 1, 3);
 	const QByteArray editedBytes = bytes(dirty);
 	const QByteArray diskBefore = diskBytes("r3.txt");
-	main->setCurrentIndex(names(main).indexOf("r1.txt"));
+	// The current tab is r2 — r1 to its left is a real left tab, not a vacuous check.
+	main->setCurrentIndex(names(main).indexOf("r2.txt"));
 
 	// High-to-low of the original: r4 (clean) closes first, then r3 prompts.
 	// Cancel stops the operation — r4 stays closed, nothing rolls back.
-	armCancel();
+	auto *answerer = armCountingCancel();
 	command(IDM_FILE_CLOSEALL_TORIGHT);
+	answerer->stop();
+	answerer->deleteLater();
+	require(g_closePrompts == 1, "exactly one save prompt during the whole mass close");
+	require(g_closePromptText.contains("r3"), "the single prompt is for the dirty r3 document");
 
 	const auto remaining = names(main);
 	require(remaining.contains("r1.txt") && remaining.contains("r2.txt"), "current and left tabs untouched");
@@ -227,6 +250,11 @@ void stageToRight()
 	require(dirty->send(SCI_GETSELECTIONSTART) == 1 && dirty->send(SCI_GETSELECTIONEND) == 3, "selection survives the cancel");
 	require(diskBytes("r3.txt") == diskBefore, "no unrequested write on cancel");
 	require(diskBytes("r4.txt") == QByteArray("r4-clean\n"), "closed clean fixture untouched on disk");
+	const int leftIndex = names(main).indexOf("r1.txt");
+	require(leftIndex >= 0 && bytes(editor(main->widget(leftIndex))) == QByteArray("r1-left\n"), "left tab in-memory bytes untouched");
+	require(diskBytes("r1.txt") == QByteArray("r1-left\n"), "left tab bytes untouched on disk");
+	dirty->send(SCI_UNDO);
+	require(bytes(dirty) == QByteArray("r3-dirty\n"), "one real undo restores the original r3 bytes");
 	markAllClean();
 	std::puts("PASS close-all-to-right: cancel keeps dirty with edits/undo/selection, closed-before-cancel not rolled back");
 }
@@ -266,13 +294,19 @@ void stageReadOnly()
 		"user read-only never touches disk permissions");
 
 	command(IDM_EDIT_CLEARREADONLYFORALLDOCS);
-	for (int i = 0; i < main->count(); ++i)
-		require(!editor(main->widget(i))->send(SCI_GETREADONLY), "read-only cleared");
-	first->setFocus();
-	QTest::keyClicks(first, "q");
+	for (auto *view : {main, sub})
+		for (int i = 0; i < view->count(); ++i)
+			require(!editor(view->widget(i))->send(SCI_GETREADONLY), "read-only cleared in both views, clone included");
+	// Input in the clone edits the one shared buffer of both representations;
+	// a single undo returns the original bytes in both.
+	const QByteArray sharedOriginal = bytes(clone);
+	clone->setFocus();
+	QTest::keyClicks(clone, "q");
 	QApplication::processEvents();
-	require(first->send(SCI_GETMODIFY), "editing possible again after the clear");
-	first->send(SCI_UNDO);
+	require(clone->send(SCI_GETMODIFY), "editing possible again after the clear");
+	require(bytes(clone) != sharedOriginal && bytes(first) == bytes(clone), "input in the clone edits the shared buffer of both views");
+	clone->send(SCI_UNDO);
+	require(bytes(first) == sharedOriginal && bytes(clone) == sharedOriginal, "one undo restores the original bytes in both representations");
 	markAllClean();
 	require(QFile::permissions("ro1.txt") == mode1, "disk permissions still untouched");
 	std::puts("PASS readonly-for-all: input protection in both views and clone, no disk chmod, clear restores editing");
@@ -297,6 +331,21 @@ QByteArray utf16(const QByteArray &utf8, bool littleEndian)
 			out.append(char(v & 0xFF));
 		}
 	}
+	return out;
+}
+
+// The clean non-empty UTF-8 fixture of the encoding-selection scenario:
+// cyrillic, emoji, an interior NUL and a final line without any EOL.
+QByteArray selectContent()
+{
+	QByteArray out;
+	out.append("sel-");
+	out.append(QString::fromUtf8("Я").toUtf8());
+	out.append("-");
+	out.append("\xf0\x9f\x8c\x8d", 4);
+	out.append("\nrow2");
+	out.append('\0');
+	out.append("tail");
 	return out;
 }
 
@@ -340,8 +389,21 @@ QByteArray mixedContentCr()
 
 void stageEncodings()
 {
-	command(IDM_FILE_NEW);
 	auto *main = tabs("mainDocumentTabs");
+	// Encoding selection is not conversion (NppCommands.cpp IDM_FORMAT_UTF_16BE):
+	// the in-memory text is never rewritten, the document turns dirty through
+	// encoding != savedEncoding and the next plain save writes the new spelling.
+	require(main->count() == 1, "the clean UTF-8 selection fixture open");
+	auto *sel = editor(main->currentWidget());
+	const QByteArray selOriginal = selectContent();
+	require(sel && bytes(sel) == selOriginal && !sel->send(SCI_GETMODIFY), "clean UTF-8 fixture in memory");
+	command(IDM_FORMAT_UTF_16BE);
+	require(bytes(sel) == selOriginal, "selecting UTF-16 BE never rewrites the in-memory text");
+	command(IDM_FILE_SAVE);
+	require(diskBytes("utf8-select.txt") == utf16(selOriginal, false), "UTF-16BE selection save: FE FF BOM, cyrillic/emoji/NUL exact");
+	require(!sel->send(SCI_GETMODIFY), "selection save leaves the document clean");
+
+	command(IDM_FILE_NEW);
 	auto *doc = editor(main->currentWidget());
 	require(doc, "new document for the conversions");
 	const QByteArray original = mixedContent();
@@ -364,6 +426,10 @@ void stageEncodings()
 	const QByteArray cr = mixedContentCr();
 	command(IDM_FORMAT_TOMAC);
 	require(bytes(doc) == cr, "exact CR bytes");
+	// A real save of the CR spelling — in addition to the CRLF one — then undo
+	// keeps walking the same history chain.
+	saveAsInto("cr-out.txt");
+	require(diskBytes("cr-out.txt") == cr, "CR file byte-exact on disk");
 	doc->send(SCI_UNDO);
 	require(bytes(doc) == original, "undo restores mixed bytes again");
 	command(IDM_FORMAT_TODOS);
@@ -392,15 +458,25 @@ void stageEncodings()
 void stageVerify()
 {
 	auto *main = tabs("mainDocumentTabs");
-	require(main->count() == 3, "the three saved files reopen");
-	const QByteArray expect = mixedContentCrlf();
+	require(main->count() == 5, "the five saved files reopen");
+	const QByteArray crlf = mixedContentCrlf();
 	for (int i = 0; i < main->count(); ++i)
 	{
+		const QString name = names(main).at(i);
+		QByteArray expect;
+		if (name == "crlf-out.txt" || name == "utf16le-out.txt" || name == "utf16be-out.txt")
+			expect = crlf;
+		else if (name == "cr-out.txt")
+			expect = mixedContentCr();
+		else if (name == "utf8-select.txt")
+			expect = selectContent();
+		else
+			qFatal("Data safety [verify]: unexpected file %s", qPrintable(name));
 		auto *doc = editor(main->widget(i));
-		require(doc && bytes(doc) == expect, qPrintable("reopened file decodes losslessly: " + names(main).at(i)));
+		require(doc && bytes(doc) == expect, qPrintable("reopened file decodes losslessly: " + name));
 		require(doc && !doc->send(SCI_GETMODIFY), "reopened file is clean");
 	}
-	std::puts("PASS encodings-verify: UTF16LE/BE and CRLF files re-read losslessly");
+	std::puts("PASS encodings-verify: UTF16LE/BE conversion saves, UTF16BE selection save and CR/CRLF files re-read losslessly");
 }
 
 void run()
