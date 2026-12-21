@@ -1,10 +1,11 @@
 #pragma once
 
 #include <functional>
+#include <sys/stat.h>
+#include <sys/types.h>
 #include <utility>
 
 #include <QApplication>
-#include <QSet>
 #include <QCloseEvent>
 #include <QDir>
 #include <QDockWidget>
@@ -16,6 +17,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QVector>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSaveFile>
@@ -1225,23 +1227,36 @@ private:
 		parent->setExpanded(true);
 		setDirty(true);
 	}
-	// Windows knows no symlinked directories in the original's world and
-	// recurses blindly; on Linux a link to an ancestor of the current branch
-	// would add the same tree around in circles forever. The guard carries
-	// the canonical paths of the CURRENT branch only: a directory whose
-	// canonical target is already an ancestor is skipped whole — no phantom
-	// cycle node — while independent paths reaching the same directory
-	// through different links stay untouched, as do plain directories,
-	// explicit symlinks to files and the hidden-directory skip.
+	// The original recurses blindly — it simply never guards the descent on
+	// any platform. On Linux symlinked directories are everyday objects, and
+	// a link to an ancestor of the current branch would add the same tree
+	// around in circles forever. The guard is the stat identity (device and
+	// inode, symlinks followed) of the CURRENT branch only — canonical paths
+	// would miss bind aliases of one directory, which share the inode, not
+	// the path. A directory whose identity is already an ancestor is skipped
+	// whole — no phantom cycle node — as is any directory that cannot be
+	// stated reliably enough to enter; independent paths reaching the same
+	// directory through different links stay untouched, as do plain
+	// directories, explicit symlinks to files and the hidden-directory skip.
+	struct DirIdentity { dev_t dev = 0; ino_t ino = 0; };
+	static bool statDirectory(const QString &path, DirIdentity &identity)
+	{
+		struct stat st {};
+		if (::stat(QFile::encodeName(path).constData(), &st) != 0 || !S_ISDIR(st.st_mode))
+			return false;
+		identity.dev = st.st_dev;
+		identity.ino = st.st_ino;
+		return true;
+	}
 	void recursiveAddFiles(const QString &path, QTreeWidgetItem *parent)
 	{
 		recursiveAddFiles(path, parent, {});
 	}
-	void recursiveAddFiles(const QString &path, QTreeWidgetItem *parent, QSet<QString> branch)
+	void recursiveAddFiles(const QString &path, QTreeWidgetItem *parent, QVector<DirIdentity> branch)
 	{
-		const auto canonical = QFileInfo(path).canonicalFilePath();
-		if (!canonical.isEmpty())
-			branch.insert(canonical);
+		DirIdentity self;
+		if (statDirectory(path, self))
+			branch.append(self);
 		QStringList files;
 		const auto entries = QDir(path).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::Unsorted);
 		for (const auto &entry : entries)
@@ -1250,8 +1265,14 @@ private:
 			{
 				if (entry.isHidden())
 					continue;
-				const auto target = entry.canonicalFilePath();
-				if (!target.isEmpty() && branch.contains(target))
+				DirIdentity target;
+				if (!statDirectory(entry.absoluteFilePath(), target))
+					continue;  // cannot enter reliably — no phantom node either
+				bool ancestor = false;
+				for (const auto &link : branch)
+					if (link.dev == target.dev && link.ino == target.ino)
+						ancestor = true;
+				if (ancestor)
 					continue;
 				auto *folder = addNode(ProjectTree::Folder, entry.fileName(), parent);
 				recursiveAddFiles(entry.absoluteFilePath(), folder, branch);

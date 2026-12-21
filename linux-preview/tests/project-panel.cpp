@@ -1497,23 +1497,49 @@ void exerciseProjectTree(QMainWindow &window)
 	first.tree()->setCurrentItem(folder);
 	projectCommand(first, "projectFolderMenu", IDM_PROJECT_ADDFILESRECUSIVELY)->trigger();
 	QApplication::processEvents();
-	waitFor([&] { return folder->childCount() == 3; }, "directory content added — file plus subfolder, nothing more");
+	waitFor([&] { return folder->childCount() == 5; }, "directory content added — exact composition, nothing more");
 	const auto names = [&](QTreeWidgetItem *node) {
 		QStringList list;
 		for (int child = 0; child < node->childCount(); ++child)
 			list << node->child(child)->text(0);
 		return list;
 	};
-	check(names(folder).contains(QStringLiteral("вложен.rs")), "nested file added");
-	check(!names(folder).contains(QStringLiteral(".скрытый")) && !names(folder).contains(QStringLiteral("обратно")),
-		"hidden directory skipped and no phantom cycle node");
-	QTreeWidgetItem *sub = nullptr;
+	// The exact composition of the stage-95a fixture: the picked file, the
+	// nested file, the explicit symlink to a regular file — as a file node —
+	// the plain subdirectory and the INDEPENDENT alias of that same
+	// subdirectory, which is not a cycle and must appear. Never nodes: the
+	// hidden directory, the kit self-loop, the relative ancestor link inside
+	// the subdirectory, the broken link and the FIFO.
+	const auto folderNames = names(folder);
+	check(folderNames.contains(QStringLiteral("вложен.rs")) && folderNames.contains(QStringLiteral("файл-ссылка")), "nested file and file symlink added");
+	check(folderNames.contains(QStringLiteral("подкаталог")) && folderNames.contains(QStringLiteral("алиас-подкаталога")), "subdirectory and its independent alias both present");
+	for (const auto &banned : {QStringLiteral(".скрытый"), QStringLiteral("обратно"), QStringLiteral("наверх"), QStringLiteral("битая-ссылка"), QStringLiteral("канал")})
+		check(!folderNames.contains(banned), "banned entry never becomes a node");
+	QTreeWidgetItem *sub = nullptr, *alias = nullptr;
 	for (int child = 0; child < folder->childCount(); ++child)
-		if (ProjectTree::kind(folder->child(child)) == ProjectTree::Folder)
+	{
+		if (folder->child(child)->text(0) == QStringLiteral("подкаталог"))
 			sub = folder->child(child);
-	check(sub && sub->text(0) == QStringLiteral("подкаталог"), "plain subdirectory added as a folder");
-	check(sub && sub->childCount() == 1 && sub->child(0)->text(0) == QStringLiteral("внутри.rs"), "subdirectory recursion adds its file");
-	check(sub && names(sub).size() == 1, "the cyclic link never duplicates the tree around the circle");
+		if (folder->child(child)->text(0) == QStringLiteral("алиас-подкаталога"))
+			alias = folder->child(child);
+	}
+	check(sub && ProjectTree::kind(sub) == ProjectTree::Folder, "plain subdirectory added as a folder");
+	check(sub && sub->childCount() == 1 && sub->child(0)->text(0) == QStringLiteral("внутри.rs"), "subdirectory recursion adds exactly its file — the relative ancestor link skipped");
+	check(alias && ProjectTree::kind(alias) == ProjectTree::Folder && alias->childCount() == 1 && alias->child(0)->text(0) == QStringLiteral("внутри.rs"),
+		"independent alias recurses the same directory again — no global suppression");
+	// The exact paths of the file nodes.
+	QTreeWidgetItem *nestedFile = nullptr, *linkFile = nullptr;
+	for (int child = 0; child < folder->childCount(); ++child)
+	{
+		if (folder->child(child)->text(0) == QStringLiteral("вложен.rs"))
+			nestedFile = folder->child(child);
+		if (folder->child(child)->text(0) == QStringLiteral("файл-ссылка"))
+			linkFile = folder->child(child);
+	}
+	check(nestedFile && nestedFile->data(0, ProjectTree::PathRole).toString().endsWith(QStringLiteral("набор/вложен.rs")), "nested file carries its exact path");
+	check(linkFile && linkFile->data(0, ProjectTree::PathRole).toString().endsWith(QStringLiteral("набор/файл-ссылка")), "file symlink node carries the link path");
+	check(sub->child(0)->data(0, ProjectTree::PathRole).toString().endsWith(QStringLiteral("подкаталог/внутри.rs")), "subdirectory file exact path");
+	check(alias->child(0)->data(0, ProjectTree::PathRole).toString().endsWith(QStringLiteral("алиас-подкаталога/внутри.rs")), "alias file exact path through the link");
 
 	// Delete the picked file: refusal keeps it, confirmation removes it —
 	// with the localized prompt text in both languages.
@@ -1569,9 +1595,19 @@ void exerciseProjectTree(QMainWindow &window)
 	const QByteArray savedBytes = bytes(QStringLiteral("дерево.xml"));
 	check(savedBytes.contains("<Project"), "tree workspace written");
 	check(savedBytes.contains(QStringLiteral("Проект связи").toUtf8()) && savedBytes.contains(QStringLiteral("Код").toUtf8()), "project and folder names written");
-	check(savedBytes.contains(QStringLiteral("вложен.rs").toUtf8()), "remaining file written");
-	check(!savedBytes.contains("обратно") && !savedBytes.contains("скрытый"), "no cycle or hidden entry written");
-	check(!savedBytes.contains(QStringLiteral("верх.rs").toUtf8()) && !savedBytes.contains(QStringLiteral("внутри.rs").toUtf8()), "deleted nodes never written");
+	check(savedBytes.contains(QStringLiteral("вложен.rs").toUtf8()) && savedBytes.contains(QStringLiteral("файл-ссылка").toUtf8()), "remaining files written");
+	// внутри.rs survives exactly once — through the independent alias: the
+	// original subdirectory was deleted below, the alias content stays.
+	const auto inside = QStringLiteral("внутри.rs").toUtf8();
+	int insideCount = 0;
+	for (int at = savedBytes.indexOf(inside); at >= 0; at = savedBytes.indexOf(inside, at + 1))
+		++insideCount;
+	check(insideCount == 1, "alias content written exactly once — independent branch, no duplication");
+	check(savedBytes.contains(QStringLiteral("алиас-подкаталога").toUtf8()), "alias folder written");
+	check(!savedBytes.contains("name=\"подкаталог\""), "deleted subdirectory never written — the alias name does not false-match");
+	for (const auto &banned : {"обратно", "скрытый", "наверх", "битая", "канал"})
+		check(!savedBytes.contains(banned), "no cycle, hidden, broken or special entry written");
+	check(!savedBytes.contains(QStringLiteral("верх.rs").toUtf8()), "deleted file never written");
 
 	first.newWorkspace();
 	check(first.openWorkspace(absolute(QStringLiteral("дерево.xml")), true), "reopen the saved tree");
@@ -1579,9 +1615,18 @@ void exerciseProjectTree(QMainWindow &window)
 	check(projectAfter && projectAfter->text(0) == QStringLiteral("Проект связи"), "project reads back");
 	check(projectAfter->childCount() == 1 && projectAfter->child(0)->text(0) == QStringLiteral("Код"), "folder reads back");
 	auto *folderAfter = projectAfter->child(0);
-	check(folderAfter->childCount() == 1 && folderAfter->child(0)->text(0) == QStringLiteral("вложен.rs")
-		&& ProjectTree::kind(folderAfter->child(0)) == ProjectTree::File, "exactly the remaining file reads back");
-	check(folderAfter->child(0)->data(0, ProjectTree::PathRole).toString().contains(QStringLiteral("вложен.rs")), "the file path survives the round trip");
+	check(folderAfter->childCount() == 3, "exactly the remaining composition reads back");
+	QStringList afterNames;
+	QTreeWidgetItem *aliasAfter = nullptr;
+	for (int child = 0; child < folderAfter->childCount(); ++child)
+	{
+		afterNames << folderAfter->child(child)->text(0);
+		if (folderAfter->child(child)->text(0) == QStringLiteral("алиас-подкаталога"))
+			aliasAfter = folderAfter->child(child);
+	}
+	check(afterNames.contains(QStringLiteral("вложен.rs")) && afterNames.contains(QStringLiteral("файл-ссылка")), "both files read back");
+	check(aliasAfter && aliasAfter->childCount() == 1 && aliasAfter->child(0)->text(0) == QStringLiteral("внутри.rs"), "alias subtree reads back");
+	check(aliasAfter->child(0)->data(0, ProjectTree::PathRole).toString().contains(QStringLiteral("внутри.rs")), "the file path survives the round trip");
 	closeWindow(window);
 }
 

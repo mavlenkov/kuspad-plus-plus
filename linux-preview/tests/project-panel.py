@@ -85,7 +85,18 @@ def exercise(root, env):
         for path, body in bodies.items():
             path.write_text(body, encoding="utf-8")
         import os
+        # обратно: self-loop of the kit itself. наверх: a RELATIVE link from
+        # inside the subdirectory up to the ancestor — the nested cycle of
+        # the stage. алиас-подкаталога: an independent alias of the very same
+        # subdirectory — not a cycle, its content must appear again. файл-ссылка
+        # — an explicit symlink to a regular file, added as a file. The FIFO,
+        # the broken link and the hidden directory must never become nodes.
         os.symlink(str(kit), str(kit / "обратно"))
+        os.symlink("..", str(sub / "наверх"))  # resolves to the kit itself — an ancestor of the recursion branch
+        os.symlink(str(sub), str(kit / "алиас-подкаталога"))
+        os.symlink(str(source / "верх.rs"), str(kit / "файл-ссылка"))
+        os.symlink(str(kit / "несуществует"), str(kit / "битая-ссылка"))
+        os.mkfifo(str(kit / "канал"))
         tree.run("wstree", "-nosession")
         for path, body in bodies.items():
             assert path.read_text(encoding="utf-8") == body, f"fixture file untouched: {path.name}"
