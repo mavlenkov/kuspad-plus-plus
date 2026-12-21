@@ -104,8 +104,10 @@ def exercise(root, env):
     workspace(race.directory / "панель-2.xml", "Проект два", ["два.rs"])
     workspace(race.directory / "собственная.nppwsp", "Собственный проект", ["файл.rs"])
     workspace(race.directory / "закрытие.xml", "Проект закрытия", ["файл.rs"])
+    workspace(race.directory / "тождество.xml", "Проект тождества", ["тождество.rs"])
+    workspace(race.directory / "жесткая.xml", "Проект ссылки", ["ссылка.rs"])
     race.run("wsave-race", "-nosession")
-    print("PASS workspace base exactness: rowsInserted replacement refused, own-file copy advances, retargeted link does not, save-as switch, dangling link, Yes-at-close", flush=True)
+    print("PASS workspace base exactness: rowsInserted replacement refused, own-file copy advances, retargeted link does not, save-as switch, dangling link, Yes-at-close, same-bytes inode identity, chmod, hardlink-alias copy, visited-folder memory on refusal", flush=True)
 
     # A lone dot must never capture extensionless names; correct hidden and
     # Unicode values keep working for recognition and saving.

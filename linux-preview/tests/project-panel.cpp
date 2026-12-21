@@ -27,6 +27,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSettings>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
@@ -1122,6 +1123,162 @@ void exerciseWorkspaceRace(QMainWindow &window)
 	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
 	waitFor([&] { return !first.isDirty(); }, "second consecutive save succeeds without any confirmation");
 	check(bytes("хвост.xml").contains("Second write"), "second write landed");
+
+	// 11. Identity alongside content: an atomic replacement carrying the very
+	// same bytes is still a different file — foreign permissions, ownership
+	// and hardlink relations the panel never approved — and the save is
+	// refused. A plain chmod touches neither the inode nor the content and
+	// must never become a false refusal.
+	check(first.openWorkspace(absolute("тождество.xml"), true), "identity fixture loaded");
+	const QByteArray identical = bytes("тождество.xml");
+	{
+		QFile staging(QStringLiteral("тождество.xml.tmp"));
+		check(staging.open(QIODevice::WriteOnly) && staging.write(identical) == identical.size(), "identical staging written");
+	}
+	check(::rename("тождество.xml.tmp", "тождество.xml") == 0, "atomic same-bytes replacement over the workspace");
+	renameProjectNode(first, QStringLiteral("Identity draft"));
+	QString identityRefusal;
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{QStringLiteral("workspaceSaveRefused"), QMessageBox::Ok, &identityRefusal}}));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !identityRefusal.isEmpty(); }, "save after the same-bytes atomic replacement is refused — foreign inode");
+	check(bytes("тождество.xml") == identical, "the same-bytes replacement is never overwritten");
+	// Recovery through Reload, then the chmod probe: ctime changes, the inode
+	// and the content do not — the save must write.
+	answerSequence(std::make_shared<QVector<ModalStep>>(QVector<ModalStep>{{{}, QMessageBox::Yes, nullptr}}));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_RELOADWS).trigger();
+	waitFor([&] { return !first.isDirty(); }, "reload adopts the identical replacement");
+	check(::chmod(QFile::encodeName(absolute("тождество.xml")).constData(), 0600) == 0, "chmod applied");
+	renameProjectNode(first, QStringLiteral("After chmod"));
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !first.isDirty(); }, "save after a plain chmod succeeds — same inode, same content");
+	check(bytes("тождество.xml").contains("After chmod"), "the chmod probe write landed");
+	check(::chmod(QFile::encodeName(absolute("тождество.xml")).constData(), 0644) == 0, "chmod restored");
+
+	// 12./13. CustomFileDialog.cpp:888-896 of the original: the folder visited
+	// in the dialog lands in the remember-last memory right after the dialog
+	// closes — a refused write never takes it back, and the memory carries the
+	// folder, never the typed file name. Both Save As and Save a Copy As.
+	QSettings settings(QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus");
+	settings.setValue(QStringLiteral("DefaultDir/openSaveDir"), 1);
+	settings.sync();
+	check(QDir().mkpath(QStringLiteral("другая-папка")), "the other folder created");
+	const auto visitMemoryProbe = [&](const QString &targetName, bool copy, const char *what) {
+		const QByteArray planted = "<NotepadPlus>\n    <Project name=\"Planted\">\n    </Project>\n</NotepadPlus>\n";
+		{
+			QFile seed(QStringLiteral("другая-папка/") + targetName + QStringLiteral(".nppwsp"));
+			check(seed.open(QIODevice::WriteOnly) && seed.write(planted) == planted.size(), "overwrite target planted in the other folder");
+		}
+		const auto navigated = std::make_shared<bool>(false);
+		const auto typed = std::make_shared<bool>(false);
+		driveFileDialog({}, true, what, [navigated, typed, targetName](QFileDialog &dialog, QLineEdit &edit) {
+			if (!*navigated)
+			{
+				dialog.setDirectory(QDir::current().absoluteFilePath(QStringLiteral("другая-папка")));
+				QApplication::processEvents();
+				*navigated = true;
+				return false;
+			}
+			if (dialog.directory().absolutePath() != QDir::current().absoluteFilePath(QStringLiteral("другая-папка")))
+				return false; // the navigation has not landed yet
+			if (!*typed)
+			{
+				dialog.selectNameFilter(NppUiLanguage::port("project.all-files-filter"));
+				typeFileNameKeys(&edit, targetName);
+				*typed = true;
+				return false;
+			}
+			QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+			return true;
+		});
+		const auto confirmed = std::make_shared<bool>(false);
+		const auto refusal = std::make_shared<QString>();
+		auto *driver = new QTimer(qApp);
+		QObject::connect(driver, &QTimer::timeout, qApp, [confirmed, refusal, driver, targetName] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			if (!box)
+				return;
+			if (box->objectName() == QStringLiteral("workspaceOverwriteConfirm") && !*confirmed)
+			{
+				*confirmed = true;
+				QFile victim(QStringLiteral("другая-папка/") + targetName + QStringLiteral(".nppwsp"));
+				if (!victim.open(QIODevice::WriteOnly) || victim.write("interference-during-confirm") != 27)
+					qFatal("visit-memory interference write failed");
+				victim.close();
+				for (auto *button : box->buttons())
+					if (box->buttonRole(button) == QMessageBox::AcceptRole)
+					{
+						button->click();
+						return;
+					}
+				qFatal("overwrite confirm misses the accept button");
+			}
+			if (box->objectName() == QStringLiteral("workspaceSaveRefused"))
+			{
+				*refusal = box->text();
+				box->button(QMessageBox::Ok)->click();
+				driver->stop();
+			}
+		});
+		driver->start(15);
+		check(!first.saveWorkspaceAs(copy), copy ? "copy-as refused after the during-confirmation interference"
+			: "save as refused after the during-confirmation interference");
+		driver->stop();
+		driver->deleteLater();
+		check(!refusal->isEmpty(), "the refusal surfaced");
+		settings.sync();
+		check(QDir::cleanPath(settings.value(QStringLiteral("DefaultDir/lastUsedDir")).toString()) ==
+			QDir::cleanPath(QDir::current().absoluteFilePath(QStringLiteral("другая-папка"))),
+			"the visited folder is remembered despite the refused write — the folder, not the file path");
+	};
+	check(first.openWorkspace(absolute("панель-2.xml"), true), "visit-memory fixture loaded");
+	renameProjectNode(first, QStringLiteral("Visit draft"));
+	const auto beforeAs = first.workspaceFilePath();
+	visitMemoryProbe(QStringLiteral("цель-as"), false, "save-as chooser visiting another folder");
+	check(first.isDirty() && first.workspaceFilePath() == beforeAs, "the refused save as keeps the draft and the path");
+	visitMemoryProbe(QStringLiteral("цель-копия"), true, "copy chooser visiting another folder");
+	check(first.isDirty() && first.workspaceFilePath() == beforeAs, "the refused copy as keeps the draft and the path");
+
+	// 14. Save a Copy As onto a hardlink alias of the workspace file: the
+	// atomic write separates the alias into a fresh inode, the original keeps
+	// its identity and bytes — the following plain save must not false-refuse.
+	check(first.openWorkspace(absolute("жесткая.xml"), true), "hardlink fixture loaded");
+	const QByteArray hardOriginal = bytes("жесткая.xml");
+	QFile::remove(QStringLiteral("алиас-копия.nppwsp"));
+	// QFile::link is a symbolic link on this Qt build — the hardlink this
+	// scenario needs comes from the bare syscall.
+	check(::link("жесткая.xml", "алиас-копия.nppwsp") == 0, "hardlink alias created");
+	renameProjectNode(first, QStringLiteral("Hardlink draft"));
+	driveFileDialog({}, true, "copy-as onto the hardlink alias", [](QFileDialog &dialog, QLineEdit &edit) {
+		dialog.selectNameFilter(NppUiLanguage::port("project.all-files-filter"));
+		typeFileNameKeys(&edit, QString::fromUtf8("алиас-копия"));
+		QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+		return true;
+	});
+	auto *hardConfirmDriver = new QTimer(qApp);
+	QObject::connect(hardConfirmDriver, &QTimer::timeout, qApp, [hardConfirmDriver] {
+		auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+		if (!box || box->objectName() != QStringLiteral("workspaceOverwriteConfirm"))
+			return;
+		for (auto *button : box->buttons())
+			if (box->buttonRole(button) == QMessageBox::AcceptRole)
+			{
+				button->click();
+				hardConfirmDriver->stop();
+				hardConfirmDriver->deleteLater();
+				return;
+			}
+		qFatal("overwrite confirm misses the accept button");
+	});
+	hardConfirmDriver->start(15);
+	check(first.saveWorkspaceAs(true), "copy-as onto the hardlink alias succeeds");
+	check(bytes(QStringLiteral("алиас-копия.nppwsp")).contains("Hardlink draft"), "the alias carries the draft");
+	check(bytes("жесткая.xml") == hardOriginal, "the original inode is untouched by the aliased copy");
+	struct stat aliasStat {}, originalHardStat {};
+	check(::stat("алиас-копия.nppwsp", &aliasStat) == 0 && ::stat(QFile::encodeName(absolute("жесткая.xml")).constData(), &originalHardStat) == 0 &&
+		(aliasStat.st_dev != originalHardStat.st_dev || aliasStat.st_ino != originalHardStat.st_ino), "the write separated the hardlink into a fresh inode");
+	menuAction(first, "projectWorkspaceMenu", IDM_PROJECT_SAVEWS).trigger();
+	waitFor([&] { return !first.isDirty(); }, "plain save after the hardlink-alias copy succeeds — no false refusal");
+	check(bytes("жесткая.xml").contains("Hardlink draft"), "the plain save landed in the original");
 
 		// 6. Yes at the close prompt hits the same protection: the refused save
 	// aborts the close and the window — with the draft — survives.

@@ -413,10 +413,13 @@ public:
 				break;
 			dialog.selectFile(path);
 		}
+		// CustomFileDialog.cpp:888-896 of the original: the visited folder lands
+		// in the memory right after the dialog closes — a refused or failed
+		// write never takes it back. The memory carries the visited folder,
+		// not the typed target.
+		visitDir(dialog.directory().absolutePath());
 		if (!writeWorkspace(path, !copy, false, approved))
 			return false;
-		// The memory carries the visited folder, not the typed target.
-		visitDir(dialog.directory().absolutePath());
 		if (!copy)
 		{
 			_workspaceFilePath = QFileInfo(path).absoluteFilePath();
@@ -800,6 +803,13 @@ private:
 			return TargetVerdict::Changed;
 		const QString observed = NppFileStatus::revision(path, disk);
 		if (observed.isEmpty() || observed.section(':', 7) != knownDigest)
+			return TargetVerdict::Changed;
+		// Identity matters as much as content: an atomic replacement carrying
+		// the same bytes is still a different file — permissions, ownership
+		// and hardlink relations this panel never approved. The dev/ino pair
+		// of the base must match the fresh observation; a plain chmod touches
+		// neither, so it never turns into a false refusal.
+		if (observed.section(':', 0, 1) != expected.revision.section(':', 0, 1))
 			return TargetVerdict::Changed;
 		return TargetVerdict::Ok;
 	}
