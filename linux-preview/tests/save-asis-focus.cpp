@@ -258,7 +258,34 @@ struct KeyTrial
 	bool acted = false;
 	int extraWarnings = 0;
 	int instances = 0;
+	int instancesAtAct = 0;
 };
+
+// The .432 acceptance found the KDE platform theme showing a second
+// parentless copy of this same warning; the count must stay exactly one on
+// every platform — measured when the dialog settles and verified again
+// immediately before the key or click is delivered.
+static int countWarnings(const QByteArray &ui)
+{
+	int count = 0;
+	for (auto *peer : QApplication::topLevelWidgets())
+	{
+		auto *peerBox = qobject_cast<QMessageBox *>(peer);
+		if (!peerBox || !peerBox->isVisible())
+			continue;
+		bool hasWrite = false;
+		bool hasCancel = false;
+		for (auto *button : peerBox->buttons())
+			if (auto *push = qobject_cast<QPushButton *>(button))
+			{
+				hasWrite = hasWrite || push->text() == expectedWrite(ui);
+				hasCancel = hasCancel || push->text() == expectedCancel(ui);
+			}
+		if (hasWrite && hasCancel)
+			++count;
+	}
+	return count;
+}
 
 // Repeating-timer watcher: every tick is non-blocking, so it composes with
 // the arbitrarily nested event loops of the file dialog and the warning —
@@ -320,25 +347,7 @@ private:
 			{
 				trial->saw = true;
 				line("watcher: warning visible, measuring");
-				// The .432 acceptance found the KDE platform theme showing a
-				// second parentless copy of this same warning; the count must
-				// stay exactly one on every platform.
-				for (auto *peer : QApplication::topLevelWidgets())
-				{
-					auto *peerBox = qobject_cast<QMessageBox *>(peer);
-					if (!peerBox || !peerBox->isVisible())
-						continue;
-					bool hasWrite = false;
-					bool hasCancel = false;
-					for (auto *button : peerBox->buttons())
-						if (auto *push = qobject_cast<QPushButton *>(button))
-						{
-							hasWrite = hasWrite || push->text() == expectedWrite(ui);
-							hasCancel = hasCancel || push->text() == expectedCancel(ui);
-						}
-					if (hasWrite && hasCancel)
-						++trial->instances;
-				}
+				trial->instances = countWarnings(ui);
 				QWidget *focus = QApplication::focusWidget();
 				trial->focusWasCancel = focus == cancel;
 				trial->focusWasWrite = focus == write;
@@ -348,6 +357,7 @@ private:
 			}
 			if (visibleSpins < 10)
 				return;
+			trial->instancesAtAct = countWarnings(ui);
 			if (act == MouseClickWrite)
 			{
 				line("watcher: mouse-clicking the write button");
@@ -450,12 +460,12 @@ void verify(QMainWindow &window)
 		KeyTrialWatcher watcher(ui, trial, KeyTrialWatcher::EnterOnly);
 		saveAsThroughShell(window, driver, target);
 		for (int spin = 0; spin < 150 && !trial.acted; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
-		line(QStringLiteral("RESULT iter=%1 saw=%2 focus-cancel=%3 focus-write=%4 focus-other=%5 cancel-default=%6 write-default=%7 acted=%8 wrote=%9 dirty=%10 intact=%11 extra=%12 instances=%13")
+		line(QStringLiteral("RESULT iter=%1 saw=%2 focus-cancel=%3 focus-write=%4 focus-other=%5 cancel-default=%6 write-default=%7 acted=%8 wrote=%9 dirty=%10 intact=%11 extra=%12 instances=%13 acti=%14")
 			.arg(iter + 1).arg(trial.saw ? 1 : 0).arg(trial.focusWasCancel ? 1 : 0).arg(trial.focusWasWrite ? 1 : 0)
 			.arg(trial.focusWasOther ? 1 : 0).arg(trial.cancelWasDefault ? 1 : 0).arg(trial.writeWasDefault ? 1 : 0)
 			.arg(trial.acted ? 1 : 0).arg(QFile::exists(target) ? 1 : 0)
 			.arg(keydoc->send(SCI_GETMODIFY) ? 1 : 0).arg(contents(*keydoc) == payload() ? 1 : 0)
-			.arg(trial.extraWarnings).arg(trial.instances));
+			.arg(trial.extraWarnings).arg(trial.instances).arg(trial.instancesAtAct));
 		check(trial.saw && trial.acted, "keyboard trial never happened");
 		check(!QFile::exists(target), "Enter without any focus movement wrote the file");
 		check(keydoc->send(SCI_GETMODIFY), "tab lost its dirty state after the Enter cancel");
@@ -471,10 +481,10 @@ void verify(QMainWindow &window)
 	KeyTrialWatcher watcher(ui, tabbed, KeyTrialWatcher::TabThenEnter);
 	saveAsThroughShell(window, driver, tabTarget);
 	for (int spin = 0; spin < 150 && !tabbed.acted; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
-	line(QStringLiteral("RESULT iter=tab saw=%1 focus-cancel=%2 tab-write=%3 armed=%4 acted=%5 wrote=%6 exact=%7 clean=%8 instances=%9")
+	line(QStringLiteral("RESULT iter=tab saw=%1 focus-cancel=%2 tab-write=%3 armed=%4 acted=%5 wrote=%6 exact=%7 clean=%8 instances=%9 acti=%10")
 		.arg(tabbed.saw ? 1 : 0).arg(tabbed.focusWasCancel ? 1 : 0).arg(tabbed.tabMovedToWrite ? 1 : 0)
 		.arg(tabbed.writeArmedByTab ? 1 : 0).arg(tabbed.acted ? 1 : 0).arg(QFile::exists(tabTarget) ? 1 : 0)
-		.arg(diskBytes(tabTarget) == payload() ? 1 : 0).arg(!keydoc->send(SCI_GETMODIFY) ? 1 : 0).arg(tabbed.instances));
+		.arg(diskBytes(tabTarget) == payload() ? 1 : 0).arg(!keydoc->send(SCI_GETMODIFY) ? 1 : 0).arg(tabbed.instances).arg(tabbed.instancesAtAct));
 	check(tabbed.saw && tabbed.acted, "tab trial never happened");
 	check(tabbed.extraWarnings == 0, "save flow re-entered during the tab trial");
 	check(tabbed.tabMovedToWrite, "Tab did not move focus to the write button");
@@ -491,10 +501,10 @@ void verify(QMainWindow &window)
 	saveAsThroughShell(window, driver, mouseTarget);
 	for (int spin = 0; spin < 150 && !mouse.acted; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
 	for (int spin = 0; spin < 150 && !QFile::exists(mouseTarget); ++spin) { QCoreApplication::processEvents(); usleep(20000); }
-	line(QStringLiteral("RESULT iter=mouse saw=%1 acted=%2 wrote=%3 exact=%4 clean=%5 extra=%6 instances=%7")
+	line(QStringLiteral("RESULT iter=mouse saw=%1 acted=%2 wrote=%3 exact=%4 clean=%5 extra=%6 instances=%7 acti=%8")
 		.arg(mouse.saw ? 1 : 0).arg(mouse.acted ? 1 : 0).arg(QFile::exists(mouseTarget) ? 1 : 0)
 		.arg(diskBytes(mouseTarget) == payload() ? 1 : 0).arg(!keydoc->send(SCI_GETMODIFY) ? 1 : 0)
-		.arg(mouse.extraWarnings).arg(mouse.instances));
+		.arg(mouse.extraWarnings).arg(mouse.instances).arg(mouse.instancesAtAct));
 	check(mouse.saw && mouse.acted, "mouse trial never happened");
 	check(mouse.extraWarnings == 0, "save flow re-entered during the mouse trial");
 	check(QFile::exists(mouseTarget) && diskBytes(mouseTarget) == payload(), "explicit mouse write wrong");

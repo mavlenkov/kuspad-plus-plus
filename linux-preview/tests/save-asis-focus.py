@@ -96,7 +96,9 @@ def run_mode(mode, language, probe, root, base_env):
     bus = None
     server, display = None, None
     sockdir = None
+    ascii_dir = None
     output = ""
+    returncode = None
     try:
         log = open(mode_root / "xvfb.log", "w+b")
         server, display = private_desktop.start_xvfb(dict(base_env), log)
@@ -109,7 +111,13 @@ def run_mode(mode, language, probe, root, base_env):
             sockdir = Path(tempfile.mkdtemp(prefix="npdbus-", dir="/tmp"))
             bus, bus_address = private_desktop.start_bus(env, mode_root, runtime=sockdir)
             env["DBUS_SESSION_BUS_ADDRESS"] = bus_address
+        # Created and owned by this harness — the path is never taken from
+        # any inherited environment, and the cleanup below only ever removes
+        # exactly this self-created directory. It must stay in the system
+        # temporary root: QTest::keyClicks is ASCII-only and the project tree
+        # is Cyrillic, so the typed save targets live outside it.
         ascii_dir = tempfile.mkdtemp(prefix="nppfocus-")
+        assert all(ord(c) < 128 for c in ascii_dir), ascii_dir
         env["NPP_FOCUS_DIR"] = ascii_dir
         binary = work / "kuspad-plus-plus"
         command = [str(binary), "-nosession", "plain.txt"]
@@ -119,8 +127,9 @@ def run_mode(mode, language, probe, root, base_env):
         with (mode_root / "probe.log").open("w+b") as log:
             try:
                 try:
-                    subprocess.run(command, cwd=mode_root, env=probe_env(env, mode_root), timeout=240,
-                                   stdout=log, stderr=subprocess.STDOUT)
+                    completed = subprocess.run(command, cwd=mode_root, env=probe_env(env, mode_root), timeout=240,
+                                               stdout=log, stderr=subprocess.STDOUT)
+                    returncode = completed.returncode
                 except subprocess.TimeoutExpired:
                     timed_out = True
             finally:
@@ -128,6 +137,7 @@ def run_mode(mode, language, probe, root, base_env):
         output = (mode_root / "probe.log").read_bytes().decode(errors="replace")
         (work / f"save-asis-focus-{mode}-{language}.log").write_text(output, encoding="utf-8")
         assert not timed_out, f"probe timed out in {mode}/{language}: {output[-1500:]}"
+        assert returncode == 0, f"probe exited rc={returncode} in {mode}/{language}: {output[-1500:]}"
         for line in output.splitlines():
             if line.startswith("shell=") and mode == "kde":
                 assert "QFileDialog" not in line or "KDEPlatformFileDialog" in line, f"not a native KDE dialog: {line}"
@@ -136,14 +146,19 @@ def run_mode(mode, language, probe, root, base_env):
                 results.append({key: int(value) for key, value in fields.items() if value.lstrip("-").isdigit()}
                                | {"iter": fields["iter"]})
     finally:
-        shutil.rmtree(env.get("NPP_FOCUS_DIR", "/nonexistent"), ignore_errors=True)
+        # Only exactly what this run created: the self-made ASCII target dir,
+        # the private bus, its socket dir and the X server. No fusermount is
+        # needed or justified here: the private bus has no service directories
+        # (the document portal can never activate on it) and QT_USE_PORTAL /
+        # GTK_USE_PORTAL are scrubbed from the client environment, so no fuse
+        # mount ever appears under the private runtime dir.
+        if ascii_dir is not None:
+            shutil.rmtree(ascii_dir, ignore_errors=True)
         if bus is not None:
             private_desktop.stop(bus)
         if sockdir is not None:
             private_desktop.release(sockdir)
         private_desktop.stop(server)
-        subprocess.run(["fusermount3", "-u", str(mode_root / "runtime/doc")],
-                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     assert "ALL-DONE" in output, f"probe did not finish in {mode}/{language}: {output[-1500:]}"
     return results
 
@@ -156,6 +171,7 @@ def check_results(mode, language, results):
     assert len(tabs) == 1 and len(mice) == 1, (mode, language, results)
     for trial in results:
         assert trial.get("instances") == 1, f"{mode}/{language}: warning not a single instance: {trial}"
+        assert trial.get("acti") == 1, f"{mode}/{language}: warning not a single instance at act time: {trial}"
     for trial in enters:
         assert trial["saw"] == 1 and trial["acted"] == 1, (mode, language, trial)
         assert trial["focus-cancel"] == 1, f"{mode}/{language}: initial focus not on cancel: {trial}"

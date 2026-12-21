@@ -27,10 +27,6 @@
 // named file, Save a Copy and the automatic backup keep the plain refusal.
 // Everything here uses synthetic data produced by the real MIME Tools decode.
 namespace {
-void step(const char *marker)
-{
-	std::fprintf(stderr, "asis-step: %s\n", marker);
-}
 void check(bool ok, const char *message)
 {
 	if (!ok)
@@ -103,15 +99,18 @@ void mimeDecode(QMainWindow &window)
 	check(false, "Base64 Decode action missing");
 }
 
-QTimer *autoAcceptErrors(QMainWindow &window)
+// Auto-accepts the single-button error boxes that follow a refused write and
+// records every accepted text — the scenarios assert the exact refusal reason
+// reached the user instead of trusting the absence of the file alone.
+QTimer *autoAcceptErrors(QMainWindow &window, QStringList &accepted)
 {
 	auto *timer = new QTimer(&window);
-	QObject::connect(timer, &QTimer::timeout, [] {
+	QObject::connect(timer, &QTimer::timeout, [&accepted] {
 		for (auto *widget : QApplication::topLevelWidgets())
 			if (auto *box = qobject_cast<QMessageBox *>(widget))
 				if (box->isModal() && box->isVisible() && box->buttons().size() == 1)
 				{
-					std::fprintf(stderr, "asis-autoaccept: %s | %s\n", qPrintable(box->windowTitle()), qPrintable(box->text().left(80)));
+					accepted << box->text();
 					box->buttons().first()->click();
 				}
 	});
@@ -129,7 +128,6 @@ void drainModals(int spins)
 			if (auto *box = qobject_cast<QMessageBox *>(widget))
 				if (box->isModal() && box->isVisible())
 				{
-					std::fprintf(stderr, "asis-drain: %s | %s\n", qPrintable(box->windowTitle()), qPrintable(box->text().left(80)));
 					box->accept();
 				}
 	}
@@ -203,12 +201,10 @@ void interfereThenClick(QMainWindow &window, const QString &writeCaption, const 
 						if (!disturbed)
 						{
 							disturbed = true;
-							std::fprintf(stderr, "asis-step: interfering\n");
-							interfere();
+								interfere();
 							break;
 						}
-						std::fprintf(stderr, "asis-step: clicking write\n");
-						for (auto *button : box->buttons())
+							for (auto *button : box->buttons())
 							if (button->text() == writeCaption)
 							{
 								button->click();
@@ -291,6 +287,12 @@ QString expectedWrite(const QByteArray &ui)
 QString expectedCancel(const QByteArray &ui)
 {
 	return ui == "russian" ? QString::fromUtf8("Отмена") : QStringLiteral("Cancel");
+}
+
+QString expectedChanged(const QByteArray &ui)
+{
+	return ui == "russian" ? QString::fromUtf8("Документ изменился, пока был открыт вопрос")
+		: QStringLiteral("The document changed while the question was open");
 }
 
 // Drives the warning with real key events from inside the nested event loops:
@@ -464,7 +466,6 @@ void verify(QMainWindow &window, QTabWidget &tabs)
 	std::puts("PASS save a copy keeps the plain refusal");
 	std::fflush(stdout);
 
-	step("scenario6 valid begin");
 	// --- Scenario 6: valid text Save As never asks.
 	command(window, IDM_FILE_NEW);
 	settle();
@@ -558,8 +559,8 @@ void verify(QMainWindow &window, QTabWidget &tabs)
 	std::puts("PASS as-is write: cancel then accept, exact bytes, undo survives");
 	std::fflush(stdout);
 
-	step("scenario3 race begin");
-	auto *autoErrors = autoAcceptErrors(window);
+	QStringList acceptedErrors;
+	auto *autoErrors = autoAcceptErrors(window, acceptedErrors);
 	// --- Scenario 3: target appears while the warning is open — never overwritten.
 	command(window, IDM_FILE_NEW);
 	settle();
@@ -582,15 +583,13 @@ void verify(QMainWindow &window, QTabWidget &tabs)
 	for (int spin = 0; spin < 100 && !raceSaw; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
 	check(raceSaw, "race warning shown");
 	// The failure error box may follow; drain any modal dialog.
-	step("race before drain");
 	drainModals(80);
-	step("race after drain");
 	check(diskBytes(raceTarget) == foreign, "target created during the warning was overwritten");
 	check(race->send(SCI_GETMODIFY), "race tab keeps its changes after the refused overwrite");
+	check(contents(*race) == payload(), "buffer bytes changed by the refused overwrite");
 	std::puts("PASS target appearing during the warning is never overwritten");
 	std::fflush(stdout);
 
-	step("scenario4 shift begin");
 	// --- Scenario 4: content change during the warning aborts the write.
 	auto *shift = race;
 	const QString shiftTarget = QDir::current().filePath("shift.bin");
@@ -602,27 +601,38 @@ void verify(QMainWindow &window, QTabWidget &tabs)
 	saveAsTo(window, "shift.bin");
 	for (int spin = 0; spin < 100 && !shiftSaw; ++spin) { QCoreApplication::processEvents(); usleep(20000); }
 	check(shiftSaw, "shift warning shown");
-	step("shift before drain");
 	drainModals(80);
-	step("shift after drain");
 	check(!QFile::exists(shiftTarget), "content change during the warning still wrote the file");
+	// The exact edited bytes survive untouched: payload plus the one byte added
+	// while the question was open, still dirty, and the edit stays undoable.
+	const QByteArray shifted = payload() + "x";
+	check(contents(*shift) == shifted, "exact edited bytes differ after the aborted write");
+	check(shift->send(SCI_GETMODIFY), "shift tab lost its dirty state after the aborted write");
+	shift->send(SCI_UNDO);
+	check(contents(*shift) == payload(), "undo after the aborted write does not revert the edit");
+	shift->send(SCI_REDO);
+	check(contents(*shift) == shifted, "redo after the aborted write does not restore the edit");
 	autoErrors->stop();
-	autoErrors->deleteLater();	std::puts("PASS content change during the warning aborts the write");
+	autoErrors->deleteLater();
+	// The refusal is not silent: the exact localized save-asis.changed reason
+	// reached the user in the error box that followed the click.
+	bool sawChanged = false;
+	for (const auto &text : acceptedErrors)
+		if (text.contains(expectedChanged(ui)))
+			sawChanged = true;
+	check(sawChanged, "save-asis.changed message never reached the user");
+	std::puts("PASS content change during the warning aborts the write — exact bytes, dirty, undo, message");
 	std::fflush(stdout);
 
-	step("keyboard regression begin");
 	// --- Scenario 7: the .432 acceptance hazard — Enter without any manual
 	// focusing must cancel, never write. One throwaway document survives every
 	// iteration because cancel changes nothing, so the save-as question is
 	// asked afresh each time exactly like the repeated acceptance trials.
-	step("keyboard new tab");
 	command(window, IDM_FILE_NEW);
 	settle();
 	auto *keydoc = freshEmptyTab(window);
 	check(keydoc, "keyboard regression tab");
-	step("keyboard decode");
 	decodePayloadInto(window, *keydoc);
-	step("keyboard decoded");
 	const QString keyTarget = QDir::current().filePath("enter.pdf");
 	for (int iter = 0; iter < 4; ++iter)
 	{
@@ -646,7 +656,6 @@ void verify(QMainWindow &window, QTabWidget &tabs)
 	// --- Scenario 8: deliberate keyboard navigation still reaches the write
 	// button — Tab arms it through the standard autoDefault mechanism and
 	// Enter then writes the exact bytes as the conscious choice.
-	step("keyboard tab-write begin");
 	KeyTrial tabbed;
 	keyTrialWatcher(window, ui, tabbed, true);
 	saveAsTo(window, "enter.pdf");
@@ -663,7 +672,6 @@ void verify(QMainWindow &window, QTabWidget &tabs)
 	std::puts("PASS deliberate Tab navigation arms and Enter writes the exact bytes");
 	std::fflush(stdout);
 
-	step("scenario5 refusals begin");
 	std::puts("PASS binary-asis: all scenarios");
 	std::fflush(stdout);
 	std::fflush(stderr);
