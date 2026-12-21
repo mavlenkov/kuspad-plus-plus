@@ -222,25 +222,24 @@ inline QString internalName(int command)
 
 inline int fromSessionName(const QString &name)
 {
-	if (const int udl = NppUdl::Store::instance().commandForName(name))
-		return udl;
-	// NppIO.cpp:2586 of the original: a session entry naming the generic
-	// User-Defined item is restored as plain text — the unnamed definition is
-	// dialog state and is never resurrected as a document language. The
-	// original compares only the captions of the current interface language;
-	// a foreign-captioned entry simply misses every menu string and falls to
-	// the same plain-text outcome, so recognizing the captions of the
-	// languages this port ships reproduces the exact result in both cases.
-	// Named languages are inserted in front of the generic item in the
-	// original menu, so a stored language literally carrying the generic
-	// caption wins the comparison first — the commandForName order above.
-	if (name == QStringLiteral("User-Defined") || name == QString::fromUtf8("Пользовательский")
-		|| name == NppUiLanguage::commandCaption(IDM_LANG_USER))
+	// getLangFromMenuName of the original (Notepad_plus.cpp:7369-7392) walks
+	// the live menu captions of the CURRENT interface language in id order —
+	// the built-ins and the generic item first, the named user languages only
+	// when nothing up to IDM_LANG_USER matched. A stored language literally
+	// carrying the generic caption of the running localization therefore
+	// loses the comparison to the generic item itself, and the caption of
+	// another interface language is not a caption of this menu at all.
+	if (name == NppUiLanguage::commandCaption(IDM_LANG_USER))
+		// NppIO.cpp:2586 of the original: a session entry naming the generic
+		// User-Defined item is restored as plain text — the unnamed definition
+		// is dialog state and is never resurrected as a document language.
 		return IDM_LANG_TEXT;
 	const auto utf8 = name.toUtf8();
 	for (const auto &entry : Detail::sessionNames)
 		if (utf8 == entry.pattern)
 			return entry.command;
+	if (const int udl = NppUdl::Store::instance().commandForName(name))
+		return udl;
 	return 0;
 }
 

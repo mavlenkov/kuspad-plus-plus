@@ -3452,7 +3452,18 @@ bool PreviewWindow::loadSessionFile(const QString &path, bool *complete, QByteAr
 			applySessionFile(page, item);
 			importedPins.insert(page->doc.get(), item.tabPinned);
 			if (!item.lang.isEmpty())
-				page->doc->manualLanguage = true;
+			{
+				// Same downgrade rule as the snapshot entries: the generic
+				// caption denotes no restorable language — applySessionFile
+				// already fell back to plain text — so the manual pick must
+				// not survive and block the Save As re-detection. A caption
+				// resolving to nothing at all (a foreign interface language,
+				// a since-removed user language) is no explicit setting of
+				// this session either; named user languages carry
+				// localization-independent names and keep resolving.
+				const int resolved = Languages::fromSessionName(item.lang);
+				page->doc->manualLanguage = resolved != 0 && item.lang != NppUiLanguage::commandCaption(IDM_LANG_USER);
+			}
 			if (i == view.activeIndex)
 				selected[group] = page;
 		}
@@ -4454,8 +4465,19 @@ bool PreviewWindow::addDocument(Source source, const QString &path, DocumentPage
 			if (entry->textDirty || legacyClearedHistory)
 				page->send(SCI_SETUNDOSAVEPOINT, static_cast<uintptr_t>(-1));
 		}
-		if (entry->manualLanguage && page->setLanguage(entry->language))
-			page->doc->manualLanguage = true;
+		if (entry->manualLanguage)
+		{
+			// The generic User-Defined language is dialog state and never
+			// resurrects across a restart — the scratch it stems from starts
+			// empty. Its entry restores as plain text and WITHOUT the manual
+			// flag, so a later Save As re-detects by the new extension exactly
+			// like a never-customized document (Buffer.cpp:358 of the original
+			// re-detects whenever the language was not set from the menu; the
+			// original never even persists that flag across a restart).
+			const int restoredLanguage = entry->language == IDM_LANG_USER ? IDM_LANG_TEXT : entry->language;
+			if (page->setLanguage(restoredLanguage))
+				page->doc->manualLanguage = restoredLanguage == entry->language;
+		}
 	}
 	auto *attached = attachPage(std::move(page), _tabs);
 	setDiskReadOnly(attached, disk.readOnly);

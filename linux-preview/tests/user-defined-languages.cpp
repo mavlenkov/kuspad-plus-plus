@@ -1283,6 +1283,173 @@ void genericRestartStage()
 	finish(nullptr);
 }
 
+QAction *udlCommandAction(QMainWindow &window, int command)
+{
+	for (auto *action : window.findChildren<QAction *>())
+		if (action->data().toInt() == command)
+			return action;
+	return nullptr;
+}
+
+QString statusLanguage(QMainWindow &window)
+{
+	auto *label = window.findChild<QLabel *>(QStringLiteral("statusLanguage"));
+	return label ? label->text() : QString();
+}
+
+// Collision contract of getLangFromMenuName (Notepad_plus.cpp:7369-7392): the
+// comparison walks built-ins and the generic item first, so a named language
+// literally carrying the generic caption of the RUNNING localization is
+// shadowed by it — in another interface language the very same caption is an
+// ordinary named entry again.
+void genericCollisionStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto &store = NppUdl::Store::instance();
+	const int collision = store.commandForName(QStringLiteral("User-Defined"));
+	need(collision > IDM_LANG_USER, "colliding named language missing from the profile");
+	// The plain fixture is the first tab; sample.rgt carries its own named
+	// language by extension and is the control that must survive intact.
+	tabs->setCurrentIndex(0);
+	settle();
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	need(bytes(*editor).contains("collide-sample"), "first tab is not the collision fixture");
+	auto *named = udlCommandAction(*window, collision);
+	need(named, "dynamic action of the colliding named language missing");
+	named->trigger();
+	settle();
+	need(named->isChecked(), "colliding named language not applied");
+	finish(editor);
+}
+
+void genericCollisionRestartStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto &store = NppUdl::Store::instance();
+	const int collision = store.commandForName(QStringLiteral("User-Defined"));
+	need(collision > IDM_LANG_USER, "colliding named language missing from the profile");
+	const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";
+	int plainRow = -1, controlRow = -1;
+	for (int i = 0; i < tabs->count(); ++i)
+	{
+		auto *view = qobject_cast<ScintillaEditBase *>(tabs->widget(i));
+		if (!view)
+			continue;
+		if (bytes(*view).contains("collide-sample"))
+			plainRow = i;
+		else if (bytes(*view).contains("alpha"))
+			controlRow = i;
+	}
+	need(plainRow >= 0 && controlRow >= 0, "restored collision fixtures missing");
+	auto *named = udlCommandAction(*window, collision);
+	need(named, "dynamic action of the colliding named language missing after restart");
+	tabs->setCurrentIndex(plainRow);
+	settle();
+	if (russian)
+	{
+		// The caption is no caption of the Russian generic item, so the named
+		// language wins the comparison here exactly like in the original.
+		need(named->isChecked(), "colliding named language did not restore under another interface language");
+	}
+	else
+	{
+		need(!named->isChecked(), "colliding named language wrongly beat the generic caption");
+		need(statusLanguage(*window) == Languages::description(IDM_LANG_TEXT), "shadowed collision did not restore as plain text");
+	}
+	// Other named languages are untouched by the collision in every interface language.
+	tabs->setCurrentIndex(controlRow);
+	settle();
+	auto *control = udlAction(*window, QStringLiteral("regexGlobalTest"));
+	need(control && control->isChecked(), "unrelated named language lost to the collision");
+	std::puts("PASS generic caption collision priority across interface languages");
+	finish(nullptr);
+}
+
+// The manual flag must not survive the generic downgrade: after the restart
+// the document is plain text, and a real Save As re-detects the language from
+// the new extension — while an explicit built-in pick keeps its manual flag.
+void genericSaveAsStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count() >= 2, "tabs");
+	// Tab 0: plain text fixture switched to the generic language. Tab 1:
+	// another text fixture switched to the explicit built-in C++.
+	tabs->setCurrentIndex(0);
+	settle();
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	need(bytes(*editor).contains("saveas-plain"), "first tab is not the save-as fixture");
+	auto *generic = genericAction(*window);
+	need(generic, "generic action missing");
+	generic->trigger();
+	settle();
+	need(generic->isChecked(), "generic not applied to the save-as fixture");
+	tabs->setCurrentIndex(1);
+	settle();
+	auto *second = qobject_cast<ScintillaEditBase *>(tabs->currentWidget());
+	need(second && bytes(*second).contains("saveas-control"), "second tab is not the control fixture");
+	for (auto *action : window->findChildren<QAction *>())
+		if (action->data().toInt() == IDM_LANG_CPP) { action->trigger(); break; }
+	settle();
+	finish(editor);
+}
+
+void saveAsTo(QMainWindow &window, const QString &name)
+{
+	QTimer::singleShot(0, [name] {
+		auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+		need(dialog, "save-as dialog did not appear");
+		dialog->selectFile(QDir::current().filePath(name));
+		QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+	});
+	for (auto *action : window.findChildren<QAction *>())
+		if (action->data().toInt() == IDM_FILE_SAVEAS) { action->trigger(); return; }
+	need(false, "save-as command missing");
+}
+
+void genericSaveAsRestartStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count() >= 2, "tabs");
+	int plainRow = -1, controlRow = -1;
+	for (int i = 0; i < tabs->count(); ++i)
+	{
+		auto *view = qobject_cast<ScintillaEditBase *>(tabs->widget(i));
+		if (!view)
+			continue;
+		if (bytes(*view).contains("saveas-plain"))
+			plainRow = i;
+		else if (bytes(*view).contains("saveas-control"))
+			controlRow = i;
+	}
+	need(plainRow >= 0 && controlRow >= 0, "restored save-as fixtures missing");
+	auto *generic = genericAction(*window);
+	need(generic, "generic action missing after restart");
+	tabs->setCurrentIndex(plainRow);
+	settle();
+	need(!generic->isChecked(), "generic language wrongly resurrected before save-as");
+	need(statusLanguage(*window) == Languages::description(IDM_LANG_TEXT), "downgraded document is not plain text before save-as");
+	// The real Save As to a .cpp name: only possible when the manual flag did
+	// not survive the downgrade — otherwise detection stays blocked.
+	saveAsTo(*window, QStringLiteral("saveas-renamed.cpp"));
+	settle(250);
+	auto *cppAction = udlCommandAction(*window, IDM_LANG_CPP);
+	need(cppAction, "C++ menu action missing");
+	need(cppAction->isChecked(), "save-as did not re-detect C++ after the generic downgrade");
+	need(statusLanguage(*window) == Languages::description(IDM_LANG_CPP), "status bar does not show the re-detected language");
+	// Explicit built-in picks keep their manual flag across the restart:
+	// re-saving the control under a .py name must NOT re-detect.
+	tabs->setCurrentIndex(controlRow);
+	settle();
+	need(cppAction->isChecked(), "explicit C++ pick did not survive the restart");
+	saveAsTo(*window, QStringLiteral("saveas-control.py"));
+	settle(250);
+	need(cppAction->isChecked(), "explicit built-in pick lost its manual flag at save-as");
+	std::puts("PASS generic downgrade releases save-as detection while explicit picks keep it");
+	finish(nullptr);
+}
+
 void stage()
 {
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
@@ -1300,6 +1467,10 @@ void stage()
 	else if (mode == "operation-safety") operationSafetyStage();
 	else if (mode == "generic") genericStage();
 	else if (mode == "generic-restart") genericRestartStage();
+	else if (mode == "generic-collision") genericCollisionStage();
+	else if (mode == "generic-collision-restart") genericCollisionRestartStage();
+	else if (mode == "generic-saveas") genericSaveAsStage();
+	else if (mode == "generic-saveas-restart") genericSaveAsRestartStage();
 	else lexerStage();
 }
 void schedule() { QTimer::singleShot(500, [] { stage(); }); }

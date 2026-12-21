@@ -2147,6 +2147,43 @@ PYNPPUDL
         timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$gcfg" NPP_UI_LANGUAGE="$restorer" PREVIEW_UDL_MODE=generic-restart \
             "$preview/work/kuspad-plus-plus"
     done
+    # Collision contract of getLangFromMenuName (Notepad_plus.cpp:7369-7392):
+    # a named language literally carrying the generic caption of the running
+    # localization is shadowed by the generic item at restore; under another
+    # interface language the same caption is an ordinary named entry again.
+    # Unrelated named languages survive in both. Then the manual-flag rule:
+    # the generic downgrade must release Save As re-detection after restart,
+    # while an explicit built-in pick keeps its manual language.
+    mkdir -p "$case_dir/collisioncfg"
+    cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$case_dir/collisioncfg/"
+    python3 - "$case_dir/collisioncfg/kuspad-plus-plus/userDefineLangs/Colliding.xml" <<'PYCOLLIDE'
+import sys
+xml = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+       '<NotepadPlus><UserLang name="User-Defined" ext="cud" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings>'
+       '<KeywordLists><Keywords name="Keywords1">collidingkeyword</Keywords></KeywordLists><Styles /></UserLang></NotepadPlus>\n')
+open(sys.argv[1], 'w', encoding='utf-8').write(xml)
+PYCOLLIDE
+    printf 'collide-sample text\n' > collide.txt
+    # Separate profiles: every restart rewrites the session, and the shadowed
+    # English restore would otherwise destroy the colliding caption needed by
+    # the cross-language proof.
+    for target in english russian; do
+        ccfg="$case_dir/collisioncfg-$target"
+        mkdir -p "$ccfg"
+        cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$ccfg/"
+        cp "$case_dir/collisioncfg/kuspad-plus-plus/userDefineLangs/Colliding.xml" "$ccfg/kuspad-plus-plus/userDefineLangs/"
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$ccfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=generic-collision \
+            "$preview/work/kuspad-plus-plus" collide.txt sample.rgt
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$ccfg" NPP_UI_LANGUAGE="$target" PREVIEW_UDL_MODE=generic-collision-restart \
+            "$preview/work/kuspad-plus-plus"
+    done
+    printf 'saveas-plain text\n' > saveas-plain.txt
+    printf 'saveas-control text\n' > saveas-control.txt
+    mkdir -p "$case_dir/saveascfg"
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/saveascfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=generic-saveas \
+        "$preview/work/kuspad-plus-plus" saveas-plain.txt saveas-control.txt
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/saveascfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=generic-saveas-restart \
+        "$preview/work/kuspad-plus-plus"
     # Two simultaneous editor processes sharing one profile. A holds an open
     # dirty dialog, B commits first; A must get a freshness refusal without
     # erasing B's accepted edit or exposing neither input nor foreign bytes.
