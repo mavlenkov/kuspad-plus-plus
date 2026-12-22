@@ -689,8 +689,24 @@ public:
 	const QVector<Definition> &definitions() const { return _definitions; }
 	int count() const { return _definitions.size(); }
 
+	// Identity of the store content across time: bumped only when a reload
+	// actually rebuilds. A live panel compares it before every positional
+	// access — any rebuild from any caller (menu refresh, discard, mutation)
+	// is detected, while no-op reloads are invisible by construction.
+	quint64 reloadSerial() const { return _reloadSerial; }
+
 	void reload()
 	{
+		// Reloading is expensive in a subtle way: rebuilding invalidates every
+		// positional mapping observers may hold. When the inputs are byte-exact
+		// what they were — the common case for repeated menu refreshes and the
+		// second half of mutation+notification — the rebuild is skipped, so a
+		// silent reload can never realias rows under a live panel. In-memory
+		// mutations always write through and update the digests, and failed
+		// mutations roll back in memory, so the digest comparison is a faithful
+		// equivalence test.
+		if (!_profileDir.isEmpty() && inputsUnchanged())
+			return;
 		_definitions.clear();
 		_defaultMalformed = false;
 		_malformedFiles.clear();
@@ -702,6 +718,35 @@ public:
 		const auto files = dir.entryList({QStringLiteral("*.xml")}, QDir::Files, QDir::Name | QDir::IgnoreCase);
 		for (const auto &file : files)
 			loadFile(dir.absoluteFilePath(file), true);
+		++_reloadSerial;
+	}
+
+	bool inputsUnchanged() const
+	{
+		QHash<QString, Revision> scanned;
+		const auto scanOne = [&scanned](const QString &path) {
+			QFile file(path);
+			if (!file.open(QIODevice::ReadOnly))
+			{
+				scanned.insert(path, {});
+				return;
+			}
+			scanned.insert(path, {true, digest(file.readAll())});
+		};
+		scanOne(defaultPath());
+		QDir dir(folderPath());
+		const auto files = dir.entryList({QStringLiteral("*.xml")}, QDir::Files, QDir::Name | QDir::IgnoreCase);
+		for (const auto &file : files)
+			scanOne(dir.absoluteFilePath(file));
+		if (scanned.size() != _revisions.size())
+			return false;
+		for (auto it = scanned.constBegin(); it != scanned.constEnd(); ++it)
+		{
+			const auto current = _revisions.value(it.key());
+			if (current.exists != it.value().exists || current.hash != it.value().hash)
+				return false;
+		}
+		return true;
 	}
 
 	const Definition *at(int index) const
@@ -777,11 +822,21 @@ public:
 		return true;
 	}
 
-	bool replace(int index, const Definition &def, QString *error)
+	bool replace(int index, const Definition &def, QString *error, const QString &expectName = {})
 	{
 		const auto *old = at(index);
 		if (!old)
 			return false;
+		// Last-resort insurance below the panel's own identity re-resolution:
+		// a positional write may only ever land on the language the caller
+		// actually meant. If the position now belongs to a different name —
+		// any stale-index regression, any unmissed external reshuffle — the
+		// write is refused rather than written into the neighbour's XML.
+		if (!expectName.isEmpty() && old->name.compare(expectName, Qt::CaseInsensitive) != 0)
+		{
+			if (error) *error = QStringLiteral("target language changed position externally; nothing was written");
+			return false;
+		}
 		if (const int duplicate = indexOfName(def.name); duplicate >= 0 && duplicate != index)
 		{
 			if (error) *error = QStringLiteral("duplicate name");
@@ -903,6 +958,7 @@ public:
 		auto defs = importDefinitions(path, error);
 		if (defs.isEmpty())
 			return false;
+		const auto before = _definitions;
 		for (auto &def : defs)
 		{
 			def.sourcePath = defaultPath();
@@ -910,7 +966,13 @@ public:
 		}
 		if (!saveDefault(error))
 		{
-			reload();
+			// Roll back exactly like add/replace/remove: the write was atomic
+			// (freshness refusal or QSaveFile), so the pre-import in-memory state
+			// still matches the disk byte for byte. A reloading rollback would
+			// additionally adopt every unrelated external change — with a live
+			// panel that silently realiased every positional row, and the next
+			// ordinary edit landed in a neighbour's XML.
+			_definitions = before;
 			return false;
 		}
 		if (added) *added = defs.size();
@@ -949,6 +1011,7 @@ private:
 	QSet<QString> _malformedFiles;
 	struct Revision { bool exists = false; QByteArray hash; };
 	QHash<QString, Revision> _revisions;
+	quint64 _reloadSerial = 0;
 	QVector<Definition> _definitions;
 
 	void loadFile(const QString &path, bool separate)

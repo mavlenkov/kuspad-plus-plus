@@ -462,6 +462,7 @@ public:
 	// uncommitted panel state and adopt the external on-disk truth.
 	bool commit(int overrideIndex = -2)
 	{
+		ensureStoreSync();
 		const int index = overrideIndex == -2 ? languageIndex() : overrideIndex;
 		if (index < 0)
 		{
@@ -483,14 +484,31 @@ public:
 			_dirty = false;
 			return true;
 		}
+		// The write target is an identity, never a position: the collection and
+		// the refusals below may cross modal boundaries, and the position that
+		// was correct at entry can belong to another language by the time the
+		// write happens. The base definition is copied out of the store — no
+		// store pointer is ever held across a boundary.
+		const QString targetName = old->name;
+		const NppUdl::Definition base = *old;
 		NppUdl::Definition def;
-		if (!collectCandidate(def, *old))
+		if (!collectCandidate(def, base))
 			return ambiguityRefusal();
-		if (!NppUdl::sameDefinition(def, *old))
+		ensureStoreSync();
+		const int resolved = resolveIndexByName(targetName);
+		if (resolved < 0)
+		{
+			// The language itself is gone — writing anywhere would touch
+			// whichever neighbour inherited the position. The draft stays in
+			// the fields; the user may keep editing or explicitly discard.
+			return writeRefusalBox(QStringLiteral("target language no longer exists; nothing was written"));
+		}
+		const auto *current = store.at(resolved);
+		if (!NppUdl::sameDefinition(def, *current))
 		{
 			const auto before = snapshot();
 			QString error;
-			if (!NppUdl::Store::instance().replace(index, def, &error))
+			if (!NppUdl::Store::instance().replace(resolved, def, &error, targetName))
 				return writeRefusalBox(error);
 			afterMutation(before);
 		}
@@ -615,6 +633,7 @@ private:
 	QComboBox *_styleSelect = nullptr;
 	bool _loading = false, _dirty = false;
 	int _row = 0;
+	quint64 _syncedSerial = 0;
 
 	static QString sectionLabel(const char *section, int id)
 	{
@@ -622,6 +641,18 @@ private:
 	}
 
 	int languageIndex() const { return _combo ? _combo->currentIndex() - 1 : -1; }
+
+	// The store can be rebuilt by actors outside the panel — the language-menu
+	// refresh reloads it whenever the menu opens, a genuine external edit then
+	// shifts every position under the live panel. The reload serial is the
+	// systemic detector: any rebuild from any source is caught here before the
+	// next positional access, while no-op reloads (unchanged inputs) never
+	// disturb the panel at all.
+	void ensureStoreSync()
+	{
+		if (_syncedSerial != NppUdl::Store::instance().reloadSerial())
+			resyncComboToStore();
+	}
 
 	// Positional indices and store pointers never survive a modal boundary:
 	// a discard inside any refusal rebuilds the store from disk, and external
@@ -670,6 +701,7 @@ private:
 		for (int i = 0; !diverged && i < store.count(); ++i)
 			if (_combo->itemText(i + 1) != store.at(i)->name)
 				diverged = true;
+		_syncedSerial = store.reloadSerial();
 		if (!diverged)
 			return;
 		const bool wasLoading = _loading;
@@ -1052,6 +1084,8 @@ private:
 
 	void selectRow(int row)
 	{
+		if (!_loading)
+			ensureStoreSync();
 		if (_loading || row == _row)
 			return;
 		const int oldRow = _row;
@@ -1262,6 +1296,7 @@ private:
 	{
 		if (_loading)
 			return;
+		ensureStoreSync();
 		_dirty = true;
 		if (_row == 0)
 		{
@@ -1361,6 +1396,7 @@ private:
 
 	void createLanguage(bool saveAs)
 	{
+		ensureStoreSync();
 		const int index = languageIndex();
 		if (saveAs && index < 0)
 			saveAs = false;
@@ -1418,20 +1454,24 @@ private:
 
 	void renameLanguage()
 	{
+		ensureStoreSync();
 		const int index = languageIndex();
 		const auto *old = NppUdl::Store::instance().at(index);
 		if (!old)
 			return;
 		// Capture the identity before the first modal boundary; neither the
 		// index nor the pointer is usable after any discard-triggered reload.
+		// The base is copied out of the store — no store pointer is ever
+		// dereferenced after the modal name dialog.
 		const QString originalName = old->name;
-		const QString name = askName(QStringLiteral("userdefined-title-rename"), old->name);
+		const NppUdl::Definition baseCopy = *old;
+		const QString name = askName(QStringLiteral("userdefined-title-rename"), baseCopy.name);
 		if (name.isEmpty() || name == originalName)
 			return;
 		if (!validNewName(name))
 			return;
 		NppUdl::Definition def;
-		if (!collectCandidate(def, *old))
+		if (!collectCandidate(def, baseCopy))
 		{
 			if (!ambiguityRefusal())
 				return;
@@ -1453,7 +1493,7 @@ private:
 		def.name = name;
 		const auto before = snapshot();
 		QString error;
-		if (!NppUdl::Store::instance().replace(target, def, &error))
+		if (!NppUdl::Store::instance().replace(target, def, &error, originalName))
 		{
 			errorBox(error);
 			return;
@@ -1468,6 +1508,7 @@ private:
 
 	void removeLanguage()
 	{
+		ensureStoreSync();
 		const int index = languageIndex();
 		const auto *old = NppUdl::Store::instance().at(index);
 		if (!old)
@@ -1496,6 +1537,7 @@ private:
 
 	void importLanguage()
 	{
+		ensureStoreSync();
 		if (_dirty && !commit())
 			return;
 		const QString path = QFileDialog::getOpenFileName(this, NppUiLanguage::dialog("UserDefine", 20015), QString(), QStringLiteral("UDL (*.xml);;All files (*)"));
@@ -1544,6 +1586,7 @@ private:
 
 	void exportLanguage()
 	{
+		ensureStoreSync();
 		const int index = languageIndex();
 		const auto *stored = NppUdl::Store::instance().at(index);
 		if (!stored)

@@ -3718,6 +3718,105 @@ void indexedStage()
 			"round 20 restore failed");
 		std::puts("PASS UDL indexed: vanished switch target falls back consistent, no foreign write");
 	}
+
+	// Rounds 21–22 — the stage-104f reviewer case: a FAILED import must roll
+	// back atomically in memory, never reload. While the import file chooser
+	// is open, the main userDefineLang.xml appears/changes externally; the
+	// freshness refusal used to rollback via reload, adopting the foreign
+	// truth under the live panel and realiasing every row — the next ordinary
+	// Orbit edit then landed in userDefineLang.xml. Round 22 is the retry
+	// probe: once the store genuinely adopts the external truth, a repeated
+	// import must succeed on top of it.
+	const QByteArray importedBytes = QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
+		"<NotepadPlus><UserLang name=\"Imported\" ext=\"imp\" udlVersion=\"2.1\">"
+		"<Settings><Global caseIgnored=\"no\" /></Settings>"
+		"<KeywordLists><Keywords name=\"Keywords1\">importedkw</Keywords></KeywordLists>"
+		"<Styles><WordsStyle name=\"DEFAULT\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" /></Styles></UserLang></NotepadPlus>\n");
+	const QByteArray alphaMainBytes = QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
+		"<NotepadPlus><UserLang name=\"Alpha Other\" ext=\"neighbor\" udlVersion=\"2.1\">"
+		"<Settings><Global caseIgnored=\"no\" /></Settings>"
+		"<KeywordLists><Keywords name=\"Keywords1\">neighborkw</Keywords></KeywordLists>"
+		"<Styles><WordsStyle name=\"DEFAULT\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" /></Styles></UserLang></NotepadPlus>\n");
+	const QString mainUdlPath = store.profileDir() + QStringLiteral("/userDefineLang.xml");
+	const bool mainExisted = QFileInfo::exists(mainUdlPath);
+	const QByteArray mainSeed = mainExisted ? fileBytes(mainUdlPath) : QByteArray();
+	const QString importSource = QDir::temp().absoluteFilePath(QStringLiteral("npp-udl-import-104f.xml"));
+	writeFileBytesE(importSource, importedBytes);
+	QString failTitle, failText;
+	{
+		const auto *ofixture = store.byName(QStringLiteral("Orbit QA"));
+		need(ofixture, "104f orbit fixture missing");
+		const QString oxml = ofixture->sourcePath;
+		const QByteArray oSeed = fileBytes(oxml);
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("Orbit QA"));
+		auto *extensions = dialog->findChild<QLineEdit *>(QStringLiteral("udlExtensions"));
+		need(extensions, "extensions box missing");
+		need(extensions->text() == QStringLiteral("npporbit"), "orbit ext baseline wrong");
+		bool chooserHandled = false, messageHandled = false;
+		QTimer::singleShot(0, [&] {
+			auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+			need(chooser, "104f import file chooser missing");
+			// The external change lands exactly while the chooser is modal —
+			// the reviewed reproduction interleaving.
+			writeFileBytesE(mainUdlPath, alphaMainBytes);
+			QTimer::singleShot(150, [&] {
+				auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+				need(box, "104f import failure message missing");
+				failTitle = box->windowTitle();
+				failText = box->text();
+				messageHandled = true;
+				answerMessageRole(*box, QMessageBox::AcceptRole);
+			});
+			chooserHandled = true;
+			enterFilename(*chooser, importSource);
+		});
+		udlButton(dialog, "udlImport")->click();
+		QApplication::processEvents();
+		need(chooserHandled, "104f import chooser was not used");
+		for (int i = 0; i < 40 && !messageHandled; ++i)
+			settle(50);
+		need(messageHandled, "104f import failure was not reported");
+		settle(150);
+		need(!store.byName(QStringLiteral("Imported")), "failed import leaked the language into the store");
+		auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"));
+		need(combo->currentText() == QStringLiteral("Orbit QA"), "panel row moved by the failed import");
+		need(combo->count() == store.count() + 1, "combo/store count diverged after the failed import");
+		need(extensions->text() == QStringLiteral("npporbit"), "orbit fields disturbed by the failed import");
+		extensions->setText(QStringLiteral("orbitnew"));
+		settle();
+		clickClose(dialog);
+		need(extOf(oxml) == QStringLiteral("orbitnew"),
+			qPrintable(QStringLiteral("follow-up edit did not write orbit.xml: ext=") + extOf(oxml)));
+		need(fileBytes(mainUdlPath) == alphaMainBytes,
+			"follow-up edit wrote the neighbour's userDefineLang.xml — the reviewed data loss");
+		writeFileBytesE(oxml, oSeed);
+		store.reload();
+		std::puts("PASS UDL indexed: failed import rolls back atomically, no realias, no foreign write");
+
+		// Round 22 — retry probe: the store adopts the external truth (the
+		// reload a reopen or menu refresh performs), then a repeated import
+		// must succeed on top of Alpha Other rather than conflict forever.
+		need(store.byName(QStringLiteral("Alpha Other")), "external truth not adopted on reload");
+		dialog = openUdlPanel(*window);
+		clickImportButton(dialog, importSource, true);
+		settle(150);
+		need(store.byName(QStringLiteral("Imported")), "retry import after refusal did not succeed");
+		const QString mainXml = QString::fromUtf8(fileBytes(mainUdlPath));
+		need(mainXml.contains(QStringLiteral("name=\"Alpha Other\"")) && mainXml.contains(QStringLiteral("neighborkw")),
+			"retry import destroyed the externally added neighbour");
+		need(mainXml.contains(QStringLiteral("name=\"Imported\"")) && mainXml.contains(QStringLiteral("importedkw")),
+			"retry import result incomplete");
+		clickClose(dialog);
+		if (mainExisted)
+			writeFileBytesE(mainUdlPath, mainSeed);
+		else
+			QFile::remove(mainUdlPath);
+		store.reload();
+		need(!store.byName(QStringLiteral("Imported")), "round 22 restore failed");
+		std::puts("PASS UDL indexed: retry after refusal succeeds on the adopted truth, neighbour preserved");
+	}
+	QFile::remove(importSource);
 	finish(editor);
 }
 
