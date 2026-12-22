@@ -2291,6 +2291,73 @@ PYLEGACY
     seed_drift_collection "$case_dir/driftcfg-collide-current"
     drift_write "$case_dir/driftcfg-collide-current" english "None (Normal Text)" || { echo "FAIL drift write (collide-current)" >&2; exit 1; }
     drift_restart "$case_dir/driftcfg-collide-current" english collide-plain "None (Normal Text)" || { echo "FAIL drift restart (collide-current)" >&2; exit 1; }
+    # Session-pinned languages of AUTO-detected files — no manual pick anywhere
+    # (the 99a acceptance): a restored entry never re-detects. A plain-text
+    # document stays plain even when a user language receives its extension
+    # only while the editor is closed; an auto-detected user language gone
+    # from the collection downgrades to plain text instead of the foreign
+    # binding now carrying that extension.
+    printf 'auto-doc-body text\n' > auto-doc.npporbit
+    sha256sum auto-doc.npporbit > auto-doc.sha
+    auto_write() { # cfg ui-language initial
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$1" NPP_UI_LANGUAGE="$2" PREVIEW_UDL_MODE=drift-auto-write PREVIEW_UDL_INITIAL="$3" \
+            "$preview/work/kuspad-plus-plus" auto-doc.npporbit
+    }
+    auto_restart() { # cfg ui-language expect binding
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$1" NPP_UI_LANGUAGE="$2" PREVIEW_UDL_MODE=drift-auto-restart PREVIEW_UDL_EXPECT="$3" PREVIEW_UDL_BINDING="$4" PREVIEW_UDL_PATH="$case_dir/auto-doc.npporbit" \
+            "$preview/work/kuspad-plus-plus"
+    }
+    # A1. Plain-text pin vs a LATER binding carrying the colliding plain-text
+    # caption of the other interface language — RU UI, the confirmed case.
+    seed_drift_collection "$case_dir/autocfg-pin"
+    auto_write "$case_dir/autocfg-pin" russian plain || { echo "FAIL auto write (pin)" >&2; exit 1; }
+    sed -i 's/ext="nnt"/ext="npporbit"/' "$case_dir/autocfg-pin/kuspad-plus-plus/userDefineLangs/collide-en.xml"
+    auto_restart "$case_dir/autocfg-pin" russian pin-plain "None (Normal Text)" || { echo "FAIL auto restart (pin)" >&2; exit 1; }
+    # A2. Same pin under English with a non-colliding binding owner.
+    seed_drift_collection "$case_dir/autocfg-pin-en"
+    auto_write "$case_dir/autocfg-pin-en" english plain || { echo "FAIL auto write (pin-en)" >&2; exit 1; }
+    sed -i 's/ext="zaf"/ext="npporbit"/' "$case_dir/autocfg-pin-en/kuspad-plus-plus/userDefineLangs/zzz-after.xml"
+    auto_restart "$case_dir/autocfg-pin-en" english pin-plain "ZuluAfter" || { echo "FAIL auto restart (pin-en)" >&2; exit 1; }
+    # B. The auto-detected user language is replaced by a foreign binding with
+    # the same extension: plain text, never the foreign dictionary — EN and RU.
+    for target in english russian; do
+        acfg="$case_dir/autocfg-gone-$target"
+        seed_drift_collection "$acfg"
+        sed -i 's/ext="oqa"/ext="npporbit"/' "$acfg/kuspad-plus-plus/userDefineLangs/orbit-qa.xml"
+        auto_write "$acfg" "$target" udl || { echo "FAIL auto write (gone-$target)" >&2; exit 1; }
+        rm "$acfg/kuspad-plus-plus/userDefineLangs/orbit-qa.xml"
+        python3 - "$acfg/kuspad-plus-plus/userDefineLangs/another.xml" <<'PYANOTHER'
+import sys
+xml = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+       '<NotepadPlus><UserLang name="Another" ext="npporbit" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings>'
+       '<KeywordLists><Keywords name="Keywords1">driftkeyword</Keywords></KeywordLists><Styles /></UserLang></NotepadPlus>\n')
+open(sys.argv[1], 'w', encoding='utf-8').write(xml)
+PYANOTHER
+        auto_restart "$acfg" "$target" pin-gone "Another" || { echo "FAIL auto restart (gone-$target)" >&2; exit 1; }
+    done
+    # C. Original-format XML import: the absent hint keeps extension detection,
+    # the unresolvable non-empty caption means plain text, the explicit caption
+    # applies — three fixtures in one imported session.
+    printf 'autoimport-deleted text\n' > autoimp1.cpp
+    printf 'autoimport-hintless text\n' > autoimp2.cpp
+    printf 'autoimport-pinned text\n' > autoimp3.txt
+    python3 - "$case_dir" <<'PYAUTOIMP'
+import sys
+from pathlib import Path
+case = sys.argv[1]
+entry = ('<File firstVisibleLine="0" xOffset="0" scrollWidth="1" startPos="0" endPos="0" selMode="0" offset="0" wrapCount="1" '
+         '%s encoding="-1" userReadOnly="no" filename="%s" backupFilePath="" tabPinned="no" RTL="no" wordWrap="no" tabColourId="-1"/>')
+body = ('<?xml version="1.0" encoding="UTF-8"?>\n<NotepadPlus>\n    <Session activeView="0">\n        <mainView activeIndex="0">\n            '
+        + entry % ('lang="Deleted UDL"', case + '/autoimp1.cpp') + '\n            '
+        + entry % ('', case + '/autoimp2.cpp') + '\n            '
+        + entry % ('lang="C++"', case + '/autoimp3.txt')
+        + '\n        </mainView>\n        <subView activeIndex="0"/>\n    </Session>\n</NotepadPlus>\n')
+Path(case, 'autoimport-session.xml').write_text(body, encoding='utf-8')
+PYAUTOIMP
+    seed_drift_collection "$case_dir/autocfg-import"
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/autocfg-import" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=drift-auto-import \
+        "$preview/work/kuspad-plus-plus" -nosession -openSession autoimport-session.xml || { echo "FAIL auto import" >&2; exit 1; }
+    sha256sum -c auto-doc.sha || { echo "FAIL auto fixture file changed on disk" >&2; exit 1; }
     # The snapshot backup never touches the disk file behind the document.
     sha256sum -c drift-doc.sha || { echo "FAIL drift fixture file changed on disk" >&2; exit 1; }
     # Two simultaneous editor processes sharing one profile. A holds an open

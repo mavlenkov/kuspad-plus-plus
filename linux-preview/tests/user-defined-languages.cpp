@@ -1652,6 +1652,116 @@ void driftImportStage()
 	finish(nullptr);
 }
 
+// --- Session-pinned languages of AUTO-detected files (99a) ---
+// NppIO.cpp:2566-2606 of the original never re-detects a restored file: the
+// session evidence pins the language, so a plain-text document must not turn
+// into a user language that received its extension only while the editor was
+// closed, and an auto-detected user language gone from the collection must
+// downgrade to plain text instead of the foreign binding now carrying that
+// extension. No manual pick happens anywhere in these scenarios.
+
+ScintillaEditBase *editorWithBytes(QMainWindow &window, const char *marker)
+{
+	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	if (!tabs)
+		return nullptr;
+	for (int i = 0; i < tabs->count(); ++i)
+	{
+		auto *view = qobject_cast<ScintillaEditBase *>(tabs->widget(i));
+		if (view && bytes(*view).contains(marker))
+			return view;
+	}
+	return nullptr;
+}
+
+void activateEditor(QMainWindow &window, ScintillaEditBase *editor)
+{
+	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	if (!tabs)
+		return;
+	for (int i = 0; i < tabs->count(); ++i)
+		if (tabs->widget(i) == editor) { tabs->setCurrentIndex(i); settle(); return; }
+}
+
+void driftAutoWriteStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *editor = editorWithBytes(*window, "auto-doc-body");
+	need(editor, "auto fixture not open");
+	// No menu pick anywhere — the language of these documents is whatever
+	// auto-detection produced. The initial state itself is scenario evidence:
+	const QByteArray initial = qgetenv("PREVIEW_UDL_INITIAL");
+	if (initial == "udl")
+		need(statusLanguage(*window) == QStringLiteral("Orbit QA"), "auto-detected user language missing before the restart");
+	else if (initial == "plain")
+		need(statusLanguage(*window) == Languages::description(IDM_LANG_TEXT), "fixture is not plain text before the restart");
+	const auto length = editor->send(SCI_GETLENGTH);
+	editor->send(SCI_INSERTTEXT, length, reinterpret_cast<sptr_t>("+autoedit"));
+	settle();
+	need(bytes(*editor).contains("+autoedit"), "auto edit not inserted");
+	qApp->quit();
+}
+
+void driftAutoRestartStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *editor = editorWithBytes(*window, "auto-doc-body");
+	need(editor, "auto fixture not restored");
+	activateEditor(*window, editor);
+	need(bytes(*editor).contains("+autoedit"), "auto edit lost across the restart");
+	need(editor->send(SCI_GETMODIFY), "restored auto document is not dirty");
+	// Both confirmed cases end in plain text — the pinned type of the
+	// snapshot, not whatever the CHANGED extension bindings would detect now.
+	need(checkedUdlCommand(*window) == 0, "a user language is checked on the pinned document");
+	need(statusLanguage(*window) == Languages::description(IDM_LANG_TEXT), "pinned document did not stay plain text");
+	// Non-vacuous proof: the extension binding really exists now, so a fresh
+	// detection WOULD assign a user language — the pin is the only reason the
+	// document is plain. The exact binding differs per scenario and is passed
+	// down as the expected detection evidence.
+	const QString path = QString::fromUtf8(qgetenv("PREVIEW_UDL_PATH"));
+	need(!path.isEmpty(), "PREVIEW_UDL_PATH missing");
+	const QString detected = NppUdl::Store::instance().detect(path);
+	need(!detected.isEmpty(), "extension binding missing — proof vacuous");
+	need(detected == QString::fromUtf8(qgetenv("PREVIEW_UDL_BINDING").constData()), "unexpected binding owner");
+	const QByteArray expect = qgetenv("PREVIEW_UDL_EXPECT");
+	if (expect == "pin-gone")
+	{
+		// The previous language is GONE by exact name — the binding belongs
+		// to the foreign replacement now.
+		need(!namedUdlAction(*window, QStringLiteral("Orbit QA")), "removed language still in the menu");
+		need(namedUdlAction(*window, detected), "foreign replacement missing from the menu");
+		std::puts("PASS auto-detected lost user language downgrades to plain text instead of the foreign binding");
+	}
+	else
+		std::puts("PASS pinned plain text survives a later extension binding");
+	need(!editor->send(SCI_CANUNDO), "restored snapshot bytes are undoable away");
+	finish(nullptr);
+}
+
+// Import of original-format XML sessions: the captionless entry keeps the
+// extension detection, the unresolvable non-empty caption means plain text
+// (NppIO.cpp:2566-2606 — L_TEXT is the default, never a re-detection).
+void driftAutoImportStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *deleted = editorWithBytes(*window, "autoimport-deleted");
+	need(deleted, "deleted-language fixture not open");
+	activateEditor(*window, deleted);
+	need(statusLanguage(*window) == Languages::description(IDM_LANG_TEXT), "unresolvable caption did not restore as plain text");
+	need(checkedUdlCommand(*window) == 0, "a user language is checked on the deleted-language fixture");
+	auto *hintless = editorWithBytes(*window, "autoimport-hintless");
+	need(hintless, "hintless fixture not open");
+	activateEditor(*window, hintless);
+	auto *cppAction = udlCommandAction(*window, IDM_LANG_CPP);
+	need(cppAction && cppAction->isChecked(), "captionless entry lost its extension detection");
+	auto *pinned = editorWithBytes(*window, "autoimport-pinned");
+	need(pinned, "pinned fixture not open");
+	activateEditor(*window, pinned);
+	need(cppAction->isChecked(), "explicit C++ caption not applied");
+	std::puts("PASS original-format import distinguishes absent hint, unresolvable caption and explicit caption");
+	finish(nullptr);
+}
+
 void stage()
 {
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
@@ -1676,6 +1786,9 @@ void stage()
 	else if (mode == "drift-write") driftWriteStage();
 	else if (mode == "drift-restart") driftRestartStage();
 	else if (mode == "drift-import") driftImportStage();
+	else if (mode == "drift-auto-write") driftAutoWriteStage();
+	else if (mode == "drift-auto-restart") driftAutoRestartStage();
+	else if (mode == "drift-auto-import") driftAutoImportStage();
 	else lexerStage();
 }
 void schedule() { QTimer::singleShot(500, [] { stage(); }); }

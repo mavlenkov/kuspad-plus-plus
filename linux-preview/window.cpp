@@ -2885,16 +2885,24 @@ NppSession::File PreviewWindow::sessionFileInfo(DocumentPage *page) const
 
 void PreviewWindow::applySessionFile(DocumentPage *page, const NppSession::File &file, int snapshotLanguage)
 {
-	if (const int id = Languages::fromSessionName(file.lang))
+	if (!file.lang.isEmpty())
 	{
-		// The numeric id of an own-snapshot entry makes the type of a built-in
-		// language unambiguous, and built-in ids are stable: the caption may
-		// correct a drifting positional user-language slot, but it must never
-		// substitute a known built-in — in particular not by a user language
-		// that happens to carry its caption in another interface language.
-		const bool substitution = snapshotLanguage != 0 && !NppUdl::isCommand(snapshotLanguage) && NppUdl::isCommand(id);
+		// NppIO.cpp:2566-2606 of the original starts from L_TEXT and never
+		// re-detects a session entry: a NON-EMPTY caption that resolves to
+		// nothing — a since-removed user language, a caption of another
+		// interface language — means plain text, not the extension detection
+		// of a new file. Only a caption absent from the format at all leaves
+		// the initial detection standing. The numeric id of an own-snapshot
+		// entry makes the type of a built-in language unambiguous, and
+		// built-in ids are stable: the caption may correct a drifting
+		// positional user-language slot, but it must never substitute a known
+		// built-in — in particular not by a user language that happens to
+		// carry its caption in another interface language.
+		const int id = Languages::fromSessionName(file.lang);
+		const bool substitution = snapshotLanguage != 0 && !NppUdl::isCommand(snapshotLanguage)
+			&& (id == 0 || NppUdl::isCommand(id));
 		if (!substitution)
-			setDocumentLanguage(page, id);
+			setDocumentLanguage(page, id ? id : IDM_LANG_TEXT);
 	}
 	if (page->doc->unavailable)
 	{
@@ -4492,7 +4500,18 @@ bool PreviewWindow::addDocument(Source source, const QString &path, DocumentPage
 			if (entry->textDirty || legacyClearedHistory)
 				page->send(SCI_SETUNDOSAVEPOINT, static_cast<uintptr_t>(-1));
 		}
-		if (entry->manualLanguage)
+		// NppIO.cpp:2566-2606 of the original pins the session language of
+		// EVERY restored file — auto-detection belongs to new files only, a
+		// restored entry never re-detects: the numeric type of an own snapshot
+		// is unambiguous evidence, so an auto-detected document keeps its
+		// recorded type even when the extension bindings changed while the
+		// editor was closed (a plain-text document must not turn into a user
+		// language that only later received its extension, and an
+		// auto-detected user language gone from the collection must not turn
+		// into the foreign binding now carrying that extension). The numeric
+		// typing of an own snapshot is always present for file entries; the
+		// untyped caption-only case belongs to the -openSession import path.
+		if (entry->language != 0 && (source == Source::File || entry->manualLanguage))
 		{
 			// The generic User-Defined language is dialog state and never
 			// resurrects across a restart — the scratch it stems from starts
@@ -4519,7 +4538,7 @@ bool PreviewWindow::addDocument(Source source, const QString &path, DocumentPage
 				const int resolved = Languages::fromSessionName(entry->lang);
 				const int restoredLanguage = resolved ? resolved : IDM_LANG_TEXT;
 				if (page->setLanguage(restoredLanguage))
-					page->doc->manualLanguage = resolved != 0 && resolved != IDM_LANG_TEXT;
+					page->doc->manualLanguage = entry->manualLanguage && resolved != 0 && resolved != IDM_LANG_TEXT;
 			}
 			else
 			{
@@ -4527,7 +4546,7 @@ bool PreviewWindow::addDocument(Source source, const QString &path, DocumentPage
 				// numeric restore of a known built-in needs no caption at all.
 				const int restoredLanguage = entry->language == IDM_LANG_USER ? IDM_LANG_TEXT : entry->language;
 				if (page->setLanguage(restoredLanguage))
-					page->doc->manualLanguage = restoredLanguage == entry->language;
+					page->doc->manualLanguage = entry->manualLanguage && restoredLanguage == entry->language;
 			}
 		}
 	}
