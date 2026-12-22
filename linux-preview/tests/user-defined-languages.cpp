@@ -20,6 +20,7 @@
 #include <QJsonArray>
 #include <QLabel>
 #include <QJsonDocument>
+#include <QDomDocument>
 #include <QJsonObject>
 #include <QCheckBox>
 #include <QClipboard>
@@ -2299,6 +2300,162 @@ void mergeStage()
 		clickClose(dialog);
 		need(fileBytes(shiftPath) == xmlBefore8, "untouched reopen rewrote repeated-blocks XML");
 		std::puts("PASS UDL merge: 80 repeated blocks, break-spanning selection, undo and suffix keep every inherited CR exact");
+	}
+
+	// Round 9 (stage-101e, the release blocker): the exact reviewed repro —
+	// Ctrl+A Ctrl+V replacing the whole 98-char markdown list with a 75k
+	// paste holding supplementary-plane, cyrillic, empty lines and 4200
+	// tokens. The clipboard paste of a full replacement counts the implicit
+	// final paragraph separator inside contentsChange — position-based
+	// extraction went out of range, recorded nothing and glued away every
+	// pasted LF (XML 74804 instead of 74808). All four LFs must survive into
+	// the store AND the reparsed XML file.
+	{
+		const auto *orbit = store.byName(QStringLiteral("Orbit QA"));
+		need(orbit, "Orbit QA fixture missing");
+		need(orbit->keywords[SCE_USER_KWLIST_KEYWORDS1].size() == 98, "orbit fixture — proof vacuous");
+		const QString orbitPath = orbit->sourcePath;
+		QString big = QString(32766, u'a') + QStringLiteral("\U0001F43A") + QStringLiteral("конец")
+			+ QStringLiteral("\nпервая строка\n\nвторая строка\n") + QStringLiteral(" ");
+		QStringList tokens;
+		for (int i = 0; i < 4200; ++i)
+			tokens.append(QStringLiteral("token%1").arg(i, 4, 10, QLatin1Char('0')));
+		big += tokens.join(u' ') + QStringLiteral(" Финал");
+		const qsizetype bigLen = big.size();
+		need(bigLen > 74000 && big.count(u'\n') == 4, qPrintable(QStringLiteral("composition drifted: %1").arg(bigLen)));
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("Orbit QA"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(1);
+		settle();
+		auto *ok1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+		need(ok1, "orbit keywords1 missing");
+		ok1->setFocus();
+		settle();
+		QApplication::clipboard()->setText(big);
+		QTest::keyClick(ok1, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClick(ok1, Qt::Key_V, Qt::ControlModifier);
+		settle(500);
+		need(keywordInternalProbe(ok1).size() == bigLen, qPrintable(QStringLiteral("widget text length after replace-all: %1").arg(keywordInternalProbe(ok1).size())));
+		need(keywordInternalProbe(ok1).count(QChar(0x2029)) == 4, "widget lost paragraph breaks after replace-all");
+		clickClose(dialog);
+		const auto *after9 = store.byName(QStringLiteral("Orbit QA"));
+		need(after9->keywords[SCE_USER_KWLIST_KEYWORDS1] == big,
+			qPrintable(QStringLiteral("replace-all corrupted: size %1 want %2, LFs lost")
+				.arg(after9->keywords[SCE_USER_KWLIST_KEYWORDS1].size()).arg(bigLen)));
+		// The exact user verification: reparse the written XML — every LF
+		// must be there, no gluing, no truncation.
+		QDomDocument dom;
+		const auto parseResult = dom.setContent(fileBytes(orbitPath));
+		need(static_cast<bool>(parseResult), "orbit XML unreadable after replace-all");
+		QString parsed;
+		for (auto el = dom.documentElement().firstChildElement(QStringLiteral("UserLang")).firstChildElement(QStringLiteral("KeywordLists")).firstChildElement(QStringLiteral("Keywords"));
+			!el.isNull(); el = el.nextSiblingElement(QStringLiteral("Keywords")))
+			if (el.attribute(QStringLiteral("name")) == QStringLiteral("Keywords1"))
+				parsed = el.text();
+		need(parsed == big, qPrintable(QStringLiteral("reparsed XML Keywords1 corrupted: size %1 want %2").arg(parsed.size()).arg(bigLen)));
+		std::puts("PASS UDL merge: Ctrl+A Ctrl+V replace-all of a 75k paste keeps every LF through the XML");
+	}
+
+	// Round 10 (stage-101e): the small matrix — replace-all with a tiny
+	// multiline paste, select-to-end replacement, delete-all leaving the
+	// field empty and a paste into the empty field, all in one commit chain
+	// on the field seeded with an inherited CR.
+	{
+		const auto *orbit = store.byName(QStringLiteral("Orbit QA"));
+		const QString kw2orig = orbit->keywords[SCE_USER_KWLIST_KEYWORDS2];
+		need(kw2orig == QStringLiteral("orbitalpha\rorbitbeta"), "orbit keywords2 — proof vacuous");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("Orbit QA"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(1);
+		settle();
+		auto *ok2 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS2));
+		ok2->setFocus();
+		settle();
+		// replace-all with a tiny multiline paste
+		QApplication::clipboard()->setText(QStringLiteral("x\ny"));
+		QTest::keyClick(ok2, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClick(ok2, Qt::Key_V, Qt::ControlModifier);
+		settle(300);
+		need(keywordInternalProbe(ok2) == QStringLiteral("x") + QChar(0x2029) + QStringLiteral("y"), "tiny replace-all paste wrong inside the widget");
+		// select-to-end replacement: keep "x", replace the rest to the end
+		auto cursor = ok2->textCursor();
+		cursor.setPosition(1);
+		cursor.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
+		ok2->setTextCursor(cursor);
+		QApplication::clipboard()->setText(QStringLiteral("m\nn\n"));
+		QTest::keyClick(ok2, Qt::Key_V, Qt::ControlModifier);
+		settle(300);
+		need(keywordInternalProbe(ok2) == QStringLiteral("xm") + QChar(0x2029) + QStringLiteral("n") + QChar(0x2029),
+			qPrintable(QStringLiteral("select-to-end replacement wrong: ") + keywordInternalProbe(ok2)));
+		// delete-all leaves the field empty
+		QTest::keyClick(ok2, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClick(ok2, Qt::Key_Backspace);
+		settle(200);
+		need(keywordInternalProbe(ok2).isEmpty(), "delete-all did not empty the field");
+		// paste into the empty field
+		QApplication::clipboard()->setText(QStringLiteral("p\nq"));
+		QTest::keyClick(ok2, Qt::Key_V, Qt::ControlModifier);
+		settle(300);
+		need(keywordInternalProbe(ok2) == QStringLiteral("p") + QChar(0x2029) + QStringLiteral("q"), "paste into the empty field wrong");
+		clickClose(dialog);
+		const auto *after10 = store.byName(QStringLiteral("Orbit QA"));
+		need(after10->keywords[SCE_USER_KWLIST_KEYWORDS2] == QStringLiteral("p\nq"),
+			qPrintable(QStringLiteral("small replacement chain corrupted: ") + after10->keywords[SCE_USER_KWLIST_KEYWORDS2]));
+		std::puts("PASS UDL merge: small replace-all, select-to-end, delete-all and paste-into-empty all exact");
+	}
+
+	// Round 11 (stage-101e): undoing a full replacement restores the
+	// INHERITED separators byte-exact — lone CR, CRLF, U+2029 and LF of
+	// OrbitCR — and redoing drops them again for the pasted LF bytes.
+	{
+		const auto *orbitCr = store.byName(QStringLiteral("OrbitCR"));
+		need(orbitCr, "OrbitCR fixture missing");
+		const QString crOrig = orbitCr->keywords[SCE_USER_KWLIST_KEYWORDS1];
+		need(crOrig == QStringLiteral("crA\rcrB\r\ncrC") + QChar(0x2029) + QStringLiteral("crD\ncrE"),
+			qPrintable(QStringLiteral("OrbitCR fixture — proof vacuous: ") + crOrig));
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("OrbitCR"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(1);
+		settle();
+		auto *ck1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+		ck1->setFocus();
+		settle();
+		QApplication::clipboard()->setText(QStringLiteral("new1\nnew2\n\nnew3"));
+		QTest::keyClick(ck1, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClick(ck1, Qt::Key_V, Qt::ControlModifier);
+		settle(400);
+		// undo the whole replacement: the inherited separators come back exact
+		QTest::keyClick(ck1, Qt::Key_Z, Qt::ControlModifier);
+		settle(300);
+		clickClose(dialog);
+		const auto *after11 = store.byName(QStringLiteral("OrbitCR"));
+		need(after11->keywords[SCE_USER_KWLIST_KEYWORDS1] == crOrig,
+			qPrintable(QStringLiteral("undo of replace-all did not restore inherited separators: ") + after11->keywords[SCE_USER_KWLIST_KEYWORDS1]));
+		// redo the replacement for real: the inherited bytes are gone, plain LFs
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("OrbitCR"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(1);
+		settle();
+		ck1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+		ck1->setFocus();
+		settle();
+		QApplication::clipboard()->setText(QStringLiteral("new1\nnew2\n\nnew3"));
+		QTest::keyClick(ck1, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClick(ck1, Qt::Key_V, Qt::ControlModifier);
+		settle(400);
+		QTest::keyClick(ck1, Qt::Key_Z, Qt::ControlModifier);
+		settle(200);
+		QTest::keyClick(ck1, Qt::Key_Y, Qt::ControlModifier);
+		settle(300);
+		clickClose(dialog);
+		const auto *after11b = store.byName(QStringLiteral("OrbitCR"));
+		need(after11b->keywords[SCE_USER_KWLIST_KEYWORDS1] == QStringLiteral("new1\nnew2\n\nnew3"),
+			qPrintable(QStringLiteral("redo of replace-all wrong: ") + after11b->keywords[SCE_USER_KWLIST_KEYWORDS1]));
+		std::puts("PASS UDL merge: undo of replace-all restores inherited CR/CRLF/U+2029 exact, redo drops them");
 	}
 	finish(editor);
 }

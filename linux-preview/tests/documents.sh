@@ -2179,6 +2179,33 @@ sc = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
       '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
       '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
 (cfg / "shiftCase.xml").write_text(sc, encoding="utf-8")
+# Stage-101e fixtures: OrbitCase mirrors the reviewed blocker report — a copy
+# of the preinstalled markdown UserLang shape (outside comment wrapper, the
+# exact 98-char Keywords1) — replace-all paste must keep every pasted LF.
+# OrbitCR seeds inherited lone CR / CRLF / U+2029 separators so undoing a
+# full replacement must restore the original bytes exactly.
+kw1orbit = '../ (../ http:// (http:// https:// (https:// mailto: (mailto: ftp:// (ftp:// ftps:// (ftps:// (/ /'
+assert len(kw1orbit) == 98, len(kw1orbit)
+oc = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+      '<NotepadPlus><!--outside--><UserLang name="Orbit QA" ext="npporbit" udlVersion="2.1">'
+      '<Settings><Global caseIgnored="no" /></Settings>'
+      '<KeywordLists>'
+      '<Keywords name="Keywords1">' + kw1orbit + '</Keywords>'
+      '<Keywords name="Keywords2">orbitalpha&#xD;orbitbeta</Keywords>'
+      '<Keywords name="Keywords3">plainseed</Keywords>'
+      '</KeywordLists>'
+      '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
+      '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
+(cfg / "orbitCase.xml").write_text(oc, encoding="utf-8")
+ocr = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+       '<NotepadPlus><UserLang name="OrbitCR" ext="nppocr" udlVersion="2.1">'
+       '<Settings><Global caseIgnored="no" /></Settings>'
+       '<KeywordLists>'
+       '<Keywords name="Keywords1">crA&#13;crB&#13;&#xA;crC crD&#xA;crE</Keywords>'
+       '</KeywordLists>'
+       '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
+       '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
+(cfg / "orbitCr.xml").write_text(ocr, encoding="utf-8")
 PYRETAIN
     printf 'token0000 x token4199 Финал\n' > sample.rtc
     for run in english russian; do
@@ -2204,6 +2231,8 @@ PYRETAIN
         cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$gcfg/"
         cp "$case_dir/retainxml/mergeCase.xml" "$gcfg/kuspad-plus-plus/userDefineLangs/mergeCase.xml"
         cp "$case_dir/retainxml/shiftCase.xml" "$gcfg/kuspad-plus-plus/userDefineLangs/shiftCase.xml"
+        cp "$case_dir/retainxml/orbitCase.xml" "$gcfg/kuspad-plus-plus/userDefineLangs/orbitCase.xml"
+        cp "$case_dir/retainxml/orbitCr.xml" "$gcfg/kuspad-plus-plus/userDefineLangs/orbitCr.xml"
         timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$gcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=merge \
             "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
     done

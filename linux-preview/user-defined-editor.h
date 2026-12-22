@@ -161,8 +161,16 @@ public:
 				out += blocks[i];
 				pendingCR = false;
 			}
+			// Glue protection: a short kind vector must never swallow the
+			// break itself — a missing kind degrades to a plain LF, because a
+			// visible line break is user content regardless of bookkeeping.
 			if (i >= _sepKinds.size())
+			{
+				if (i + 1 < blocks.size())
+					out += pendingCR ? QStringLiteral("\r\n") : QStringLiteral("\n");
+				pendingCR = false;
 				continue;
+			}
 			QString bytes;
 			switch (_sepKinds[i])
 			{
@@ -204,23 +212,37 @@ private:
 	// snapshot size matches the live break count; a mismatch (multipart undo
 	// units of exotic edit blocks) degrades to the incremental result instead
 	// of corrupting the vector.
-	void trackChange(int pos, int removed, int added)
+	void trackChange(int pos, int, int)
 	{
 		if (!_tracking)
 			return;
-		const QString removedFrag = _syncText.mid(pos, removed);
-		QString addedFrag;
-		if (added > 0)
-		{
-			QTextCursor c(document());
-			c.setPosition(pos);
-			c.setPosition(pos + added, QTextCursor::KeepAnchor);
-			addedFrag = c.selectedText();
-		}
-		int sepIndex = 0;
-		for (int i = 0; i < pos && i < _syncText.size(); ++i)
-			if (_syncText[i] == QChar(0x2029))
-				++sepIndex;
+		// The removed/added counts of contentsChange are UNRELIABLE when the
+		// edit is a fragment insertion reaching the end of the document — the
+		// clipboard paste of a select-all replacement counts the implicit
+		// final paragraph separator in both numbers (measured: removed =
+		// oldLen+1, added = newLen+1), so any cursor extraction at pos+added
+		// is out of range and comes back empty — every pasted line break then
+		// went unrecorded and the output glued the lines together. Length
+		// arithmetic cannot be salvaged because the off-by-one depends on the
+		// insertion code path (plain insertPlainText reports exact counts for
+		// the same operation). The POSITION, however, is the start of the
+		// changed region in either coordinate system — everything before it
+		// is identical by definition — so the region is framed by the
+		// reported position at the front and by content matching at the back:
+		// the longest common suffix of the remainders. This is exact even for
+		// a break typed adjacent to an inherited one, where a blind
+		// prefix-maximal diff would misattribute the kinds. The scan is one
+		// linear pass per keystroke.
+		const QString internal = keywordInternalText(this);
+		const QString &oldText = _syncText;
+		const int prefix = qMin(pos, qMin(oldText.size(), internal.size()));
+		int suffix = 0;
+		const int maxSuffix = qMin(oldText.size(), internal.size()) - prefix;
+		while (suffix < maxSuffix && oldText[oldText.size() - 1 - suffix] == internal[internal.size() - 1 - suffix])
+			++suffix;
+		const QString removedFrag = oldText.mid(prefix, oldText.size() - suffix - prefix);
+		const QString addedFrag = internal.mid(prefix, internal.size() - suffix - prefix);
+		const int sepIndex = countSeps(internal.left(prefix));
 		const int remCount = countSeps(removedFrag);
 		const int addCount = countSeps(addedFrag);
 		if (sepIndex + remCount <= _sepKinds.size())
@@ -229,12 +251,19 @@ private:
 			_sepKinds.clear();
 		for (int i = 0; i < addCount; ++i)
 			_sepKinds.insert(sepIndex + i, SepKind::NewLF);
-		_syncText = _syncText.left(pos) + addedFrag + _syncText.mid(pos + removed);
+		_syncText = internal;
+
+		// The kind vector must always cover exactly the live breaks — pad or
+		// trim any bookkeeping drift instead of letting exactText glue lines.
+		const int liveSeps = countSeps(internal);
+		while (_sepKinds.size() < liveSeps)
+			_sepKinds.append(SepKind::NewLF);
+		while (_sepKinds.size() > liveSeps)
+			_sepKinds.removeLast();
 
 		const int undoSteps = document()->availableUndoSteps();
 		const int delta = undoSteps - _lastUndoSteps;
 		_lastUndoSteps = undoSteps;
-		const int liveSeps = countSeps(_syncText);
 		if (delta < 0)
 		{
 			if (!_history.isEmpty())
