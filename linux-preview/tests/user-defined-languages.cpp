@@ -1738,27 +1738,30 @@ void driftAutoRestartStage()
 	finish(nullptr);
 }
 
-// Import of original-format XML sessions: the captionless entry keeps the
-// extension detection, the unresolvable non-empty caption means plain text
-// (NppIO.cpp:2566-2606 — L_TEXT is the default, never a re-detection).
+// Import of original-format XML sessions: the caption empty or absent in the
+// format is L"" of Parameters.cpp:3537 — not the caption of any menu item —
+// so the entry restores as plain text exactly like an unresolvable non-empty
+// caption (NppIO.cpp:2566-2606 applies L_TEXT unconditionally, never a
+// re-detection); only an explicit resolvable caption sets the language.
 void driftAutoImportStage()
 {
 	auto *window = mainWindow(); need(window, "window");
-	auto *deleted = editorWithBytes(*window, "autoimport-deleted");
-	need(deleted, "deleted-language fixture not open");
-	activateEditor(*window, deleted);
-	need(statusLanguage(*window) == Languages::description(IDM_LANG_TEXT), "unresolvable caption did not restore as plain text");
-	need(checkedUdlCommand(*window) == 0, "a user language is checked on the deleted-language fixture");
-	auto *hintless = editorWithBytes(*window, "autoimport-hintless");
-	need(hintless, "hintless fixture not open");
-	activateEditor(*window, hintless);
 	auto *cppAction = udlCommandAction(*window, IDM_LANG_CPP);
-	need(cppAction && cppAction->isChecked(), "captionless entry lost its extension detection");
+	need(cppAction, "C++ menu action missing");
+	for (const char *marker : {"autoimport-deleted", "autoimport-hintless", "autoimport-emptyattr"})
+	{
+		auto *view = editorWithBytes(*window, marker);
+		need(view, "imported plain fixture missing");
+		activateEditor(*window, view);
+		need(statusLanguage(*window) == Languages::description(IDM_LANG_TEXT), "original-format entry did not restore as plain text");
+		need(!cppAction->isChecked(), "plain-text entry wrongly detected as C++");
+		need(checkedUdlCommand(*window) == 0, "a user language is checked on the plain-text entry");
+	}
 	auto *pinned = editorWithBytes(*window, "autoimport-pinned");
 	need(pinned, "pinned fixture not open");
 	activateEditor(*window, pinned);
 	need(cppAction->isChecked(), "explicit C++ caption not applied");
-	std::puts("PASS original-format import distinguishes absent hint, unresolvable caption and explicit caption");
+	std::puts("PASS original-format import restores empty, absent and unresolvable captions as plain text");
 	finish(nullptr);
 }
 

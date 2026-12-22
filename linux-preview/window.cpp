@@ -2885,20 +2885,20 @@ NppSession::File PreviewWindow::sessionFileInfo(DocumentPage *page) const
 
 void PreviewWindow::applySessionFile(DocumentPage *page, const NppSession::File &file, int snapshotLanguage)
 {
-	if (!file.lang.isEmpty())
 	{
-		// NppIO.cpp:2566-2606 of the original starts from L_TEXT and never
-		// re-detects a session entry: a NON-EMPTY caption that resolves to
-		// nothing — a since-removed user language, a caption of another
-		// interface language — means plain text, not the extension detection
-		// of a new file. Only a caption absent from the format at all leaves
-		// the initial detection standing. The numeric id of an own-snapshot
-		// entry makes the type of a built-in language unambiguous, and
-		// built-in ids are stable: the caption may correct a drifting
-		// positional user-language slot, but it must never substitute a known
-		// built-in — in particular not by a user language that happens to
-		// carry its caption in another interface language.
-		const int id = Languages::fromSessionName(file.lang);
+		// NppIO.cpp:2566-2606 of the original starts from L_TEXT, never
+		// re-detects a session entry and applies the result UNCONDITIONALLY:
+		// a caption that resolves to nothing — a since-removed user language,
+		// a caption of another interface language — means plain text, and so
+		// does a caption empty or absent in the format (Parameters.cpp:3537
+		// reads a missing lang as L"", which is not the caption of any menu
+		// item) — extension detection belongs to new files only. The numeric
+		// id of an own-snapshot entry makes the type of a built-in language
+		// unambiguous, and built-in ids are stable: the caption may correct a
+		// drifting positional user-language slot, but it must never
+		// substitute a known built-in — in particular not by a user language
+		// that happens to carry its caption in another interface language.
+		const int id = file.lang.isEmpty() ? 0 : Languages::fromSessionName(file.lang);
 		const bool substitution = snapshotLanguage != 0 && !NppUdl::isCommand(snapshotLanguage)
 			&& (id == 0 || NppUdl::isCommand(id));
 		if (!substitution)

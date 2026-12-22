@@ -2335,12 +2335,14 @@ open(sys.argv[1], 'w', encoding='utf-8').write(xml)
 PYANOTHER
         auto_restart "$acfg" "$target" pin-gone "Another" || { echo "FAIL auto restart (gone-$target)" >&2; exit 1; }
     done
-    # C. Original-format XML import: the absent hint keeps extension detection,
-    # the unresolvable non-empty caption means plain text, the explicit caption
-    # applies — three fixtures in one imported session.
+    # C. Original-format XML import: L"" of Parameters.cpp:3537 — the caption
+    # empty or absent in the format is no menu item either, so plain text
+    # exactly like the unresolvable non-empty caption; only the explicit
+    # caption applies — four fixtures in one imported session.
     printf 'autoimport-deleted text\n' > autoimp1.cpp
     printf 'autoimport-hintless text\n' > autoimp2.cpp
     printf 'autoimport-pinned text\n' > autoimp3.txt
+    printf 'autoimport-emptyattr text\n' > autoimp4.cpp
     python3 - "$case_dir" <<'PYAUTOIMP'
 import sys
 from pathlib import Path
@@ -2350,7 +2352,8 @@ entry = ('<File firstVisibleLine="0" xOffset="0" scrollWidth="1" startPos="0" en
 body = ('<?xml version="1.0" encoding="UTF-8"?>\n<NotepadPlus>\n    <Session activeView="0">\n        <mainView activeIndex="0">\n            '
         + entry % ('lang="Deleted UDL"', case + '/autoimp1.cpp') + '\n            '
         + entry % ('', case + '/autoimp2.cpp') + '\n            '
-        + entry % ('lang="C++"', case + '/autoimp3.txt')
+        + entry % ('lang="C++"', case + '/autoimp3.txt') + '\n            '
+        + entry % ('lang=""', case + '/autoimp4.cpp')
         + '\n        </mainView>\n        <subView activeIndex="0"/>\n    </Session>\n</NotepadPlus>\n')
 Path(case, 'autoimport-session.xml').write_text(body, encoding='utf-8')
 PYAUTOIMP
