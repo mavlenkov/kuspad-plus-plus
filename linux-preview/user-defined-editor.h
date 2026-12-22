@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <limits>
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -32,6 +33,21 @@
 #include "ui-language.h"
 #include "user-defined-languages.h"
 
+
+// The original keyword edits are ES_MULTILINE boxes whose text limit is raised
+// to 128k of wchar_t on WM_INITDIALOG (UserDefineDialog.cpp:298-310). A Qt
+// line edit silently truncates both setText() and pasted input at the default
+// 32767 maxLength, so merely opening the panel rewrote the XML with the tail
+// of every long list missing. Dictionary data must survive the panel exactly,
+// hence no field carries an artificial ceiling: the int maximum stands for
+// unbounded, beyond any realistic dictionary size.
+static QLineEdit *uncappedLineEdit(QWidget *parent)
+{
+	auto *edit = new QLineEdit(parent);
+	edit->setMaxLength(std::numeric_limits<int>::max());
+	return edit;
+}
+
 // Modeless public editor behind Language > User Defined Language > Define your
 // language.  The upstream window is a docking dialog; in Qt the docking shell
 // is a QDockWidget while this widget keeps the original dialog object names.
@@ -57,7 +73,7 @@ public:
 		top->addWidget(_langLabel, 0, 0);
 		track(_langLabel, "UserDefine", 20007);
 		top->addWidget(_combo, 0, 1, 1, 3);
-		_ext = new QLineEdit(this);
+		_ext = uncappedLineEdit(this);
 		_ext->setObjectName(QStringLiteral("udlExtensions"));
 		_extLabel = new QLabel(label(20009), this);
 		track(_extLabel, "UserDefine", 20009);
@@ -314,7 +330,7 @@ private:
 	{
 		if (!_fields.contains(id))
 		{
-			auto *edit = new QLineEdit(this);
+			auto *edit = uncappedLineEdit(this);
 			edit->setObjectName(QStringLiteral("udlKeyword%1").arg(id));
 			_fields.insert(id, edit);
 			connect(edit, &QLineEdit::textChanged, this, [this] { edited(); });
@@ -424,7 +440,7 @@ private:
 		grid->addWidget(position, 0, 0);
 
 		auto addPart = [&](QVector<QLineEdit *> &target, int index, const QString &object, QWidget *parent, QFormLayout *form, int labelId) {
-			auto *edit = new QLineEdit(parent);
+			auto *edit = uncappedLineEdit(parent);
 			edit->setObjectName(object);
 			target[index] = edit;
 			auto *caption = new QLabel(sectionLabel("Comment", labelId));
@@ -479,7 +495,7 @@ private:
 		numberForm->addRow(decimal);
 		grid->addWidget(numbers, 2, 0, 1, 2);
 
-		_rawComments = new QLineEdit(this);
+		_rawComments = uncappedLineEdit(this);
 		_rawComments->setObjectName(QStringLiteral("udlComments"));
 		_rawComments->hide();
 		connect(_rawComments, &QLineEdit::textChanged, this, [this] {
@@ -511,7 +527,7 @@ private:
 			const int labelBase = base[i] + 19;
 			const int part = i * 3;
 			auto make = [&](int offset, const QString &kind, int labelId) {
-				auto *edit = new QLineEdit(group);
+				auto *edit = uncappedLineEdit(group);
 				edit->setObjectName(QStringLiteral("udlDelimiter%1%2").arg(i + 1).arg(kind));
 				_delimiterParts[part + offset] = edit;
 				auto *caption = new QLabel(sectionLabel("Operator", labelId));
@@ -526,7 +542,7 @@ private:
 			make(2, QStringLiteral("Close"), labelBase + 2);
 			grid->addWidget(group, 1 + i / 2, i % 2);
 		}
-		_rawDelimiters = new QLineEdit(this);
+		_rawDelimiters = uncappedLineEdit(this);
 		_rawDelimiters->setObjectName(QStringLiteral("udlDelimiters"));
 		_rawDelimiters->hide();
 		connect(_rawDelimiters, &QLineEdit::textChanged, this, [this] {
@@ -788,7 +804,8 @@ private:
 		dialog.setModal(true);
 		auto *layout = new QVBoxLayout(&dialog);
 		auto *form = new QFormLayout;
-		auto *edit = new QLineEdit(initial, &dialog);
+		auto *edit = uncappedLineEdit(&dialog);
+		edit->setText(initial);
 		edit->setObjectName(QStringLiteral("udlNameEdit"));
 		edit->selectAll();
 		form->addRow(NppUiLanguage::misc("common-name"), edit);
@@ -1005,16 +1022,20 @@ private:
 		auto *layout = new QVBoxLayout(&dialog);
 		auto *form = new QFormLayout;
 		layout->addLayout(form);
-		auto *fontName = new QLineEdit(itemText(row, 5), &dialog);
+		auto *fontName = uncappedLineEdit(&dialog);
+		fontName->setText(itemText(row, 5));
 		fontName->setObjectName(QStringLiteral("udlStyleFontName"));
 		form->addRow(sectionLabel("StylerDialog", 25031), fontName);
-		auto *fontSize = new QLineEdit(itemText(row, 3), &dialog);
+		auto *fontSize = uncappedLineEdit(&dialog);
+		fontSize->setText(itemText(row, 3));
 		fontSize->setObjectName(QStringLiteral("udlStyleFontSize"));
 		form->addRow(sectionLabel("StylerDialog", 25032), fontSize);
-		auto *fg = new QLineEdit(itemText(row, 0), &dialog);
+		auto *fg = uncappedLineEdit(&dialog);
+		fg->setText(itemText(row, 0));
 		fg->setObjectName(QStringLiteral("udlStyleFgColor"));
 		form->addRow(sectionLabel("StylerDialog", 25006), fg);
-		auto *bg = new QLineEdit(itemText(row, 1), &dialog);
+		auto *bg = uncappedLineEdit(&dialog);
+		bg->setText(itemText(row, 1));
 		bg->setObjectName(QStringLiteral("udlStyleBgColor"));
 		form->addRow(sectionLabel("StylerDialog", 25007), bg);
 		const int fontStyle = itemText(row, 2).toInt();

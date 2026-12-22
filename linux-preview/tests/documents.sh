@@ -2104,6 +2104,48 @@ PYNPPUDL
         "$preview/work/kuspad-plus-plus" -nosession second.txt
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/editudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=restart \
         "$preview/work/kuspad-plus-plus" -nosession sample.rgt
+    export RETAIN_CFG_DIR="$case_dir/retainxml"
+    # Stage-100 retention fixture: a UDL 2.1 whose Keywords1 is exactly
+    # 42005 UTF-16 units ("token0000 .. token4199 Финал") — far past the
+    # 32767 ceiling that silently truncated every long list on open, close,
+    # paste and unrelated edits. Keywords2 carries supplementary-plane and
+    # cyrillic content across the historic barrier, Keywords3 embedded
+    # newlines and repeated spaces, Operators1 a long symbol list, plus a
+    # foreign node that must survive every rewrite.
+    python3 - <<'PYRETAIN'
+import os
+from pathlib import Path
+cfg = Path(os.environ["RETAIN_CFG_DIR"])
+cfg.mkdir(parents=True, exist_ok=True)
+tokens = ["token%04d" % i for i in range(4200)]
+kw1 = " ".join(tokens) + " Финал"
+assert len(kw1) == 42005, len(kw1)
+kw2 = "k" * 32766 + "\U0001F600" + "ЯХвостΩ" + " z" * 200
+kw3 = "line1word1\n  line2word2   spaced    multi  \nline3"
+ops = ("+-*/%^~!?:;.," * 2600)[:33000]
+styles = ('<WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
+          '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" />')
+xml = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+       '<NotepadPlus><UserLang name="RetainCase" ext="rtc" udlVersion="2.1">'
+       '<Settings><Global caseIgnored="no" /></Settings>'
+       '<KeywordLists>'
+       '<Keywords name="Keywords1">' + kw1 + '</Keywords>'
+       '<Keywords name="Keywords2">' + kw2 + '</Keywords>'
+       '<Keywords name="Keywords3">' + kw3 + '</Keywords>'
+       '<Keywords name="Operators1">' + ops + '</Keywords>'
+       '</KeywordLists><ForeignInRetain keep="yes" />'
+       '<Styles>' + styles + '</Styles></UserLang></NotepadPlus>\n')
+(cfg / "retainCase.xml").write_text(xml, encoding="utf-8")
+PYRETAIN
+    printf 'token0000 x token4199 Финал\n' > sample.rtc
+    for run in english russian; do
+        rcfg="$case_dir/retaincfg-$run"
+        mkdir -p "$rcfg"
+        cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$rcfg/"
+        cp "$case_dir/retainxml/retainCase.xml" "$rcfg/kuspad-plus-plus/userDefineLangs/retainCase.xml"
+        timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$rcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=retain             "$preview/work/kuspad-plus-plus" -nosession sample.rtc
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$rcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=retain-restart             "$preview/work/kuspad-plus-plus" -nosession sample.rtc
+    done
     # The complete public editor workflow is driven only through the modeless
     # panel buttons, modal name/export/import dialogs and the Language menu. The
     # first process leaves workflow-export.xml and workflow-transfer.xml in this

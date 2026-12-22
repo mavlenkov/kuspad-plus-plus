@@ -22,6 +22,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QMainWindow>
@@ -1765,7 +1766,143 @@ void driftAutoImportStage()
 	finish(nullptr);
 }
 
+
+// Stage-100 retention probe of the .438 data loss: a UDL 2.1 whose Keywords1
+// is 42005 UTF-16 units (well past the 32767 QLineEdit default that silently
+// truncated every long list) must survive the real Define-your-language panel
+// byte-exact — on open, on a no-edit Close, on a targeted unrelated edit, on
+// a long clipboard paste and across a process restart. The original raises
+// the keyword edits to 128k of wchar_t (UserDefineDialog.cpp WM_INITDIALOG);
+// the port carries no artificial ceiling at all.
+void retainStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	auto &store = NppUdl::Store::instance();
+	const auto *fixture = store.byName(QStringLiteral("RetainCase"));
+	need(fixture, "RetainCase fixture missing from the store");
+	const QString xmlPath = fixture->sourcePath;
+	need(fixture->keywords[SCE_USER_KWLIST_KEYWORDS1].size() == 42005, "fixture Keywords1 is not 42005 units — proof vacuous");
+	need(fixture->keywords[SCE_USER_KWLIST_KEYWORDS1].endsWith(QStringLiteral("Финал")), "fixture cyrillic tail missing — proof vacuous");
+	need(fixture->keywords[SCE_USER_KWLIST_KEYWORDS2].size() > 32767, "fixture Keywords2 does not cross the historic barrier");
+	need(fixture->keywords[SCE_USER_KWLIST_KEYWORDS3].contains(u'\n'), "fixture newline content missing");
+	need(fixture->keywords[SCE_USER_KWLIST_OPERATORS1].size() > 32767, "fixture long operators missing");
+	// Value copies, not pointers: every panel mutation reloads the store and
+	// invalidates its internal definition objects.
+	const QString kw2Fixture = fixture->keywords[SCE_USER_KWLIST_KEYWORDS2];
+	const QString kw3Fixture = fixture->keywords[SCE_USER_KWLIST_KEYWORDS3];
+	const QString opsFixture = fixture->keywords[SCE_USER_KWLIST_OPERATORS1];
+	const QString extFixture = fixture->extensions;
+	QStringList fontNameFixture, fontStyleFixture;
+	for (int row = 0; row < 24; ++row)
+	{
+		fontNameFixture.append(fixture->styles[row].fontName);
+		fontStyleFixture.append(QString::number(fixture->styles[row].fontStyle));
+	}
+	const QByteArray xmlBefore = fileBytes(xmlPath);
+	need(xmlBefore.contains("ForeignInRetain"), "foreign fixture node missing");
+	const QByteArray docBefore = bytes(*editor);
+	need(docBefore.contains("token4199"), "document fixture not open");
+	need(!editor->send(SCI_GETMODIFY), "document fixture dirty before the panel test");
+
+	// First cycle: open, select, close with NO edits — the file must remain
+	// byte-identical, which is only possible when collect() finds no phantom
+	// difference. Before the fix the truncated field text differed from the
+	// stored list, so even an untouched panel rewrote the XML with the tail
+	// missing.
+	auto *dialog = openUdlPanel(*window);
+	selectUdl(dialog, QStringLiteral("RetainCase"));
+	auto *keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
+	auto *keywords2 = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS2));
+	auto *keywords3 = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS3));
+	auto *operators = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_OPERATORS1));
+	need(keywords && keywords2 && keywords3 && operators, "retention dialog fields missing");
+	need(keywords->text().size() == 42005, "Keywords1 truncated on load into the panel");
+	need(keywords->text().endsWith(QStringLiteral("Финал")), "Keywords1 cyrillic tail lost on load");
+	need(keywords2->text() == kw2Fixture, "Keywords2 boundary content altered on load");
+	need(keywords3->text() == kw3Fixture, "newline/space content altered on load");
+	need(operators->text() == opsFixture, "long operators altered on load");
+	clickClose(dialog);
+	need(fileBytes(xmlPath) == xmlBefore, "no-edit close rewrote the XML — phantom modification");
+	std::puts("PASS UDL long lists survive a no-edit panel close byte-exact");
+
+	// Second cycle: a long clipboard paste at the end of Keywords1 plus one
+	// unrelated targeted edit (case ignored). Everything else must survive.
+	dialog = openUdlPanel(*window);
+	selectUdl(dialog, QStringLiteral("RetainCase"));
+	keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
+	need(keywords && keywords->text().size() == 42005, "full Keywords1 not shown on reopen");
+	auto *caseIgnored = dialog->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"));
+	need(caseIgnored, "case ignored checkbox missing");
+	const QString paste = QStringLiteral(" ") + QString(1100, u'д') + QStringLiteral("\U0001F600вставка");
+	QApplication::clipboard()->setText(paste);
+	keywords->setFocus();
+	keywords->setCursorPosition(keywords->text().size());
+	keywords->paste();
+	settle();
+	need(keywords->text().size() == 42005 + paste.size(), "long paste truncated inside the panel");
+	need(keywords->text().endsWith(QStringLiteral("вставка")), "paste tail missing inside the panel");
+	caseIgnored->click();
+	settle();
+	clickClose(dialog);
+	const QByteArray xmlAfter = fileBytes(xmlPath);
+	need(xmlAfter != xmlBefore, "targeted edit did not rewrite the XML at all");
+	need(xmlAfter.contains("caseIgnored=\"yes\""), "targeted caseIgnored edit not saved");
+	const auto *after = store.byName(QStringLiteral("RetainCase"));
+	need(after && after->caseIgnored, "store did not pick up the targeted edit");
+	need(after->keywords[SCE_USER_KWLIST_KEYWORDS1].size() == 42005 + paste.size(), "stored Keywords1 truncated after the paste edit");
+	need(after->keywords[SCE_USER_KWLIST_KEYWORDS1].endsWith(QStringLiteral("вставка")), "stored paste tail missing");
+	need(after->keywords[SCE_USER_KWLIST_KEYWORDS1].contains(QStringLiteral("token4199 Финал")), "original Keywords1 tail lost after the paste edit");
+	need(after->keywords[SCE_USER_KWLIST_KEYWORDS2] == kw2Fixture, "untouched Keywords2 altered by the targeted edit");
+	need(after->keywords[SCE_USER_KWLIST_KEYWORDS3] == kw3Fixture, "untouched newline content altered by the targeted edit");
+	need(after->keywords[SCE_USER_KWLIST_OPERATORS1] == opsFixture, "untouched operators altered by the targeted edit");
+	need(after->extensions == extFixture, "extensions altered by the targeted edit");
+	for (int row = 0; row < 24; ++row)
+		need(after->styles[row].fontName == fontNameFixture[row] && QString::number(after->styles[row].fontStyle) == fontStyleFixture[row],
+			"style rows altered by the targeted edit");
+	need(xmlAfter.contains("ForeignInRetain"), "foreign node dropped by the targeted edit");
+	// The document and its undo history are not panel data: nothing in the
+	// open/paste/edit/close cycle may touch them.
+	need(bytes(*editor) == docBefore, "document bytes changed by panel operations");
+	need(!editor->send(SCI_GETMODIFY), "document dirtied by panel operations");
+	need(!editor->send(SCI_CANUNDO), "undo history appeared from panel operations");
+	std::puts("PASS UDL long paste and targeted edit preserve every other field");
+	finish(editor);
+}
+
+void retainRestartStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	auto &store = NppUdl::Store::instance();
+	const auto *def = store.byName(QStringLiteral("RetainCase"));
+	need(def, "RetainCase missing after restart");
+	need(def->caseIgnored, "targeted edit lost across restart");
+	need(def->keywords[SCE_USER_KWLIST_KEYWORDS1].size() > 42005, "Keywords1 truncated in the stored XML across restart");
+	need(def->keywords[SCE_USER_KWLIST_KEYWORDS1].endsWith(QStringLiteral("вставка")), "paste tail lost across restart");
+	need(def->keywords[SCE_USER_KWLIST_KEYWORDS1].contains(QStringLiteral("token4199 Финал")), "original tail lost across restart");
+	need(def->keywords[SCE_USER_KWLIST_KEYWORDS2].size() > 32767, "Keywords2 truncated across restart");
+	need(def->keywords[SCE_USER_KWLIST_KEYWORDS3].contains(u'\n'), "newline content lost across restart");
+	need(def->keywords[SCE_USER_KWLIST_OPERATORS1].size() > 32767, "long operators truncated across restart");
+	// Semantic invariance: the retained definition is not a truncated shadow.
+	// token0000 sits at the head of the list — inside the 30719-byte lexer feed
+	// that mirrors max_char of the original (NppConstants.h:362, fed to
+	// SCI_SETKEYWORDS in ScintillaEditView.cpp:1136; a rendering-time cap of the
+	// upstream lexer contract, never a storage path). The tail beyond it is
+	// proven byte-exact by the store checks above, exactly like the original
+	// keeps the full string in the XML while the lexer sees only its head.
+	const auto text = bytes(*editor);
+	const int head = text.indexOf("token0000");
+	need(head >= 0, "document head token missing");
+	need(editor->send(SCI_GETSTYLEINDEXAT, head) == SCE_USER_STYLE_KEYWORD1, "head keyword not styled by the retained list");
+	std::puts("PASS UDL long lists retain full semantics across process restart");
+	finish(editor);
+}
+
 void stage()
+
 {
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
 	if (mode == "function") functionStage();
@@ -1792,6 +1929,8 @@ void stage()
 	else if (mode == "drift-auto-write") driftAutoWriteStage();
 	else if (mode == "drift-auto-restart") driftAutoRestartStage();
 	else if (mode == "drift-auto-import") driftAutoImportStage();
+	else if (mode == "retain") retainStage();
+	else if (mode == "retain-restart") retainRestartStage();
 	else lexerStage();
 }
 void schedule() { QTimer::singleShot(500, [] { stage(); }); }
