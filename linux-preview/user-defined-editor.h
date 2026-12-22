@@ -590,8 +590,15 @@ private:
 	QHash<int, QString> _loadedKeywordText;
 	QSet<int> _keywordDirty;
 	QVector<QCheckBox *> _prefix;
-	QVector<QLineEdit *> _commentParts, _delimiterParts;
+	QVector<UdlKeywordEdit *> _commentParts, _delimiterParts;
 	QLineEdit *_rawComments = nullptr, *_rawDelimiters = nullptr;
+	// Byte-exact preservation state of the two indexed lists: the raw encoded
+	// original and the per-part display text at load time. An edited part is
+	// detected by comparison alone — exactText() of an untouched widget is
+	// byte-identical to what was loaded, and undoing all the way back lands on
+	// the same bytes again — so no separate dirty flag can ever disagree.
+	QHash<int, QString> _loadedIndexedRaw;
+	QHash<int, QVector<QString>> _loadedIndexedDisplay;
 	QCheckBox *_allowFoldComments = nullptr, *_foldCompact = nullptr;
 	QRadioButton *_forceAnywhere = nullptr, *_forceBol = nullptr, *_forceWhitespace = nullptr;
 	QRadioButton *_decimalDot = nullptr, *_decimalComma = nullptr, *_decimalBoth = nullptr;
@@ -760,8 +767,8 @@ private:
 		}
 		grid->addWidget(position, 0, 0);
 
-		auto addPart = [&](QVector<QLineEdit *> &target, int index, const QString &object, QWidget *parent, QFormLayout *form, int labelId) {
-			auto *edit = uncappedLineEdit(parent);
+		auto addPart = [&](QVector<UdlKeywordEdit *> &target, int index, const QString &object, QWidget *parent, QFormLayout *form, int labelId) {
+			auto *edit = new UdlKeywordEdit(parent, false, 2);
 			edit->setObjectName(object);
 			target[index] = edit;
 			auto *caption = new QLabel(sectionLabel("Comment", labelId));
@@ -769,7 +776,7 @@ private:
 			edit->setAccessibleName(NppUiLanguage::plainCaption(caption->text()));
 			track(caption, "UserDefine/Comment", labelId);
 			form->addRow(caption, edit);
-			connect(edit, &QLineEdit::textChanged, this, [this] { edited(); });
+			connect(edit, &QPlainTextEdit::textChanged, this, [this] { edited(); });
 		};
 		_commentParts.resize(5);
 		auto *line = new QGroupBox(sectionLabel("Comment", 23301), page);
@@ -848,7 +855,7 @@ private:
 			const int labelBase = base[i] + 19;
 			const int part = i * 3;
 			auto make = [&](int offset, const QString &kind, int labelId) {
-				auto *edit = uncappedLineEdit(group);
+				auto *edit = new UdlKeywordEdit(group, false, 2);
 				edit->setObjectName(QStringLiteral("udlDelimiter%1%2").arg(i + 1).arg(kind));
 				_delimiterParts[part + offset] = edit;
 				auto *caption = new QLabel(sectionLabel("Operator", labelId));
@@ -856,7 +863,7 @@ private:
 				edit->setAccessibleName(NppUiLanguage::plainCaption(caption->text()));
 				track(caption, "UserDefine/Operator", labelId);
 				form->addRow(caption, edit);
-				connect(edit, &QLineEdit::textChanged, this, [this] { edited(); });
+				connect(edit, &QPlainTextEdit::textChanged, this, [this] { edited(); });
 			};
 			make(0, QStringLiteral("Open"), labelBase);
 			make(1, QStringLiteral("Escape"), labelBase + 1);
@@ -911,19 +918,34 @@ private:
 		connect(styler, &QPushButton::clicked, this, [this] { editStyle(_styleSelect->currentIndex()); });
 	}
 
-	void loadIndexedParts(const QString &encoded, const QVector<QLineEdit *> &parts)
+	void loadIndexedParts(const QString &encoded, const QVector<UdlKeywordEdit *> &parts)
 	{
 		for (int i = 0; i < parts.size(); ++i)
 			if (parts[i])
-				parts[i]->setText(NppUdl::decodeIndexedPart(encoded, i));
+				parts[i]->loadExactText(NppUdl::decodeIndexedPart(encoded, i));
 	}
 
-	QString indexedText(const QVector<QLineEdit *> &parts) const
+	// The indexed lists never rebuild wholesale. Without any real edit the
+	// raw encoded original is authoritative byte-exact; with one, only the
+	// edited parts canonicalize (convertTo of the original) and splice into
+	// the preserved layout — other parts, alien tokens, unknown indices,
+	// group whitespace, tabs and line breaks inside tokens all survive.
+	QString indexedText(int list, const QVector<UdlKeywordEdit *> &parts) const
 	{
-		QVector<QString> values(parts.size());
+		const QString raw = _loadedIndexedRaw.value(list);
+		const QVector<QString> loaded = _loadedIndexedDisplay.value(list);
+		QHash<int, QString> canonical;
 		for (int i = 0; i < parts.size(); ++i)
-			values[i] = parts[i] ? parts[i]->text() : QString();
-		return NppUdl::encodeIndexedParts(values);
+		{
+			if (!parts[i])
+				continue;
+			const QString current = parts[i]->exactText();
+			if (i >= loaded.size() || current != loaded[i])
+				canonical.insert(i, NppUdl::canonicalIndexedPart(i, current));
+		}
+		if (canonical.isEmpty())
+			return raw;
+		return NppUdl::spliceIndexedParts(raw, canonical);
 	}
 
 	void setRow(int row)
@@ -1002,6 +1024,15 @@ private:
 		}
 		loadIndexedParts(def.keywords[SCE_USER_KWLIST_COMMENTS], _commentParts);
 		loadIndexedParts(def.keywords[SCE_USER_KWLIST_DELIMITERS], _delimiterParts);
+		for (const int list : {SCE_USER_KWLIST_COMMENTS, SCE_USER_KWLIST_DELIMITERS})
+		{
+			_loadedIndexedRaw[list] = def.keywords[list];
+			const auto &parts = list == SCE_USER_KWLIST_COMMENTS ? _commentParts : _delimiterParts;
+			QVector<QString> display(parts.size());
+			for (int i = 0; i < parts.size(); ++i)
+				display[i] = parts[i] ? parts[i]->exactText() : QString();
+			_loadedIndexedDisplay[list] = display;
+		}
 		_rawComments->setText(def.keywords[SCE_USER_KWLIST_COMMENTS]);
 		_rawDelimiters->setText(def.keywords[SCE_USER_KWLIST_DELIMITERS]);
 		for (int row = 0; row < 24; ++row)
@@ -1061,8 +1092,8 @@ private:
 			else
 				def.keywords[it.key()] = it.value()->exactText();
 		}
-		def.keywords[SCE_USER_KWLIST_COMMENTS] = indexedText(_commentParts);
-		def.keywords[SCE_USER_KWLIST_DELIMITERS] = indexedText(_delimiterParts);
+		def.keywords[SCE_USER_KWLIST_COMMENTS] = indexedText(SCE_USER_KWLIST_COMMENTS, _commentParts);
+		def.keywords[SCE_USER_KWLIST_DELIMITERS] = indexedText(SCE_USER_KWLIST_DELIMITERS, _delimiterParts);
 		{
 			QSignalBlocker blockComments(_rawComments), blockDelimiters(_rawDelimiters);
 			_rawComments->setText(def.keywords[SCE_USER_KWLIST_COMMENTS]);

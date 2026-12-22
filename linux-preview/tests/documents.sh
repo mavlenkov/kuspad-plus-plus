@@ -2224,6 +2224,25 @@ dc = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
       '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
       '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
 (cfg / "directCase.xml").write_text(dc, encoding="utf-8")
+# Stage-104 fixture: SpliceCase carries the exact reviewed indexed content —
+# a ((group)) with inherited CRLF/NBSP/astral bytes, tab- and LF-glued token
+# continuations, multi-space gaps, bare positional markers, alien tokens and
+# unknown indices — plus full delimiter coverage to index 23.
+cbody = '00((Лиса&#13;&#10;совa 🐺 край хвост))  00значение&#9;01x&#10;02Y   03 04'
+dbody = ('00((Альфа&#13;&#10;бета 🐺 край))  00делим&#9;01x&#10;02Y   03 04 77чужой zzalien '
+         '05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23')
+sc4 = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+       '<NotepadPlus><UserLang name="SpliceCase" ext="spc" udlVersion="2.1">'
+       '<Settings><Global caseIgnored="no" /></Settings>'
+       '<KeywordLists>'
+       '<Keywords name="Comments">' + cbody + '</Keywords>'
+       '<Keywords name="Delimiters">' + dbody + '</Keywords>'
+       '<Keywords name="Operators1">spliceops</Keywords>'
+       '<Keywords name="Keywords1">seedkw</Keywords>'
+       '</KeywordLists>'
+       '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
+       '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
+(cfg / "spliceCase.xml").write_text(sc4, encoding="utf-8")
 PYRETAIN
     printf 'token0000 x token4199 Финал\n' > sample.rtc
     for run in english russian; do
@@ -2260,6 +2279,12 @@ PYRETAIN
         cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$dcfg/"
         cp "$case_dir/retainxml/directCase.xml" "$dcfg/kuspad-plus-plus/userDefineLangs/directCase.xml"
         timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$dcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=direct \
+            "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
+        scfg="$case_dir/indexedcfg-$run"
+        mkdir -p "$scfg"
+        cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$scfg/"
+        cp "$case_dir/retainxml/spliceCase.xml" "$scfg/kuspad-plus-plus/userDefineLangs/spliceCase.xml"
+        timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$scfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=indexed \
             "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
     done
     # The complete public editor workflow is driven only through the modeless

@@ -862,7 +862,7 @@ void verify(QMainWindow &window, const Labels &labels)
 			check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->isChecked(), "case flag survives the visible switch");
 			check(udlTabsEn->currentIndex() == 1, "current UDL tab survives the visible switch");
 			check(stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"))->currentIndex() == 0, "scratch selection survives the visible switch");
-			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlCommentLineOpen"))->accessibleName() == QLatin1String("Open"),
+			check(stage90->udl->findChild<QPlainTextEdit *>(QStringLiteral("udlCommentLineOpen"))->accessibleName() == QLatin1String("Open"),
 				"row caption accessible name in English");
 			panelsCheck(window, *panelExpect("english"), "at the intermediate EN switch");
 			check(static_cast<ProjectPanel *>(window.findChild<QDockWidget *>(QStringLiteral("projectPanel1")))->isDirty(),
@@ -913,7 +913,7 @@ void verify(QMainWindow &window, const Labels &labels)
 			check(firstGroupDe, "keyword group titles back in German");
 			check(stage90->udl->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"))->horizontalHeaderItem(0)->text() == QStringLiteral("Vordergrundfarbe:"),
 				"style table header back in German");
-			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlCommentLineOpen"))->accessibleName() == QStringLiteral("Kommentaranfang:"),
+			check(stage90->udl->findChild<QPlainTextEdit *>(QStringLiteral("udlCommentLineOpen"))->accessibleName() == QStringLiteral("Kommentaranfang:"),
 				"row caption accessible name back in German");
 			panelsCheck(window, *panelExpect("german"), "back in German on the visible switch");
 			check(stage90->udl->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"))->toPlainText() == QStringLiteral("draftword"), "keyword draft survives the second visible switch");
@@ -1234,7 +1234,7 @@ void verify(QMainWindow &window, const Labels &labels)
 					check(firstGroupRu && operatorsRu, "hidden group titles retranslated");
 					check(stage90->udl->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"))->horizontalHeaderItem(0)->text() == QStringLiteral("Цвет текста"),
 						"hidden style table header retranslated");
-					check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlCommentLineOpen"))->accessibleName() == QStringLiteral("Открытие"),
+					check(stage90->udl->findChild<QPlainTextEdit *>(QStringLiteral("udlCommentLineOpen"))->accessibleName() == QStringLiteral("Открытие"),
 						"hidden row caption accessible name retranslated");
 					check(stage90->udl->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"))->toPlainText() == QStringLiteral("draftword"), "keyword draft survives the hidden switch");
 					check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->isChecked(), "case flag survives the hidden switch");

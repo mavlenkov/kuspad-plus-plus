@@ -300,77 +300,197 @@ inline QDomDocument documentFor(const Definition &def)
 
 // UDL comment and delimiter editors encode every editable part as a
 // whitespace-separated token whose first two characters are the decimal part
-// number (00..04 for comments, 00..23 for delimiters). A ((multi word)) group
-// is one logical token; ungrouped words repeat the numeric prefix.
-inline QString encodeIndexedParts(const QVector<QString> &parts)
-{
-	QStringList out;
-	for (int i = 0; i < parts.size(); ++i)
-	{
-		const QString prefix = QStringLiteral("%1").arg(i, 2, 10, QLatin1Char('0'));
-		const QString text = parts[i].trimmed();
-		if (text.isEmpty())
-		{
-			out.append(prefix);
-			continue;
-		}
-		QString current;
-		bool grouped = false;
-		const auto flush = [&] {
-			if (!current.isEmpty())
-			{
-				out.append(prefix + current);
-				current.clear();
-			}
-		};
-		for (int pos = 0; pos < text.size(); ++pos)
-		{
-			const bool open = text.mid(pos, 2) == QStringLiteral("((") && (pos == 0 || text[pos - 1] == u' ');
-			if (open)
-				grouped = true;
-			if (text[pos].isSpace() && !grouped)
-			{
-				flush();
-				while (pos + 1 < text.size() && text[pos + 1].isSpace())
-					++pos;
-				continue;
-			}
-			current += text[pos];
-			if (grouped && pos >= 1 && text.mid(pos - 1, 2) == QStringLiteral("))"))
-				grouped = false;
-		}
-		flush();
-	}
-	return out.join(u' ');
-}
+// number (00..04 for comments, 00..23 for delimiters). The original codec is
+// ASCII-space-only (UserDefineDialog.cpp:65 convertTo, :575/:770 retrieve,
+// verified): tabs and line breaks are NOT token boundaries — they are
+// verbatim content of the token they sit in, both when reading a part into
+// its edit box and when canonicalizing an edited part back. A ((multi word))
+// group is one logical token; ungrouped words repeat the numeric prefix.
 
-inline QString decodeIndexedPart(const QString &encoded, int part)
+// canonicalEncode — convertTo of the original for ONE part: the prefix is
+// always written (a bare NN marker for an empty part), runs of spaces
+// collapse to one, every ungrouped word repeats the prefix, a space followed
+// by (( opens a group under a fresh prefix, every other byte — tabs, line
+// breaks included — is copied verbatim.
+inline QString canonicalIndexedPart(int part, const QString &text)
 {
 	const QString prefix = QStringLiteral("%1").arg(part, 2, 10, QLatin1Char('0'));
-	QStringList values;
-	QString token;
-	bool grouped = false;
-	const auto flush = [&] {
-		if (token.startsWith(prefix))
-			values.append(token.mid(2));
-		token.clear();
-	};
-	for (int pos = 0; pos < encoded.size(); ++pos)
+	QString out = prefix;
+	bool inGroup = false;
+	for (int i = 0; i < text.size(); ++i)
 	{
-		const QChar c = encoded[pos];
-		if (c.isSpace() && !grouped)
+		if (i == 0 && text.mid(0, 2) == QStringLiteral("(("))
+			inGroup = true;
+		else if (text[i] == u' ' && i + 2 < text.size() && text[i + 1] == u'(' && text[i + 2] == u'(')
 		{
-			flush();
+			inGroup = true;
+			out += u' ';
+			out += prefix;
+			++i; // skip the space, the loop continues at the first '('
+		}
+		if (inGroup && i >= 2 && text[i - 1] == u')' && text[i - 2] == u')')
+			inGroup = false;
+		if (i >= text.size())
+			break;
+		if (text[i] == u' ')
+		{
+			const bool last = i + 1 >= text.size();
+			if (!last && text[i + 1] != u' ')
+			{
+				out += u' ';
+				if (!inGroup)
+					out += prefix;
+			}
+		}
+		else
+			out += text[i];
+	}
+	return out;
+}
+
+// decodeIndexedPart — retrieve of the original: a token boundary is the
+// ASCII space only; a restart on the exact two prefix characters happens at
+// the string start or after any space — even inside a group, mirroring the
+// original loop — and repeated tokens of the same part join with one space.
+inline QString decodeIndexedPart(const QString &encoded, int part)
+{
+	const QChar p0 = QLatin1Char('0' + part / 10);
+	const QChar p1 = QLatin1Char('0' + part % 10);
+	QString value;
+	bool begin2Copy = false;
+	bool inGroup = false;
+	const auto append = [&](QChar c) {
+		if (begin2Copy || inGroup)
+			value += c;
+	};
+	for (int i = 0; i < encoded.size(); ++i)
+	{
+		const QChar c = encoded[i];
+		if ((i == 0 || encoded[i - 1] == u' ') && c == p0 && i + 1 < encoded.size() && encoded[i + 1] == p1)
+		{
+			if (!value.isEmpty())
+			{
+				// Repeated tokens of the same part join with a single space —
+				// but only across a real token restart, matching retrieve.
+				value += u' ';
+			}
+			begin2Copy = true;
+			++i;
 			continue;
 		}
-		token += c;
-		if (token.endsWith(QStringLiteral("((")))
-			grouped = true;
-		if (grouped && token.endsWith(QStringLiteral("))")))
-			grouped = false;
+		if (c == u'(' && i + 1 < encoded.size() && encoded[i + 1] == u'(' && !inGroup && begin2Copy)
+			inGroup = true;
+		if (c != u')' && i >= 2 && encoded[i - 1] == u')' && encoded[i - 2] == u')' && inGroup)
+			inGroup = false;
+		if (c == u' ' && begin2Copy)
+			begin2Copy = false;
+		if (begin2Copy || inGroup)
+			value += c;
 	}
-	flush();
-	return values.join(u' ');
+	return value;
+}
+
+// One structural unit of an encoded indexed list for the surgical splice:
+// the exact leading ASCII-space gap plus the exact token bytes. Tokens are
+// maximal runs between ASCII spaces outside ((...)) groups; anything not
+// starting with two decimal digits — or with a foreign index — is alien and
+// must survive any edit byte-exact, including the hand-written whitespace
+// layout, tabs and line breaks glued inside tokens, unknown indices and
+// their ordering.
+struct IndexedUnit
+{
+	QString gap;
+	QString token;
+	int part = -1; // -1 alien/foreign, otherwise the two-digit index
+};
+
+inline QVector<IndexedUnit> parseIndexedUnits(const QString &encoded)
+{
+	QVector<IndexedUnit> units;
+	int pos = 0;
+	while (pos < encoded.size())
+	{
+		IndexedUnit unit;
+		int start = pos;
+		while (pos < encoded.size() && encoded[pos] == u' ')
+			++pos;
+		unit.gap = encoded.mid(start, pos - start);
+		if (pos >= encoded.size())
+		{
+			// Trailing whitespace belongs to the last unit's gap tail; keep it
+			// as an alien empty token so nothing is ever dropped silently.
+			if (!unit.gap.isEmpty())
+			{
+				unit.token.clear();
+				units.append(unit);
+			}
+			break;
+		}
+		start = pos;
+		bool inGroup = false;
+		while (pos < encoded.size())
+		{
+			const QChar c = encoded[pos];
+			if (c == u'(' && pos + 1 < encoded.size() && encoded[pos + 1] == u'(' && !inGroup)
+				inGroup = true;
+			// The close mirrors the original retrieve/convertTo pair exactly:
+			// the group ends at the first non-')' character after a '))'
+			// pair — a third consecutive parenthesis stays inside.
+			if (inGroup && c != u')' && pos >= 2 && encoded[pos - 1] == u')' && encoded[pos - 2] == u')')
+				inGroup = false;
+			if (c == u' ' && !inGroup)
+				break;
+			++pos;
+		}
+		unit.token = encoded.mid(start, pos - start);
+		if (unit.token.size() >= 2 && unit.token[0].isDigit() && unit.token[1].isDigit())
+			unit.part = (unit.token[0].digitValue()) * 10 + unit.token[1].digitValue();
+		units.append(unit);
+	}
+	return units;
+}
+
+// Surgical rebuild of an encoded indexed list after editing some parts.
+// Untouched parts, alien tokens, unknown indices, gaps and ordering are
+// copied byte-exact; the tokens of each edited part collapse into the
+// canonical encoding at the position of the part's first original token.
+// A part without any original token is appended at the end — the only place
+// that never disturbs the preserved layout. Because edited parts canonicalize
+// and unedited parts are verbatim, neither gluing nor silent loss can occur:
+// every byte of the output is either canonical by the original format or a
+// byte that was already there.
+inline QString spliceIndexedParts(const QString &originalEncoded, const QHash<int, QString> &canonicalByPart)
+{
+	const QVector<IndexedUnit> units = parseIndexedUnits(originalEncoded);
+	QString out;
+	QSet<int> replaced;
+	for (const auto &unit : units)
+	{
+		if (canonicalByPart.contains(unit.part))
+		{
+			if (!replaced.contains(unit.part))
+			{
+				out += unit.gap;
+				out += canonicalByPart.value(unit.part);
+				replaced.insert(unit.part);
+			}
+			// Later tokens of an edited part collapse into the canonical
+			// replacement — their exact bytes are superseded, never lost:
+			// their content is what the edit box showed when editing began.
+			continue;
+		}
+		out += unit.gap;
+		out += unit.token;
+	}
+	for (auto it = canonicalByPart.begin(); it != canonicalByPart.end(); ++it)
+	{
+		if (replaced.contains(it.key()))
+			continue;
+		if (!out.isEmpty() && !out.endsWith(u' '))
+			out += u' ';
+		out += it.value();
+	}
+	return out;
 }
 
 class Store

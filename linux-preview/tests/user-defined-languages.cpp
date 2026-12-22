@@ -547,12 +547,12 @@ void workflowStage()
 	setField(SCE_USER_KWLIST_OPERATORS1, QStringLiteral("+ -"));
 	setField(SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN, QStringLiteral("{"));
 	setField(SCE_USER_KWLIST_FOLDERS_IN_CODE1_CLOSE, QStringLiteral("}"));
-	dialog->findChild<QLineEdit *>(QStringLiteral("udlCommentLineOpen"))->setText(QStringLiteral("##"));
-	dialog->findChild<QLineEdit *>(QStringLiteral("udlCommentOpen"))->setText(QStringLiteral("<!--"));
-	dialog->findChild<QLineEdit *>(QStringLiteral("udlCommentClose"))->setText(QStringLiteral("-->"));
-	dialog->findChild<QLineEdit *>(QStringLiteral("udlDelimiter1Open"))->setText(QStringLiteral("["));
-	dialog->findChild<QLineEdit *>(QStringLiteral("udlDelimiter1Escape"))->setText(QStringLiteral("\\"));
-	dialog->findChild<QLineEdit *>(QStringLiteral("udlDelimiter1Close"))->setText(QStringLiteral("]"));
+	dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlCommentLineOpen"))->setPlainText(QStringLiteral("##"));
+	dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlCommentOpen"))->setPlainText(QStringLiteral("<!--"));
+	dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlCommentClose"))->setPlainText(QStringLiteral("-->"));
+	dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Open"))->setPlainText(QStringLiteral("["));
+	dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Escape"))->setPlainText(QStringLiteral("\\"));
+	dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Close"))->setPlainText(QStringLiteral("]"));
 
 	// The selected style is edited in the visible styler dialog, not by Store calls.
 	auto *styleSelect = dialog->findChild<QComboBox *>(QStringLiteral("udlStyleSelect"));
@@ -1971,8 +1971,13 @@ void multilineStage()
 		need(multi->tabChangesFocus() && multi->lineWrapMode() == QPlainTextEdit::WidgetWidth, "direct box wrap/tab behavior wrong");
 		need(!dialog->findChild<QLineEdit *>(object), "direct box still single-line");
 	}
-	need(dialog->findChild<QLineEdit *>(QStringLiteral("udlCommentLineOpen")), "indexed comment part wrongly multiline");
-	need(dialog->findChild<QLineEdit *>(QStringLiteral("udlDelimiter1Open")), "indexed delimiter part wrongly multiline");
+	// Stage-104: the indexed parts are multiline too (ES_MULTILINE |
+	// WS_VSCROLL without ES_WANTRETURN of UserDefineDialog.rc:68-126,
+	// 183-185, 191-192) — the whole UDL panel has no single-line list box.
+	need(dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlCommentLineOpen")), "indexed comment part not multiline");
+	need(!dialog->findChild<QLineEdit *>(QStringLiteral("udlCommentLineOpen")), "indexed comment part still single-line");
+	need(dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Open")), "indexed delimiter part not multiline");
+	need(!dialog->findChild<QLineEdit *>(QStringLiteral("udlDelimiter1Open")), "indexed delimiter part still single-line");
 	auto *keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
 	need(keywords, "keywords1 multiline edit missing");
 
@@ -2689,6 +2694,225 @@ void directStage()
 	finish(editor);
 }
 
+// Stage-104 indexed probe: Comments and Delimiters are whitespace-coded
+// group lists (UserDefineDialog.cpp:65 convertTo, :575/:770 retrieve —
+// ASCII-space-only tokens, tabs and line breaks are verbatim content). The
+// reviewed defect: editing a neighbouring direct field rewrote the indexed
+// lists in canonical single-space form, destroying multiple spaces, tabs
+// and line breaks between tokens. The splice must keep every untouched
+// byte and canonicalize only edited parts.
+void indexedStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	auto &store = NppUdl::Store::instance();
+	const auto *fixture = store.byName(QStringLiteral("SpliceCase"));
+	need(fixture, "SpliceCase fixture missing");
+	const QString comments0 = fixture->keywords[SCE_USER_KWLIST_COMMENTS];
+	const QString delimiters0 = fixture->keywords[SCE_USER_KWLIST_DELIMITERS];
+	need(comments0.contains(u'\r') && comments0.contains(u'\t') && comments0.contains(u'\n')
+		&& comments0.contains(QChar(0x00A0)) && comments0.contains(QChar(0x2029)) && comments0.contains(QStringLiteral("  ")),
+		"SpliceCase comments seed missing — proof vacuous");
+	need(delimiters0.contains(QStringLiteral("77чужой")) && delimiters0.contains(QStringLiteral("zzalien")), "alien seed missing — proof vacuous");
+	const QString xmlPath = fixture->sourcePath;
+	const QByteArray xmlStart = fileBytes(xmlPath);
+	const QByteArray docBefore = bytes(*editor);
+	need(!editor->send(SCI_GETMODIFY), "document dirty before the indexed test");
+
+	const auto reparseList = [](const QString &path, const QString &listName) {
+		QDomDocument dom;
+		if (!static_cast<bool>(dom.setContent(fileBytes(path))))
+			return QString();
+		QString found;
+		for (auto el = dom.documentElement().firstChildElement(QStringLiteral("UserLang")).firstChildElement(QStringLiteral("KeywordLists")).firstChildElement(QStringLiteral("Keywords"));
+			!el.isNull(); el = el.nextSiblingElement(QStringLiteral("Keywords")))
+			if (el.attribute(QStringLiteral("name")) == listName)
+				found = el.text();
+		return found;
+	};
+
+	// Round 1 — the headline regression: editing ONLY a neighbouring direct
+	// field must leave both indexed lists byte-exact in the reparsed XML.
+	auto *dialog = openUdlPanel(*window);
+	selectUdl(dialog, QStringLiteral("SpliceCase"));
+	auto *tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+	tabsPanel->setCurrentIndex(3);
+	settle();
+	auto *ops = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_OPERATORS1));
+	need(ops, "operators box missing");
+	ops->setFocus();
+	auto opsCursor = ops->textCursor();
+	opsCursor.movePosition(QTextCursor::End);
+	ops->setTextCursor(opsCursor);
+	QTest::keyClicks(ops, QStringLiteral("z"));
+	settle();
+	clickClose(dialog);
+	need(reparseList(xmlPath, QStringLiteral("Comments")) == comments0,
+		qPrintable(QStringLiteral("indexed comments corrupted by a direct edit elsewhere: [") + reparseList(xmlPath, QStringLiteral("Comments")) + QStringLiteral("] want [") + comments0 + QStringLiteral("]")));
+	need(reparseList(xmlPath, QStringLiteral("Delimiters")) == delimiters0, "indexed delimiters corrupted by a direct edit elsewhere");
+	std::puts("PASS UDL indexed: direct-field edit preserves multi-space gaps, tabs, LFs and groups byte-exact");
+
+	// Round 2 — editing ONE comment part canonicalizes only that part (per
+	// convertTo of the original) and preserves every other byte: the bare
+	// positional markers, their exact gaps, the tab/LF-glued continuation.
+	{
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("SpliceCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(2);
+		settle();
+		auto *part0 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlCommentLineOpen"));
+		need(part0, "comment line open part missing");
+		// The display mirrors retrieve of the original exactly: group bytes
+		// verbatim, tab/LF glued continuations, single-space token join.
+		const QString display0 = keywordInternalProbe(part0);
+		need(display0.contains(u'\t') && display0.contains(QStringLiteral("край")) && display0.contains(QStringLiteral("значение")),
+			qPrintable(QStringLiteral("comment part display wrong: ") + display0));
+		part0->setFocus();
+		auto cursor = part0->textCursor();
+		cursor.movePosition(QTextCursor::End);
+		part0->setTextCursor(cursor);
+		QTest::keyClicks(part0, QStringLiteral("X"));
+		settle();
+		clickClose(dialog);
+		const QString got = reparseList(xmlPath, QStringLiteral("Comments"));
+		const QString want = QStringLiteral("00((Лиса\r\nсовa 🐺\u00a0край\u2029хвост)) 00значение\t01x\n02YX   03 04");
+		need(got == want, qPrintable(QStringLiteral("single-part edit splice wrong: [") + got + QStringLiteral("]\nwant [") + want + QStringLiteral("]")));
+		need(reparseList(xmlPath, QStringLiteral("Delimiters")) == delimiters0, "untouched delimiter list altered by a comment edit");
+		std::puts("PASS UDL indexed: single-part edit canonicalizes only that part, markers and gaps byte-exact");
+	}
+
+	// Round 3 — edit then undo everything: the previous full text of the
+	// lists is authoritative again, no rewrite at all.
+	{
+		const QByteArray xmlBefore3 = fileBytes(xmlPath);
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("SpliceCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(2);
+		settle();
+		auto *part0 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlCommentLineOpen"));
+		part0->setFocus();
+		auto cursor = part0->textCursor();
+		cursor.movePosition(QTextCursor::End);
+		part0->setTextCursor(cursor);
+		QTest::keyClicks(part0, QStringLiteral("yz"));
+		settle();
+		for (int i = 0; i < 6; ++i)
+			QTest::keyClick(part0, Qt::Key_Z, Qt::ControlModifier);
+		settle();
+		clickClose(dialog);
+		need(fileBytes(xmlPath) == xmlBefore3, "undone indexed edit rewrote the XML — phantom modification");
+		std::puts("PASS UDL indexed: undo back to the original value never rewrites the lists");
+	}
+
+	// Round 4 — Ctrl+A Ctrl+V of a long multiline unicode paste into one
+	// delimiter part: exact canonical encoding, exact decode after reparse,
+	// exact reopen display, exact export, alien tokens byte-exact.
+	{
+		QString big;
+		{
+			QStringList rows;
+			for (int i = 0; i < 600; ++i)
+				rows.append(QStringLiteral("d%1").arg(i, 4, 10, QLatin1Char('0')));
+			big = rows.join(u' ') + QStringLiteral("\n\u00a0пустая\n\n\U0001F43Aфинал");
+		}
+		const qsizetype bigLen = big.size();
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("SpliceCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		auto *dopen = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Open"));
+		need(dopen, "delimiter open part missing");
+		dopen->setFocus();
+		settle();
+		QApplication::clipboard()->setText(big);
+		QTest::keyClick(dopen, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClick(dopen, Qt::Key_V, Qt::ControlModifier);
+		settle(400);
+		clickClose(dialog);
+		const QString reparsed = reparseList(xmlPath, QStringLiteral("Delimiters"));
+		need(!reparsed.isEmpty(), "delimiters unreadable after the paste");
+		// Decode of the edited part returns exactly the pasted bytes — no
+		// gluing, no loss, no whitespace damage inside the pasted lines.
+		need(NppUdl::decodeIndexedPart(reparsed, 0) == big,
+			qPrintable(QStringLiteral("paste decode mismatch: size %1 want %2").arg(NppUdl::decodeIndexedPart(reparsed, 0).size()).arg(bigLen)));
+		// Alien tokens and unknown indices survive in place byte-exact.
+		need(reparsed.contains(QStringLiteral("77чужой zzalien")), "alien tokens damaged by the delimiter edit");
+		need(reparsed.contains(QStringLiteral("03 04 77")), "marker gap layout damaged by the delimiter edit");
+		need(reparsed.endsWith(QStringLiteral("22 23")) || reparsed.contains(QStringLiteral("21 22 23")), "high markers lost");
+		// The encoded form is canonical for the edited part: every ungrouped
+		// word repeats the 00 prefix, no double spaces inside the canonical
+		// region; the group-free paste has no unprotected multi-space runs.
+		need(!reparsed.contains(QStringLiteral("d0000  d0001")), "canonical region kept a multi-space run");
+		// Untouched comments remain byte-exact even now.
+		need(reparseList(xmlPath, QStringLiteral("Comments")).contains(QStringLiteral("02YX   03 04")), "comments damaged by the delimiter edit");
+		// Reopen: the widget shows exactly the pasted text.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("SpliceCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		auto *reopen = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Open"));
+		// Measured Qt fact: toPlainText() rewrites NBSP into ASCII spaces —
+		// the block-wise probe is the exact reader. The paste carries plain
+		// LFs only, so they reappear as paragraph joins of the probe.
+		const QString shown = keywordInternalProbe(reopen);
+		const QString wantShown = QString(big).replace(u'\n', QChar(0x2029));
+		need(shown == wantShown,
+			qPrintable(QStringLiteral("reopen display mismatch: size %1 want %2").arg(shown.size()).arg(wantShown.size())));
+		clickClose(dialog);
+		// Export carries the exact decode as well.
+		QString error;
+		const QString exportPath = QDir::current().absoluteFilePath(QStringLiteral("indexed-export.xml"));
+		QFile::remove(exportPath);
+		int spliceIndex = -1;
+		for (int i = 0; i < store.count(); ++i)
+			if (store.at(i)->name == QStringLiteral("SpliceCase"))
+				spliceIndex = i;
+		need(spliceIndex >= 0, "SpliceCase index missing");
+		need(store.exportDefinition(spliceIndex, exportPath, &error), qPrintable("indexed export failed: " + error));
+		need(NppUdl::decodeIndexedPart(reparseList(exportPath, QStringLiteral("Delimiters")), 0) == big, "exported delimiters corrupted");
+		QFile::remove(exportPath);
+		std::puts("PASS UDL indexed: replace-all paste exact through XML, reopen and export, aliens intact");
+	}
+
+	// Round 5 — keys in the indexed boxes: plain Return inert, Ctrl+Return
+	// inserts, Tab navigates; document untouched throughout.
+	{
+		const QByteArray xmlBefore5 = fileBytes(xmlPath);
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("SpliceCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(2);
+		settle();
+		auto *part0 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlCommentLineOpen"));
+		part0->setFocus();
+		settle();
+		need(part0->hasFocus(), "indexed box did not take focus");
+		const int breaks0 = keywordInternalProbe(part0).count(QChar(0x2029));
+		QTest::keyClick(part0, Qt::Key_Return);
+		settle();
+		need(keywordInternalProbe(part0).count(QChar(0x2029)) == breaks0, "plain Return inserted into an indexed box");
+		need(part0->hasFocus() && dialog->isVisible(), "plain Return stole focus or closed the panel");
+		QTest::keyClick(part0, Qt::Key_Return, Qt::ControlModifier);
+		settle();
+		need(keywordInternalProbe(part0).count(QChar(0x2029)) == breaks0 + 1, "Ctrl+Return did not insert into an indexed box");
+		part0->undo();
+		settle();
+		QTest::keyClick(part0, Qt::Key_Tab);
+		settle();
+		need(!part0->hasFocus(), "Tab did not leave the indexed box");
+		clickClose(dialog);
+		need(fileBytes(xmlPath) == xmlBefore5, "reverted keystrokes rewrote the XML");
+		need(bytes(*editor) == docBefore && !editor->send(SCI_GETMODIFY), "indexed keystrokes reached the document");
+		std::puts("PASS UDL indexed: plain Return inert, Ctrl+Return inserts, Tab navigates, document clean");
+	}
+	finish(editor);
+}
+
 void stage()
 {
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
@@ -2721,6 +2945,7 @@ void stage()
 	else if (mode == "multiline") multilineStage();
 	else if (mode == "merge") mergeStage();
 	else if (mode == "direct") directStage();
+	else if (mode == "indexed") indexedStage();
 	else lexerStage();
 }
 void schedule() { QTimer::singleShot(500, [] { stage(); }); }
