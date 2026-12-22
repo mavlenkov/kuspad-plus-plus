@@ -537,9 +537,9 @@ void workflowStage()
 	commentWhitespace->setChecked(true);
 	decimalBoth->setChecked(true);
 	auto setField = [&](int id, const QString &text) {
-		auto *field = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeyword%1").arg(id));
+		auto *field = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(id));
 		need(field, qPrintable(QStringLiteral("keyword field missing %1").arg(id)));
-		field->setText(text);
+		field->setPlainText(text);
 	};
 	setField(SCE_USER_KWLIST_NUMBER_PREFIX1, QStringLiteral("0x"));
 	setField(SCE_USER_KWLIST_NUMBER_SUFFIX1, QStringLiteral("u"));
@@ -1831,13 +1831,13 @@ void retainStage()
 	auto *keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
 	auto *keywords2 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS2));
 	auto *keywords3 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS3));
-	auto *operators = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_OPERATORS1));
+	auto *operators = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_OPERATORS1));
 	need(keywords && keywords2 && keywords3 && operators, "retention dialog fields missing");
 	need(keywords->toPlainText().size() == 42005, "Keywords1 truncated on load into the panel");
 	need(keywords->toPlainText().endsWith(QStringLiteral("Финал")), "Keywords1 cyrillic tail lost on load");
 	need(keywords2->toPlainText() == kw2Fixture, "Keywords2 boundary content altered on load");
 	need(keywords3->toPlainText() == kw3Fixture, "newline/space content altered on load");
-	need(operators->text() == opsFixture, "long operators altered on load");
+	need(operators->toPlainText() == opsFixture, "long operators altered on load");
 	clickClose(dialog);
 	need(fileBytes(xmlPath) == xmlBefore, "no-edit close rewrote the XML — phantom modification");
 	std::puts("PASS UDL long lists survive a no-edit panel close byte-exact");
@@ -1952,7 +1952,27 @@ void multilineStage()
 		need(edit->tabChangesFocus(), "Tab does not navigate out of the keyword field");
 		need(edit->lineWrapMode() == QPlainTextEdit::WidgetWidth, "long lines do not wrap at the widget width");
 	}
-	need(dialog->findChild<QLineEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_OPERATORS1)), "operators field wrongly multiline");
+	// Stage-103: the eighteen direct folding/number/operator boxes are
+	// ES_MULTILINE | WS_VSCROLL without ES_WANTRETURN in UserDefineDialog.rc —
+	// multiline plain-text edits here as well; only the indexed comment parts
+	// and delimiters (deferred, different serialization) stay single-line.
+	static const int directIds[18] = {
+		SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN, SCE_USER_KWLIST_FOLDERS_IN_CODE1_MIDDLE, SCE_USER_KWLIST_FOLDERS_IN_CODE1_CLOSE,
+		SCE_USER_KWLIST_FOLDERS_IN_CODE2_OPEN, SCE_USER_KWLIST_FOLDERS_IN_CODE2_MIDDLE, SCE_USER_KWLIST_FOLDERS_IN_CODE2_CLOSE,
+		SCE_USER_KWLIST_FOLDERS_IN_COMMENT_OPEN, SCE_USER_KWLIST_FOLDERS_IN_COMMENT_MIDDLE, SCE_USER_KWLIST_FOLDERS_IN_COMMENT_CLOSE,
+		SCE_USER_KWLIST_NUMBER_PREFIX1, SCE_USER_KWLIST_NUMBER_PREFIX2, SCE_USER_KWLIST_NUMBER_EXTRAS1, SCE_USER_KWLIST_NUMBER_EXTRAS2,
+		SCE_USER_KWLIST_NUMBER_SUFFIX1, SCE_USER_KWLIST_NUMBER_SUFFIX2, SCE_USER_KWLIST_NUMBER_RANGE,
+		SCE_USER_KWLIST_OPERATORS1, SCE_USER_KWLIST_OPERATORS2};
+	for (const int id : directIds)
+	{
+		const QString object = QStringLiteral("udlKeyword%1").arg(id);
+		auto *multi = dialog->findChild<QPlainTextEdit *>(object);
+		need(multi, qPrintable(QStringLiteral("direct box not multiline %1").arg(id)));
+		need(multi->tabChangesFocus() && multi->lineWrapMode() == QPlainTextEdit::WidgetWidth, "direct box wrap/tab behavior wrong");
+		need(!dialog->findChild<QLineEdit *>(object), "direct box still single-line");
+	}
+	need(dialog->findChild<QLineEdit *>(QStringLiteral("udlCommentLineOpen")), "indexed comment part wrongly multiline");
+	need(dialog->findChild<QLineEdit *>(QStringLiteral("udlDelimiter1Open")), "indexed delimiter part wrongly multiline");
 	auto *keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
 	need(keywords, "keywords1 multiline edit missing");
 
@@ -2460,6 +2480,215 @@ void mergeStage()
 	finish(editor);
 }
 
+// Stage-103 direct-box probe: the eighteen folding/number/operator fields are
+// ES_MULTILINE | WS_VSCROLL without ES_WANTRETURN in UserDefineDialog.rc —
+// plain Return is not content and must die silently inside the field, while
+// Ctrl+Return inserts the break. The direct XML storage shares the
+// exact-separator machinery of the eight keyword groups, so pasted line
+// breaks, adjacent edits, undo/redo and passive closes behave identically.
+void directStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	auto &store = NppUdl::Store::instance();
+	const auto *fixture = store.byName(QStringLiteral("DirectCase"));
+	need(fixture, "DirectCase fixture missing");
+	const QString opsOriginal = fixture->keywords[SCE_USER_KWLIST_OPERATORS1];
+	need(opsOriginal.contains(u'\r') && opsOriginal.contains(QStringLiteral("\r\n")) && opsOriginal.contains(QChar(0x2029)) && opsOriginal.contains(QChar(0x00A0)),
+		"DirectCase operators seed missing — proof vacuous");
+	const QString foldOriginal = fixture->keywords[SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN];
+	need(foldOriginal == QStringLiteral("foldA\rfoldB"), "DirectCase folder seed — proof vacuous");
+	const QString xmlPath = fixture->sourcePath;
+	const QByteArray xmlStart = fileBytes(xmlPath);
+	const QByteArray docBefore = bytes(*editor);
+	need(!editor->send(SCI_GETMODIFY), "document dirty before the direct test");
+	const QString opsObject = QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_OPERATORS1);
+
+	// Round 1 — keys. Plain Return inserts nothing, closes nothing, writes
+	// nothing; Ctrl+Return inserts the break; Tab leaves the field.
+	auto *dialog = openUdlPanel(*window);
+	selectUdl(dialog, QStringLiteral("DirectCase"));
+	auto *tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+	tabsPanel->setCurrentIndex(3);
+	settle();
+	auto *ops = dialog->findChild<QPlainTextEdit *>(opsObject);
+	need(ops, "operators direct box missing");
+	ops->setFocus();
+	settle();
+	need(ops->hasFocus(), "operators box did not take focus");
+	const int paragraphsBefore = keywordInternalProbe(ops).count(QChar(0x2029));
+	QTest::keyClick(ops, Qt::Key_Return);
+	settle();
+	need(keywordInternalProbe(ops).count(QChar(0x2029)) == paragraphsBefore, "plain Return inserted a break into a no-WANTRETURN box");
+	need(dialog->isVisible(), "plain Return closed or hid the panel");
+	need(ops->hasFocus(), "plain Return moved the focus away");
+	QTest::keyClick(ops, Qt::Key_Return, Qt::ControlModifier);
+	settle();
+	need(keywordInternalProbe(ops).count(QChar(0x2029)) == paragraphsBefore + 1, "Ctrl+Return did not insert a break");
+	ops->undo();
+	settle();
+	need(keywordInternalProbe(ops).count(QChar(0x2029)) == paragraphsBefore, "undo of Ctrl+Return did not revert");
+	QTest::keyClick(ops, Qt::Key_Tab);
+	settle();
+	need(!ops->hasFocus(), "Tab did not navigate out of the direct box");
+	need(!keywordInternalProbe(ops).contains(u'\t'), "Tab inserted a character into the direct box");
+	clickClose(dialog);
+	need(fileBytes(xmlPath) == xmlStart, "round-trip of reverted keystrokes rewrote the XML");
+	need(bytes(*editor) == docBefore && !editor->send(SCI_GETMODIFY), "direct-box keystrokes reached the document");
+	std::puts("PASS UDL direct: plain Return inert, Ctrl+Return inserts, Tab navigates, no phantom write");
+
+	// Round 2 — Ctrl+A Ctrl+V replace-all of a long multi-line list in
+	// Operators1. Every pasted LF must reach the store AND the reparsed XML.
+	{
+		QString big;
+		{
+			QStringList syms;
+			for (int i = 0; i < 1500; ++i)
+				syms.append(QStringLiteral("op%1").arg(i, 4, 10, QLatin1Char('0')));
+			big = syms.join(u' ') + QStringLiteral("\nвторая строка\u00a0с\u00a0неразрывными\n\n\U0001F43Aфинал");
+		}
+		const qsizetype bigLen = big.size();
+		const int bigLfs = big.count(u'\n');
+		need(bigLen > 9000 && bigLfs == 3, "big paste composition drifted");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("DirectCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		ops = dialog->findChild<QPlainTextEdit *>(opsObject);
+		ops->setFocus();
+		settle();
+		QApplication::clipboard()->setText(big);
+		QTest::keyClick(ops, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClick(ops, Qt::Key_V, Qt::ControlModifier);
+		settle(400);
+		need(keywordInternalProbe(ops).size() == bigLen, "direct box length wrong after replace-all");
+		clickClose(dialog);
+		const auto *after2 = store.byName(QStringLiteral("DirectCase"));
+		need(after2->keywords[SCE_USER_KWLIST_OPERATORS1] == big,
+			qPrintable(QStringLiteral("direct replace-all corrupted: size %1 want %2")
+				.arg(after2->keywords[SCE_USER_KWLIST_OPERATORS1].size()).arg(bigLen)));
+		QDomDocument dom;
+		const auto parseResult = dom.setContent(fileBytes(xmlPath));
+		need(static_cast<bool>(parseResult), "direct XML unreadable after replace-all");
+		QString parsed;
+		for (auto el = dom.documentElement().firstChildElement(QStringLiteral("UserLang")).firstChildElement(QStringLiteral("KeywordLists")).firstChildElement(QStringLiteral("Keywords"));
+			!el.isNull(); el = el.nextSiblingElement(QStringLiteral("Keywords")))
+			if (el.attribute(QStringLiteral("name")) == QStringLiteral("Operators1"))
+				parsed = el.text();
+		need(parsed == big, qPrintable(QStringLiteral("reparsed XML Operators1 corrupted: size %1 want %2").arg(parsed.size()).arg(bigLen)));
+		// Unrelated fields survive the operators edit byte-exact.
+		need(after2->keywords[SCE_USER_KWLIST_KEYWORDS1] == QStringLiteral("seedkw"), "untouched Keywords1 altered by the operators edit");
+		need(after2->keywords[SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN] == foldOriginal, "untouched folder list altered by the operators edit");
+		need(after2->keywords[SCE_USER_KWLIST_NUMBER_PREFIX1] == QStringLiteral("0x"), "untouched number prefix altered by the operators edit");
+		std::puts("PASS UDL direct: replace-all paste keeps every LF through the XML, neighbours intact");
+	}
+
+	// Round 3 — paste to the end of the inherited-content folder box plus
+	// undo/redo of a full replacement restoring the exact inherited
+	// CR/CRLF/U+2029 bytes; export carries the exact value; reopen shows it.
+	{
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("DirectCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(0);
+		settle();
+		auto *fold = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN));
+		need(fold, "folder direct box missing");
+		fold->setFocus();
+		auto cursor = fold->textCursor();
+		cursor.movePosition(QTextCursor::End);
+		fold->setTextCursor(cursor);
+		QApplication::clipboard()->setText(QStringLiteral("\ntailA\ntailB"));
+		QTest::keyClick(fold, Qt::Key_V, Qt::ControlModifier);
+		settle();
+		clickClose(dialog);
+		const auto *after3 = store.byName(QStringLiteral("DirectCase"));
+		need(after3->keywords[SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN] == QStringLiteral("foldA\rfoldB\ntailA\ntailB"),
+			qPrintable(QStringLiteral("folder paste-to-end wrong: ") + after3->keywords[SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN]));
+		std::puts("PASS UDL direct: paste to end preserves the inherited lone CR exactly");
+
+		// Undo of a full replacement in Operators2-style content: replace all
+		// of the folder box, undo restores the new inherited bytes exactly,
+		// redo drops them again.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("DirectCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(0);
+		settle();
+		fold = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN));
+		fold->setFocus();
+		QTest::keyClick(fold, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClicks(fold, QStringLiteral("repl"));
+		settle();
+		QTest::keyClick(fold, Qt::Key_Z, Qt::ControlModifier);
+		settle(200);
+		clickClose(dialog);
+		const auto *after3u = store.byName(QStringLiteral("DirectCase"));
+		need(after3u->keywords[SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN] == QStringLiteral("foldA\rfoldB\ntailA\ntailB"),
+			"undo of replace-all did not restore the inherited CR exactly");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("DirectCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(0);
+		settle();
+		auto *reload = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN));
+		need(keywordInternalProbe(reload).split(QChar(0x2029)).size() == 4, "reopen does not show the exact line structure");
+		clickClose(dialog);
+		QString error;
+		const QString exportPath = QDir::current().absoluteFilePath(QStringLiteral("direct-export.xml"));
+		QFile::remove(exportPath);
+		int directIndex = -1;
+		for (int i = 0; i < store.count(); ++i)
+			if (store.at(i)->name == QStringLiteral("DirectCase"))
+				directIndex = i;
+		need(directIndex >= 0, "DirectCase index missing");
+		need(store.exportDefinition(directIndex, exportPath, &error), qPrintable("direct export failed: " + error));
+		QDomDocument exportDom;
+		need(static_cast<bool>(exportDom.setContent(fileBytes(exportPath))), "exported XML unreadable");
+		QString exportFold;
+		for (auto el = exportDom.documentElement().firstChildElement(QStringLiteral("UserLang")).firstChildElement(QStringLiteral("KeywordLists")).firstChildElement(QStringLiteral("Keywords"));
+			!el.isNull(); el = el.nextSiblingElement(QStringLiteral("Keywords")))
+			if (el.attribute(QStringLiteral("name")) == QStringLiteral("Folders in code1, open"))
+				exportFold = el.text();
+		need(exportFold == QStringLiteral("foldA\rfoldB\ntailA\ntailB"),
+			qPrintable(QStringLiteral("exported XML lost the exact folder bytes: ") + exportFold));
+		QFile::remove(exportPath);
+		std::puts("PASS UDL direct: undo restores inherited breaks, reopen exact, export exact");
+	}
+
+	// Round 4 — passive close writes nothing; dock/float keeps the boxes
+	// editable and their content intact.
+	{
+		const QByteArray xmlBefore = fileBytes(xmlPath);
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("DirectCase"));
+		clickClose(dialog);
+		need(fileBytes(xmlPath) == xmlBefore, "passive close rewrote the XML");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("DirectCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		udlButton(dialog, "udlDock")->click();
+		settle(250);
+		auto *ops2 = dialog->findChild<QPlainTextEdit *>(opsObject);
+		need(ops2, "operators box missing after undock");
+		ops2->setFocus();
+		const qsizetype before4 = keywordInternalProbe(ops2).size();
+		QTest::keyClick(ops2, Qt::Key_Return);
+		settle();
+		need(keywordInternalProbe(ops2).size() == before4, "plain Return inserted while floating");
+		udlButton(dialog, "udlDock")->click();
+		settle(250);
+		clickClose(dialog);
+		need(fileBytes(xmlPath) == xmlBefore, "dock/float cycle rewrote the XML");
+		std::puts("PASS UDL direct: passive close and dock/float never write");
+	}
+	finish(editor);
+}
+
 void stage()
 {
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
@@ -2491,6 +2720,7 @@ void stage()
 	else if (mode == "retain-restart") retainRestartStage();
 	else if (mode == "multiline") multilineStage();
 	else if (mode == "merge") mergeStage();
+	else if (mode == "direct") directStage();
 	else lexerStage();
 }
 void schedule() { QTimer::singleShot(500, [] { stage(); }); }

@@ -15,6 +15,7 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -82,14 +83,20 @@ public:
 	// the break had in the loaded dictionary string.
 	enum class SepKind : quint8 { NewLF, OrigLF, OrigCR, OrigCRLF, OrigU2029 };
 
-	explicit UdlKeywordEdit(QWidget *parent) : QPlainTextEdit(parent)
+	// wantReturn mirrors ES_WANTRETURN of UserDefineDialog.rc: the eight
+	// keyword groups carry it (138-170 — plain Return inserts a break), the
+	// eighteen direct folding/number/operator boxes do not (32-62, 183-212 —
+	// plain Return is NOT content: it must neither insert a break nor fire
+	// any dialog-level default action, so the key is consumed silently;
+	// Ctrl+Return is the line-break chord of a no-WANTRETURN multiline edit).
+	explicit UdlKeywordEdit(QWidget *parent, bool wantReturn = true, int minLines = 4) : QPlainTextEdit(parent), _wantReturn(wantReturn)
 	{
 		setTabChangesFocus(true);
 		setLineWrapMode(QPlainTextEdit::WidgetWidth);
 		setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
 		setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-		setMinimumHeight(fontMetrics().lineSpacing() * 4 + 10);
+		setMinimumHeight(fontMetrics().lineSpacing() * minLines + 10);
 		connect(document(), &QTextDocument::contentsChange, this, &UdlKeywordEdit::trackChange);
 	}
 
@@ -186,7 +193,51 @@ public:
 		return out;
 	}
 
+	// Ctrl+Enter is also the window-level Word Completion accelerator of the
+	// main menu (IDM_EDIT_AUTOCOMPLETE_CURRENTFILE). Inside the original
+	// dialog the focused edit control owns its keys — the menu accelerator of
+	// the parent frame never fires mid-typing — so a focused no-WANTRETURN
+	// box claims the chord through ShortcutOverride and the shortcut stays
+	// armed everywhere else in the window.
+	bool event(QEvent *ev) override
+	{
+		if (!_wantReturn && ev->type() == QEvent::ShortcutOverride)
+		{
+			const auto *key = static_cast<QKeyEvent *>(ev);
+			if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) && key->modifiers() & Qt::ControlModifier)
+			{
+				ev->accept();
+				return true;
+			}
+		}
+		return QPlainTextEdit::event(ev);
+	}
+
+protected:
+	void keyPressEvent(QKeyEvent *event) override
+	{
+		if (!_wantReturn && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter))
+		{
+			if (event->modifiers() & Qt::ControlModifier)
+			{
+				// The line-break chord: replay the press without Control so
+				// the base class performs its exact ordinary Return logic.
+				QKeyEvent replay(event->type(), event->key(), event->modifiers() & ~Qt::ControlModifier,
+					event->text(), event->isAutoRepeat(), event->count());
+				QPlainTextEdit::keyPressEvent(&replay);
+			}
+			// Plain Return without ES_WANTRETURN is not content. Inventing an
+			// action for it (closing the panel, committing, jumping focus)
+			// would destroy or publish half-typed data, so the key dies here.
+			event->accept();
+			return;
+		}
+		QPlainTextEdit::keyPressEvent(event);
+	}
+
 private:
+	bool _wantReturn = true;
+
 	static int countSeps(const QString &text)
 	{
 		int n = 0;
@@ -535,7 +586,6 @@ private:
 	QTabWidget *_tabs = nullptr;
 	QPushButton *_create = nullptr, *_saveAs = nullptr, *_rename = nullptr, *_remove = nullptr;
 	QPushButton *_import = nullptr, *_export = nullptr, *_dock = nullptr, *_close = nullptr;
-	QHash<int, QLineEdit *> _fields;
 	QHash<int, UdlKeywordEdit *> _keywordEdits;
 	QHash<int, QString> _loadedKeywordText;
 	QSet<int> _keywordDirty;
@@ -573,23 +623,19 @@ private:
 			_changed(before);
 	}
 
-	QLineEdit *field(int id)
-	{
-		if (!_fields.contains(id))
-		{
-			auto *edit = uncappedLineEdit(this);
-			edit->setObjectName(QStringLiteral("udlKeyword%1").arg(id));
-			_fields.insert(id, edit);
-			connect(edit, &QLineEdit::textChanged, this, [this] { edited(); });
-		}
-		return _fields.value(id);
-	}
-
-	UdlKeywordEdit *keywordEdit(int id)
+	// One factory for every direct-storage box of the panel: the eight
+	// ES_WANTRETURN keyword groups (wantReturn, four lines tall like the
+	// 50-dialog-unit originals) and the eighteen folding/number/operator
+	// boxes without ES_WANTRETURN (two lines — the originals are 12-22
+	// dialog units — with vertical scrolling instead of clipping). All of
+	// them read verbatim in the original (UserDefineDialog.cpp:232-253,
+	// 529-644, 694 — GetDlgItemText straight into the keyword list), so all
+	// of them share the exact-separator machinery and the dirty tracking.
+	UdlKeywordEdit *multilineEdit(int id, bool wantReturn, int minLines)
 	{
 		if (!_keywordEdits.contains(id))
 		{
-			auto *edit = new UdlKeywordEdit(this);
+			auto *edit = new UdlKeywordEdit(this, wantReturn, minLines);
 			edit->setObjectName(QStringLiteral("udlKeyword%1").arg(id));
 			_keywordEdits.insert(id, edit);
 			connect(edit, &QPlainTextEdit::textChanged, this, [this, id] {
@@ -601,6 +647,16 @@ private:
 			});
 		}
 		return _keywordEdits.value(id);
+	}
+
+	UdlKeywordEdit *field(int id)
+	{
+		return multilineEdit(id, false, 2);
+	}
+
+	UdlKeywordEdit *keywordEdit(int id)
+	{
+		return multilineEdit(id, true, 4);
 	}
 
 	void addRow(QFormLayout *form, const char *section, int labelId, int keywordId)
@@ -937,8 +993,6 @@ private:
 		_decimalBoth->setChecked(def.decimalSeparator == 2);
 		for (int i = 0; i < 8; ++i)
 			_prefix[i]->setChecked(def.prefix[i]);
-		for (auto it = _fields.begin(); it != _fields.end(); ++it)
-			it.value()->setText(def.keywords[it.key()]);
 		for (auto it = _keywordEdits.begin(); it != _keywordEdits.end(); ++it)
 		{
 			const QString text = def.keywords[it.key()];
@@ -991,8 +1045,6 @@ private:
 		def.decimalSeparator = _decimalComma->isChecked() ? 1 : _decimalBoth->isChecked() ? 2 : 0;
 		for (int i = 0; i < 8; ++i)
 			def.prefix[i] = _prefix[i]->isChecked();
-		for (auto it = _fields.begin(); it != _fields.end(); ++it)
-			def.keywords[it.key()] = it.value()->text();
 		for (auto it = _keywordEdits.begin(); it != _keywordEdits.end(); ++it)
 		{
 			// Byte-exact preservation of values the user never edited: the

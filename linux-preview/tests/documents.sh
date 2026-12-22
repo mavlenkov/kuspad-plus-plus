@@ -2206,6 +2206,24 @@ ocr = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
        '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
        '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
 (cfg / "orbitCr.xml").write_text(ocr, encoding="utf-8")
+# Stage-103 fixture: DirectCase seeds the eighteen direct boxes with inherited
+# lone CR / CRLF / U+2029 separators, NBSP and plain control content, so the
+# no-WANTRETURN multiline port proves exact preservation, pasted line breaks
+# and undo restoration through the reparsed XML.
+opsbody = '+ - ops&#xD;crx&#xD;&#xA;crlfx u2029x'
+dc = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+      '<NotepadPlus><UserLang name="DirectCase" ext="drc" udlVersion="2.1">'
+      '<Settings><Global caseIgnored="no" /></Settings>'
+      '<KeywordLists>'
+      '<Keywords name="Operators1">' + opsbody + '</Keywords>'
+      '<Keywords name="Operators2">plainops</Keywords>'
+      '<Keywords name="Folders in code1, open">foldA&#xD;foldB</Keywords>'
+      '<Keywords name="Numbers, prefix1">0x</Keywords>'
+      '<Keywords name="Keywords1">seedkw</Keywords>'
+      '</KeywordLists>'
+      '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
+      '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
+(cfg / "directCase.xml").write_text(dc, encoding="utf-8")
 PYRETAIN
     printf 'token0000 x token4199 Финал\n' > sample.rtc
     for run in english russian; do
@@ -2234,6 +2252,14 @@ PYRETAIN
         cp "$case_dir/retainxml/orbitCase.xml" "$gcfg/kuspad-plus-plus/userDefineLangs/orbitCase.xml"
         cp "$case_dir/retainxml/orbitCr.xml" "$gcfg/kuspad-plus-plus/userDefineLangs/orbitCr.xml"
         timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$gcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=merge \
+            "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
+    done
+    for run in english russian; do
+        dcfg="$case_dir/directcfg-$run"
+        mkdir -p "$dcfg"
+        cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$dcfg/"
+        cp "$case_dir/retainxml/directCase.xml" "$dcfg/kuspad-plus-plus/userDefineLangs/directCase.xml"
+        timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$dcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=direct \
             "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
     done
     # The complete public editor workflow is driven only through the modeless
