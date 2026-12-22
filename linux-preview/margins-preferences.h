@@ -248,22 +248,60 @@ inline int digitCount(qint64 lines)
 	return digits;
 }
 
+// The wrap feedback guard of the dynamic width, one per view. With word wrap
+// on, the width computation is circular: the last visible document line
+// depends on the wrap layout, which depends on the margin width itself. Near
+// a digit boundary both widths can be self-contradicting — the wider margin
+// rewraps the text narrower, pushing the boundary line out of the viewport,
+// the narrower one pulls it back in — and every SCN_PAINTED then flips the
+// width back and forth without any user input, repainting the text area
+// endlessly (the user-visible flicker; measured pre-fix: the width alternating
+// every frame or two long after the wheel stopped, X11 and Wayland). The
+// cycle needs no width history to break: every width change beyond the first
+// at the same unchanged view is necessarily caused by the previous change
+// itself — real navigation always moves the view or the caret, zooms, resizes
+// or edits first. So the guard grants exactly one width change per view
+// state: the change is applied and the state snapshot taken; while neither
+// the scroll position, caret, line count, zoom, lines-on-screen nor wrap mode
+// deviate from that snapshot, further changes are refused — the margin keeps
+// its committed width, never repainting back at the reverted one, and the
+// oscillation dies after at most the transition that was already in flight.
+// In the true limit cycle the anchored document position is frozen exactly
+// (the rewrap re-anchors it content-perfectly), so the freeze engages
+// reliably; any genuine scroll — wheel, keys, scrollbar or programmatic —
+// moves the position and re-arms the exact dynamic tracking at the very next
+// frame, in both directions across every digit boundary. The constant mode
+// and the hidden margin cannot feed back (the line count and zero do not
+// depend on the wrap layout) and apply directly.
+struct LineWidthFeedback
+{
+	bool valid = false;
+	long topLine = -1; // the document line at the top of the viewport — wrap-noise free, unlike the visual row
+	long linesOnScreen = -1;
+	long lineCount = 0;
+	long caret = -1;
+	int zoom = 0;
+	int wrapMode = -1;
+};
+
 // ScintillaEditView::updateLineNumberWidth — dynamic width follows the last
 // visible document line (at least 3 digits), constant width the whole line
 // count (at least 4 digits); hidden margins take width zero.
-inline void updateLineNumberWidth(ScintillaEditBase &editor, const QSettings &prefs)
+inline void updateLineNumberWidth(ScintillaEditBase &editor, const QSettings &prefs, LineWidthFeedback &feedback)
 {
 	if (!prefs.value(QLatin1String(lineNumberMarginKey), true).toBool())
 	{
 		if (editor.send(SCI_GETMARGINWIDTHN, 0, 0) != 0)
 			editor.send(SCI_SETMARGINWIDTHN, 0, 0);
+		feedback = LineWidthFeedback{};
 		return;
 	}
 	const auto linesVisible = editor.send(SCI_LINESONSCREEN, 0, 0);
 	if (!linesVisible)
 		return;
 	int digits;
-	if (prefs.value(QLatin1String(lineNumberDynamicWidthKey), true).toBool())
+	const bool dynamicWidth = prefs.value(QLatin1String(lineNumberDynamicWidthKey), true).toBool();
+	if (dynamicWidth)
 	{
 		const auto firstVisible = editor.send(SCI_GETFIRSTVISIBLELINE, 0, 0);
 		const auto lastDoc = editor.send(SCI_DOCLINEFROMVISIBLE, linesVisible + firstVisible + 1, 0);
@@ -272,8 +310,39 @@ inline void updateLineNumberWidth(ScintillaEditBase &editor, const QSettings &pr
 	else
 		digits = qMax(4, digitCount(editor.send(SCI_GETLINECOUNT, 0, 0)));
 	const int width = 8 + digits * static_cast<int>(editor.sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, "8"));
-	if (editor.send(SCI_GETMARGINWIDTHN, 0, 0) != width)
-		editor.send(SCI_SETMARGINWIDTHN, 0, width);
+	const auto current = editor.send(SCI_GETMARGINWIDTHN, 0, 0);
+	if (!dynamicWidth)
+	{
+		if (current != width)
+			editor.send(SCI_SETMARGINWIDTHN, 0, width);
+		return;
+	}
+	if (current == width)
+		return;
+	// The scroll position of the snapshot is the document line at the top of
+	// the viewport, not the visual row: the visual row shakes with the rewrap
+	// churn (hundreds of rows inside huge wrapped lines), while the anchored
+	// content line only moves with genuine navigation. Scrolling inside one
+	// huge wrapped line does not re-arm the guard — but it never needs to:
+	// the last visible document line, and with it the width demand, is
+	// constant there by construction.
+	const auto firstVisibleNow = editor.send(SCI_GETFIRSTVISIBLELINE, 0, 0);
+	const auto topLineNow = editor.send(SCI_DOCLINEFROMVISIBLE, firstVisibleNow, 0);
+	const auto lineCountNow = editor.send(SCI_GETLINECOUNT, 0, 0);
+	const auto caretNow = editor.send(SCI_GETCURRENTPOS, 0, 0);
+	const int zoomNow = static_cast<int>(editor.send(SCI_GETZOOM, 0, 0));
+	const int wrapModeNow = static_cast<int>(editor.send(SCI_GETWRAPMODE, 0, 0));
+	if (feedback.valid && feedback.topLine == topLineNow && feedback.linesOnScreen == linesVisible
+		&& feedback.lineCount == lineCountNow && feedback.caret == caretNow && feedback.zoom == zoomNow && feedback.wrapMode == wrapModeNow)
+		return; // the view has not moved since the last change: this reversal is the width change itself talking
+	editor.send(SCI_SETMARGINWIDTHN, 0, width);
+	feedback.valid = true;
+	feedback.topLine = topLineNow;
+	feedback.linesOnScreen = linesVisible;
+	feedback.lineCount = lineCountNow;
+	feedback.caret = caretNow;
+	feedback.zoom = zoomNow;
+	feedback.wrapMode = wrapModeNow;
 }
 
 inline int scaled(ScintillaEditBase &editor, int base)
@@ -314,8 +383,10 @@ inline void defineFoldMarkers(ScintillaEditBase &editor, int style)
 // is reproduced exactly, while the strip colour follows the editor background
 // instead of the dialog grey (documented divergence, see PORTING.md). The
 // distraction free mode replaces the padding part through the same composition.
-inline void applyToEditor(ScintillaEditBase &editor, const QSettings &prefs, int language, bool distractionFree, int editViewWidth)
+inline void applyToEditor(ScintillaEditBase &editor, const QSettings &prefs, int language, bool distractionFree, int editViewWidth,
+	LineWidthFeedback &feedback)
 {
+	feedback = LineWidthFeedback{};
 	// Fold margin style and visibility.
 	const int style = foldStyle(prefs);
 	editor.setProperty("nppFoldStyleNone", style == 5);
@@ -323,7 +394,7 @@ inline void applyToEditor(ScintillaEditBase &editor, const QSettings &prefs, int
 	editor.send(SCI_SETMARGINWIDTHN, NppFolding::margin, NppFolding::visibleWidth(editor, language));
 
 	// Line number and bookmark margins.
-	updateLineNumberWidth(editor, prefs);
+	updateLineNumberWidth(editor, prefs, feedback);
 	const bool bookmarks = prefs.value(QLatin1String(bookmarkMarginKey), true).toBool();
 	editor.send(SCI_SETMARGINWIDTHN, NppBookmarks::margin, bookmarks ? scaled(editor, 16) : 0);
 

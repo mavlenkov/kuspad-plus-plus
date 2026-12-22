@@ -3536,6 +3536,24 @@ if [[ $probe == margins ]]; then
     # Real frame pixels: on/off repaint, blit-scroll smearing, resize, RTL,
     # clone and undo — on a multiline document with a hidden caret.
     run_probe "$basecfg" border-pixels english "$fixdir/plain.txt"
+    # Stage-102 flicker regression: folded XML with huge Base64 lines, wrap
+    # on, wheel steps near the 999/1000 boundary — width/top line must settle.
+    python3 - "$fixdir" <<'FLICKGEN'
+import sys, os, base64, random
+rng = random.Random(2033)
+def sample(rows):
+    block = b'<record>\n<blob>' + base64.b64encode(rng.randbytes(1300000)) + b'</blob>\n</record>\n'
+    return b'<root>\n' + b'<row>hello</row>\n' * rows + block + (b'<item/>\n' * 7 + block) * 2 + b'<end/>\n' * 3 + b'</root>\n'
+with open(os.path.join(sys.argv[1], "sample.xml"), "wb") as fh:
+    fh.write(sample(986))
+with open(os.path.join(sys.argv[1], "sample10k.xml"), "wb") as fh:
+    fh.write(sample(9986))
+FLICKGEN
+    timeout 150s "${probe_env[@]}" XDG_CONFIG_HOME="$basecfg" PREVIEW_MARGINS_STAGE=flicker NPP_UI_LANGUAGE=english \
+        "$preview/work/kuspad-plus-plus" -multiInst -nosession "$fixdir/sample.xml" "$fixdir/sample10k.xml"
+    # A fresh process over the same profile: the stability survives a restart.
+    timeout 150s "${probe_env[@]}" XDG_CONFIG_HOME="$basecfg" PREVIEW_MARGINS_STAGE=flicker NPP_UI_LANGUAGE=english \
+        "$preview/work/kuspad-plus-plus" -multiInst -nosession "$fixdir/sample.xml" "$fixdir/sample10k.xml"
     # Restart persistence: non-default values seeded into the ini.
     rstcfg="$case_dir/margins-rstcfg"
     ini_env "$rstcfg"

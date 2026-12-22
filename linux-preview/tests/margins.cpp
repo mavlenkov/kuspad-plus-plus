@@ -27,6 +27,7 @@
 #include <QTabWidget>
 #include <QTest>
 #include <QTimer>
+#include <QWheelEvent>
 #include <cstdio>
 
 namespace {
@@ -875,6 +876,376 @@ void stageRestart(QMainWindow &window)
 	std::puts("PASS margins restart");
 }
 
+// Stage-102 flicker regression. The user scenario: an XML with folded
+// top-level tags whose blob lines are huge Base64 strings, word wrap on, the
+// viewport near the 999/1000 visible-line boundary. Before the fix the
+// dynamic margin width oscillated 32/40 pixels without any further wheel
+// input — every width change rewrapped the long lines, which moved the last
+// visible document line back across the boundary, which toggled the width
+// again (measured 6-12 flips within 700ms at endline 999-1005, matching the
+// user-counted 35 flips in 2.8s on X11). The stage drives the exact user
+// procedure with real wheel events, then proves width/top-line stability in
+// the deterministic critical positions, both boundary sides of 1000 and
+// 10000, wrap off, constant and hidden numbering, zoom/resize/fold disturbance
+// and caret/selection/content/dirty/undo/fold preservation.
+namespace {
+
+struct ViewScan
+{
+	ScintillaEditBase *editor;
+	int flips = 0;
+	long lastWidth = -1;
+	long lastFirst = -1;
+	long drift = 0;
+	long anchor = -1;
+	QVector<long> widths;
+	void sample()
+	{
+		const long w = editor->send(SCI_GETMARGINWIDTHN, 0);
+		const long f = editor->send(SCI_GETFIRSTVISIBLELINE);
+		if (lastWidth >= 0 && w != lastWidth)
+		{
+			++flips;
+			if (widths.isEmpty() || widths.last() != w)
+				widths.append(w);
+		}
+		if (lastWidth < 0)
+			widths.append(w);
+		lastWidth = w;
+		lastFirst = f;
+		if (anchor < 0)
+			anchor = f;
+		drift = qAbs(f - anchor);
+	}
+	void reset()
+	{
+		flips = 0;
+		lastWidth = -1;
+		lastFirst = -1;
+		anchor = -1;
+		drift = 0;
+		widths.clear();
+	}
+	QString widthList() const
+	{
+		QStringList l;
+		for (long w : widths)
+			l << QString::number(w);
+		return l.join(u',');
+	}
+};
+
+void scanFor(ViewScan &scan, int ms)
+{
+	for (int elapsed = 0; elapsed < ms; elapsed += 40)
+	{
+		QTest::qWait(40);
+		QCoreApplication::processEvents();
+		scan.sample();
+	}
+	scan.sample();
+}
+
+// a settle that keeps counting width flips — the oscillation must be caught
+// during the positioning iterations too, not only inside the scan windows
+void settleScan(ViewScan &scan, int ms)
+{
+	scanFor(scan, ms);
+}
+
+} // namespace
+
+// Diagnostic trace stage: park at the critical position, print every
+// Diagnostic for phase D: replicate its exact sequence on the big document
+void stageFlicker(QMainWindow &window)
+{
+	auto &page = pageAt(window, 0);
+	window.resize(846, 445 + 60); // viewport ≈ 846x445 under the window frame
+	settle(200);
+	// word wrap on through the real menu command
+	if (!page.send(SCI_GETWRAPMODE))
+		command(window, IDM_VIEW_WRAP);
+	settle(200);
+	check(page.send(SCI_GETWRAPMODE) == SC_WRAP_WORD, "wrap enabled");
+	page.send(SCI_COLOURISE, 0, -1);
+	settle(300);
+	page.send(SCI_GOTOLINE, 1007);
+	settle(120);
+	command(window, IDM_VIEW_FOLD_CURRENT);
+	settle(200);
+	// the fold must hide the big blob line (document line 1008, 0-based)
+	check(page.send(SCI_GETLINEVISIBLE, 1008) == 0, "big blob line hidden by the fold");
+	const long linesOnScreen = page.send(SCI_LINESONSCREEN);
+	const long firstTarget = page.send(SCI_VISIBLEFROMDOCLINE, 1007) - linesOnScreen - 15;
+	page.send(SCI_SETFIRSTVISIBLELINE, firstTarget);
+	settle(650);
+	page.send(SCI_SETCARETPERIOD, 0);
+
+	// the digit-pixel widths of this very build and font — never hardcoded
+	const long digitPx = page.sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, "8");
+	const long width3 = 8 + 3 * digitPx;
+	const long width4 = 8 + 4 * digitPx;
+	const long width5 = 8 + 5 * digitPx;
+	auto endline = [&]() -> long {
+		return page.send(SCI_DOCLINEFROMVISIBLE, page.send(SCI_LINESONSCREEN) + page.send(SCI_GETFIRSTVISIBLELINE) + 1);
+	};
+	// Placing the viewport end at a document line is iterative: the width
+	// correction triggered by the jump rewraps the text and shifts the
+	// mapping, so re-place until the reading settles at the target.
+	auto placeEndline = [&](long target) {
+		long at = -1;
+		for (int tries = 0; tries < 6; ++tries)
+		{
+			page.send(SCI_SETFIRSTVISIBLELINE, page.send(SCI_VISIBLEFROMDOCLINE, target) - page.send(SCI_LINESONSCREEN));
+			settle(300);
+			at = endline();
+			if (qAbs(at - target) <= 1)
+				break;
+		}
+		return at;
+	};
+
+	// preservation snapshot: caret, selection, bytes, dirty, folds
+	const long caret0 = page.send(SCI_GETCURRENTPOS);
+	const long anchor0 = page.send(SCI_GETANCHOR);
+	const QByteArray bytes0 = documentBytes(page);
+	const bool modified0 = page.send(SCI_GETMODIFY);
+	const long foldCount0 = [&] {
+		long hidden = 0;
+		for (long line = 0; line < page.send(SCI_GETLINECOUNT); ++line)
+			hidden += page.send(SCI_GETLINEVISIBLE, line) == 0 ? 1 : 0;
+		return hidden;
+	}();
+
+	ViewScan scan{&page};
+
+	// Phase A — the exact user procedure: four real wheel steps down through
+	// the viewport, then silence. After the wheel stops the width must commit
+	// and the top line must rest — no self-sustaining oscillation.
+	auto *viewport = page.viewport();
+	for (int i = 0; i < 4; ++i)
+	{
+		QWheelEvent wheel(viewport->rect().center(), viewport->mapToGlobal(viewport->rect().center()),
+			QPoint(0, 0), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+		QApplication::sendEvent(viewport, &wheel);
+		settle(110);
+	}
+	settle(400); // the one legitimate width correction happens here
+	scan.reset();
+	scanFor(scan, 1000);
+	check(scan.flips == 0, qPrintable(QStringLiteral("phase A: width oscillating after the wheel stopped: %1 flips, widths %2")
+		.arg(scan.flips).arg(scan.widthList())));
+	check(scan.drift <= 3, qPrintable(QStringLiteral("phase A: top line jumping after the wheel stopped: drift %1").arg(scan.drift)));
+
+	// Phase B — the deterministic critical band: endline 999/1002/1005 were
+	// measured oscillating 6-12 flips per 700ms before the fix. One committed
+	// correction per repositioning is allowed inside the settle; afterwards
+	// the width and the top line must be frozen.
+	for (long target : {999L, 1002L, 1005L})
+	{
+		scan.reset();
+		long at = -1;
+		for (int tries = 0; tries < 6; ++tries)
+		{
+			page.send(SCI_SETFIRSTVISIBLELINE, page.send(SCI_VISIBLEFROMDOCLINE, target) - page.send(SCI_LINESONSCREEN));
+			settleScan(scan, 300);
+			at = endline();
+			if (qAbs(at - target) <= 1)
+				break;
+		}
+		check(qAbs(at - target) <= 1, qPrintable(QStringLiteral("phase B: critical position %1 converged, endline %2").arg(target).arg(at)));
+		// give the guard its engage time inside the placement budget, then the
+		// strict scan window must be completely frozen
+		settleScan(scan, 700);
+		// the committed correction of the repositioning may flip the width
+		// once or twice while converging; anything beyond is the oscillation
+		check(scan.flips <= 3, qPrintable(QStringLiteral("phase B: width oscillating during placement at endline %1: %2 flips, widths %3")
+			.arg(at).arg(scan.flips).arg(scan.widthList())));
+		scan.reset();
+		scanFor(scan, 800);
+		check(scan.flips == 0, qPrintable(QStringLiteral("phase B: width not frozen after settling at endline %1: %2 flips, widths %3")
+			.arg(at).arg(scan.flips).arg(scan.widthList())));
+		check(scan.drift <= 3, qPrintable(QStringLiteral("phase B: top line jumping at endline %1: drift %2").arg(at).arg(scan.drift)));
+	}
+
+	// Phase C — the dynamic width still tracks the boundary in BOTH directions:
+	// clearly below 1000 the margin takes the 3-digit width, clearly above it
+	// the 4-digit one, and the way back narrows it again.
+	placeEndline(993);
+	settle(200);
+	check(endline() < 1000 && page.send(SCI_GETMARGINWIDTHN, 0) == width3,
+		qPrintable(QStringLiteral("phase C: 3-digit width below the boundary, width %1 endline %2")
+			.arg(page.send(SCI_GETMARGINWIDTHN, 0)).arg(endline())));
+	placeEndline(1013);
+	settle(200);
+	check(endline() >= 1000 && page.send(SCI_GETMARGINWIDTHN, 0) == width4,
+		qPrintable(QStringLiteral("phase C: 4-digit width above the boundary, width %1 endline %2")
+			.arg(page.send(SCI_GETMARGINWIDTHN, 0)).arg(endline())));
+	placeEndline(993);
+	settle(200);
+	check(page.send(SCI_GETMARGINWIDTHN, 0) == width3,
+		qPrintable(QStringLiteral("phase C: width narrows back below the boundary, width %1").arg(page.send(SCI_GETMARGINWIDTHN, 0))));
+	scan.reset();
+	scanFor(scan, 500);
+	check(scan.flips == 0, "phase C: width stable after plain boundary crossings");
+
+	// Phase D — the 10000 boundary in the second document: same structure
+	// shifted, blocks straddling line 10000. Stability inside the critical
+	// band and the correct 4/5-digit widths on both sides.
+	auto &big = pageAt(window, 1);
+	settle(300);
+	const long bigDigitPx = big.sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, "8");
+	check(bigDigitPx == digitPx, "same font across documents");
+	ViewScan bigScan{&big};
+	auto bigEndline = [&]() -> long {
+		return big.send(SCI_DOCLINEFROMVISIBLE, big.send(SCI_LINESONSCREEN) + big.send(SCI_GETFIRSTVISIBLELINE) + 1);
+	};
+	auto bigPlace = [&](long target) {
+		long at = -1;
+		for (int tries = 0; tries < 6; ++tries)
+		{
+			big.send(SCI_SETFIRSTVISIBLELINE, big.send(SCI_VISIBLEFROMDOCLINE, target) - big.send(SCI_LINESONSCREEN));
+			settle(300);
+			at = bigEndline();
+			if (qAbs(at - target) <= 1)
+				break;
+		}
+		return at;
+	};
+	const long bigAt = bigPlace(10003);
+	check(bigAt >= 9997 && bigAt <= 10012, qPrintable(QStringLiteral("phase D: critical position reached, endline %1").arg(bigAt)));
+	bigScan.reset();
+	scanFor(bigScan, 800);
+	check(bigScan.flips == 0, qPrintable(QStringLiteral("phase D: width oscillating at endline %1: %2 flips, widths %3")
+		.arg(bigAt).arg(bigScan.flips).arg(bigScan.widthList())));
+	bigPlace(9980);
+	settle(200);
+	check(bigEndline() < 10000 && big.send(SCI_GETMARGINWIDTHN, 0) == width4,
+		qPrintable(QStringLiteral("phase D: 4-digit width below 10000, width %1 endline %2")
+			.arg(big.send(SCI_GETMARGINWIDTHN, 0)).arg(bigEndline())));
+	bigPlace(10130);
+	settle(200);
+	check(bigEndline() >= 10000 && big.send(SCI_GETMARGINWIDTHN, 0) == width5,
+		qPrintable(QStringLiteral("phase D: 5-digit width above 10000, width %1 endline %2")
+			.arg(big.send(SCI_GETMARGINWIDTHN, 0)).arg(bigEndline())));
+	bigPlace(9980);
+	settle(200);
+	check(big.send(SCI_GETMARGINWIDTHN, 0) == width4, "phase D: width narrows back below 10000");
+
+	// back to the first document for the mode and disturbance phases
+	pageAt(window, 0);
+	settle(200);
+
+	// Phase E — wrap off: no feedback exists at all, the width must still
+	// track the boundary exactly and stay put.
+	if (page.send(SCI_GETWRAPMODE))
+		command(window, IDM_VIEW_WRAP);
+	settle(250);
+	check(page.send(SCI_GETWRAPMODE) == SC_WRAP_NONE, "wrap off");
+	placeEndline(1013);
+	settle(200);
+	check(page.send(SCI_GETMARGINWIDTHN, 0) == width4, qPrintable(QStringLiteral("phase E: 4-digit width without wrap, width %1")
+		.arg(page.send(SCI_GETMARGINWIDTHN, 0))));
+	placeEndline(993);
+	settle(200);
+	check(page.send(SCI_GETMARGINWIDTHN, 0) == width3, "phase E: 3-digit width without wrap");
+	scan.reset();
+	scanFor(scan, 500);
+	check(scan.flips == 0, "phase E: width stable without wrap");
+	// wrap back on through the real menu command
+	command(window, IDM_VIEW_WRAP);
+	settle(300);
+	check(page.send(SCI_GETWRAPMODE) == SC_WRAP_WORD, "wrap restored");
+
+	// Phase F — constant width and hidden numbering through the real
+	// preferences dialog: constant follows the document line count regardless
+	// of scrolling, hidden takes width zero; neither can feed back.
+	preferences(window, [&](QWidget &dialog) {
+		control<QRadioButton>(dialog, "lineNumberConstant").setChecked(true);
+	});
+	settle(250);
+	placeEndline(1002);
+	settle(200);
+	check(page.send(SCI_GETMARGINWIDTHN, 0) == width4,
+		qPrintable(QStringLiteral("phase F: constant width above, width %1").arg(page.send(SCI_GETMARGINWIDTHN, 0))));
+	placeEndline(993);
+	settle(200);
+	check(page.send(SCI_GETMARGINWIDTHN, 0) == width4, "phase F: constant width stays below");
+	scan.reset();
+	scanFor(scan, 400);
+	check(scan.flips == 0, "phase F: constant width never oscillates");
+	preferences(window, [&](QWidget &dialog) {
+		control<QCheckBox>(dialog, "lineNumberMargin").setChecked(false);
+	});
+	settle(250);
+	check(page.send(SCI_GETMARGINWIDTHN, 0) == 0, "phase F: hidden numbering takes width zero");
+	scan.reset();
+	scanFor(scan, 400);
+	check(scan.flips == 0 && page.send(SCI_GETMARGINWIDTHN, 0) == 0, "phase F: hidden numbering stable");
+	preferences(window, [&](QWidget &dialog) {
+		control<QCheckBox>(dialog, "lineNumberMargin").setChecked(true);
+		control<QRadioButton>(dialog, "lineNumberDynamic").setChecked(true);
+	});
+	settle(300);
+
+	// Phase G — disturbances at the critical position: zoom both ways, window
+	// resize, fold/unfold. Each may legitimately recompute the width once;
+	// afterwards everything must be frozen again, the text must not jump.
+	placeEndline(1002);
+	settle(200);
+	command(window, IDM_VIEW_ZOOMIN);
+	settle(350);
+	command(window, IDM_VIEW_ZOOMOUT);
+	settle(350);
+	scan.reset();
+	scanFor(scan, 600);
+	check(scan.flips == 0, qPrintable(QStringLiteral("phase G: width oscillating after zoom: %1 flips").arg(scan.flips)));
+	const QSize before = window.size();
+	window.resize(before.width() + 36, before.height());
+	settle(350);
+	window.resize(before.width(), before.height());
+	settle(350);
+	scan.reset();
+	scanFor(scan, 600);
+	check(scan.flips == 0, qPrintable(QStringLiteral("phase G: width oscillating after resize: %1 flips").arg(scan.flips)));
+	// fold/unfold the block under the caret through the real menu command
+	page.send(SCI_GOTOLINE, 1007);
+	settle(120);
+	command(window, IDM_VIEW_UNFOLD_CURRENT);
+	settle(300);
+	check(page.send(SCI_GETLINEVISIBLE, 1008) == 1, "unfold reveals the blob line");
+	command(window, IDM_VIEW_FOLD_CURRENT); // refold
+	settle(300);
+	check(page.send(SCI_GETLINEVISIBLE, 1008) == 0, "refold hides the blob line again");
+	placeEndline(1002);
+	scan.reset();
+	scanFor(scan, 700);
+	check(scan.flips == 0, qPrintable(QStringLiteral("phase G: width oscillating after fold/unfold: %1 flips").arg(scan.flips)));
+	check(scan.drift <= 3, "phase G: top line steady after fold/unfold");
+
+	// Phase H — preservation: caret, selection, bytes, dirty flag and the
+	// hidden-line set survived every phase; undo then restores exact bytes.
+	check(page.send(SCI_GETMODIFY) == modified0, "document dirty state preserved");
+	check(documentBytes(page) == bytes0, "document bytes preserved");
+	long hidden = 0;
+	for (long line = 0; line < page.send(SCI_GETLINECOUNT); ++line)
+		hidden += page.send(SCI_GETLINEVISIBLE, line) == 0 ? 1 : 0;
+	check(hidden == foldCount0, qPrintable(QStringLiteral("fold state preserved: %1 vs %2 hidden").arg(hidden).arg(foldCount0)));
+	check(page.send(SCI_GETCURRENTPOS) == caret0 && page.send(SCI_GETANCHOR) == anchor0,
+		qPrintable(QStringLiteral("caret/selection preserved: %1/%2 vs %3/%4")
+			.arg(page.send(SCI_GETCURRENTPOS)).arg(page.send(SCI_GETANCHOR)).arg(caret0).arg(anchor0)));
+	// undo integrity: a real typing step and its undo through the real keys
+	page.send(SCI_DOCUMENTEND);
+	QTest::keyClick(&page, Qt::Key_X);
+	settle(150);
+	check(page.send(SCI_GETMODIFY), "typing modifies");
+	QTest::keyClick(&page, Qt::Key_Z, Qt::ControlModifier);
+	settle(150);
+	check(documentBytes(page) == bytes0, "undo restores exact bytes after the scroll phases");
+
+	std::puts("PASS margins flicker: width, top line and painting stable after wheel stop");
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -895,6 +1266,7 @@ void verify(QMainWindow &window)
 	else if (stage == "distraction-live") stageDistractionLive(window);
 	else if (stage == "border-pixels") stageBorderPixels(window);
 	else if (stage == "restart") stageRestart(window);
+	else if (stage == "flicker") stageFlicker(window);
 	else qFatal("Margins: unknown stage %s", stage.toUtf8().constData());
 	std::fflush(stdout);
 	std::exit(0);

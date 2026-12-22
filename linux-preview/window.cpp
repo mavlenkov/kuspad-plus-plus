@@ -637,6 +637,7 @@ public:
 	const std::shared_ptr<DocumentState> doc;
 	NppAutoCompletion::CallTipState callTip;
 	NppAutoInsert::Tracker<ScintillaEditBase> autoInsertTracker;
+	NppMargins::LineWidthFeedback lineWidthFeedback;
 	QPointer<QAction> volatileFindNext;
 	std::function<void(const QStringList &)> filesDropped;
 	std::function<void(DocumentPage *, QMenu *)> fillContextMenu;
@@ -4336,7 +4337,7 @@ void PreviewWindow::preparePage(DocumentPage &page)
 	// tracks the visible lines as the view scrolls, zooms or grows.
 	connect(&page, &ScintillaEditBase::notify, &page, [this, &page](Scintilla::NotificationData *pscn) {
 		if (int(pscn->nmhdr.code) == SCN_PAINTED)
-			NppMargins::updateLineNumberWidth(page, _preferences);
+			NppMargins::updateLineNumberWidth(page, _preferences, page.lineWidthFeedback);
 	});
 	page.keepSelectionOnRightClick = [this] { return NppEditing::rightClickKeepsSelection(_preferences); };
 	page.editShortcutFallback = [this](QKeyEvent *key) {
@@ -12170,7 +12171,7 @@ void PreviewWindow::applyMarginsTo(DocumentPage &page)
 	// One view of one document: the whole Margins/Border/Edge state. In
 	// distraction free mode the padding part is the divided width of the
 	// original getDistractionFreePadding, composed with the border inset.
-	NppMargins::applyToEditor(page, _preferences, page.doc->language, _special.distractionFree, page.width());
+	NppMargins::applyToEditor(page, _preferences, page.doc->language, _special.distractionFree, page.width(), page.lineWidthFeedback);
 	// enableCommand of the original broadcast: the change-history navigation
 	// and clear commands follow the effectively applied history state — never
 	// the deferred wish of the dialog.
