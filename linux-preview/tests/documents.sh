@@ -2310,6 +2310,18 @@ stc = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
        '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
        '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
 (cfg / "staleCase.xml").write_text(stc, encoding="utf-8")
+# Stage-104e fixture: Zeta in its own file — the ordinary successful-write
+# resync proof edits Orbit QA, externally adds/removes neighbours in the same
+# directory and switches here.
+zt = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+      '<NotepadPlus><UserLang name="Zeta" ext="zeta" udlVersion="2.1">'
+      '<Settings><Global caseIgnored="no" /></Settings>'
+      '<KeywordLists>'
+      '<Keywords name="Comments">00simple</Keywords>'
+      '<Keywords name="Keywords1">zetaseed</Keywords>'
+      '</KeywordLists>'
+      '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
+(cfg / "zetaCase.xml").write_text(zt, encoding="utf-8")
 PYRETAIN
     printf 'token0000 x token4199 Финал\n' > sample.rtc
     for run in english russian; do
@@ -2358,6 +2370,7 @@ PYRETAIN
         cp "$case_dir/retainxml/fuseCaseB.xml" "$scfg/kuspad-plus-plus/userDefineLangs/fuseCaseB.xml"
         cp "$case_dir/retainxml/fuseCaseC.xml" "$scfg/kuspad-plus-plus/userDefineLangs/fuseCaseC.xml"
         cp "$case_dir/retainxml/staleCase.xml" "$scfg/kuspad-plus-plus/userDefineLangs/staleCase.xml"
+        cp "$case_dir/retainxml/zetaCase.xml" "$scfg/kuspad-plus-plus/userDefineLangs/zetaCase.xml"
         timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$scfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=indexed \
             "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
     done

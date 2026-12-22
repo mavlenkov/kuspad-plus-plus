@@ -650,8 +650,46 @@ private:
 	void afterMutation(const Snapshot &before)
 	{
 		NppUdl::Store::instance().reload();
+		resyncComboToStore();
 		if (_changed)
 			_changed(before);
+	}
+
+	// Hard invariant of the panel: combo row N+1 always means store definition N.
+	// Every Store::reload — a successful mutation above, an external addition or
+	// removal pulled in by it — can shift or erase positions, and a stale combo
+	// then silently aliases rows to the wrong languages: the reviewed case wrote
+	// the follow-up edit into the neighbour's XML with no refusal at all. The
+	// resync rebuilds the rows from the actual store and re-selects by identity
+	// (the visible text of the current row); a vanished selection lands on the
+	// scratch row rather than on whichever neighbour inherited the position.
+	void resyncComboToStore()
+	{
+		const auto &store = NppUdl::Store::instance();
+		bool diverged = _combo->count() != store.count() + 1;
+		for (int i = 0; !diverged && i < store.count(); ++i)
+			if (_combo->itemText(i + 1) != store.at(i)->name)
+				diverged = true;
+		if (!diverged)
+			return;
+		const bool wasLoading = _loading;
+		_loading = true;
+		const int curRow = _combo->currentIndex();
+		const QString curText = curRow > 0 ? _combo->itemText(curRow) : QString();
+		_combo->clear();
+		_combo->addItem(QStringLiteral("User Defined Language"));
+		for (const auto &def : store.definitions())
+			_combo->addItem(def.name);
+		int row = 0;
+		if (!curText.isEmpty())
+		{
+			const int found = _combo->findText(curText, Qt::MatchFixedString);
+			if (found >= 0)
+				row = found;
+		}
+		_combo->setCurrentIndex(row);
+		_row = row;
+		_loading = wasLoading;
 	}
 
 	// One factory for every direct-storage box of the panel: the eight
@@ -1021,6 +1059,7 @@ private:
 		// the validations below rebuilds the combo from the reloaded store
 		// and the same position may then belong to a different language.
 		const QString targetName = row > 0 ? _combo->itemText(row) : QString();
+		const QString oldRowName = oldRow > 0 ? _combo->itemText(oldRow) : QString();
 		// Scratch values are not profile data, but they must survive a round trip
 		// through another language just like the original generic UDL selection.
 		// The round trip is validated like every other mutation: an
@@ -1049,21 +1088,33 @@ private:
 			_combo->setCurrentIndex(oldRow);
 			return;
 		}
+		// Positions mean nothing across the validation boundary: a successful
+		// commit reloads the store and pulls in external additions/removals,
+		// a discard rebuilds everything. The combo is resynced with the actual
+		// store first — so row N+1 is guaranteed to be definition N again —
+		// and only then is the click target resolved, strictly by identity.
+		resyncComboToStore();
+		int target = 0;
 		if (row > 0)
 		{
-			const int resolved = _combo->findText(targetName, Qt::MatchFixedString);
-			if (resolved < 0)
-				row = _combo->currentIndex(); // target gone externally — stay wherever the reload landed
-			else
-				row = resolved;
+			target = _combo->findText(targetName, Qt::MatchFixedString);
+			if (target < 0)
+			{
+				// The click target itself is gone externally. Falling back to
+				// any position would write the user's next edit into whichever
+				// language inherited it — the exact reviewed data loss. The
+				// safe consistent state is the row the user actually came
+				// from (now committed), or scratch when even that is gone.
+				target = oldRowName.isEmpty() ? 0 : _combo->findText(oldRowName, Qt::MatchFixedString);
+				if (target < 0)
+					target = 0;
+			}
 		}
-		if (row < 0 || row >= _combo->count())
-			row = 0;
-		_row = row;
-		if (_combo->currentIndex() != row)
+		_row = target;
+		if (_combo->currentIndex() != target)
 		{
 			QSignalBlocker blocker(_combo);
-			_combo->setCurrentIndex(row);
+			_combo->setCurrentIndex(target);
 		}
 		loadRow();
 	}

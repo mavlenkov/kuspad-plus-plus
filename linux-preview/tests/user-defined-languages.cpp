@@ -3600,6 +3600,124 @@ void indexedStage()
 		need(store.byName(QStringLiteral("Orbit QA")) && !store.byName(QStringLiteral("Alpha Other")), "round 18 restore failed");
 		std::puts("PASS UDL indexed: save-as after substitution aborts, nothing copied");
 	}
+
+	// Stage-104e shared helpers: the ordinary successful-write resync proof.
+	// Orbit QA is edited, a neighbour appears (or the target vanishes) in the
+	// same directory before the switch, and the follow-up edit must land in
+	// exactly the file the visible row owns.
+	const QByteArray alphaFileBytes = QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
+		"<NotepadPlus><UserLang name=\"Alpha Other\" ext=\"neighbor\" udlVersion=\"2.1\">"
+		"<Settings><Global caseIgnored=\"no\" /></Settings>"
+		"<KeywordLists><Keywords name=\"Keywords1\">neighborkw</Keywords></KeywordLists>"
+		"<Styles><WordsStyle name=\"DEFAULT\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" /></Styles></UserLang></NotepadPlus>\n");
+	const auto writeFileBytesE = [](const QString &path, const QByteArray &bytes) {
+		QFile file(path);
+		need(file.open(QIODevice::WriteOnly), "104e external write failed");
+		file.write(bytes);
+		file.close();
+	};
+	const auto extOf = [&](const QString &path) {
+		const QString xml = QString::fromUtf8(fileBytes(path));
+		const int pos = xml.indexOf(QStringLiteral("ext=\""));
+		if (pos < 0)
+			return QString();
+		const int end = xml.indexOf(u'\"', pos + 5);
+		return xml.mid(pos + 5, end - pos - 5);
+	};
+
+	// Round 19 — stage-104d reviewer minimal case: edit Orbit QA, externally
+	// add aaa.xml before switching to Zeta. The successful commit reloads the
+	// store; the panel must resync so the visible row and the field content
+	// are the same language again, and the follow-up edit writes zeta.xml —
+	// never orbit.xml.
+	{
+		const auto *ofixture = store.byName(QStringLiteral("Orbit QA"));
+		const auto *zfixture = store.byName(QStringLiteral("Zeta"));
+		need(ofixture && zfixture, "104e fixtures missing");
+		const QString oxml = ofixture->sourcePath, zxml = zfixture->sourcePath;
+		const QByteArray oSeed = fileBytes(oxml), zSeed = fileBytes(zxml);
+		const QString alphaPath = QFileInfo(oxml).absolutePath() + QStringLiteral("/aaa.xml");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("Orbit QA"));
+		auto *extensions = dialog->findChild<QLineEdit *>(QStringLiteral("udlExtensions"));
+		need(extensions, "extensions box missing");
+		extensions->setText(QStringLiteral("orbitnew"));
+		settle();
+		writeFileBytesE(alphaPath, alphaFileBytes);
+		auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"));
+		need(combo, "language combo missing");
+		const int zetaRow = combo->findText(QStringLiteral("Zeta"));
+		need(zetaRow > 0, "Zeta row missing");
+		combo->setCurrentIndex(zetaRow);
+		settle(250);
+		need(combo->currentText() == QStringLiteral("Zeta"),
+			qPrintable(QStringLiteral("switch did not land on Zeta: [") + combo->currentText() + QStringLiteral("]")));
+		need(combo->count() == store.count() + 1, "combo/store count diverged after the successful-write reload");
+		need(extensions->text() == QStringLiteral("zeta"),
+			qPrintable(QStringLiteral("panel shows another language's fields under Zeta: [") + extensions->text() + QStringLiteral("]")));
+		need(extOf(oxml) == QStringLiteral("orbitnew"), "the committed orbit edit did not reach orbit.xml");
+		extensions->setText(QStringLiteral("zetanew"));
+		settle();
+		clickClose(dialog);
+		need(extOf(zxml) == QStringLiteral("zetanew"),
+			qPrintable(QStringLiteral("follow-up edit did not write zeta.xml: ext=") + extOf(zxml)));
+		need(extOf(oxml) == QStringLiteral("orbitnew"),
+			qPrintable(QStringLiteral("follow-up edit wrote the neighbour's XML: orbit ext=") + extOf(oxml)));
+		need(fileBytes(alphaPath) == alphaFileBytes, "externally added neighbour file rewritten");
+		writeFileBytesE(oxml, oSeed);
+		writeFileBytesE(zxml, zSeed);
+		QFile::remove(alphaPath);
+		store.reload();
+		need(store.byName(QStringLiteral("Orbit QA")) && store.byName(QStringLiteral("Zeta")) && !store.byName(QStringLiteral("Alpha Other")),
+			"round 19 restore failed");
+		std::puts("PASS UDL indexed: successful-write reload resyncs panel, follow-up writes the visible file");
+	}
+
+	// Round 20 — the vanish variant: zeta.xml is externally removed together
+	// with the neighbour addition before the switch. The click target no
+	// longer exists; the panel must land in a consistent state whose visible
+	// row owns the visible fields — and the follow-up edit may only ever
+	// write that visible language.
+	{
+		const auto *ofixture = store.byName(QStringLiteral("Orbit QA"));
+		const auto *zfixture = store.byName(QStringLiteral("Zeta"));
+		need(ofixture && zfixture, "104e fixtures missing");
+		const QString oxml = ofixture->sourcePath, zxml = zfixture->sourcePath;
+		const QByteArray oSeed = fileBytes(oxml), zSeed = fileBytes(zxml);
+		const QString alphaPath = QFileInfo(oxml).absolutePath() + QStringLiteral("/aaa.xml");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("Orbit QA"));
+		auto *extensions = dialog->findChild<QLineEdit *>(QStringLiteral("udlExtensions"));
+		need(extensions, "extensions box missing");
+		extensions->setText(QStringLiteral("orbitnew"));
+		settle();
+		writeFileBytesE(alphaPath, alphaFileBytes);
+		need(QFile::remove(zxml), "external zeta removal failed");
+		auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"));
+		const int zetaRow = combo->findText(QStringLiteral("Zeta"));
+		need(zetaRow > 0, "Zeta row missing");
+		combo->setCurrentIndex(zetaRow);
+		settle(250);
+		need(combo->currentText() != QStringLiteral("Zeta") || extensions->text() == QStringLiteral("zeta"),
+			"panel shows the vanished language name over foreign fields");
+		need(combo->currentText() == QStringLiteral("Orbit QA") && extensions->text() == QStringLiteral("orbitnew"),
+			qPrintable(QStringLiteral("fallback state inconsistent: [") + combo->currentText() + QStringLiteral("]/[") + extensions->text() + QStringLiteral("]")));
+		need(combo->count() == store.count() + 1, "combo/store count diverged after the vanish reload");
+		extensions->setText(QStringLiteral("zetanew"));
+		settle();
+		clickClose(dialog);
+		need(extOf(oxml) == QStringLiteral("zetanew"),
+			qPrintable(QStringLiteral("follow-up edit did not write the visible orbit row: ext=") + extOf(oxml)));
+		need(!QFileInfo::exists(zxml), "vanished zeta.xml resurrected by the follow-up edit");
+		need(fileBytes(alphaPath) == alphaFileBytes, "externally added neighbour file rewritten");
+		writeFileBytesE(oxml, oSeed);
+		writeFileBytesE(zxml, zSeed);
+		QFile::remove(alphaPath);
+		store.reload();
+		need(store.byName(QStringLiteral("Orbit QA")) && store.byName(QStringLiteral("Zeta")) && !store.byName(QStringLiteral("Alpha Other")),
+			"round 20 restore failed");
+		std::puts("PASS UDL indexed: vanished switch target falls back consistent, no foreign write");
+	}
 	finish(editor);
 }
 
