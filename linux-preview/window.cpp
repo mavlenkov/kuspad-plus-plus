@@ -2020,7 +2020,7 @@ private:
 	bool confirmOverwrite(const QString &path);
 	void collectSessionFile(NppSession::Document &session, bool forWriteback = false) const;
 	NppSession::File sessionFileInfo(DocumentPage *page) const;
-	void applySessionFile(DocumentPage *page, const NppSession::File &entry);
+	void applySessionFile(DocumentPage *page, const NppSession::File &entry, int snapshotLanguage = 0);
 };
 
 namespace {
@@ -2883,10 +2883,19 @@ NppSession::File PreviewWindow::sessionFileInfo(DocumentPage *page) const
 	return file;
 }
 
-void PreviewWindow::applySessionFile(DocumentPage *page, const NppSession::File &file)
+void PreviewWindow::applySessionFile(DocumentPage *page, const NppSession::File &file, int snapshotLanguage)
 {
 	if (const int id = Languages::fromSessionName(file.lang))
-		setDocumentLanguage(page, id);
+	{
+		// The numeric id of an own-snapshot entry makes the type of a built-in
+		// language unambiguous, and built-in ids are stable: the caption may
+		// correct a drifting positional user-language slot, but it must never
+		// substitute a known built-in — in particular not by a user language
+		// that happens to carry its caption in another interface language.
+		const bool substitution = snapshotLanguage != 0 && !NppUdl::isCommand(snapshotLanguage) && NppUdl::isCommand(id);
+		if (!substitution)
+			setDocumentLanguage(page, id);
+	}
 	if (page->doc->unavailable)
 	{
 		page->deferredView = file;
@@ -3139,20 +3148,24 @@ bool PreviewWindow::startSession(bool bypass, bool demo, bool monitorOnOpen)
 						_restoreIncomplete = true;
 						continue;
 					}
-					applySessionFile(page, entry);
+					applySessionFile(page, entry, entry.language);
 					if (entry.manualLanguage && !entry.lang.isEmpty())
 					{
-						// The caption is the final word on the restored language — it
-						// corrects the numeric id whenever the collection drifted, and it
-						// alone decides whether a real menu language survived: a colliding
-						// named entry shadowed by the generic caption is downgraded to plain
-						// text by applySessionFile, so the manual flag of its numeric
-						// application must not keep blocking the Save As re-detection (same
-						// rule as the session-file import below). A caption resolving to
-						// nothing leaves the numeric restore standing, flag included.
-						const int resolved = Languages::fromSessionName(entry.lang);
-						if (resolved)
-							page->doc->manualLanguage = entry.lang != NppUiLanguage::commandCaption(IDM_LANG_USER);
+						// The caption is the final word on the restored language of a
+						// built-in entry — a colliding named entry shadowed by the
+						// generic caption is downgraded to plain text, so the manual
+						// flag of its numeric application must not keep blocking the
+						// Save As re-detection (same rule as the session-file import
+						// below). Positional user-language entries are already the
+						// final word of addDocument itself: their number is void
+						// evidence across definition changes and the exact caption
+						// decided there whether anything survived at all.
+						if (!NppUdl::isCommand(entry.language))
+						{
+							const int resolved = Languages::fromSessionName(entry.lang);
+							if (resolved)
+								page->doc->manualLanguage = entry.lang != NppUiLanguage::commandCaption(IDM_LANG_USER);
+						}
 					}
 					tabs->setPinned(page, entry.tabPinned);
 					if (i == view.activeIndex)
@@ -4488,9 +4501,34 @@ bool PreviewWindow::addDocument(Source source, const QString &path, DocumentPage
 			// like a never-customized document (Buffer.cpp:358 of the original
 			// re-detects whenever the language was not set from the menu; the
 			// original never even persists that flag across a restart).
-			const int restoredLanguage = entry->language == IDM_LANG_USER ? IDM_LANG_TEXT : entry->language;
-			if (page->setLanguage(restoredLanguage))
-				page->doc->manualLanguage = restoredLanguage == entry->language;
+			if (NppUdl::isCommand(entry->language))
+			{
+				// Named user-language command ids are positional — the index
+				// inside the collection at capture time — so the number is
+				// void evidence the moment the definitions change: deleting or
+				// renaming an earlier language shifts every later one onto a
+				// FOREIGN id (the .435 acceptance lost a document language to
+				// exactly that), and a merely moved language must keep its
+				// pick by exact name instead. The caption alone decides: the
+				// exactly cased user language wherever it now sits, a built-in
+				// shadowing the colliding caption, plain text through the
+				// generic exception — and when nothing resolves the language
+				// is gone: plain text WITHOUT the manual flag, so the next
+				// Save As re-detects by extension like a never-customized
+				// document, never the foreign numeric id.
+				const int resolved = Languages::fromSessionName(entry->lang);
+				const int restoredLanguage = resolved ? resolved : IDM_LANG_TEXT;
+				if (page->setLanguage(restoredLanguage))
+					page->doc->manualLanguage = resolved != 0 && resolved != IDM_LANG_TEXT;
+			}
+			else
+			{
+				// Built-in command ids are stable across restarts, so the
+				// numeric restore of a known built-in needs no caption at all.
+				const int restoredLanguage = entry->language == IDM_LANG_USER ? IDM_LANG_TEXT : entry->language;
+				if (page->setLanguage(restoredLanguage))
+					page->doc->manualLanguage = restoredLanguage == entry->language;
+			}
 		}
 	}
 	auto *attached = attachPage(std::move(page), _tabs);

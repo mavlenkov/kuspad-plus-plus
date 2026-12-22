@@ -1471,6 +1471,187 @@ void genericSaveAsRestartStage()
 	finish(nullptr);
 }
 
+// --- Positional drift of a named user language across restarts (.435) ---
+// The numeric user-language command is the index inside the collection at
+// capture time, so any definition change shifts it: restoration must follow
+// the exact name wherever it moved, downgrade to plain text WITHOUT the
+// manual flag when the name is gone or changed case — never the foreign
+// numeric occupier — and let a colliding CURRENT menu caption win for
+// built-ins only, exactly like the menu walk of the original.
+
+QAction *namedUdlAction(QMainWindow &window, const QString &name)
+{
+	for (auto *action : window.findChildren<QAction *>())
+		if (action->text() == name && action->data().toInt() > IDM_LANG_USER && action->data().toInt() < 46210)
+			return action;
+	return nullptr;
+}
+
+int checkedUdlCommand(QMainWindow &window)
+{
+	for (auto *action : window.findChildren<QAction *>())
+		if (action->data().toInt() > IDM_LANG_USER && action->data().toInt() < 46210 && action->isChecked())
+			return action->data().toInt();
+	return 0;
+}
+
+ScintillaEditBase *driftEditor(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	if (!tabs)
+		return nullptr;
+	for (int i = 0; i < tabs->count(); ++i)
+	{
+		auto *view = qobject_cast<ScintillaEditBase *>(tabs->widget(i));
+		if (view && bytes(*view).contains("drift-doc-body"))
+			return view;
+	}
+	return nullptr;
+}
+
+void driftWriteStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	const QString pick = QString::fromUtf8(qgetenv("PREVIEW_UDL_PICK").constData());
+	need(!pick.isEmpty(), "PREVIEW_UDL_PICK missing");
+	auto *editor = driftEditor(*window);
+	need(editor, "drift fixture not open");
+	auto *action = namedUdlAction(*window, pick);
+	need(action, "picked named user language missing from the menu");
+	action->trigger();
+	settle();
+	need(action->isChecked(), "named user language not applied to the drift fixture");
+	need(statusLanguage(*window) == pick, "status bar does not show the picked user language");
+	// A small dirty edit in one undoable step, then a clone into the other
+	// view: both must survive the restart byte-exact.
+	const auto length = editor->send(SCI_GETLENGTH);
+	editor->send(SCI_INSERTTEXT, length, reinterpret_cast<sptr_t>("+driftedit"));
+	settle();
+	need(bytes(*editor).contains("+driftedit"), "drift edit not inserted");
+	for (auto *candidate : window->findChildren<QAction *>())
+		if (candidate->data().toInt() == IDM_VIEW_CLONE_TO_ANOTHER_VIEW) { candidate->trigger(); break; }
+	settle(250);
+	// The positional evidence of this exact collection: the restart profiles
+	// compare which language later occupies the same numeric slot.
+	const QByteArray caseDir = qgetenv("PREVIEW_UDL_CASE");
+	need(!caseDir.isEmpty(), "PREVIEW_UDL_CASE missing");
+	QFile slot(QString::fromUtf8(caseDir) + QStringLiteral("/drift-slot.txt"));
+	need(slot.open(QIODevice::WriteOnly | QIODevice::Truncate), "cannot record the numeric slot");
+	slot.write(QByteArray::number(action->data().toInt()));
+	slot.close();
+	// No finish() here: finish undoes every edit, but this scenario needs the
+	// dirty bytes inside the exit-time snapshot.
+	qApp->quit();
+}
+
+void driftRestartStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	const QString expect = QString::fromUtf8(qgetenv("PREVIEW_UDL_EXPECT").constData());
+	const QString pick = QString::fromUtf8(qgetenv("PREVIEW_UDL_PICK").constData());
+	auto *editor = driftEditor(*window);
+	need(editor, "drift fixture not restored");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs, "tabs");
+	for (int i = 0; i < tabs->count(); ++i)
+		if (tabs->widget(i) == editor) { tabs->setCurrentIndex(i); break; }
+	settle();
+	// Edits, dirty state and the clone survive byte-exact whatever the
+	// language outcome is; the disk file is never touched by the snapshot.
+	need(bytes(*editor).contains("+driftedit"), "drift edit lost across the restart");
+	need(editor->send(SCI_GETMODIFY), "restored drift document is not dirty");
+	int cloneCount = 0;
+	for (auto *view : window->findChildren<ScintillaEditBase *>())
+		if (bytes(*view).contains("drift-doc-body"))
+			++cloneCount;
+	need(cloneCount >= 2, "clone of the drift fixture did not survive the restart");
+
+	const bool expectPlain = expect == QStringLiteral("orbit-plain") || expect == QStringLiteral("collide-plain");
+	const bool expectKept = expect == QStringLiteral("orbit-kept") || expect == QStringLiteral("orbit-moved") || expect == QStringLiteral("collide-survive");
+	need(expectPlain || expectKept, "unknown PREVIEW_UDL_EXPECT");
+
+	if (expectKept)
+	{
+		const QString name = expect == QStringLiteral("collide-survive") ? pick : QStringLiteral("Orbit QA");
+		auto *action = namedUdlAction(*window, name);
+		need(action, "surviving named user language missing after restart");
+		need(action->isChecked(), "named user language did not survive the restart");
+		need(statusLanguage(*window) == name, "status bar does not show the surviving user language");
+		if (expect == QStringLiteral("orbit-moved"))
+		{
+			// The move is real only when the recorded numeric slot now carries
+			// a DIFFERENT language — a positional restore would have assigned
+			// that foreign id, the exact-name restore must not.
+			QFile slot(QString::fromUtf8(qgetenv("PREVIEW_UDL_CASE").constData()) + QStringLiteral("/drift-slot.txt"));
+			need(slot.open(QIODevice::ReadOnly), "numeric slot record missing");
+			const int recorded = slot.readAll().trimmed().toInt();
+			auto *occupier = udlCommandAction(*window, recorded);
+			need(occupier && occupier->text() != QStringLiteral("Orbit QA"), "move did not shift the numeric slot — proof vacuous");
+			need(action->data().toInt() != recorded, "surviving language still sits at the old numeric slot — move did not happen");
+		}
+		std::puts("PASS drift restart keeps the exact named user language");
+	}
+	else
+	{
+		need(checkedUdlCommand(*window) == 0, "a user language is checked on the downgraded document");
+		need(statusLanguage(*window) == Languages::description(IDM_LANG_TEXT), "downgraded drift document is not plain text");
+		if (expect == QStringLiteral("orbit-plain"))
+		{
+			// The trap is real: some FOREIGN language now occupies the numeric
+			// slot of the capture — positional restore would have assigned it.
+			QFile slot(QString::fromUtf8(qgetenv("PREVIEW_UDL_CASE").constData()) + QStringLiteral("/drift-slot.txt"));
+			need(slot.open(QIODevice::ReadOnly), "numeric slot record missing");
+			const int recorded = slot.readAll().trimmed().toInt();
+			auto *occupier = udlCommandAction(*window, recorded);
+			need(occupier && occupier->text() != QStringLiteral("Orbit QA"), "no foreign occupier at the vacated slot — proof vacuous");
+			need(!occupier->isChecked(), "foreign numeric occupier wrongly assigned to the document");
+		}
+		// The manual flag must be gone with the language: the real Save As
+		// re-detects by the new extension like a never-customized document.
+		saveAsTo(*window, QStringLiteral("drift-renamed.cpp"));
+		settle(250);
+		auto *cppAction = udlCommandAction(*window, IDM_LANG_CPP);
+		need(cppAction && cppAction->isChecked(), "save-as did not re-detect C++ after the downgrade");
+		std::puts("PASS drift restart downgrades the lost user language to plain text");
+	}
+	// The restored content is the snapshot, not user typing of this session:
+	// like the original, undo must not eat the restored bytes.
+	need(!editor->send(SCI_CANUNDO), "restored snapshot bytes are undoable away");
+	finish(nullptr);
+}
+
+// Import of an original-format XML session (-openSession): no linux typing
+// at all, only the caption — exact named user languages restore by name, and
+// a user language carrying the plain-text caption of the OTHER interface
+// language is never downgraded by the cross-localization fallback tables.
+void driftImportStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *editor = driftEditor(*window);
+	need(editor, "imported drift fixture not open");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs, "tabs");
+	for (int i = 0; i < tabs->count(); ++i)
+		if (tabs->widget(i) == editor) { tabs->setCurrentIndex(i); break; }
+	settle();
+	auto *orbit = namedUdlAction(*window, QStringLiteral("Orbit QA"));
+	need(orbit, "Orbit QA missing after the import");
+	need(orbit->isChecked(), "exact named user language not restored by the imported caption");
+	int collideEditors = 0;
+	ScintillaEditBase *collideView = nullptr;
+	for (auto *view : window->findChildren<ScintillaEditBase *>())
+		if (bytes(*view).contains("drift-collide-body")) { ++collideEditors; collideView = view; }
+	need(collideEditors == 1 && collideView, "imported colliding fixture missing");
+	for (int i = 0; i < tabs->count(); ++i)
+		if (tabs->widget(i) == collideView) { tabs->setCurrentIndex(i); break; }
+	settle();
+	const QString collision = QStringLiteral("Обычный Текст");
+	auto *colliding = namedUdlAction(*window, collision);
+	need(colliding, "colliding user language missing after the import");
+	need(colliding->isChecked(), "foreign-caption user language wrongly downgraded at the import");
+	need(statusLanguage(*window) == collision, "status bar does not show the imported colliding language");
+	std::puts("PASS original-format session import restores exact named user languages");
+	finish(nullptr);
+}
+
 void stage()
 {
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
@@ -1492,6 +1673,9 @@ void stage()
 	else if (mode == "generic-collision-restart") genericCollisionRestartStage();
 	else if (mode == "generic-saveas") genericSaveAsStage();
 	else if (mode == "generic-saveas-restart") genericSaveAsRestartStage();
+	else if (mode == "drift-write") driftWriteStage();
+	else if (mode == "drift-restart") driftRestartStage();
+	else if (mode == "drift-import") driftImportStage();
 	else lexerStage();
 }
 void schedule() { QTimer::singleShot(500, [] { stage(); }); }

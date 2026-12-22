@@ -2197,6 +2197,102 @@ PYCOLLIDE
         "$preview/work/kuspad-plus-plus" saveas-plain.txt saveas-control.txt
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/saveascfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=generic-saveas-restart \
         "$preview/work/kuspad-plus-plus"
+    # Positional drift of a named user language across restarts (the .435
+    # acceptance): the numeric command is the collection index at capture
+    # time, so deletion, case-change or a mere move of definitions must never
+    # assign the foreign numeric occupier — the exact name decides, a lost
+    # name downgrades to plain text and releases the manual flag for the Save
+    # As re-detection, while colliding captions follow the current-menu
+    # priority of the original. Real restarts in both interface languages,
+    # with dirty edits, a clone and byte-exact disk files.
+    printf 'drift-doc-body plain text\n' > drift-doc.txt
+    sha256sum drift-doc.txt > drift-doc.sha
+    seed_drift_collection() {
+        mkdir -p "$1/kuspad-plus-plus/userDefineLangs"
+        python3 - "$1/kuspad-plus-plus/userDefineLangs" <<'PYDRIFT'
+import sys
+from pathlib import Path
+folder = Path(sys.argv[1])
+def udl(name, ext):
+    return ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+            '<NotepadPlus><UserLang name="%s" ext="%s" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings>'
+            '<KeywordLists><Keywords name="Keywords1">driftkeyword</Keywords></KeywordLists><Styles /></UserLang></NotepadPlus>\n' % (name, ext))
+(folder / 'aaa-before.xml').write_text(udl('AlphaBefore', 'abfr'), encoding='utf-8')
+(folder / 'orbit-qa.xml').write_text(udl('Orbit QA', 'oqa'), encoding='utf-8')
+(folder / 'zzz-after.xml').write_text(udl('ZuluAfter', 'zaf'), encoding='utf-8')
+(folder / 'collide-en.xml').write_text(udl('None (Normal Text)', 'nnt'), encoding='utf-8')
+(folder / 'collide-ru.xml').write_text(udl('Обычный Текст', 'obt'), encoding='utf-8')
+PYDRIFT
+    }
+    drift_write() { # cfg ui-language pick
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$1" NPP_UI_LANGUAGE="$2" PREVIEW_UDL_MODE=drift-write PREVIEW_UDL_PICK="$3" PREVIEW_UDL_CASE="$case_dir" \
+            "$preview/work/kuspad-plus-plus" drift-doc.txt
+    }
+    drift_restart() { # cfg ui-language expect pick
+        # The downgrade proof saves under a fixed new name: scenarios share this
+        # case directory, so the previous proof output must not trigger the
+        # overwrite confirmation of the real Save As dialog.
+        rm -f drift-renamed.cpp
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$1" NPP_UI_LANGUAGE="$2" PREVIEW_UDL_MODE=drift-restart PREVIEW_UDL_EXPECT="$3" PREVIEW_UDL_PICK="${4:-Orbit QA}" PREVIEW_UDL_CASE="$case_dir" \
+            "$preview/work/kuspad-plus-plus"
+    }
+    # 1. The definition is gone entirely: plain text, no foreign id.
+    seed_drift_collection "$case_dir/driftcfg-deleted"
+    drift_write "$case_dir/driftcfg-deleted" english "Orbit QA" || { echo "FAIL drift write (deleted)" >&2; exit 1; }
+    rm "$case_dir/driftcfg-deleted/kuspad-plus-plus/userDefineLangs/orbit-qa.xml"
+    drift_restart "$case_dir/driftcfg-deleted" english orbit-plain || { echo "FAIL drift restart (deleted)" >&2; exit 1; }
+    # 2. Only the letter case of the name changed: still a foreign language.
+    seed_drift_collection "$case_dir/driftcfg-cased"
+    drift_write "$case_dir/driftcfg-cased" english "Orbit QA" || { echo "FAIL drift write (cased)" >&2; exit 1; }
+    sed -i 's/name="Orbit QA"/name="orbit qa"/' "$case_dir/driftcfg-cased/kuspad-plus-plus/userDefineLangs/orbit-qa.xml"
+    drift_restart "$case_dir/driftcfg-cased" english orbit-plain || { echo "FAIL drift restart (cased)" >&2; exit 1; }
+    # 3. The definition merely moved inside the collection: exact-name keep.
+    seed_drift_collection "$case_dir/driftcfg-moved"
+    drift_write "$case_dir/driftcfg-moved" english "Orbit QA" || { echo "FAIL drift write (moved)" >&2; exit 1; }
+    rm "$case_dir/driftcfg-moved/kuspad-plus-plus/userDefineLangs/aaa-before.xml"
+    drift_restart "$case_dir/driftcfg-moved" english orbit-moved || { echo "FAIL drift restart (moved)" >&2; exit 1; }
+    # 4. XML session files of the original format carry no linux typing at
+    # all — the caption alone decides on the -openSession import path: the
+    # exact named user language restores by name, and a user language
+    # carrying the plain-text caption of the OTHER interface language is not
+    # downgraded by the cross-localization fallback tables either.
+    printf 'drift-collide-body plain text\n' > drift-collide.txt
+    seed_drift_collection "$case_dir/driftcfg-legacy"
+    python3 - "$case_dir" <<'PYLEGACY'
+import sys
+from pathlib import Path
+case = sys.argv[1]
+entry = ('<File firstVisibleLine="0" xOffset="0" scrollWidth="1" startPos="0" endPos="0" selMode="0" offset="0" wrapCount="1" '
+         'lang="%s" encoding="-1" userReadOnly="no" filename="%s" backupFilePath="" tabPinned="no" RTL="no" wordWrap="no" tabColourId="-1"/>')
+body = ('<?xml version="1.0" encoding="UTF-8"?>\n<NotepadPlus>\n    <Session activeView="0">\n        <mainView activeIndex="0">\n            '
+        + entry % ('Orbit QA', case + '/drift-doc.txt') + '\n            '
+        + entry % ('Обычный Текст', case + '/drift-collide.txt')
+        + '\n        </mainView>\n        <subView activeIndex="0"/>\n    </Session>\n</NotepadPlus>\n')
+Path(case, 'legacy-session.xml').write_text(body, encoding='utf-8')
+PYLEGACY
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/driftcfg-legacy" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=drift-import PREVIEW_UDL_CASE="$case_dir" \
+        "$preview/work/kuspad-plus-plus" -nosession -openSession legacy-session.xml || { echo "FAIL drift legacy import" >&2; exit 1; }
+    # 5. Written under English, restored under Russian: the exact name is
+    # localization-independent.
+    seed_drift_collection "$case_dir/driftcfg-locale"
+    drift_write "$case_dir/driftcfg-locale" english "Orbit QA" || { echo "FAIL drift write (locale)" >&2; exit 1; }
+    drift_restart "$case_dir/driftcfg-locale" russian orbit-kept || { echo "FAIL drift restart (locale)" >&2; exit 1; }
+    # 6/7. A user language carrying the PLAIN-TEXT caption of the OTHER
+    # interface language is no current menu item — it survives, never
+    # downgraded by the cross-localization fallback tables.
+    seed_drift_collection "$case_dir/driftcfg-collide-ru"
+    drift_write "$case_dir/driftcfg-collide-ru" english "Обычный Текст" || { echo "FAIL drift write (collide-ru)" >&2; exit 1; }
+    drift_restart "$case_dir/driftcfg-collide-ru" english collide-survive "Обычный Текст" || { echo "FAIL drift restart (collide-ru)" >&2; exit 1; }
+    seed_drift_collection "$case_dir/driftcfg-collide-en"
+    drift_write "$case_dir/driftcfg-collide-en" russian "None (Normal Text)" || { echo "FAIL drift write (collide-en)" >&2; exit 1; }
+    drift_restart "$case_dir/driftcfg-collide-en" russian collide-survive "None (Normal Text)" || { echo "FAIL drift restart (collide-en)" >&2; exit 1; }
+    # 8. The same caption under its OWN interface language collides with the
+    # current menu: the built-in wins, exactly like the original menu walk.
+    seed_drift_collection "$case_dir/driftcfg-collide-current"
+    drift_write "$case_dir/driftcfg-collide-current" english "None (Normal Text)" || { echo "FAIL drift write (collide-current)" >&2; exit 1; }
+    drift_restart "$case_dir/driftcfg-collide-current" english collide-plain "None (Normal Text)" || { echo "FAIL drift restart (collide-current)" >&2; exit 1; }
+    # The snapshot backup never touches the disk file behind the document.
+    sha256sum -c drift-doc.sha || { echo "FAIL drift fixture file changed on disk" >&2; exit 1; }
     # Two simultaneous editor processes sharing one profile. A holds an open
     # dirty dialog, B commits first; A must get a freshness refusal without
     # erasing B's accepted edit or exposing neither input nor foreign bytes.

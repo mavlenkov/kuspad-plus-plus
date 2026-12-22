@@ -220,28 +220,40 @@ inline QString internalName(int command)
 	return language ? QString::fromUtf8(language->name) : QString();
 }
 
+// The live-menu comparison of getLangFromMenuName (Notepad_plus.cpp:7373-7392):
+// the captions of the CURRENT interface language in id order, built-ins first.
+// lstrcmp there is case-sensitive, and so is this walk.
+inline int currentMenuCommand(const QString &name)
+{
+	for (const int command : commands())
+		if (NppUiLanguage::commandCaption(command) == name)
+			return command;
+	return 0;
+}
+
 inline int fromSessionName(const QString &name)
 {
-	// getLangFromMenuName of the original (Notepad_plus.cpp:7369-7392) walks
-	// the live menu captions of the CURRENT interface language in id order —
-	// the built-ins and the generic item first, the named user languages only
-	// when nothing up to IDM_LANG_USER matched. A stored language literally
-	// carrying the generic caption of the running localization therefore
-	// loses the comparison to the generic item itself, and the caption of
-	// another interface language is not a caption of this menu at all.
+	// Priority of the original menu walk, then the port's compatibility
+	// additions strictly after it: (1) the generic caption of the running
+	// localization denotes no restorable language (NppIO.cpp:2586 — the
+	// unnamed definition is dialog state); (2) the captions of the CURRENT
+	// menu win every comparison, so a user language colliding with one of
+	// them is shadowed by the built-in exactly like in the original;
+	// (3) only when no current caption matches does an exactly cased named
+	// user language resolve — localization-independent by construction;
+	// (4) the cross-localization fallback table is mere compatibility for
+	// sessions written under another interface language and must never
+	// hijack a named user language that is still present.
 	if (name == NppUiLanguage::commandCaption(IDM_LANG_USER))
-		// NppIO.cpp:2586 of the original: a session entry naming the generic
-		// User-Defined item is restored as plain text — the unnamed definition
-		// is dialog state and is never resurrected as a document language.
 		return IDM_LANG_TEXT;
+	if (const int current = currentMenuCommand(name))
+		return current;
+	if (const int udl = NppUdl::Store::instance().commandForName(name, Qt::CaseSensitive))
+		return udl;
 	const auto utf8 = name.toUtf8();
 	for (const auto &entry : Detail::sessionNames)
 		if (utf8 == entry.pattern)
 			return entry.command;
-	// lstrcmp of the original menu walk is case-sensitive: a differently
-	// cased user language name is not the caption of any menu item.
-	if (const int udl = NppUdl::Store::instance().commandForName(name, Qt::CaseSensitive))
-		return udl;
 	return 0;
 }
 
