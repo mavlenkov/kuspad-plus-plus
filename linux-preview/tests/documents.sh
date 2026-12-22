@@ -2161,6 +2161,23 @@ mg = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
       '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
       '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
 (cfg / "mergeCase.xml").write_text(mg, encoding="utf-8")
+# Stage-101b fixture: ShiftCase probes separator-origin tracking — a lone CR
+# in Keywords1 (A&#13;B), a long Keywords2 with inherited U+2029/CR/CRLF/LF
+# breaks deep in the middle and marker words at both ends.
+longmid = (' '.join('word%d' % i for i in range(2000)))
+longbody = 'HEAD\u2029' + longmid + '&#13;' + longmid + '&#13;\n' + longmid + '\nTAIL'
+skw = ('<Keywords name="Keywords1">A&#13;B</Keywords>'
+       '<Keywords name="Keywords2">' + longbody + '</Keywords>'
+       '<Keywords name="Keywords3"></Keywords><Keywords name="Keywords4"></Keywords>'
+       '<Keywords name="Keywords5"></Keywords><Keywords name="Keywords6"></Keywords>'
+       '<Keywords name="Keywords7"></Keywords><Keywords name="Keywords8"></Keywords>')
+sc = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+      '<NotepadPlus><UserLang name="ShiftCase" ext="shc" udlVersion="2.1">'
+      '<Settings><Global caseIgnored="no" /></Settings>'
+      '<KeywordLists>' + skw + '</KeywordLists>'
+      '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
+      '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
+(cfg / "shiftCase.xml").write_text(sc, encoding="utf-8")
 PYRETAIN
     printf 'token0000 x token4199 Финал\n' > sample.rtc
     for run in english russian; do
@@ -2185,6 +2202,7 @@ PYRETAIN
         mkdir -p "$gcfg"
         cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$gcfg/"
         cp "$case_dir/retainxml/mergeCase.xml" "$gcfg/kuspad-plus-plus/userDefineLangs/mergeCase.xml"
+        cp "$case_dir/retainxml/shiftCase.xml" "$gcfg/kuspad-plus-plus/userDefineLangs/shiftCase.xml"
         timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$gcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=merge \
             "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
     done

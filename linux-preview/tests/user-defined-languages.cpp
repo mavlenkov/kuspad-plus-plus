@@ -2107,6 +2107,154 @@ void mergeStage()
 	clickClose(dialog);
 	need(fileBytes(xmlPath) == xmlBeforeUndo, "fully undone edit rewrote the XML — phantom modification");
 	std::puts("PASS UDL merge: reproducible no-op after Ctrl+Z never rewrites the XML");
+
+	// Round 4 (stage-101b): Enter typed right before the paragraph after a
+	// lone inherited CR. The naive serialization CR+LF would be read back as
+	// a single CRLF pair and eat the empty line; the writer must break the
+	// adjacency so two visible breaks survive the XML round trip.
+	{
+		const auto *shift = store.byName(QStringLiteral("ShiftCase"));
+		need(shift, "ShiftCase fixture missing");
+		need(shift->keywords[SCE_USER_KWLIST_KEYWORDS1] == QStringLiteral("A\rB"), "ShiftCase keywords1 — proof vacuous");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("ShiftCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(1);
+		settle();
+		auto *sk1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+		sk1->setFocus();
+		auto cursor = sk1->textCursor();
+		cursor.setPosition(2); // before B — internal: A, break, B
+		sk1->setTextCursor(cursor);
+		QTest::keyClick(sk1, Qt::Key_Return);
+		settle();
+		clickClose(dialog);
+		const auto *after4 = store.byName(QStringLiteral("ShiftCase"));
+		const QString got4 = after4->keywords[SCE_USER_KWLIST_KEYWORDS1];
+		need(got4 == QStringLiteral("A\r\r\nB"), qPrintable(QStringLiteral("CR+LF adjacency not broken: ") + got4));
+		// The file must contain two carriage-return references so a fresh
+		// parse keeps the empty line — prove the reload through the panel:
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("ShiftCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(1);
+		settle();
+		auto *reload1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+		need(keywordInternalProbe(reload1).split(QChar(0x2029)).size() == 3, "empty line eaten by XML round trip");
+		clickClose(dialog);
+		std::puts("PASS UDL merge: Enter after lone CR survives the XML round trip as two breaks");
+	}
+
+	// Round 5 (stage-101b): deleting an inherited CR break and undoing the
+	// deletion restores the exact CR; redo drops it again — through the XML.
+	{
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("MergeCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(1);
+		settle();
+		auto *mk4 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS4));
+		mk4->setFocus();
+		const QString internal5 = keywordInternalProbe(mk4);
+		int posE = internal5.indexOf(u'E');
+		need(posE > 0, "fixture letter E missing");
+		auto cursor = mk4->textCursor();
+		cursor.setPosition(posE); // start of E — backspace eats the CR break
+		mk4->setTextCursor(cursor);
+		QTest::keyClick(mk4, Qt::Key_Backspace);
+		settle();
+		QTest::keyClick(mk4, Qt::Key_Z, Qt::ControlModifier); // undo deletion
+		settle();
+		clickClose(dialog);
+		const auto *after5 = store.byName(QStringLiteral("MergeCase"));
+		need(after5->keywords[SCE_USER_KWLIST_KEYWORDS4] == original, qPrintable(QStringLiteral("undo of CR deletion did not restore CR: ") + after5->keywords[SCE_USER_KWLIST_KEYWORDS4]));
+		// Now redo the same deletion for real and drop the break entirely.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("MergeCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(1);
+		settle();
+		mk4 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS4));
+		mk4->setFocus();
+		cursor = mk4->textCursor();
+		cursor.setPosition(keywordInternalProbe(mk4).indexOf(u'E'));
+		mk4->setTextCursor(cursor);
+		QTest::keyClick(mk4, Qt::Key_Backspace);
+		settle();
+		QTest::keyClick(mk4, Qt::Key_Z, Qt::ControlModifier);
+		settle();
+		QTest::keyClick(mk4, Qt::Key_Y, Qt::ControlModifier);
+		settle();
+		clickClose(dialog);
+		const auto *after5b = store.byName(QStringLiteral("MergeCase"));
+		QString dropped = original;
+		dropped.remove(u'\r');
+		need(after5b->keywords[SCE_USER_KWLIST_KEYWORDS4] == dropped, qPrintable(QStringLiteral("redo of CR deletion wrong: ") + after5b->keywords[SCE_USER_KWLIST_KEYWORDS4]));
+		std::puts("PASS UDL merge: undo restores the exact CR, redo drops it — separator origin survives undo history");
+	}
+
+	// Round 6 (stage-101b): the shifted-break trap — delete an inherited
+	// break, type a new one elsewhere; the new break must stay plain LF and
+	// never inherit the buried CR bytes.
+	{
+		// keywords4 currently has no break between D and E after round 5.
+		// Use ShiftCase keywords1, now A<CR><CRLF>B — pick the visible text
+		// and rework it: simpler, deterministic target — keywords5 of
+		// MergeCase, still the pristine original.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("MergeCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(1);
+		settle();
+		auto *mk5 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS5));
+		mk5->setFocus();
+		auto cursor = mk5->textCursor();
+		cursor.setPosition(keywordInternalProbe(mk5).indexOf(u'E'));
+		mk5->setTextCursor(cursor);
+		QTest::keyClick(mk5, Qt::Key_Backspace); // delete the inherited CR break
+		settle();
+		QTest::keyClick(mk5, Qt::Key_End, Qt::ControlModifier);
+		QTest::keyClick(mk5, Qt::Key_Return); // new break at the far end
+		settle();
+		clickClose(dialog);
+		const auto *after6 = store.byName(QStringLiteral("MergeCase"));
+		QString want6 = original;
+		want6.remove(u'\r');
+		want6 += u'\n';
+		need(after6->keywords[SCE_USER_KWLIST_KEYWORDS5] == want6, qPrintable(QStringLiteral("shifted break inherited CR bytes: ") + after6->keywords[SCE_USER_KWLIST_KEYWORDS5]));
+		std::puts("PASS UDL merge: relocated break stays plain LF — no inheritance of the buried CR");
+	}
+
+	// Round 7 (stage-101b): two edits at the far ends of a very long list —
+	// far beyond any alignment budget — must not destroy the inherited
+	// separators deep in the untouched middle.
+	{
+		const auto *shift = store.byName(QStringLiteral("ShiftCase"));
+		const QString longOrig = shift->keywords[SCE_USER_KWLIST_KEYWORDS2];
+		need(longOrig.size() > 20000 && longOrig.contains(QChar(0x2029)) && longOrig.contains(QStringLiteral("\r\n")) && longOrig.count(u'\r') >= 2, "long fixture — proof vacuous");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("ShiftCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(1);
+		settle();
+		auto *sk2 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS2));
+		sk2->setFocus();
+		auto cursor = sk2->textCursor();
+		cursor.setPosition(0);
+		sk2->setTextCursor(cursor);
+		QTest::keyClicks(sk2, QStringLiteral("X"));
+		settle();
+		QTest::keyClick(sk2, Qt::Key_End, Qt::ControlModifier);
+		QTest::keyClicks(sk2, QStringLiteral("Y"));
+		settle();
+		clickClose(dialog);
+		const auto *after7 = store.byName(QStringLiteral("ShiftCase"));
+		QString want7 = longOrig;
+		want7.prepend(u'X');
+		want7 += u'Y';
+		need(after7->keywords[SCE_USER_KWLIST_KEYWORDS2] == want7, "far-end edits corrupted middle separators of a long list");
+		std::puts("PASS UDL merge: far-end edits in a long list keep every middle separator byte-exact");
+	}
 	finish(editor);
 }
 

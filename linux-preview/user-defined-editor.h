@@ -59,26 +59,13 @@ static QLineEdit *uncappedLineEdit(QWidget *parent)
 // vertical scrollbar appears as needed and Tab moves to the next control
 // like in every Windows dialog instead of inserting a character. Undo/redo
 // are the native per-field stacks of QTextDocument.
-class UdlKeywordEdit final : public QPlainTextEdit
-{
-public:
-	explicit UdlKeywordEdit(QWidget *parent) : QPlainTextEdit(parent)
-	{
-		setTabChangesFocus(true);
-		setLineWrapMode(QPlainTextEdit::WidgetWidth);
-		setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-		setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-		setMinimumHeight(fontMetrics().lineSpacing() * 4 + 10);
-	}
-};
-
 // Exact internal text of the multiline document: blocks joined by the U+2029
 // paragraph separator. Unlike toPlainText() — which flattens NBSP to a plain
 // space and every separator to \n — the document itself keeps NBSP, U+2028,
 // supplementary characters and spaces byte-exact; only the four input line
 // breaks (\n, \r, \r\n and a literal U+2029) share the single internal
-// U+2029 representation. The merge below recovers which is which.
+// U+2029 representation. UdlKeywordEdit tracks which is which, per separator,
+// incrementally — no alignment pass ever runs.
 static QString keywordInternalText(const QPlainTextEdit *edit)
 {
 	QStringList parts;
@@ -87,115 +74,208 @@ static QString keywordInternalText(const QPlainTextEdit *edit)
 	return parts.join(QChar(0x2029));
 }
 
-// Exact per-position alignment of b against a: result[j] = i means b[j] is the
-// same character as a[i], -1 marks content without a counterpart. Common
-// prefix/suffix are matched positionally; the remaining middle — tiny for any
-// localized edit like typing, paste, deletion or an undo step — is aligned by
-// edit distance. A wholesale rewrite beyond the cell budget leaves the middle
-// unaligned: its separators count as freshly typed, never as inherited.
-static QVector<int> alignNormalizedText(const QString &a, const QString &b)
+class UdlKeywordEdit final : public QPlainTextEdit
 {
-	QVector<int> map(b.size(), -1);
-	int p = 0;
-	while (p < a.size() && p < b.size() && a[p] == b[p]) { map[p] = p; ++p; }
-	int s = 0;
-	while (s < a.size() - p && s < b.size() - p && a[a.size() - 1 - s] == b[b.size() - 1 - s])
-	{
-		map[b.size() - 1 - s] = a.size() - 1 - s;
-		++s;
-	}
-	const int la = a.size() - p - s, lb = b.size() - p - s;
-	if (!la || !lb || qint64(la + 1) * (lb + 1) > 4000000)
-		return map;
-	const int stride = lb + 1;
-	QVector<int> dist((la + 1) * stride);
-	const auto at = [&](int i, int j) -> int & { return dist[i * stride + j]; };
-	for (int i = 0; i <= la; ++i) at(i, 0) = i;
-	for (int j = 0; j <= lb; ++j) at(0, j) = j;
-	for (int i = 1; i <= la; ++i)
-		for (int j = 1; j <= lb; ++j)
-		{
-			const int cost = a[p + i - 1] == b[p + j - 1] ? 0 : 1;
-			at(i, j) = qMin(qMin(at(i - 1, j) + 1, at(i, j - 1) + 1), at(i - 1, j - 1) + cost);
-		}
-	// Traceback: exact matches win first — an inherited separator must align
-	// with its original counterpart whenever the optimum allows it — then
-	// insertions and deletions; substitutions are the last resort. Taking a
-	// substitution diagonal eagerly would compress the whole middle into
-	// replacements and never align anything, losing every inherited byte.
-	int i = la, j = lb;
-	while (i > 0 || j > 0)
-	{
-		if (i > 0 && j > 0 && a[p + i - 1] == b[p + j - 1] && at(i, j) == at(i - 1, j - 1))
-		{
-			map[p + j - 1] = p + i - 1;
-			--i; --j;
-		}
-		else if (i > 0 && at(i, j) == at(i - 1, j) + 1)
-			--i;
-		else if (j > 0 && at(i, j) == at(i, j - 1) + 1)
-			--j;
-		else
-		{
-			--i; --j;
-		}
-	}
-	return map;
-}
+public:
+	// Origin of one paragraph break inside the widget. NewLF is any break the
+	// user typed or pasted in this session; the Orig* kinds are the exact bytes
+	// the break had in the loaded dictionary string.
+	enum class SepKind : quint8 { NewLF, OrigLF, OrigCR, OrigCRLF, OrigU2029 };
 
-// Reconstruct the true dictionary string of an edited multiline field. The
-// panel keeps the loaded original as the authority: separators that survive
-// aligned in the widget are written back with their exact original bytes —
-// \r, \r\n and even a literal U+2029 entered the XML only as character
-// references and must not silently flatten to \n when the user appends,
-// pastes, deletes or undoes somewhere else in the field. Separators without
-// an aligned original counterpart are consciously typed or pasted line
-// breaks and become plain \n — never resurrected as former characters.
-// When every edit is undone the internal text equals the normalized original
-// exactly and the original is returned byte for byte, so a reproducible
-// no-op never rewrites the XML. All non-separator content — NBSP, U+2028,
-// supplementary planes, spaces, empty lines — needs no merge at all because
-// the document stores it faithfully.
-static QString mergeEditedKeywordText(const QString &original, const QString &internal)
-{
-	constexpr QChar sep(0x2029);
-	QString n0;
-	n0.reserve(original.size());
-	QHash<int, QString> originAt;
-	for (int i = 0; i < original.size(); ++i)
+	explicit UdlKeywordEdit(QWidget *parent) : QPlainTextEdit(parent)
 	{
-		const QChar c = original[i];
-		if (c == u'\r' || c == u'\n' || c == sep)
+		setTabChangesFocus(true);
+		setLineWrapMode(QPlainTextEdit::WidgetWidth);
+		setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+		setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+		setMinimumHeight(fontMetrics().lineSpacing() * 4 + 10);
+		connect(document(), &QTextDocument::contentsChange, this, &UdlKeywordEdit::trackChange);
+	}
+
+	// Load a dictionary string and adopt its exact separator origins. The
+	// normalized internal form is deterministic — \r\n, lone \r, \n and
+	// U+2029 each become one paragraph break — so the model can be built
+	// positionally once and then carried incrementally.
+	void loadExactText(const QString &original)
+	{
+		_tracking = false;
+		setPlainText(original);
+		document()->setModified(false);
+		_sepKinds.clear();
+		_graveyard.clear();
+		_originalKinds.clear();
+		QString n0;
+		n0.reserve(original.size());
+		for (int i = 0; i < original.size(); ++i)
 		{
-			if (c == u'\r' && i + 1 < original.size() && original[i + 1] == u'\n')
+			const QChar c = original[i];
+			if (c == u'\r' || c == u'\n' || c == QChar(0x2029))
 			{
-				originAt.insert(n0.size(), QStringLiteral("\r\n"));
-				++i;
+				if (c == u'\r' && i + 1 < original.size() && original[i + 1] == u'\n')
+				{
+					_sepKinds.append(SepKind::OrigCRLF);
+					++i;
+				}
+				else if (c == u'\r')
+					_sepKinds.append(SepKind::OrigCR);
+				else if (c == u'\n')
+					_sepKinds.append(SepKind::OrigLF);
+				else
+					_sepKinds.append(SepKind::OrigU2029);
+				n0 += QChar(0x2029);
 			}
 			else
-				originAt.insert(n0.size(), QString(c));
-			n0 += sep;
+				n0 += c;
 		}
-		else
-			n0 += c;
+		_originalKinds = _sepKinds;
+		_original = original;
+		_originalNormalized = n0;
+		_syncText = n0;
+		_tracking = true;
 	}
-	if (internal == n0)
-		return original;
-	const QVector<int> map = alignNormalizedText(n0, internal);
-	QString out;
-	out.reserve(internal.size() + 8);
-	for (int j = 0; j < internal.size(); ++j)
+
+	// Rebuild the exact dictionary string. Inherited separators are written
+	// with their original bytes; consciously typed or pasted ones become \n —
+	// they never resurrect former characters. One collision cannot survive a
+	// round trip: a lone inherited CR immediately followed in the output by a
+	// plain LF would be read back as a single CRLF pair, eating the empty
+	// line the user sees in the widget. Adjacency is broken by doubling the
+	// carriage return — CR then CRLF — so two visible breaks stay two breaks.
+	QString exactText() const
 	{
-		if (internal[j] != sep)
+		const QString internal = keywordInternalText(this);
+		if (internal == _originalNormalized && _sepKinds == _originalKinds)
+			return _original;
+		const QStringList blocks = internal.split(QChar(0x2029));
+		QString out;
+		out.reserve(internal.size() + 8);
+		bool pendingCR = false;
+		for (int i = 0; i < blocks.size(); ++i)
 		{
-			out += internal[j];
-			continue;
+			if (!blocks[i].isEmpty())
+			{
+				out += blocks[i];
+				pendingCR = false;
+			}
+			if (i >= _sepKinds.size())
+				continue;
+			QString bytes;
+			switch (_sepKinds[i])
+			{
+			case SepKind::OrigCR: bytes = QStringLiteral("\r"); break;
+			case SepKind::OrigCRLF: bytes = QStringLiteral("\r\n"); break;
+			case SepKind::OrigU2029: bytes = QString(QChar(0x2029)); break;
+			case SepKind::OrigLF:
+			case SepKind::NewLF: bytes = pendingCR ? QStringLiteral("\r\n") : QStringLiteral("\n"); break;
+			}
+			out += bytes;
+			pendingCR = _sepKinds[i] == SepKind::OrigCR;
 		}
-		const int ai = map.value(j, -1);
-		out += ai >= 0 && originAt.contains(ai) ? originAt.value(ai) : QString(u'\n');
+		return out;
 	}
-	return out;
-}
+
+private:
+	static int countSeps(const QString &text)
+	{
+		int n = 0;
+		for (const QChar c : text)
+			if (c == QChar(0x2029))
+				++n;
+		return n;
+	}
+
+	// Incremental per-break bookkeeping driven by contentsChange. Position is
+	// in post-change document coordinates and a paragraph break occupies one
+	// position, so the splice is exact. Inherited breaks that get removed are
+	// buried with their surrounding context; a break later inserted in the
+	// same context — above all an undo of the removal, however Qt groups it —
+	// inherits the buried kind back instead of degrading to plain LF. A break
+	// typed at a genuinely different spot never matches the buried context.
+	void trackChange(int pos, int removed, int added)
+	{
+		if (!_tracking)
+			return;
+		const QString removedFrag = _syncText.mid(pos, removed);
+		QString addedFrag;
+		if (added > 0)
+		{
+			QTextCursor c(document());
+			c.setPosition(pos);
+			c.setPosition(pos + added, QTextCursor::KeepAnchor);
+			addedFrag = c.selectedText();
+		}
+		int sepIndex = 0;
+		for (int i = 0; i < pos && i < _syncText.size(); ++i)
+			if (_syncText[i] == QChar(0x2029))
+				++sepIndex;
+		const int remCount = countSeps(removedFrag);
+		const int addCount = countSeps(addedFrag);
+		// Bury removed inherited breaks with their pre-change context.
+		if (remCount > 0)
+		{
+			int scan = 0, seen = 0;
+			for (int i = 0; i < removedFrag.size() && seen < remCount; ++i)
+			{
+				if (removedFrag[i] != QChar(0x2029))
+					continue;
+				const int kindPos = sepIndex + seen;
+				if (kindPos < _sepKinds.size() && _sepKinds[kindPos] != SepKind::NewLF && _graveyard.size() < 64)
+				{
+					const int absPos = pos + scan;
+					Grave g;
+					g.kind = _sepKinds[kindPos];
+					g.leftCtx = _syncText.mid(qMax(0, absPos - 16), qMin(16, absPos));
+					g.rightCtx = _syncText.mid(absPos + 1, 16);
+					_graveyard.append(g);
+				}
+				++seen;
+				scan = i + 1;
+			}
+		}
+		if (sepIndex + remCount <= _sepKinds.size())
+			_sepKinds.remove(sepIndex, remCount);
+		else
+			_sepKinds.clear();
+		// Insert added breaks, reviving buried kinds on exact context match.
+		QString newSync = _syncText.left(pos) + addedFrag + _syncText.mid(pos + removed);
+		int addedSeen = 0;
+		for (int i = 0; i < addedFrag.size(); ++i)
+		{
+			if (addedFrag[i] != QChar(0x2029))
+				continue;
+			SepKind kind = SepKind::NewLF;
+			const int absPos = pos + i;
+			const QString left = newSync.mid(qMax(0, absPos - 16), qMin(16, absPos));
+			const QString right = newSync.mid(absPos + 1, 16);
+			for (int g = _graveyard.size() - 1; g >= 0; --g)
+			{
+				if (_graveyard[g].leftCtx == left && _graveyard[g].rightCtx == right)
+				{
+					kind = _graveyard[g].kind;
+					_graveyard.remove(g);
+					break;
+				}
+			}
+			_sepKinds.insert(sepIndex + addedSeen, kind);
+			++addedSeen;
+		}
+		_syncText = newSync;
+	}
+
+	struct Grave
+	{
+		SepKind kind;
+		QString leftCtx, rightCtx;
+	};
+	QVector<SepKind> _sepKinds;
+	QVector<SepKind> _originalKinds;
+	QVector<Grave> _graveyard;
+	QString _syncText;
+	QString _original;
+	QString _originalNormalized;
+	bool _tracking = false;
+};
 
 // Modeless public editor behind Language > User Defined Language > Define your
 // language.  The upstream window is a docking dialog; in Qt the docking shell
@@ -847,8 +927,7 @@ private:
 		for (auto it = _keywordEdits.begin(); it != _keywordEdits.end(); ++it)
 		{
 			const QString text = def.keywords[it.key()];
-			it.value()->setPlainText(text);
-			it.value()->document()->setModified(false);
+			it.value()->loadExactText(text);
 			_loadedKeywordText[it.key()] = text;
 			_keywordDirty.remove(it.key());
 		}
@@ -913,7 +992,7 @@ private:
 			if (!_keywordDirty.contains(it.key()))
 				def.keywords[it.key()] = _loadedKeywordText.value(it.key());
 			else
-				def.keywords[it.key()] = mergeEditedKeywordText(_loadedKeywordText.value(it.key()), keywordInternalText(it.value()));
+				def.keywords[it.key()] = it.value()->exactText();
 		}
 		def.keywords[SCE_USER_KWLIST_COMMENTS] = indexedText(_commentParts);
 		def.keywords[SCE_USER_KWLIST_DELIMITERS] = indexedText(_delimiterParts);
