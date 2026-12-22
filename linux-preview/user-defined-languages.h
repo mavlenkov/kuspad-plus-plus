@@ -359,10 +359,6 @@ inline QString decodeIndexedPart(const QString &encoded, int part)
 	QString value;
 	bool begin2Copy = false;
 	bool inGroup = false;
-	const auto append = [&](QChar c) {
-		if (begin2Copy || inGroup)
-			value += c;
-	};
 	for (int i = 0; i < encoded.size(); ++i)
 	{
 		const QChar c = encoded[i];

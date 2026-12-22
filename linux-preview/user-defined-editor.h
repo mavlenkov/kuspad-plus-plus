@@ -465,9 +465,14 @@ public:
 		const int index = overrideIndex == -2 ? languageIndex() : overrideIndex;
 		if (index < 0)
 		{
-			collect(NppUdl::scratch());
-			if (!_spliceAmbiguity.isEmpty())
-				return writeRefusalBox(_spliceAmbiguity, NppUiLanguage::port("udl.ambiguous-write-message"));
+			NppUdl::Definition candidate;
+			if (!collectCandidate(candidate, NppUdl::scratch()))
+			{
+				if (!ambiguityRefusal())
+					return false;
+			}
+			else
+				NppUdl::scratch() = candidate;
 			_dirty = false;
 			return true;
 		}
@@ -478,10 +483,9 @@ public:
 			_dirty = false;
 			return true;
 		}
-		auto def = *old;
-		collect(def);
-		if (!_spliceAmbiguity.isEmpty())
-			return writeRefusalBox(_spliceAmbiguity, NppUiLanguage::port("udl.ambiguous-write-message"));
+		NppUdl::Definition def;
+		if (!collectCandidate(def, *old))
+			return ambiguityRefusal();
 		if (!NppUdl::sameDefinition(def, *old))
 		{
 			const auto before = snapshot();
@@ -1000,8 +1004,26 @@ private:
 		const int oldRow = _row;
 		// Scratch values are not profile data, but they must survive a round trip
 		// through another language just like the original generic UDL selection.
+		// The round trip is validated like every other mutation: an
+		// unrepresentable draft refuses the switch (Keep editing leaves the
+		// active row unchanged), while Discard abandons the draft and lets the
+		// switch proceed — the accepted scratch memory was never polluted, so
+		// it still holds the last valid state for the way back.
 		if (oldRow == 0)
-			collect(NppUdl::scratch());
+		{
+			NppUdl::Definition candidate;
+			if (!collectCandidate(candidate, NppUdl::scratch()))
+			{
+				if (!ambiguityRefusal())
+				{
+					QSignalBlocker blocker(_combo);
+					_combo->setCurrentIndex(oldRow);
+					return;
+				}
+			}
+			else
+				NppUdl::scratch() = candidate;
+		}
 		else if (_dirty && !commit(oldRow - 1))
 		{
 			QSignalBlocker blocker(_combo);
@@ -1009,6 +1031,11 @@ private:
 			return;
 		}
 		_row = row;
+		if (_combo->currentIndex() != row)
+		{
+			QSignalBlocker blocker(_combo);
+			_combo->setCurrentIndex(row);
+		}
 		loadRow();
 	}
 
@@ -1132,6 +1159,25 @@ private:
 		}
 	}
 
+	// The single validation gate of every mutation path: collect the visible
+	// state into a COPY of base — never directly into the accepted model —
+	// and verify the indexed splice by reparse. True means the candidate is
+	// representable and may be adopted (scratch memory, store write, export,
+	// preview); false leaves the divergence in _spliceAmbiguity with no
+	// accepted state touched, so the last valid model stays authoritative
+	// while the draft remains in the widgets for correction.
+	bool collectCandidate(NppUdl::Definition &def, const NppUdl::Definition &base)
+	{
+		def = base;
+		collect(def);
+		return _spliceAmbiguity.isEmpty();
+	}
+
+	bool ambiguityRefusal()
+	{
+		return writeRefusalBox(_spliceAmbiguity, NppUiLanguage::port("udl.ambiguous-write-message"));
+	}
+
 	void edited()
 	{
 		if (_loading)
@@ -1139,9 +1185,19 @@ private:
 		_dirty = true;
 		if (_row == 0)
 		{
-			collect(NppUdl::scratch());
-			if (_preview)
-				_preview(NppUdl::scratch());
+			// Live scratch updates keep their upstream behaviour for every
+			// representable state. An unrepresentable intermediate state is
+			// neither written into the accepted scratch model nor fed to the
+			// preview — redecoding it would mix foreign bytes into other
+			// parts — the widgets simply keep the draft until the user
+			// resolves it or a decision point refuses.
+			NppUdl::Definition candidate;
+			if (collectCandidate(candidate, NppUdl::scratch()))
+			{
+				NppUdl::scratch() = candidate;
+				if (_preview)
+					_preview(NppUdl::scratch());
+			}
 			return;
 		}
 		if (_preview)
@@ -1150,9 +1206,9 @@ private:
 			const auto *stored = NppUdl::Store::instance().at(index);
 			if (stored)
 			{
-				auto def = *stored;
-				collect(def);
-				_preview(def);
+				NppUdl::Definition candidate;
+				if (collectCandidate(candidate, *stored))
+					_preview(candidate);
 			}
 		}
 	}
@@ -1231,7 +1287,16 @@ private:
 		if (index >= 0 && _dirty && !commit())
 			return;
 		if (index < 0)
-			collect(NppUdl::scratch());
+		{
+			NppUdl::Definition candidate;
+			if (!collectCandidate(candidate, NppUdl::scratch()))
+			{
+				if (!ambiguityRefusal())
+					return;
+			}
+			else
+				NppUdl::scratch() = candidate;
+		}
 		const QString name = askName(saveAs ? QStringLiteral("userdefined-title-save") : QStringLiteral("userdefined-title-new"), QString());
 		if (!validNewName(name))
 			return;
@@ -1272,8 +1337,18 @@ private:
 			return;
 		if (!validNewName(name))
 			return;
-		auto def = *old;
-		collect(def);
+		NppUdl::Definition def;
+		if (!collectCandidate(def, *old))
+		{
+			if (!ambiguityRefusal())
+				return;
+			// Discarded: the panel adopted the on-disk truth again, so the
+			// rename proceeds from the reloaded state rather than the draft.
+			const auto *fresh = NppUdl::Store::instance().at(index);
+			if (!fresh)
+				return;
+			def = *fresh;
+		}
 		def.name = name;
 		const auto before = snapshot();
 		QString error;

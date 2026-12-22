@@ -3185,6 +3185,181 @@ void indexedStage()
 		need(fileBytes(cxml) == xmlBeforeC, "export path rewrote the XML");
 		std::puts("PASS UDL indexed: cascading nested relocation refused, no duplication written, export gated");
 	}
+
+	// Round 12 — stage-104c rename bypass: renameLanguage collected the draft
+	// and replaced the stored definition without ever consulting the splice
+	// verification. The refusal must appear after the name dialog, the XML
+	// and the language identity stay byte-exact.
+	{
+		const auto *bfixture = store.byName(QStringLiteral("fuseCaseB"));
+		need(bfixture, "fuseCaseB fixture missing");
+		const QString bxml = bfixture->sourcePath;
+		const QByteArray xmlBeforeB = fileBytes(bxml);
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("fuseCaseB"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		auto *part1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Escape"));
+		part1->setFocus();
+		QTest::keyClick(part1, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClicks(part1, QStringLiteral("X"));
+		settle();
+		bool nameHandled = false, refusalHandled = false;
+		QTimer::singleShot(0, [&] {
+			auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			need(modal && modal->objectName() == QStringLiteral("udlNameDialog"), "rename name dialog missing");
+			auto *edit = modal->findChild<QLineEdit *>(QStringLiteral("udlNameEdit"));
+			need(edit, "name edit missing");
+			QTimer::singleShot(120, [&] {
+				auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+				need(box && box->objectName() == QStringLiteral("udlWriteRefusal"), "rename refusal missing — oracle bypassed on rename");
+				refusalHandled = true;
+				answerMessageRole(*box, QMessageBox::AcceptRole);
+			});
+			edit->setText(QStringLiteral("renamedFuse"));
+			nameHandled = true;
+			modal->accept();
+		});
+		udlButton(dialog, "udlRename")->click();
+		settle(400);
+		need(nameHandled, "rename name dialog was not used");
+		need(refusalHandled, "rename did not offer the ambiguity refusal");
+		need(fileBytes(bxml) == xmlBeforeB, "rename path rewrote the XML — oracle bypassed");
+		need(!store.byName(QStringLiteral("renamedFuse")), "ambiguous rename created the renamed definition");
+		need(store.byName(QStringLiteral("fuseCaseB")), "original definition lost after the refused rename");
+		clickCloseDiscard(dialog);
+		need(fileBytes(bxml) == xmlBeforeB, "cleanup discard rewrote the XML");
+		std::puts("PASS UDL indexed: ambiguous edit refused on rename, XML and identity intact");
+	}
+
+	// Round 13 — stage-104c scratch round-trip bypass: collect(scratch) ran
+	// without validation on every keystroke and at every switch away, so an
+	// unrepresentable state entered the accepted scratch memory and foreign
+	// bytes mixed into other parts when the boxes reloaded. The accepted
+	// memory must hold only representable states; the switch validates and
+	// Keep leaves the active row unchanged, Discard drops the draft.
+	{
+		const auto *sfixture = store.byName(QStringLiteral("SpliceCase"));
+		need(sfixture, "spliceCase fixture missing");
+		const QString sxml = sfixture->sourcePath;
+		const QByteArray xmlBeforeS = fileBytes(sxml);
+		dialog = openUdlPanel(*window);
+		auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"));
+		need(combo, "language combo missing");
+		combo->setCurrentIndex(0);
+		settle();
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		auto *part23 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter8Close"));
+		auto *part1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Escape"));
+		need(part23 && part1 && keywordInternalProbe(part23).isEmpty() && keywordInternalProbe(part1).isEmpty(),
+			"scratch delimiter parts not empty at start — test polluted");
+		// Paste the whole ambiguous display at once: exactly one validation
+		// step, so the accepted scratch memory stays empty byte-exact.
+		part23->setFocus();
+		QApplication::clipboard()->setText(QStringLiteral("((a 01b))"));
+		QTest::keyClick(part23, Qt::Key_V, Qt::ControlModifier);
+		settle();
+		need(keywordInternalProbe(part23) == QStringLiteral("((a 01b))"), "scratch draft missing from the widget");
+		const int target = combo->findText(QStringLiteral("SpliceCase"));
+		need(target > 0, "spliceCase row missing");
+		bool switchRefused = false;
+		QTimer::singleShot(0, [&] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			need(box && box->objectName() == QStringLiteral("udlWriteRefusal"), "switch refusal missing — scratch bypass");
+			switchRefused = true;
+			answerMessageRole(*box, QMessageBox::AcceptRole);
+		});
+		combo->setCurrentIndex(target);
+		settle(200);
+		need(switchRefused, "switching away from scratch did not offer the refusal");
+		need(combo->currentIndex() == 0, "active row changed despite the keep-editing refusal");
+		need(keywordInternalProbe(part23) == QStringLiteral("((a 01b))"), "draft lost after the keep-editing switch refusal");
+		bool discardRefused = false;
+		QTimer::singleShot(0, [&] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			need(box && box->objectName() == QStringLiteral("udlWriteRefusal"), "second switch refusal missing");
+			discardRefused = true;
+			answerMessageRole(*box, QMessageBox::DestructiveRole);
+		});
+		combo->setCurrentIndex(target);
+		settle(250);
+		need(discardRefused, "second switch did not offer the refusal");
+		need(combo->currentIndex() == target, "switch did not proceed after discard");
+		combo->setCurrentIndex(0);
+		settle(200);
+		part23 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter8Close"));
+		part1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Escape"));
+		need(keywordInternalProbe(part23).isEmpty(), "scratch memory polluted by the refused state");
+		need(keywordInternalProbe(part1).isEmpty(), "foreign bytes mixed into delimiter part 01");
+		need(fileBytes(sxml) == xmlBeforeS, "scratch round trip rewrote profile XML");
+		clickClose(dialog);
+		std::puts("PASS UDL indexed: scratch never polluted, switch gated, foreign bytes absent");
+	}
+
+	// Round 14 — stage-104c create bypass: createLanguage collected scratch
+	// without validation, persisting the unrepresentable state as a brand new
+	// definition. The refusal must precede the name dialog; correcting the
+	// draft re-enables the ordinary creation flow.
+	{
+		dialog = openUdlPanel(*window);
+		auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"));
+		need(combo, "language combo missing");
+		combo->setCurrentIndex(0);
+		settle();
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		auto *part23 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter8Close"));
+		part23->setFocus();
+		QApplication::clipboard()->setText(QStringLiteral("((a 01b))"));
+		QTest::keyClick(part23, Qt::Key_V, Qt::ControlModifier);
+		settle();
+		const int rowsBefore = combo->count();
+		bool createRefused = false;
+		QTimer::singleShot(0, [&] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			need(box && box->objectName() == QStringLiteral("udlWriteRefusal"), "create refusal missing — oracle bypassed on create");
+			createRefused = true;
+			answerMessageRole(*box, QMessageBox::AcceptRole);
+		});
+		udlButton(dialog, "udlCreate")->click();
+		settle(250);
+		need(createRefused, "create did not offer the ambiguity refusal");
+		need(combo->count() == rowsBefore, "ambiguous create added a language row");
+		need(!store.byName(QStringLiteral("fuseCreated")), "ambiguous create persisted a definition");
+		// Correcting the draft — clearing it here — re-enables the flow:
+		// creation then proceeds through the ordinary name dialog and the new
+		// definition carries the corrected, representable state only.
+		part23 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter8Close"));
+		part23->setFocus();
+		QTest::keyClick(part23, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClick(part23, Qt::Key_Delete);
+		settle();
+		bool nameHandled = false;
+		QTimer::singleShot(0, [&] {
+			auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			need(modal && modal->objectName() == QStringLiteral("udlNameDialog"), "create name dialog missing");
+			auto *edit = modal->findChild<QLineEdit *>(QStringLiteral("udlNameEdit"));
+			need(edit, "name edit missing");
+			edit->setText(QStringLiteral("fuseCreated"));
+			nameHandled = true;
+			modal->accept();
+		});
+		udlButton(dialog, "udlCreate")->click();
+		settle(250);
+		need(nameHandled, "corrected create did not use the name dialog");
+		const auto *createdDef = store.byName(QStringLiteral("fuseCreated"));
+		need(createdDef, "corrected create did not add the definition");
+		need(createdDef->keywords[SCE_USER_KWLIST_DELIMITERS].isEmpty(), "created definition carries refused content");
+		clickRemoveButton(dialog, true);
+		settle(200);
+		need(!store.byName(QStringLiteral("fuseCreated")), "cleanup remove failed");
+		clickClose(dialog);
+		std::puts("PASS UDL indexed: ambiguous create refused, corrected draft creates cleanly");
+	}
 	finish(editor);
 }
 

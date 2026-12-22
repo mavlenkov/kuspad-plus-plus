@@ -10,7 +10,7 @@ What is verified (FAIL = a port-side defect, the test exits non-zero):
     port/ key — the fallback chain can never end in an empty string for a key
     the application actually resolves through the catalogs;
   * the supplements exist exactly for english and russian, their port/ key sets
-    are identical (194 keys), no value is empty, the $TOKENS$/%1 parameters of
+    are identical (the count is derived from the table, not hardcoded), no value is empty, the $TOKENS$/%1 parameters of
     every russian port/ value match the english one of the same key as multisets,
     and every passthrough entry (message/, dialog/, misc/... full catalog paths)
     of both supplements is known to upstream english.xml and keeps the parameter
@@ -406,9 +406,9 @@ def check_reproducibility():
 def report(data):
     out = []
     out.append("# Аудит языковых каталогов интерфейса (96 каталогов)\n")
-    out.append("Генерируется `python3 -B tests/l10n-audit.py --update`, проверяется `--check` в штатном test.sh. "
+    out.append(f"Генерируется `python3 -B tests/l10n-audit.py --update`, проверяется `--check` в штатном test.sh. "
                "Исходные данные — upstream `PowerEditor/installer/nativeLang/*.xml` этого дерева, дополнения порта "
-               "`translations/english.json` и `translations/russian.json` (193 ключей `port/` в каждом). Аудит сравнивает "
+               f"`translations/english.json` и `translations/russian.json` ({data['port_keys']} ключей `port/` в каждом). Аудит сравнивает "
                "перегенерированные JSON-каталоги с файлами `work/ui-languages/*.json` — промежуточными данными сборки; "
                "сам поставляемый бинарный `ui-languages.rcc` напрямую не инспектируется (он упаковывает те же JSON штатным rcc).\n")
     out.append("## Методика\n")
@@ -425,7 +425,7 @@ def report(data):
                "* **Лишние** — ключи, которых нет в english.xml. Их достижимость из приложения аудит не анализирует: часть может быть "
                "устаревшими строками upstream, часть — использоваться ветками, не перенесёнными в порт.\n"
                "* **port/** — ключи специфики Linux-переноса из supplements; остальные языки получают их английской подстановкой "
-               "(EN/RU имеют по 193 — паритет подтверждён инвариантом теста).\n"
+               f"(EN/RU имеют по {data['port_keys']} — паритет подтверждён инвариантом теста).\n"
                "* Текст, совпадающий с английским, НЕ считается непереведённым: имена, аббревиатуры и числа совпадают законно.\n"
                "* Колонка **Ключей** — размер финального сгенерированного каталога после всех слоёв (XML + supplements + бренд + фильтр); "
                "включает лишние и port/ ключи, поэтому само по себе не мера качества перевода.\n"
@@ -476,7 +476,7 @@ def report(data):
                "(или содержит пустые оболочки). Перенос эти строки не добавляет и не удаляет.\n"
                "2. **Фильтр неверных плейсхолдеров** — штатная защита генератора: отличающееся множество `$TOKENS$`/`%1` в переводе "
                "отбрасывается, иначе форматирование счётчиков и подстановок выдало бы мусор.\n"
-               "3. **Собственные строки Linux** — ключи `port/` (193 в EN и RU). Остальные языки получают их английскими — "
+               f"3. **Собственные строки Linux** — ключи `port/` ({data['port_keys']} в EN и RU). Остальные языки получают их английскими — "
                "осознанное решение, а не дефект: перевод специфики порта на 94 языка — отдельная задача.\n"
                "4. **Пределы аудита**: проверяемые инварианты `--check` (паритет ключей и параметров EN/RU supplements, присутствие "
                "каждого referenced `port/`-ключа, отсутствие пустых и whitespace-only значений во ВСЕХ записях обоих supplements, "
