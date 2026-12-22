@@ -466,6 +466,8 @@ public:
 		if (index < 0)
 		{
 			collect(NppUdl::scratch());
+			if (!_spliceAmbiguity.isEmpty())
+				return writeRefusalBox(_spliceAmbiguity, NppUiLanguage::port("udl.ambiguous-write-message"));
 			_dirty = false;
 			return true;
 		}
@@ -478,6 +480,8 @@ public:
 		}
 		auto def = *old;
 		collect(def);
+		if (!_spliceAmbiguity.isEmpty())
+			return writeRefusalBox(_spliceAmbiguity, NppUiLanguage::port("udl.ambiguous-write-message"));
 		if (!NppUdl::sameDefinition(def, *old))
 		{
 			const auto before = snapshot();
@@ -590,6 +594,7 @@ private:
 	QHash<int, QString> _loadedKeywordText;
 	QSet<int> _keywordDirty;
 	QVector<QCheckBox *> _prefix;
+	mutable QString _spliceAmbiguity;
 	QVector<UdlKeywordEdit *> _commentParts, _delimiterParts;
 	QLineEdit *_rawComments = nullptr, *_rawDelimiters = nullptr;
 	// Byte-exact preservation state of the two indexed lists: the raw encoded
@@ -935,17 +940,30 @@ private:
 		const QString raw = _loadedIndexedRaw.value(list);
 		const QVector<QString> loaded = _loadedIndexedDisplay.value(list);
 		QHash<int, QString> canonical;
+		QHash<int, QString> editedDisplays;
 		for (int i = 0; i < parts.size(); ++i)
 		{
 			if (!parts[i])
 				continue;
 			const QString current = parts[i]->exactText();
 			if (i >= loaded.size() || current != loaded[i])
+			{
 				canonical.insert(i, NppUdl::canonicalIndexedPart(i, current));
+				editedDisplays.insert(i, current);
+			}
 		}
 		if (canonical.isEmpty())
 			return raw;
-		return NppUdl::spliceIndexedParts(raw, canonical);
+		const QString result = NppUdl::spliceIndexedParts(raw, canonical);
+		// The reparse oracle is the write gate for the indexed lists: when
+		// the overlap of nested restarts makes the panel state genuinely
+		// unrepresentable without silent loss, the divergence is reported
+		// here and every write path (commit, export, switch, save-as, exit)
+		// refuses with the conflict dialog instead of persisting corruption.
+		const QString divergence = NppUdl::verifyIndexedSplice(raw, result, editedDisplays, parts.size());
+		if (!divergence.isEmpty())
+			_spliceAmbiguity = (list == SCE_USER_KWLIST_COMMENTS ? QStringLiteral("Comments ") : QStringLiteral("Delimiters ")) + divergence;
+		return result;
 	}
 
 	void setRow(int row)
@@ -1068,6 +1086,7 @@ private:
 
 	void collect(NppUdl::Definition &def)
 	{
+		_spliceAmbiguity.clear();
 		def.extensions = _ext->text().trimmed();
 		def.caseIgnored = _caseIgnored->isChecked();
 		def.foldCompact = _foldCompact->isChecked();
@@ -1144,10 +1163,10 @@ private:
 			error.isEmpty() ? NppUiLanguage::message("UDLNewNameError", "message") : error);
 	}
 
-	bool writeRefusalBox(const QString &error)
+	bool writeRefusalBox(const QString &error, const QString &message = QString())
 	{
 		QMessageBox box(QMessageBox::Warning, NppUiLanguage::message("UDLNewNameError", "title", QStringLiteral("UDL Error")),
-			NppUiLanguage::port("udl.write-refusal-message"), QMessageBox::NoButton, this);
+			message.isEmpty() ? NppUiLanguage::port("udl.write-refusal-message") : message, QMessageBox::NoButton, this);
 		box.setObjectName(QStringLiteral("udlWriteRefusal"));
 		if (!error.isEmpty())
 			box.setInformativeText(error);
@@ -1351,6 +1370,11 @@ private:
 		}
 		auto def = *stored;
 		collect(def);
+		if (!_spliceAmbiguity.isEmpty())
+		{
+			writeRefusalBox(_spliceAmbiguity, NppUiLanguage::port("udl.ambiguous-write-message"));
+			return;
+		}
 		const QString path = chooseExportPath(def.name + QStringLiteral(".xml"));
 		if (path.isEmpty())
 			return;

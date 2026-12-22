@@ -2274,6 +2274,27 @@ for nname, next_ in (("nestedCase", "ntc"), ("nestedCaseB", "ntb")):
           '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
           '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
     (cfg / (nname + ".xml")).write_text(nc, encoding="utf-8")
+# Stage-104b fixtures: nested restarts whose excision or relocation cannot be
+# represented without silent loss — the reparse oracle must refuse the write.
+# FuseCaseA: excising the 01 prefix re-forms a nested restart of the host
+# itself (0123 -> 23 is content, not an index). FuseCaseB: the content digit
+# pair re-forms a restart of the very part being edited. FuseCaseC: the
+# relocated canonical of one nested part still nests another — relocation
+# would duplicate it.
+for fname, fext, fbody in (("fuseCaseA", "fca", "23((a 0123b))"),
+                           ("fuseCaseB", "fcb", "23((a 0101b))"),
+                           ("fuseCaseC", "fcc", "23((a 01((x 02y)) 01z))")):
+    fc = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+          '<NotepadPlus><UserLang name="' + fname + '" ext="' + fext + '" udlVersion="2.1">'
+          '<Settings><Global caseIgnored="no" /></Settings>'
+          '<KeywordLists>'
+          '<Keywords name="Comments">00simple</Keywords>'
+          '<Keywords name="Delimiters">' + fbody + '</Keywords>'
+          '<Keywords name="Keywords1">seedkw</Keywords>'
+          '</KeywordLists>'
+          '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
+          '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
+    (cfg / (fname + ".xml")).write_text(fc, encoding="utf-8")
 PYRETAIN
     printf 'token0000 x token4199 Финал\n' > sample.rtc
     for run in english russian; do
@@ -2318,6 +2339,9 @@ PYRETAIN
         cp "$case_dir/retainxml/arabicCase.xml" "$scfg/kuspad-plus-plus/userDefineLangs/arabicCase.xml"
         cp "$case_dir/retainxml/nestedCase.xml" "$scfg/kuspad-plus-plus/userDefineLangs/nestedCase.xml"
         cp "$case_dir/retainxml/nestedCaseB.xml" "$scfg/kuspad-plus-plus/userDefineLangs/nestedCaseB.xml"
+        cp "$case_dir/retainxml/fuseCaseA.xml" "$scfg/kuspad-plus-plus/userDefineLangs/fuseCaseA.xml"
+        cp "$case_dir/retainxml/fuseCaseB.xml" "$scfg/kuspad-plus-plus/userDefineLangs/fuseCaseB.xml"
+        cp "$case_dir/retainxml/fuseCaseC.xml" "$scfg/kuspad-plus-plus/userDefineLangs/fuseCaseC.xml"
         timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$scfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=indexed \
             "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
     done

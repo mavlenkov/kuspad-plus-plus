@@ -10,7 +10,7 @@ What is verified (FAIL = a port-side defect, the test exits non-zero):
     port/ key — the fallback chain can never end in an empty string for a key
     the application actually resolves through the catalogs;
   * the supplements exist exactly for english and russian, their port/ key sets
-    are identical (193 keys), no value is empty, the $TOKENS$/%1 parameters of
+    are identical (194 keys), no value is empty, the $TOKENS$/%1 parameters of
     every russian port/ value match the english one of the same key as multisets,
     and every passthrough entry (message/, dialog/, misc/... full catalog paths)
     of both supplements is known to upstream english.xml and keeps the parameter
@@ -243,8 +243,8 @@ def audit():
     if set(en_port_only) != set(ru_port_only):
         diff = sorted(set(en_port_only) ^ set(ru_port_only))
         fail(f"english/russian port key sets differ: {diff[:5]}")
-    if len(en_port_only) != 193:
-        fail(f"expected 193 port keys in english, found {len(en_port_only)}")
+    if len(en_port_only) != 194:
+        fail(f"expected 194 port keys in english, found {len(en_port_only)}")
     for language, table in (("english", en_port), ("russian", ru_port)):
         for key, value in table.items():
             if not value.strip():

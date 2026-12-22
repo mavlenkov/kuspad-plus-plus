@@ -479,6 +479,108 @@ inline QVector<NestedRestart> scanNestedRestarts(const QString &token)
 	return restarts;
 }
 
+// Unedited nested parts whose host token is edited or relocated lose
+// their nested bytes — they relocate to canonical tokens of their full
+// original display instead. Every token of a relocated part is then
+// superseded everywhere, so the relocation never duplicates. Shared by the
+// splice and the reparse oracle so both always agree on the emitted set.
+inline QSet<int> indexedRelocateSet(const QVector<IndexedUnit> &units, const QSet<int> &edited)
+{
+	QSet<int> relocate;
+	bool scan = true;
+	while (scan) // relocation of a host cascades to its own nested parts
+	{
+		scan = false;
+		for (const auto &unit : units)
+		{
+			if (!edited.contains(unit.part) && !relocate.contains(unit.part))
+				continue;
+			for (const auto &restart : scanNestedRestarts(unit.token))
+			{
+				if (restart.part == unit.part || edited.contains(restart.part) || relocate.contains(restart.part))
+					continue;
+				relocate.insert(restart.part);
+				scan = true;
+			}
+		}
+	}
+	return relocate;
+}
+
+// Display-level excision of nested restart digit pairs, the sanctioned
+// overlap boundary: wherever a space is followed by the two ASCII digits of
+// an emitted part inside the decoded display, exactly those two digit bytes
+// are jointly owned and drop out — everything else stays verbatim.
+inline QString exciseNestedDisplayDigits(const QString &display, const QSet<int> &emitted)
+{
+	QString out;
+	int i = 0;
+	while (i < display.size())
+	{
+		if (display[i] == u' ' && i + 2 < display.size()
+			&& display[i + 1] >= u'0' && display[i + 1] <= u'9' && display[i + 2] >= u'0' && display[i + 2] <= u'9')
+		{
+			const int part = (display[i + 1].unicode() - u'0') * 10 + (display[i + 2].unicode() - u'0');
+			if (emitted.contains(part))
+			{
+				out += u' ';
+				i += 3;
+				continue;
+			}
+		}
+		out += display[i];
+		++i;
+	}
+	return out;
+}
+
+// Reparse oracle for the spliced result — the general mechanism replacing
+// per-case heuristics. Every visible part is decoded back from the result
+// and compared with the expected meaning: an edited part must round-trip to
+// exactly its canonical fixpoint (the strongest form the original format
+// can represent), an unedited part must decode to its original display —
+// with the single sanctioned exception of the jointly owned nested restart
+// digit pairs excised at the overlap boundary. Anything else — a nested
+// restart re-formed by excision, stale bytes re-decoding into an edited
+// part, a relocated canonical form re-entering another part — means the
+// combination is genuinely unrepresentable without silent loss, and the
+// caller must refuse the write instead of persisting corruption. Returns
+// an empty string when the result verifies, otherwise a short technical
+// description of the first divergence for the refusal dialog.
+inline QString verifyIndexedSplice(const QString &originalEncoded, const QString &result,
+	const QHash<int, QString> &editedDisplays, int partCount)
+{
+	const QVector<IndexedUnit> units = parseIndexedUnits(originalEncoded);
+	const QSet<int> edited = QSet<int>(editedDisplays.keyBegin(), editedDisplays.keyEnd());
+	QSet<int> emitted = indexedRelocateSet(units, edited);
+	for (auto it = edited.begin(); it != edited.end(); ++it)
+		emitted.insert(*it);
+	for (int part = 0; part < partCount; ++part)
+	{
+		const QString actual = decodeIndexedPart(result, part);
+		if (editedDisplays.contains(part))
+		{
+			// The canonical fixpoint of the user's text: decode of the lone
+			// canonical encoding. This is exactly what the original format
+			// round-trips — anything less means stale bytes elsewhere in the
+			// result re-enter the edited display.
+			const QString expected = decodeIndexedPart(canonicalIndexedPart(part, editedDisplays.value(part)), part);
+			if (actual != expected)
+				return QStringLiteral("part %1 edited decode [%2] want [%3]")
+					.arg(part).arg(actual).arg(expected);
+			continue;
+		}
+		const QString base = decodeIndexedPart(originalEncoded, part);
+		if (actual == base)
+			continue;
+		const QString excised = exciseNestedDisplayDigits(base, emitted);
+		if (actual != excised)
+			return QStringLiteral("part %1 neighbour decode [%2] want [%3] (original [%4])")
+				.arg(part).arg(actual).arg(excised).arg(base);
+	}
+	return QString();
+}
+
 // Surgical rebuild of an encoded indexed list after editing some parts.
 // Untouched parts, alien tokens, unknown indices, gaps and ordering are
 // copied byte-exact; the tokens of each edited part collapse into the
@@ -512,28 +614,7 @@ inline QString spliceIndexedParts(const QString &originalEncoded, const QHash<in
 	const QVector<IndexedUnit> units = parseIndexedUnits(originalEncoded);
 	const QSet<int> edited = QSet<int>(canonicalByPart.keyBegin(), canonicalByPart.keyEnd());
 
-	// Unedited nested parts whose host token is edited or relocated lose
-	// their nested bytes — they relocate to canonical tokens of their full
-	// original display instead. Every token of a relocated part is then
-	// superseded everywhere, so the relocation never duplicates.
-	QSet<int> relocate;
-	bool relocateScan = true;
-	while (relocateScan) // relocation of a host cascades to its own nested parts
-	{
-		relocateScan = false;
-		for (const auto &unit : units)
-		{
-			if (!edited.contains(unit.part) && !relocate.contains(unit.part))
-				continue;
-			for (const auto &restart : scanNestedRestarts(unit.token))
-			{
-				if (restart.part == unit.part || edited.contains(restart.part) || relocate.contains(restart.part))
-					continue;
-				relocate.insert(restart.part);
-				relocateScan = true;
-			}
-		}
-	}
+	const QSet<int> relocate = indexedRelocateSet(units, edited);
 
 	// The canonical text of a relocated part is its full original display
 	// re-encoded by convertTo of the original — the visible content survives

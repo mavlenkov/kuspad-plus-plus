@@ -3047,6 +3047,144 @@ void indexedStage()
 		need(occurrences == 1, qPrintable(QStringLiteral("duplicated nested prefix in output: ") + got));
 		std::puts("PASS UDL indexed: editing the nested part round-trips exactly, no duplication, undo clean");
 	}
+
+	// Round 9 — stage-104b fuse case A: excising the nested 01 prefix would
+	// re-form a nested restart of the host itself (the content digits 23 are
+	// not an index). The write must be refused: XML untouched byte-exact,
+	// draft preserved in the panel, the user keeps editing — and after
+	// undoing the unrepresentable edit the panel closes cleanly with no
+	// write and no refusal, while a later representable edit writes fine.
+	{
+		const auto *afixture = store.byName(QStringLiteral("fuseCaseA"));
+		need(afixture, "fuseCaseA fixture missing");
+		const QString axml = afixture->sourcePath;
+		need(afixture->keywords[SCE_USER_KWLIST_DELIMITERS] == QStringLiteral("23((a 0123b))"), "fuseCaseA seed damaged — proof vacuous");
+		const QByteArray xmlBeforeA = fileBytes(axml);
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("fuseCaseA"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		auto *part1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Escape"));
+		need(keywordInternalProbe(part1) == QStringLiteral("23b))"),
+			qPrintable(QStringLiteral("fuseA part 01 display wrong: [") + keywordInternalProbe(part1) + QStringLiteral("]")));
+		part1->setFocus();
+		QTest::keyClick(part1, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClicks(part1, QStringLiteral("X"));
+		settle();
+		clickCloseKeepAfterRefusal(dialog);
+		need(fileBytes(axml) == xmlBeforeA, "ambiguous splice rewrote the XML — oracle bypassed");
+		need(dialog->isVisible(), "panel closed despite the refused write — draft lost");
+		auto *part1again = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Escape"));
+		need(keywordInternalProbe(part1again) == QStringLiteral("X"), "draft lost after the keep-editing refusal");
+		for (int i = 0; i < 4; ++i)
+			QTest::keyClick(part1again, Qt::Key_Z, Qt::ControlModifier);
+		settle();
+		clickClose(dialog);
+		need(fileBytes(axml) == xmlBeforeA, "undone ambiguous edit rewrote the XML");
+		// Recovery: a representable edit of the enclosing part writes fine
+		// after the refusal round trip.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("fuseCaseA"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		auto *part23 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter8Close"));
+		part23->setFocus();
+		QTest::keyClick(part23, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClicks(part23, QStringLiteral("z"));
+		settle();
+		clickClose(dialog);
+		const QString wantA = QStringLiteral("23z 0123b))");
+		const QString gotA = reparseList(axml, QStringLiteral("Delimiters"));
+		need(gotA == wantA, qPrintable(QStringLiteral("fuseA recovery write wrong: [") + gotA + QStringLiteral("] want [") + wantA + QStringLiteral("]")));
+		std::puts("PASS UDL indexed: re-formed nested restart refused, XML untouched, draft kept, recovery writes");
+	}
+
+	// Round 10 — stage-104b fuse case B: the content digit pair re-forms a
+	// restart of the very part being edited, so the edit can never
+	// round-trip. Refusal with discard: XML untouched, the panel adopts the
+	// on-disk truth again.
+	{
+		const auto *bfixture = store.byName(QStringLiteral("fuseCaseB"));
+		need(bfixture, "fuseCaseB fixture missing");
+		const QString bxml = bfixture->sourcePath;
+		need(bfixture->keywords[SCE_USER_KWLIST_DELIMITERS] == QStringLiteral("23((a 0101b))"), "fuseCaseB seed damaged — proof vacuous");
+		const QByteArray xmlBeforeB = fileBytes(bxml);
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("fuseCaseB"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		auto *part1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Escape"));
+		need(keywordInternalProbe(part1) == QStringLiteral("01b))"),
+			qPrintable(QStringLiteral("fuseB part 01 display wrong: [") + keywordInternalProbe(part1) + QStringLiteral("]")));
+		part1->setFocus();
+		QTest::keyClick(part1, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClicks(part1, QStringLiteral("X"));
+		settle();
+		clickCloseDiscard(dialog);
+		need(fileBytes(bxml) == xmlBeforeB, "self-restarting splice rewrote the XML — oracle bypassed");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("fuseCaseB"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		part1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Escape"));
+		need(keywordInternalProbe(part1) == QStringLiteral("01b))"), "discard did not adopt the on-disk truth");
+		clickClose(dialog);
+		std::puts("PASS UDL indexed: self-restarting nested edit refused, discard adopts disk truth");
+	}
+
+	// Round 11 — stage-104b fuse case C: the relocated canonical of one
+	// nested part still nests another part, so relocation would duplicate it
+	// across the list. The oracle refuses; both switch-close paths leave
+	// the XML byte-exact.
+	{
+		const auto *cfixture = store.byName(QStringLiteral("fuseCaseC"));
+		need(cfixture, "fuseCaseC fixture missing");
+		const QString cxml = cfixture->sourcePath;
+		need(cfixture->keywords[SCE_USER_KWLIST_DELIMITERS] == QStringLiteral("23((a 01((x 02y)) 01z))"), "fuseCaseC seed damaged — proof vacuous");
+		const QByteArray xmlBeforeC = fileBytes(cxml);
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("fuseCaseC"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		auto *part23 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter8Close"));
+		part23->setFocus();
+		QTest::keyClick(part23, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClicks(part23, QStringLiteral("z"));
+		settle();
+		clickCloseDiscard(dialog);
+		need(fileBytes(cxml) == xmlBeforeC, "duplicating relocation rewrote the XML — oracle bypassed");
+		// The export path is gated as well: the refusal appears before any
+		// file chooser, nothing is written anywhere.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("fuseCaseC"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		part23 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter8Close"));
+		part23->setFocus();
+		QTest::keyClick(part23, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClicks(part23, QStringLiteral("z"));
+		settle();
+		bool exportRefused = false;
+		QTimer::singleShot(0, [&] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			need(box && box->objectName() == QStringLiteral("udlWriteRefusal"), "export refusal missing — oracle bypassed on export");
+			exportRefused = true;
+			answerMessageRole(*box, QMessageBox::AcceptRole);
+		});
+		udlButton(dialog, "udlExport")->click();
+		settle(200);
+		need(exportRefused, "export did not offer the ambiguity refusal");
+		need(!qobject_cast<QFileDialog *>(QApplication::activeModalWidget()), "export file chooser opened despite the refusal");
+		clickCloseDiscard(dialog);
+		need(fileBytes(cxml) == xmlBeforeC, "export path rewrote the XML");
+		std::puts("PASS UDL indexed: cascading nested relocation refused, no duplication written, export gated");
+	}
 	finish(editor);
 }
 

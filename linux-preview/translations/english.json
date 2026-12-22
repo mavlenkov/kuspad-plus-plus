@@ -154,6 +154,7 @@
   "status.mixed-endings-tip": "Mixed line endings. New lines use %1.",
   "summary.read-error": "Could not read the text from the editor.",
   "udl.color-style": "Color style",
+  "udl.ambiguous-write-message": "The edited comment or delimiter parts overlap inside ((...)) groups so the encoded list cannot represent them without losing or duplicating visible content. The XML on disk was left untouched and your edits are still in the panel — you can keep editing to resolve the overlap or discard the changes.",
   "udl.write-refusal-discard": "Discard changes",
   "udl.write-refusal-message": "The user language XML changed on disk or could not be written. Your edits were not saved over it.",
   "udl.write-refusal-keep": "Keep editing",
