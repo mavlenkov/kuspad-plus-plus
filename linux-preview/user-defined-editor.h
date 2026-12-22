@@ -623,6 +623,21 @@ private:
 
 	int languageIndex() const { return _combo ? _combo->currentIndex() - 1 : -1; }
 
+	// Positional indices and store pointers never survive a modal boundary:
+	// a discard inside any refusal rebuilds the store from disk, and external
+	// edits in between may have inserted, removed or replaced whole languages,
+	// shifting every position. The only stable identity of a language is its
+	// name. Re-resolution returns the post-reload index of the ORIGINAL
+	// target, or -1 when it no longer exists under that name — externally
+	// removed, renamed or replaced — in which case the caller must abort the
+	// command rather than touch whichever language now occupies the position.
+	int resolveIndexByName(const QString &name) const
+	{
+		if (name.isEmpty())
+			return -1;
+		return NppUdl::Store::instance().indexOfName(name);
+	}
+
 	Snapshot snapshot() const
 	{
 		Snapshot before;
@@ -1002,6 +1017,10 @@ private:
 		if (_loading || row == _row)
 			return;
 		const int oldRow = _row;
+		// The click target is an identity, not a position: a discard inside
+		// the validations below rebuilds the combo from the reloaded store
+		// and the same position may then belong to a different language.
+		const QString targetName = row > 0 ? _combo->itemText(row) : QString();
 		// Scratch values are not profile data, but they must survive a round trip
 		// through another language just like the original generic UDL selection.
 		// The round trip is validated like every other mutation: an
@@ -1030,6 +1049,16 @@ private:
 			_combo->setCurrentIndex(oldRow);
 			return;
 		}
+		if (row > 0)
+		{
+			const int resolved = _combo->findText(targetName, Qt::MatchFixedString);
+			if (resolved < 0)
+				row = _combo->currentIndex(); // target gone externally — stay wherever the reload landed
+			else
+				row = resolved;
+		}
+		if (row < 0 || row >= _combo->count())
+			row = 0;
 		_row = row;
 		if (_combo->currentIndex() != row)
 		{
@@ -1284,6 +1313,12 @@ private:
 		const int index = languageIndex();
 		if (saveAs && index < 0)
 			saveAs = false;
+		// Capture the source identity before commit(): its refusal dialogs may
+		// discard and reload the store, invalidating every position.
+		QString sourceName;
+		if (saveAs)
+			if (const auto *stored = NppUdl::Store::instance().at(index))
+				sourceName = stored->name;
 		if (index >= 0 && _dirty && !commit())
 			return;
 		if (index < 0)
@@ -1304,10 +1339,14 @@ private:
 		NppUdl::Definition def;
 		if (saveAs)
 		{
-			const auto *stored = NppUdl::Store::instance().at(index);
-			if (!stored)
+			// Re-resolve the source by identity: the position captured before
+			// the commit and the name dialog proves nothing after a reload,
+			// and a missing original must not clone whichever neighbour now
+			// occupies its slot.
+			const int source = resolveIndexByName(sourceName);
+			if (source < 0)
 				return;
-			def = *stored;
+			def = *NppUdl::Store::instance().at(source);
 		}
 		else
 			def = NppUdl::scratch();
@@ -1332,8 +1371,11 @@ private:
 		const auto *old = NppUdl::Store::instance().at(index);
 		if (!old)
 			return;
+		// Capture the identity before the first modal boundary; neither the
+		// index nor the pointer is usable after any discard-triggered reload.
+		const QString originalName = old->name;
 		const QString name = askName(QStringLiteral("userdefined-title-rename"), old->name);
-		if (name.isEmpty() || name == old->name)
+		if (name.isEmpty() || name == originalName)
 			return;
 		if (!validNewName(name))
 			return;
@@ -1343,16 +1385,24 @@ private:
 			if (!ambiguityRefusal())
 				return;
 			// Discarded: the panel adopted the on-disk truth again, so the
-			// rename proceeds from the reloaded state rather than the draft.
-			const auto *fresh = NppUdl::Store::instance().at(index);
-			if (!fresh)
+			// rename proceeds from the reloaded state rather than the draft —
+			// but only if the original language still exists under its name.
+			// An externally inserted neighbour must never be renamed instead,
+			// and an externally removed or replaced target aborts the command.
+			const int fresh = resolveIndexByName(originalName);
+			if (fresh < 0)
 				return;
-			def = *fresh;
+			def = *NppUdl::Store::instance().at(fresh);
 		}
+		// Re-resolve the write target by identity even on the direct path:
+		// the position captured before the modals is not proof of anything.
+		const int target = resolveIndexByName(originalName);
+		if (target < 0)
+			return;
 		def.name = name;
 		const auto before = snapshot();
 		QString error;
-		if (!NppUdl::Store::instance().replace(index, def, &error))
+		if (!NppUdl::Store::instance().replace(target, def, &error))
 		{
 			errorBox(error);
 			return;
@@ -1371,18 +1421,25 @@ private:
 		const auto *old = NppUdl::Store::instance().at(index);
 		if (!old)
 			return;
+		const QString victimName = old->name;
 		if (QMessageBox::question(this, NppUiLanguage::message("UDLRemoveCurrentLang", "title"),
 			NppUiLanguage::message("UDLRemoveCurrentLang", "message"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
 			return;
+		// Re-resolve the victim by identity after the modal: only the exact
+		// language the user confirmed may be removed, never a positional
+		// neighbour of a shifted store.
+		const int victim = resolveIndexByName(victimName);
+		if (victim < 0)
+			return;
 		const auto before = snapshot();
 		QString error;
-		if (!NppUdl::Store::instance().remove(index, &error))
+		if (!NppUdl::Store::instance().remove(victim, &error))
 		{
 			errorBox(error);
 			return;
 		}
 		afterMutation(before);
-		reloadNames(qMin(index + 1, _combo->count() - 1));
+		reloadNames(qMin(victim + 1, _combo->count() - 1));
 		_dirty = false;
 	}
 

@@ -2295,6 +2295,21 @@ for fname, fext, fbody in (("fuseCaseA", "fca", "23((a 0123b))"),
           '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
           '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
     (cfg / (fname + ".xml")).write_text(fc, encoding="utf-8")
+# Stage-104d fixture: the reviewed Orbit QA shape — ext npporbit with the
+# ambiguous delimiter content of fuse case B, so externally inserting or
+# substituting a neighbour language during a refusal proves the identity
+# re-resolution of rename/save-as.
+stc = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+       '<NotepadPlus><UserLang name="Orbit QA" ext="npporbit" udlVersion="2.1">'
+       '<Settings><Global caseIgnored="no" /></Settings>'
+       '<KeywordLists>'
+       '<Keywords name="Comments">00simple</Keywords>'
+       '<Keywords name="Delimiters">23((a 0101b))</Keywords>'
+       '<Keywords name="Keywords1">orbitseed</Keywords>'
+       '</KeywordLists>'
+       '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
+       '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
+(cfg / "staleCase.xml").write_text(stc, encoding="utf-8")
 PYRETAIN
     printf 'token0000 x token4199 Финал\n' > sample.rtc
     for run in english russian; do
@@ -2342,6 +2357,7 @@ PYRETAIN
         cp "$case_dir/retainxml/fuseCaseA.xml" "$scfg/kuspad-plus-plus/userDefineLangs/fuseCaseA.xml"
         cp "$case_dir/retainxml/fuseCaseB.xml" "$scfg/kuspad-plus-plus/userDefineLangs/fuseCaseB.xml"
         cp "$case_dir/retainxml/fuseCaseC.xml" "$scfg/kuspad-plus-plus/userDefineLangs/fuseCaseC.xml"
+        cp "$case_dir/retainxml/staleCase.xml" "$scfg/kuspad-plus-plus/userDefineLangs/staleCase.xml"
         timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$scfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=indexed \
             "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
     done

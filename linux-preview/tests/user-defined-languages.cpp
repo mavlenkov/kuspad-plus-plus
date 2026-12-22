@@ -3360,6 +3360,246 @@ void indexedStage()
 		clickClose(dialog);
 		std::puts("PASS UDL indexed: ambiguous create refused, corrected draft creates cleanly");
 	}
+
+	// Stage-104d shared helpers: external mutation of the target XML while a
+	// refusal modal is open. The insertion adds Alpha Other BEFORE Orbit QA in
+	// the same file — shifting every positional index — and the replacement
+	// substitutes it entirely, erasing the original identity.
+	const auto writeFileBytes = [](const QString &path, const QByteArray &bytes) {
+		QFile file(path);
+		need(file.open(QIODevice::WriteOnly), "external mutation not writable");
+		file.write(bytes);
+		file.close();
+	};
+	const QByteArray alphaNode = QByteArrayLiteral("<UserLang name=\"Alpha Other\" ext=\"neighbor\" udlVersion=\"2.1\">"
+		"<Settings><Global caseIgnored=\"no\" /></Settings>"
+		"<KeywordLists><Keywords name=\"Keywords1\">neighborkw</Keywords></KeywordLists>"
+		"<Styles><WordsStyle name=\"DEFAULT\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" /></Styles></UserLang>");
+	const auto externallyInsertNeighbor = [&](const QString &path) {
+		QString xml = QString::fromUtf8(fileBytes(path));
+		const int pos = xml.indexOf(QStringLiteral("<UserLang name=\"Orbit QA\""));
+		need(pos > 0, "orbit node missing for the external insertion");
+		xml.insert(pos, QString::fromUtf8(alphaNode));
+		writeFileBytes(path, xml.toUtf8());
+	};
+	const auto externallyReplaceWithNeighbor = [&](const QString &path) {
+		QString xml = QString::fromUtf8(fileBytes(path));
+		const int start = xml.indexOf(QStringLiteral("<UserLang name=\"Orbit QA\""));
+		need(start > 0, "orbit node missing for the external replacement");
+		const int end = xml.indexOf(QStringLiteral("</UserLang>"), start);
+		need(end > start, "orbit node end missing for the external replacement");
+		xml.replace(start, end + int(sizeof("</UserLang>") - 1) - start, QString::fromUtf8(alphaNode));
+		writeFileBytes(path, xml.toUtf8());
+	};
+	// The save-as chain shows the refusal BEFORE the name dialog, so the name
+	// filler must retry until the dialog actually appears rather than firing once.
+	const auto fillNameDialogWhenShown = [&](const QString &name) {
+		auto *timer = new QTimer(dialog);
+		timer->setInterval(60);
+		auto ticks = std::make_shared<int>(0);
+		QObject::connect(timer, &QTimer::timeout, dialog, [timer, ticks, name] {
+			auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			if (!modal || modal->objectName() != QStringLiteral("udlNameDialog"))
+			{
+				need(++*ticks < 40, "name dialog never appeared after the refusal");
+				return;
+			}
+			timer->stop();
+			timer->deleteLater();
+			auto *edit = modal->findChild<QLineEdit *>(QStringLiteral("udlNameEdit"));
+			need(edit, "name edit missing");
+			edit->setText(name);
+			modal->accept();
+		});
+		timer->start();
+	};
+	const auto editOrbitPart1 = [&](QWidget *panel) {
+		selectUdl(panel, QStringLiteral("Orbit QA"));
+		auto *tabs = panel->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabs->setCurrentIndex(3);
+		settle();
+		auto *part1 = panel->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Escape"));
+		need(part1, "orbit part 01 box missing");
+		part1->setFocus();
+		QTest::keyClick(part1, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClicks(part1, QStringLiteral("X"));
+		settle();
+	};
+
+	// Round 15 — stage-104d: rename behind an ambiguous refusal while a
+	// neighbour is EXTERNALLY INSERTED before the target. The discard reloads
+	// a shifted store; the rename must re-resolve by identity and proceed
+	// against the correct reloaded truth — never against the neighbour.
+	{
+		const auto *ofixture = store.byName(QStringLiteral("Orbit QA"));
+		need(ofixture, "Orbit QA fixture missing");
+		const QString oxml = ofixture->sourcePath;
+		const QByteArray xmlSeed = fileBytes(oxml);
+		need(xmlSeed.contains("23((a 0101b))"), "stale fixture seed damaged — proof vacuous");
+		dialog = openUdlPanel(*window);
+		editOrbitPart1(dialog);
+		bool nameHandled = false, refusalHandled = false;
+		QTimer::singleShot(0, [&] {
+			auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			need(modal && modal->objectName() == QStringLiteral("udlNameDialog"), "rename name dialog missing");
+			auto *edit = modal->findChild<QLineEdit *>(QStringLiteral("udlNameEdit"));
+			need(edit, "name edit missing");
+			QTimer::singleShot(150, [&] {
+				auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+				need(box && box->objectName() == QStringLiteral("udlWriteRefusal"), "rename refusal missing");
+				externallyInsertNeighbor(oxml);
+				refusalHandled = true;
+				answerMessageRole(*box, QMessageBox::DestructiveRole);
+			});
+			edit->setText(QStringLiteral("Orbit Changed"));
+			nameHandled = true;
+			modal->accept();
+		});
+		udlButton(dialog, "udlRename")->click();
+		settle(700);
+		need(nameHandled && refusalHandled, "rename chain incomplete");
+		need(store.byName(QStringLiteral("Orbit Changed")), "correct rename did not proceed from the reloaded truth");
+		need(!store.byName(QStringLiteral("Orbit QA")), "original name survived the correct rename");
+		need(store.byName(QStringLiteral("Alpha Other")), "inserted neighbour missing after the rename");
+		need(store.byName(QStringLiteral("Orbit Changed"))->keywords[SCE_USER_KWLIST_DELIMITERS] == QStringLiteral("23((a 0101b))"),
+			"renamed definition carries the discarded draft");
+		const QString diskXml = QString::fromUtf8(fileBytes(oxml));
+		need(diskXml.contains(QStringLiteral("name=\"Orbit Changed\"")) && diskXml.contains(QStringLiteral("name=\"Alpha Other\"")),
+			"on-disk identity wrong after the rename");
+		need(diskXml.contains(QStringLiteral("neighborkw")), "neighbour content lost on disk");
+		need(!diskXml.contains(QStringLiteral("01X")), "discarded draft reached the disk");
+		need(!diskXml.contains(QStringLiteral("name=\"Orbit QA\"")), "original node survived on disk");
+		clickClose(dialog);
+		writeFileBytes(oxml, xmlSeed);
+		store.reload();
+		need(store.byName(QStringLiteral("Orbit QA")) && !store.byName(QStringLiteral("Orbit Changed")) && !store.byName(QStringLiteral("Alpha Other")),
+			"round 15 restore failed");
+		std::puts("PASS UDL indexed: rename after insertion re-resolves identity, neighbour untouched");
+	}
+
+	// Round 16 — stage-104d: rename behind the refusal while the target is
+	// EXTERNALLY REPLACED — the original identity is gone. The rename must
+	// abort touching nothing: no renamed neighbour, byte-exact disk.
+	{
+		const auto *ofixture = store.byName(QStringLiteral("Orbit QA"));
+		need(ofixture, "Orbit QA fixture missing");
+		const QString oxml = ofixture->sourcePath;
+		const QByteArray xmlSeed = fileBytes(oxml);
+		dialog = openUdlPanel(*window);
+		editOrbitPart1(dialog);
+		bool nameHandled = false, refusalHandled = false;
+		QTimer::singleShot(0, [&] {
+			auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			need(modal && modal->objectName() == QStringLiteral("udlNameDialog"), "rename name dialog missing");
+			auto *edit = modal->findChild<QLineEdit *>(QStringLiteral("udlNameEdit"));
+			need(edit, "name edit missing");
+			QTimer::singleShot(150, [&] {
+				auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+				need(box && box->objectName() == QStringLiteral("udlWriteRefusal"), "rename refusal missing");
+				externallyReplaceWithNeighbor(oxml);
+				refusalHandled = true;
+				answerMessageRole(*box, QMessageBox::DestructiveRole);
+			});
+			edit->setText(QStringLiteral("Orbit Changed"));
+			nameHandled = true;
+			modal->accept();
+		});
+		udlButton(dialog, "udlRename")->click();
+		settle(700);
+		need(nameHandled && refusalHandled, "rename chain incomplete");
+		need(!store.byName(QStringLiteral("Orbit Changed")), "rename proceeded against a vanished identity — neighbour touched");
+		need(store.byName(QStringLiteral("Alpha Other")), "substitute neighbour missing after the abort");
+		need(!store.byName(QStringLiteral("Orbit QA")), "vanished identity resurrected");
+		const QString diskXml = QString::fromUtf8(fileBytes(oxml));
+		need(diskXml.contains(QStringLiteral("name=\"Alpha Other\"")) && diskXml.contains(QStringLiteral("neighborkw")),
+			"substitute neighbour damaged on disk");
+		need(!diskXml.contains(QStringLiteral("Orbit Changed")) && !diskXml.contains(QStringLiteral("Orbit QA")),
+			"aborted rename wrote identity bytes to the disk");
+		clickClose(dialog);
+		writeFileBytes(oxml, xmlSeed);
+		store.reload();
+		need(store.byName(QStringLiteral("Orbit QA")) && !store.byName(QStringLiteral("Alpha Other")), "round 16 restore failed");
+		std::puts("PASS UDL indexed: rename after substitution aborts, nothing else touched");
+	}
+
+	// Round 17 — stage-104d: save-as behind the refusal with an externally
+	// inserted neighbour. The copy must clone the correct reloaded identity —
+	// orbitseed content — never the neighbour.
+	{
+		const auto *ofixture = store.byName(QStringLiteral("Orbit QA"));
+		need(ofixture, "Orbit QA fixture missing");
+		const QString oxml = ofixture->sourcePath;
+		const QByteArray xmlSeed = fileBytes(oxml);
+		dialog = openUdlPanel(*window);
+		editOrbitPart1(dialog);
+		bool refusalHandled = false;
+		QTimer::singleShot(0, [&] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			need(box && box->objectName() == QStringLiteral("udlWriteRefusal"), "save-as commit refusal missing");
+			externallyInsertNeighbor(oxml);
+			refusalHandled = true;
+			answerMessageRole(*box, QMessageBox::DestructiveRole);
+		});
+		fillNameDialogWhenShown(QStringLiteral("Orbit Copy"));
+		udlButton(dialog, "udlSaveAs")->click();
+		settle(900);
+		need(refusalHandled, "save-as chain incomplete");
+		const auto *copy = store.byName(QStringLiteral("Orbit Copy"));
+		need(copy, "correct save-as copy missing");
+		need(copy->keywords[SCE_USER_KWLIST_DELIMITERS] == QStringLiteral("23((a 0101b))"),
+			"save-as copy carries the discarded draft");
+		need(copy->keywords[SCE_USER_KWLIST_KEYWORDS1] == QStringLiteral("orbitseed"),
+			qPrintable(QStringLiteral("save-as cloned the wrong identity: [") + copy->keywords[SCE_USER_KWLIST_KEYWORDS1] + QStringLiteral("]")));
+		need(copy->extensions == QStringLiteral("npporbit"), "save-as copy carries the neighbour extension");
+		need(store.byName(QStringLiteral("Orbit QA")) && store.byName(QStringLiteral("Alpha Other")), "source or neighbour lost after save-as");
+		const QString diskXml = QString::fromUtf8(fileBytes(oxml));
+		need(diskXml.contains(QStringLiteral("name=\"Alpha Other\"")) && diskXml.contains(QStringLiteral("name=\"Orbit QA\"")),
+			"source file identity damaged by save-as");
+		selectUdl(dialog, QStringLiteral("Orbit Copy"));
+		clickRemoveButton(dialog, true);
+		settle(250);
+		need(!store.byName(QStringLiteral("Orbit Copy")), "cleanup remove of the copy failed");
+		clickClose(dialog);
+		writeFileBytes(oxml, xmlSeed);
+		store.reload();
+		need(store.byName(QStringLiteral("Orbit QA")) && !store.byName(QStringLiteral("Alpha Other")), "round 17 restore failed");
+		std::puts("PASS UDL indexed: save-as after insertion clones the correct identity");
+	}
+
+	// Round 18 — stage-104d: save-as behind the refusal with the target
+	// externally replaced. The creation must abort — no clone of the
+	// substitute neighbour, byte-exact disk.
+	{
+		const auto *ofixture = store.byName(QStringLiteral("Orbit QA"));
+		need(ofixture, "Orbit QA fixture missing");
+		const QString oxml = ofixture->sourcePath;
+		const QByteArray xmlSeed = fileBytes(oxml);
+		const QByteArray defaultSeed = fileBytes(store.defaultPath());
+		dialog = openUdlPanel(*window);
+		editOrbitPart1(dialog);
+		bool refusalHandled = false;
+		QTimer::singleShot(0, [&] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			need(box && box->objectName() == QStringLiteral("udlWriteRefusal"), "save-as commit refusal missing");
+			externallyReplaceWithNeighbor(oxml);
+			refusalHandled = true;
+			answerMessageRole(*box, QMessageBox::DestructiveRole);
+		});
+		fillNameDialogWhenShown(QStringLiteral("Orbit Copy"));
+		udlButton(dialog, "udlSaveAs")->click();
+		settle(900);
+		need(refusalHandled, "save-as chain incomplete");
+		need(!store.byName(QStringLiteral("Orbit Copy")), "save-as cloned a vanished identity — neighbour copied");
+		need(store.byName(QStringLiteral("Alpha Other")), "substitute neighbour missing after the abort");
+		const QString diskXml = QString::fromUtf8(fileBytes(oxml));
+		need(!diskXml.contains(QStringLiteral("Orbit Copy")), "aborted save-as wrote to the source file");
+		need(fileBytes(store.defaultPath()) == defaultSeed, "aborted save-as wrote to the default profile file");
+		clickClose(dialog);
+		writeFileBytes(oxml, xmlSeed);
+		store.reload();
+		need(store.byName(QStringLiteral("Orbit QA")) && !store.byName(QStringLiteral("Alpha Other")), "round 18 restore failed");
+		std::puts("PASS UDL indexed: save-as after substitution aborts, nothing copied");
+	}
 	finish(editor);
 }
 
