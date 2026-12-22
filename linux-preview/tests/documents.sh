@@ -2136,6 +2136,19 @@ xml = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
        '</KeywordLists><ForeignInRetain keep="yes" />'
        '<Styles>' + styles + '</Styles></UserLang></NotepadPlus>\n')
 (cfg / "retainCase.xml").write_text(xml, encoding="utf-8")
+# Stage-101 fixture: carriage returns enter keyword lists only through XML
+# character references — the panel must keep an unedited list byte-exact even
+# when a sibling field is edited and committed.
+mc = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+      '<NotepadPlus><UserLang name="MultilineCase" ext="mlc" udlVersion="2.1">'
+      '<Settings><Global caseIgnored="no" /></Settings>'
+      '<KeywordLists>'
+      '<Keywords name="Keywords1">seed</Keywords>'
+      '<Keywords name="Keywords2">cralpha&#xD;crbeta tail</Keywords>'
+      '</KeywordLists>'
+      '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
+      '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
+(cfg / "multilineCase.xml").write_text(mc, encoding="utf-8")
 PYRETAIN
     printf 'token0000 x token4199 Финал\n' > sample.rtc
     for run in english russian; do
@@ -2145,6 +2158,15 @@ PYRETAIN
         cp "$case_dir/retainxml/retainCase.xml" "$rcfg/kuspad-plus-plus/userDefineLangs/retainCase.xml"
         timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$rcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=retain             "$preview/work/kuspad-plus-plus" -nosession sample.rtc
         timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$rcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=retain-restart             "$preview/work/kuspad-plus-plus" -nosession sample.rtc
+    done
+    printf 'plain multiline probe document\n' > multiline-doc.txt
+    for run in english russian; do
+        mcfg="$case_dir/multilinecfg-$run"
+        mkdir -p "$mcfg"
+        cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$mcfg/"
+        cp "$case_dir/retainxml/multilineCase.xml" "$mcfg/kuspad-plus-plus/userDefineLangs/multilineCase.xml"
+        timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$mcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=multiline \
+            "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
     done
     # The complete public editor workflow is driven only through the modeless
     # panel buttons, modal name/export/import dialogs and the Language menu. The

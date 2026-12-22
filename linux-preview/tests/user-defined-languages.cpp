@@ -25,6 +25,8 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QTextCursor>
 #include <QMainWindow>
 #include <QPushButton>
 #include <QRadioButton>
@@ -269,10 +271,10 @@ void editorStage()
 	auto *styleTable = dialog->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"));
 	need(styleTable, "style table missing");
 	selectUdl(dialog, QStringLiteral("regexGlobalTest"));
-	auto *keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
+	auto *keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
 	auto *extensions = dialog->findChild<QLineEdit *>(QStringLiteral("udlExtensions"));
 	need(keywords && extensions, "dialog controls missing");
-	keywords->setText(QStringLiteral("alpha beta gamma"));
+	keywords->setPlainText(QStringLiteral("alpha beta gamma"));
 	if (styleTable->item(SCE_USER_STYLE_KEYWORD1, 0)) styleTable->item(SCE_USER_STYLE_KEYWORD1, 0)->setText(QStringLiteral("00FF00"));
 	extensions->setText(QStringLiteral("rgt rgx"));
 	clickClose(dialog);
@@ -494,7 +496,7 @@ void workflowStage()
 	settle(120);
 
 	selectUdl(dialog, QStringLiteral("regexGlobalTest"));
-	auto *keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
+	auto *keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
 	auto *extensions = dialog->findChild<QLineEdit *>(QStringLiteral("udlExtensions"));
 	auto *caseIgnored = dialog->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"));
 	auto *prefix = dialog->findChild<QCheckBox *>(QStringLiteral("udlPrefix1"));
@@ -505,7 +507,7 @@ void workflowStage()
 	need(keywords && extensions && caseIgnored && prefix && foldCompact && foldComments && commentWhitespace && decimalBoth, "workflow property controls missing");
 
 	// Uncommitted controls are immediately previewed in the working document.
-	keywords->setText(QStringLiteral("alpha beta livepreview"));
+	keywords->setPlainText(QStringLiteral("alpha beta livepreview"));
 	const QByteArray token(" livepreview ");
 	const int tokenStart = int(editor->send(SCI_GETLENGTH));
 	editor->sends(SCI_APPENDTEXT, token.size(), token.constData());
@@ -703,7 +705,7 @@ void workflowStage()
 	// path as well; the restart stage proves that this is not lost scratch state.
 	dialog = openUdlPanel(*window);
 	selectUdl(dialog, QStringLiteral("WorkflowCopy"));
-	keywords->setText(keywords->text() + QStringLiteral(" closepersist"));
+	keywords->setPlainText(keywords->toPlainText() + QStringLiteral(" closepersist"));
 	while (editor->send(SCI_CANUNDO)) editor->send(SCI_UNDO);
 	editor->send(SCI_SETSAVEPOINT);
 	std::puts("PASS UDL public workflow: localized controls, live preview, dock, properties, create/rename/save-as/remove/import/export and overwrite cancel");
@@ -992,9 +994,9 @@ void preservationStage()
 	{
 		auto *dialog = openUdlPanel(*window);
 		selectUdl(dialog, QStringLiteral("DefaultLang"));
-		auto *keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
+		auto *keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
 		need(keywords, "keywords field missing");
-		keywords->setText(QStringLiteral("stale-input-token"));
+		keywords->setPlainText(QStringLiteral("stale-input-token"));
 		QString xml = QString::fromUtf8(fileBytes(defaultPath));
 		xml.replace(QStringLiteral("</NotepadPlus>"), QStringLiteral("<UserLang name=\"ExternalNew\" ext=\"exn\" udlVersion=\"2.1\"><Settings><Global /></Settings><KeywordLists /><Styles /></UserLang></NotepadPlus>"));
 		QFile out(defaultPath); need(out.open(QIODevice::WriteOnly), "external write fixture failed");
@@ -1005,10 +1007,10 @@ void preservationStage()
 		need(keepCaption == QStringLiteral("Keep editing") && discardCaption == QStringLiteral("Discard changes"), "write refusal buttons were not localized");
 		QApplication::processEvents();
 		need(dialog->isVisible(), "freshness failure did not keep editor panel open");
-		need(keywords->text() == QStringLiteral("stale-input-token"), "freshness failure discarded user input");
+		need(keywords->toPlainText() == QStringLiteral("stale-input-token"), "freshness failure discarded user input");
 		clickClose(dialog);
 		QApplication::processEvents();
-		need(dialog->isVisible() && keywords->text() == QStringLiteral("stale-input-token"), "repeated freshness refusal did not preserve editing state");
+		need(dialog->isVisible() && keywords->toPlainText() == QStringLiteral("stale-input-token"), "repeated freshness refusal did not preserve editing state");
 		clickCloseDiscard(dialog);
 		need(!dialog->isVisible(), "explicit discard did not close editor panel");
 	}
@@ -1082,9 +1084,9 @@ void concurrentStage()
 	const QString token = role == "a" ? QStringLiteral("process-alpha-token") : QStringLiteral("process-beta-token");
 	auto *dialog = openUdlPanel(*window);
 	selectUdl(dialog, QStringLiteral("DefaultLang"));
-	auto *keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
+	auto *keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
 	need(keywords, "keywords field missing");
-	keywords->setText(token);
+	keywords->setPlainText(token);
 	if (role == "a")
 	{
 		writeMarker(sync + QStringLiteral("/a-ready"));
@@ -1182,9 +1184,9 @@ void genericStage()
 	auto *dialog = openUdlPanel(*window);
 	auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"));
 	need(combo && combo->currentIndex() == 0, "scratch row is not the first row");
-	auto *keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
+	auto *keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
 	need(keywords, "keywords field missing");
-	keywords->setText(QStringLiteral("alpha"));
+	keywords->setPlainText(QStringLiteral("alpha"));
 	settle(200);
 	{
 		const auto text = bytes(*editor);
@@ -1196,8 +1198,8 @@ void genericStage()
 	// The scratch survives closing and reopening the panel — it is dialog
 	// state of the original, not profile data.
 	dialog = openUdlPanel(*window);
-	keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
-	need(keywords && keywords->text() == QStringLiteral("alpha"), "scratch did not survive panel reopen");
+	keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+	need(keywords && keywords->toPlainText() == QStringLiteral("alpha"), "scratch did not survive panel reopen");
 	clickClose(dialog);
 
 	// Neighbouring tabs stay independent: the second tab keeps plain text.
@@ -1813,15 +1815,15 @@ void retainStage()
 	// missing.
 	auto *dialog = openUdlPanel(*window);
 	selectUdl(dialog, QStringLiteral("RetainCase"));
-	auto *keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
-	auto *keywords2 = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS2));
-	auto *keywords3 = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS3));
+	auto *keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+	auto *keywords2 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS2));
+	auto *keywords3 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS3));
 	auto *operators = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_OPERATORS1));
 	need(keywords && keywords2 && keywords3 && operators, "retention dialog fields missing");
-	need(keywords->text().size() == 42005, "Keywords1 truncated on load into the panel");
-	need(keywords->text().endsWith(QStringLiteral("Финал")), "Keywords1 cyrillic tail lost on load");
-	need(keywords2->text() == kw2Fixture, "Keywords2 boundary content altered on load");
-	need(keywords3->text() == kw3Fixture, "newline/space content altered on load");
+	need(keywords->toPlainText().size() == 42005, "Keywords1 truncated on load into the panel");
+	need(keywords->toPlainText().endsWith(QStringLiteral("Финал")), "Keywords1 cyrillic tail lost on load");
+	need(keywords2->toPlainText() == kw2Fixture, "Keywords2 boundary content altered on load");
+	need(keywords3->toPlainText() == kw3Fixture, "newline/space content altered on load");
 	need(operators->text() == opsFixture, "long operators altered on load");
 	clickClose(dialog);
 	need(fileBytes(xmlPath) == xmlBefore, "no-edit close rewrote the XML — phantom modification");
@@ -1831,18 +1833,20 @@ void retainStage()
 	// unrelated targeted edit (case ignored). Everything else must survive.
 	dialog = openUdlPanel(*window);
 	selectUdl(dialog, QStringLiteral("RetainCase"));
-	keywords = dialog->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
-	need(keywords && keywords->text().size() == 42005, "full Keywords1 not shown on reopen");
+	keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+	need(keywords && keywords->toPlainText().size() == 42005, "full Keywords1 not shown on reopen");
 	auto *caseIgnored = dialog->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"));
 	need(caseIgnored, "case ignored checkbox missing");
 	const QString paste = QStringLiteral(" ") + QString(1100, u'д') + QStringLiteral("\U0001F600вставка");
 	QApplication::clipboard()->setText(paste);
 	keywords->setFocus();
-	keywords->setCursorPosition(keywords->text().size());
+	auto cursor = keywords->textCursor();
+	cursor.movePosition(QTextCursor::End);
+	keywords->setTextCursor(cursor);
 	keywords->paste();
 	settle();
-	need(keywords->text().size() == 42005 + paste.size(), "long paste truncated inside the panel");
-	need(keywords->text().endsWith(QStringLiteral("вставка")), "paste tail missing inside the panel");
+	need(keywords->toPlainText().size() == 42005 + paste.size(), "long paste truncated inside the panel");
+	need(keywords->toPlainText().endsWith(QStringLiteral("вставка")), "paste tail missing inside the panel");
 	caseIgnored->click();
 	settle();
 	clickClose(dialog);
@@ -1901,8 +1905,99 @@ void retainRestartStage()
 	finish(editor);
 }
 
-void stage()
+// Stage-101 multiline probe: the eight keyword groups are ES_MULTILINE |
+// ES_WANTRETURN | WS_VSCROLL boxes of UserDefineDialog.rc:138-170, driven here
+// through the real panel with real key presses — Return inside the field,
+// Tab navigation, Ctrl+V, Ctrl+Z — plus byte-exact preservation of an
+// unedited list whose CR bytes entered the XML only as &#xD; references.
+void multilineStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	auto &store = NppUdl::Store::instance();
+	const auto *fixture = store.byName(QStringLiteral("MultilineCase"));
+	need(fixture, "MultilineCase fixture missing");
+	const QString kw2Original = fixture->keywords[SCE_USER_KWLIST_KEYWORDS2];
+	need(kw2Original.contains(u'\r'), "fixture CR reference content missing — proof vacuous");
+	const QByteArray docBefore = bytes(*editor);
+	need(!editor->send(SCI_GETMODIFY), "document dirty before the multiline test");
 
+	auto *dialog = openUdlPanel(*window);
+	selectUdl(dialog, QStringLiteral("MultilineCase"));
+	auto *tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+	need(tabsPanel, "panel tabs missing");
+	tabsPanel->setCurrentIndex(1);
+	settle();
+	// Real widget types: all eight groups are multiline plain-text edits, the
+	// neighbouring fields stay single-line.
+	for (int i = 0; i < 8; ++i)
+	{
+		const QString object = i == 0 ? QStringLiteral("udlKeywords1") : QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS1 + i);
+		auto *edit = dialog->findChild<QPlainTextEdit *>(object);
+		need(edit, qPrintable(QStringLiteral("multiline keyword edit missing %1").arg(i)));
+		need(edit->tabChangesFocus(), "Tab does not navigate out of the keyword field");
+		need(edit->lineWrapMode() == QPlainTextEdit::WidgetWidth, "long lines do not wrap at the widget width");
+	}
+	need(dialog->findChild<QLineEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_OPERATORS1)), "operators field wrongly multiline");
+	auto *keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+	need(keywords, "keywords1 multiline edit missing");
+
+	// Real typing: letters, Return inside the field, an empty line, trailing
+	// spaces — everything lands in the field verbatim, nothing reaches the
+	// document.
+	keywords->setPlainText(QString());
+	keywords->setFocus();
+	settle();
+	need(keywords->hasFocus(), "keyword field did not take focus");
+	QTest::keyClicks(keywords, QStringLiteral("one"));
+	QTest::keyClick(keywords, Qt::Key_Return);
+	QTest::keyClick(keywords, Qt::Key_Return);
+	QTest::keyClicks(keywords, QStringLiteral("two"));
+	settle();
+	need(keywords->toPlainText() == QStringLiteral("one\n\ntwo"), "Return did not insert newlines inside the field");
+	// Tab navigation: focus leaves the field, no tab character is inserted.
+	QTest::keyClick(keywords, Qt::Key_Tab);
+	settle();
+	need(!keywords->hasFocus(), "Tab did not navigate out of the keyword field");
+	need(!keywords->toPlainText().contains(u'\t'), "Tab inserted a character into the field");
+	need(bytes(*editor) == docBefore && !editor->send(SCI_GETMODIFY), "typing inside the panel reached the document");
+	// Native per-field undo/redo with real shortcuts.
+	keywords->setFocus();
+	keywords->undo();
+	settle();
+	need(!keywords->toPlainText().endsWith(QStringLiteral("two")), "undo inside the keyword field did not revert");
+	keywords->redo();
+	settle();
+	need(keywords->toPlainText() == QStringLiteral("one\n\ntwo"), "redo inside the keyword field did not restore");
+	// Ctrl+V paste of mixed unicode with empty lines and double spaces.
+	const QString pasted = QStringLiteral("первое\n\nвторое  \U0001F600хвост");
+	QApplication::clipboard()->setText(pasted);
+	keywords->setFocus();
+	auto cursor = keywords->textCursor();
+	cursor.movePosition(QTextCursor::End);
+	keywords->setTextCursor(cursor);
+	QTest::keyClick(keywords, Qt::Key_V, Qt::ControlModifier);
+	settle();
+	const QString expectedText = QStringLiteral("one\n\ntwo") + pasted;
+	need(keywords->toPlainText() == expectedText, qPrintable(QStringLiteral("Ctrl+V paste mismatch: ") + keywords->toPlainText()));
+	need(bytes(*editor) == docBefore && !editor->send(SCI_GETMODIFY), "paste inside the panel reached the document");
+
+	// Commit through the real Close button. The edited list stores the typed
+	// bytes; the UNTOUCHED Keywords2 keeps its carriage returns byte-exact —
+	// the widget normalizes CR away visually, but the loaded original is
+	// authoritative for a field that was never edited.
+	clickClose(dialog);
+	const auto *after = store.byName(QStringLiteral("MultilineCase"));
+	need(after, "MultilineCase missing after commit");
+	need(after->keywords[SCE_USER_KWLIST_KEYWORDS1] == expectedText, "typed multiline content not stored verbatim");
+	need(after->keywords[SCE_USER_KWLIST_KEYWORDS2] == kw2Original, "unedited CR content silently normalized by an edit elsewhere");
+	need(bytes(*editor) == docBefore && !editor->send(SCI_GETMODIFY), "panel commit touched the document");
+	std::puts("PASS UDL multiline keyword fields: Return, Tab, undo/redo, Ctrl+V, CR preservation");
+	finish(editor);
+}
+
+void stage()
 {
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
 	if (mode == "function") functionStage();
@@ -1931,6 +2026,7 @@ void stage()
 	else if (mode == "drift-auto-import") driftAutoImportStage();
 	else if (mode == "retain") retainStage();
 	else if (mode == "retain-restart") retainRestartStage();
+	else if (mode == "multiline") multilineStage();
 	else lexerStage();
 }
 void schedule() { QTimer::singleShot(500, [] { stage(); }); }

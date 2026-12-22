@@ -17,11 +17,13 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QMessageBox>
 #include <QPointer>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QScrollArea>
+#include <QSet>
 #include <QStandardPaths>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -47,6 +49,27 @@ static QLineEdit *uncappedLineEdit(QWidget *parent)
 	edit->setMaxLength(std::numeric_limits<int>::max());
 	return edit;
 }
+
+// Multiline keyword edit mirroring ES_MULTILINE | ES_WANTRETURN | WS_VSCROLL
+// of UserDefineDialog.rc:138-170 — the exact style of all eight keyword
+// groups of the original: Return inserts a newline inside the field, long
+// lines wrap at the widget width (the original carries no WS_HSCROLL), the
+// vertical scrollbar appears as needed and Tab moves to the next control
+// like in every Windows dialog instead of inserting a character. Undo/redo
+// are the native per-field stacks of QTextDocument.
+class UdlKeywordEdit final : public QPlainTextEdit
+{
+public:
+	explicit UdlKeywordEdit(QWidget *parent) : QPlainTextEdit(parent)
+	{
+		setTabChangesFocus(true);
+		setLineWrapMode(QPlainTextEdit::WidgetWidth);
+		setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+		setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+		setMinimumHeight(fontMetrics().lineSpacing() * 4 + 10);
+	}
+};
 
 // Modeless public editor behind Language > User Defined Language > Define your
 // language.  The upstream window is a docking dialog; in Qt the docking shell
@@ -292,6 +315,9 @@ private:
 	QPushButton *_create = nullptr, *_saveAs = nullptr, *_rename = nullptr, *_remove = nullptr;
 	QPushButton *_import = nullptr, *_export = nullptr, *_dock = nullptr, *_close = nullptr;
 	QHash<int, QLineEdit *> _fields;
+	QHash<int, UdlKeywordEdit *> _keywordEdits;
+	QHash<int, QString> _loadedKeywordText;
+	QSet<int> _keywordDirty;
 	QVector<QCheckBox *> _prefix;
 	QVector<QLineEdit *> _commentParts, _delimiterParts;
 	QLineEdit *_rawComments = nullptr, *_rawDelimiters = nullptr;
@@ -336,6 +362,24 @@ private:
 			connect(edit, &QLineEdit::textChanged, this, [this] { edited(); });
 		}
 		return _fields.value(id);
+	}
+
+	UdlKeywordEdit *keywordEdit(int id)
+	{
+		if (!_keywordEdits.contains(id))
+		{
+			auto *edit = new UdlKeywordEdit(this);
+			edit->setObjectName(QStringLiteral("udlKeyword%1").arg(id));
+			_keywordEdits.insert(id, edit);
+			connect(edit, &QPlainTextEdit::textChanged, this, [this, id] {
+				// Every content change is a real edit. setPlainText resets the Qt
+				// document modified flag, so the flag alone cannot tell user input
+				// apart from the load — this explicit dirty mark can.
+				_keywordDirty.insert(id);
+				edited();
+			});
+		}
+		return _keywordEdits.value(id);
 	}
 
 	void addRow(QFormLayout *form, const char *section, int labelId, int keywordId)
@@ -395,7 +439,7 @@ private:
 			auto *group = new QGroupBox(sectionLabel("Keywords", groupIds[i]), page);
 			track(group, "UserDefine/Keywords", groupIds[i]);
 			auto *form = new QFormLayout(group);
-			auto *edit = field(SCE_USER_KWLIST_KEYWORDS1 + i);
+			auto *edit = keywordEdit(SCE_USER_KWLIST_KEYWORDS1 + i);
 			if (i == 0)
 				edit->setObjectName(QStringLiteral("udlKeywords1"));
 			form->addRow(edit);
@@ -674,6 +718,14 @@ private:
 			_prefix[i]->setChecked(def.prefix[i]);
 		for (auto it = _fields.begin(); it != _fields.end(); ++it)
 			it.value()->setText(def.keywords[it.key()]);
+		for (auto it = _keywordEdits.begin(); it != _keywordEdits.end(); ++it)
+		{
+			const QString text = def.keywords[it.key()];
+			it.value()->setPlainText(text);
+			it.value()->document()->setModified(false);
+			_loadedKeywordText[it.key()] = text;
+			_keywordDirty.remove(it.key());
+		}
 		loadIndexedParts(def.keywords[SCE_USER_KWLIST_COMMENTS], _commentParts);
 		loadIndexedParts(def.keywords[SCE_USER_KWLIST_DELIMITERS], _delimiterParts);
 		_rawComments->setText(def.keywords[SCE_USER_KWLIST_COMMENTS]);
@@ -721,6 +773,23 @@ private:
 			def.prefix[i] = _prefix[i]->isChecked();
 		for (auto it = _fields.begin(); it != _fields.end(); ++it)
 			def.keywords[it.key()] = it.value()->text();
+		for (auto it = _keywordEdits.begin(); it != _keywordEdits.end(); ++it)
+		{
+			// Byte-exact preservation of values the user never edited: the
+			// multiline widget normalizes lone CR/CRLF and unicode line
+			// separators into \n paragraphs (carriage returns enter the XML
+			// only through character references like &#xD;), so re-reading an
+			// untouched field would silently alter the stored list even when a
+			// completely different setting was the only edit. The loaded
+			// original is authoritative while the field carries no real edit;
+			// editing and undoing all the way back is free as well, because the
+			// visible bytes then match the original again.
+			const QString widgetText = it.value()->toPlainText();
+			if (!_keywordDirty.contains(it.key()) || widgetText == _loadedKeywordText.value(it.key()))
+				def.keywords[it.key()] = _loadedKeywordText.value(it.key());
+			else
+				def.keywords[it.key()] = widgetText;
+		}
 		def.keywords[SCE_USER_KWLIST_COMMENTS] = indexedText(_commentParts);
 		def.keywords[SCE_USER_KWLIST_DELIMITERS] = indexedText(_delimiterParts);
 		{
