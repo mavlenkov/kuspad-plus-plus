@@ -504,6 +504,24 @@ public:
 			return writeRefusalBox(QStringLiteral("target language no longer exists; nothing was written"));
 		}
 		const auto *current = store.at(resolved);
+		// Silent-adoption conflict: the stored truth moved away from the
+		// baseline the visible fields were loaded from — an external edit was
+		// picked up by a reload with the live panel, and the freshness digest
+		// moved with it. Writing the stale fields now would overwrite the
+		// external edit with no refusal at all, so refuse exactly like the
+		// freshness conflict does: the draft stays editable, Discard adopts
+		// the new truth.
+		if (_loadedBaseValid && _loadedBaseName.compare(targetName, Qt::CaseInsensitive) == 0
+			&& !NppUdl::sameDefinition(*current, _loadedBase))
+		{
+			if (!writeRefusalBox(QStringLiteral("UDL XML changed externally; it was left unchanged")))
+				return false;
+			// Discarded: the reload reloaded everything, the panel adopted the
+			// disk truth — nothing left to write.
+			ensureStoreSync();
+			_dirty = false;
+			return true;
+		}
 		if (!NppUdl::sameDefinition(def, *current))
 		{
 			const auto before = snapshot();
@@ -511,6 +529,17 @@ public:
 			if (!NppUdl::Store::instance().replace(resolved, def, &error, targetName))
 				return writeRefusalBox(error);
 			afterMutation(before);
+		}
+		// The baseline follows the accepted truth: a successful write makes
+		// the collected candidate the new store content, and a no-write commit
+		// means the fields already matched it — either way the next edit must
+		// be measured from here, never re-refused by its own last write.
+		const auto *accepted = store.byName(targetName);
+		if (accepted)
+		{
+			_loadedBase = *accepted;
+			_loadedBaseName = accepted->name;
+			_loadedBaseValid = true;
 		}
 		_dirty = false;
 		return true;
@@ -634,6 +663,9 @@ private:
 	bool _loading = false, _dirty = false;
 	int _row = 0;
 	quint64 _syncedSerial = 0;
+	NppUdl::Definition _loadedBase;
+	QString _loadedBaseName;
+	bool _loadedBaseValid = false;
 
 	static QString sectionLabel(const char *section, int id)
 	{
@@ -1158,10 +1190,28 @@ private:
 		_loading = true;
 		NppUdl::Definition def;
 		const int index = languageIndex();
+		bool storedRow = false;
 		if (const auto *stored = NppUdl::Store::instance().at(index))
+		{
 			def = *stored;
+			storedRow = true;
+		}
 		else
 			def = NppUdl::scratch();
+		// The baseline the visible fields were loaded from. A store reload
+		// with a live panel — a genuine external change picked up by the menu
+		// refresh or a mutation of another language — adopts the new on-disk
+		// truth into the store AND into the freshness digests while the fields
+		// still show the old content. Comparing against this baseline at
+		// commit time is what detects that silent adoption; without it the
+		// next write would overwrite the external edit with stale fields and
+		// the freshness check would not even fire, its baseline already moved.
+		_loadedBaseValid = storedRow;
+		if (storedRow)
+		{
+			_loadedBase = def;
+			_loadedBaseName = def.name;
+		}
 		_ext->setText(def.extensions);
 		_caseIgnored->setChecked(def.caseIgnored);
 		_foldCompact->setChecked(def.foldCompact);
@@ -1548,7 +1598,15 @@ private:
 		QString error;
 		if (!NppUdl::Store::instance().importFile(path, &added, &error) || added == 0)
 		{
-			QMessageBox::warning(this, NppUiLanguage::message("UDL_importFails", "title"), NppUiLanguage::message("UDL_importFails", "message"));
+			// Capacity refusal carries a precise reason: a package that does
+			// not fit would otherwise surface as an unexplained generic
+			// failure, indistinguishable from malformed XML.
+			const QString message = error == QLatin1String("language limit")
+				? NppUiLanguage::port("udl.import-limit-message").arg(NppUdl::maxCount)
+				: NppUiLanguage::message("UDL_importFails", "message");
+			QMessageBox box(QMessageBox::Warning, NppUiLanguage::message("UDL_importFails", "title"), message, QMessageBox::Ok, this);
+			box.setObjectName(QStringLiteral("udlImportFailed"));
+			box.exec();
 			return;
 		}
 		afterMutation(before);

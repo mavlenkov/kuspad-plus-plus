@@ -3816,6 +3816,188 @@ void indexedStage()
 		need(!store.byName(QStringLiteral("Imported")), "round 22 restore failed");
 		std::puts("PASS UDL indexed: retry after refusal succeeds on the adopted truth, neighbour preserved");
 	}
+	// Round 23 — stage-105: the capacity bound of the original. The menu
+	// command slots IDM_LANG_USER+1 .. IDM_LANG_USER_LIMIT cap the reachable
+	// user languages at 29; loadFile and add already enforce it, and import
+	// must refuse the whole batch atomically when it does not fit — never a
+	// silent partial import, never unreachable languages crowding out the
+	// trailing ones after a restart.
+	{
+		const auto fillerTemplate = [](const QString &name) {
+			return QStringLiteral("<UserLang name=\"%1\" ext=\"capfill\" udlVersion=\"2.1\">"
+				"<Settings><Global caseIgnored=\"no\" /></Settings>"
+				"<KeywordLists><Keywords name=\"Keywords1\">capkw</Keywords></KeywordLists>"
+				"<Styles><WordsStyle name=\"DEFAULT\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" /></Styles></UserLang>").arg(name);
+		};
+		const bool mainExisted23 = QFileInfo::exists(mainUdlPath);
+		const QByteArray mainSeed23 = mainExisted23 ? fileBytes(mainUdlPath) : QByteArray();
+		const int present = store.count();
+		// The filler write REPLACES the main file: any languages it already
+		// carried (the fixture DefaultLang) leave the store, so the filler
+		// count must account for them or the total lands below the target.
+		int mainBefore = 0;
+		if (mainExisted23)
+		{
+			const QString seedText = QString::fromUtf8(mainSeed23);
+			for (int pos = 0; (pos = seedText.indexOf(QStringLiteral("<UserLang"), pos)) >= 0; pos += 9)
+				++mainBefore;
+		}
+		const int fillCount = NppUdl::maxCount - 1 - (present - mainBefore);
+		need(fillCount > 0, "fixture profile leaves no room below the capacity bound");
+		QString fillXml = QStringLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<NotepadPlus>");
+		for (int i = 0; i < fillCount; ++i)
+			fillXml += fillerTemplate(QStringLiteral("CapFill%1").arg(i));
+		fillXml += QStringLiteral("</NotepadPlus>\n");
+		writeFileBytesE(mainUdlPath, fillXml.toUtf8());
+		store.reload();
+		need(store.count() == NppUdl::maxCount - 1, "capacity fillers did not load");
+		// A two-language batch with exactly one free slot must be refused whole.
+		writeFileBytesE(importSource, QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
+			"<NotepadPlus><UserLang name=\"BatchOne\" ext=\"b1\" udlVersion=\"2.1\">"
+			"<Settings><Global caseIgnored=\"no\" /></Settings>"
+			"<KeywordLists><Keywords name=\"Keywords1\">b1kw</Keywords></KeywordLists>"
+			"<Styles><WordsStyle name=\"DEFAULT\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" /></Styles></UserLang>"
+			"<UserLang name=\"BatchTwo\" ext=\"b2\" udlVersion=\"2.1\">"
+			"<Settings><Global caseIgnored=\"no\" /></Settings>"
+			"<KeywordLists><Keywords name=\"Keywords1\">b2kw</Keywords></KeywordLists>"
+			"<Styles><WordsStyle name=\"DEFAULT\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" /></Styles></UserLang></NotepadPlus>\n"));
+		dialog = openUdlPanel(*window);
+		QString capTitle, capText;
+		clickImportButton(dialog, importSource, false, &capTitle, &capText);
+		settle(150);
+		need(capText.contains(QStringLiteral("29")), qPrintable(QStringLiteral("capacity refusal was not the precise diagnostic: ") + capText));
+		need(!store.byName(QStringLiteral("BatchOne")) && !store.byName(QStringLiteral("BatchTwo")), "oversized batch leaked partially into the store");
+		need(!udlAction(*window, QStringLiteral("BatchOne")) && !udlAction(*window, QStringLiteral("BatchTwo")), "oversized batch leaked into the menu");
+		need(fileBytes(mainUdlPath) == fillXml.toUtf8(), "refused oversized batch rewrote the default XML");
+		// Exactly one free slot fits exactly one language.
+		writeFileBytesE(importSource, importedBytes);
+		clickImportButton(dialog, importSource, true);
+		settle(150);
+		need(store.count() == NppUdl::maxCount && store.byName(QStringLiteral("Imported")), "the last free slot did not accept an exact-fit import");
+		// At capacity even a single-language import is refused whole.
+		writeFileBytesE(importSource, QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
+			"<NotepadPlus><UserLang name=\"NoRoom\" ext=\"nr\" udlVersion=\"2.1\">"
+			"<Settings><Global caseIgnored=\"no\" /></Settings>"
+			"<KeywordLists><Keywords name=\"Keywords1\">nrkw</Keywords></KeywordLists>"
+			"<Styles><WordsStyle name=\"DEFAULT\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" /></Styles></UserLang></NotepadPlus>\n"));
+		clickImportButton(dialog, importSource, false, &capTitle, &capText);
+		settle(150);
+		need(capText.contains(QStringLiteral("29")), "at-capacity refusal was not the precise diagnostic");
+		need(!store.byName(QStringLiteral("NoRoom")), "at-capacity import leaked into the store");
+		need(store.count() == NppUdl::maxCount, "at-capacity refusal disturbed the store");
+		clickClose(dialog);
+		if (mainExisted23)
+			writeFileBytesE(mainUdlPath, mainSeed23);
+		else
+			QFile::remove(mainUdlPath);
+		store.reload();
+		need(store.count() == present && !store.byName(QStringLiteral("Imported")), "round 23 restore failed");
+		std::puts("PASS UDL indexed: import capacity bound is atomic, exact-fit still imports");
+	}
+
+	// Round 24 — stage-105: duplicated Keywords/WordsStyle nodes. Reading
+	// collapses duplicates to the LAST occurrence — the original's feeding
+	// loop overwrites as it iterates — so the writer must patch that same
+	// effective node; patching the first copy loses the edit on the next
+	// load. Inactive duplicates and comments must survive untouched.
+	{
+		const auto *ofixture24 = store.byName(QStringLiteral("Orbit QA"));
+		need(ofixture24, "round 24 orbit fixture missing");
+		const QString dupPath = QFileInfo(ofixture24->sourcePath).absolutePath() + QStringLiteral("/dupcase.xml");
+		const QByteArray dupBytes = QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
+			"<NotepadPlus><UserLang name=\"DupCase\" ext=\"dupcase\" udlVersion=\"2.1\">"
+			"<Settings><Global caseIgnored=\"no\" /></Settings>"
+			"<KeywordLists>"
+			"<Keywords name=\"Keywords1\">stalekw</Keywords>"
+			"<!-- inactive duplicate -->"
+			"<Keywords name=\"Keywords1\">effectivekw</Keywords>"
+			"</KeywordLists>"
+			"<Styles><WordsStyle name=\"DEFAULT\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" /></Styles></UserLang></NotepadPlus>\n");
+		writeFileBytesE(dupPath, dupBytes);
+		store.reload();
+		const auto *dup = store.byName(QStringLiteral("DupCase"));
+		need(dup && dup->keywords[SCE_USER_KWLIST_KEYWORDS1] == QLatin1String("effectivekw"), "reading duplicates did not collapse to the last node");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("DupCase"));
+		auto *keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+		need(keywords, "round 24 keywords field missing");
+		need(keywords->toPlainText() == QLatin1String("effectivekw"), "panel did not load the effective duplicate");
+		keywords->setPlainText(QStringLiteral("editedkw"));
+		settle();
+		clickClose(dialog);
+		const QString written = QString::fromUtf8(fileBytes(dupPath));
+		need(written.contains(QStringLiteral("<!-- inactive duplicate -->")), "inactive comment lost in the duplicate-node write");
+		const int stalePos = written.indexOf(QStringLiteral(">stalekw<"));
+		const int editedPos = written.indexOf(QStringLiteral(">editedkw<"));
+		need(stalePos >= 0, "inactive duplicate node was rewritten or lost");
+		need(editedPos > stalePos, "the edit did not land in the LAST (effective) duplicate node");
+		// Restart proof: a fresh read of the file must yield the edit — before
+		// the fix the effective node kept effectivekw and the edit vanished.
+		store.reload();
+		dup = store.byName(QStringLiteral("DupCase"));
+		need(dup && dup->keywords[SCE_USER_KWLIST_KEYWORDS1] == QLatin1String("editedkw"), "edit did not survive the reload — wrong duplicate node patched");
+		QFile::remove(dupPath);
+		store.reload();
+		need(!store.byName(QStringLiteral("DupCase")), "round 24 restore failed");
+		std::puts("PASS UDL indexed: duplicate nodes patch the effective last node, edit survives reload");
+	}
+
+	// Round 25 — stage-105: the silent-adoption conflict. The panel loads
+	// Orbit at rev1; orbit.xml is then rewritten externally (rev2 — a second
+	// process or an external editor). Reachability analysis: in a single
+	// window the victim row is always reloaded before it can be committed
+	// stale — the first write attempt after the external change hits the
+	// freshness refusal, and every switch back re-runs loadRow — but the
+	// Store is a process-wide SINGLETON shared by every window's panel, and
+	// a successful mutation driven from a SECOND window's panel ends in
+	// afterMutation → Store::reload, adopting rev2 and moving the freshness
+	// digests while THIS window's panel still shows rev1 (resync never
+	// re-runs loadRow for the current row). The exact adopting call of that
+	// path is reproduced here directly: the mutation that triggered it is
+	// irrelevant to the victim panel. Committing the stale rev1 fields must
+	// then refuse with the conflict choice instead of overwriting rev2 —
+	// the freshness digest alone can no longer see it.
+	{
+		const auto *ofixture25 = store.byName(QStringLiteral("Orbit QA"));
+		need(ofixture25, "round 25 orbit fixture missing");
+		const QString oxml25 = ofixture25->sourcePath;
+		const QByteArray oSeed25 = fileBytes(oxml25);
+		need(oSeed25.contains("ext=\"npporbit\""), "orbit fixture seed unexpected");
+		QByteArray external25 = oSeed25;
+		external25.replace("ext=\"npporbit\"", "ext=\"orbitv2ext\"");
+		need(external25 != oSeed25, "round 25 external variant did not differ");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("Orbit QA"));
+		auto *extensions = dialog->findChild<QLineEdit *>(QStringLiteral("udlExtensions"));
+		need(extensions && extensions->text() == QStringLiteral("npporbit"), "round 25 orbit baseline wrong");
+		// The external rev2 lands, then the reload a second window's successful
+		// mutation ends with adopts it under this live panel.
+		writeFileBytesE(oxml25, external25);
+		store.reload();
+		const auto *adopted = store.byName(QStringLiteral("Orbit QA"));
+		need(adopted && adopted->extensions.contains(QStringLiteral("orbitv2ext")), "external rev2 was not adopted by the reload");
+		settle(150);
+		need(extensions->text() == QStringLiteral("npporbit"), "panel fields must stay at the loaded rev1 — the conflict premise");
+		extensions->setText(QStringLiteral("orbitstale"));
+		settle();
+		QString refusalTitle, refusalText;
+		clickCloseKeepAfterRefusal(dialog, &refusalTitle, &refusalText);
+		need(extOf(oxml25) == QStringLiteral("orbitv2ext"),
+			qPrintable(QStringLiteral("stale fields overwrote the adopted external edit: ext=") + extOf(oxml25)));
+		need(extensions->text() == QStringLiteral("orbitstale"), "keep-editing lost the draft");
+		clickCloseDiscard(dialog);
+		need(extOf(oxml25) == QStringLiteral("orbitv2ext"), "discard rewrote the external truth");
+		// The discard adopted rev2: a reopened panel shows the external ext.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("Orbit QA"));
+		extensions = dialog->findChild<QLineEdit *>(QStringLiteral("udlExtensions"));
+		need(extensions && extensions->text() == QStringLiteral("orbitv2ext"), "discard did not adopt the external rev2");
+		clickClose(dialog);
+		writeFileBytesE(oxml25, oSeed25);
+		store.reload();
+		std::puts("PASS UDL indexed: stale-baseline commit refuses the conflict, discard adopts rev2");
+	}
+
 	QFile::remove(importSource);
 	finish(editor);
 }

@@ -958,6 +958,19 @@ public:
 		auto defs = importDefinitions(path, error);
 		if (defs.isEmpty())
 			return false;
+		// Capacity is checked before anything is appended or written — the
+		// command slots of the original (IDM_LANG_USER+1 .. IDM_LANG_USER_LIMIT)
+		// bound the reachable languages, and loadFile/add enforce the same
+		// bound at load and creation time. Writing more than that would create
+		// languages unreachable from any menu that additionally crowd out the
+		// trailing existing ones after the next restart — a silent partial
+		// import is not acceptable either, so the whole batch is refused
+		// atomically with a distinct reason the panel can surface.
+		if (_definitions.size() + defs.size() > maxCount)
+		{
+			if (error) *error = QStringLiteral("language limit");
+			return false;
+		}
 		const auto before = _definitions;
 		for (auto &def : defs)
 		{
@@ -1109,11 +1122,18 @@ private:
 		for (int i = 0; i < 8; ++i)
 			prefix.setAttribute(QStringLiteral("Keywords%1").arg(i + 1), def.prefix[i] ? "yes" : "no");
 		auto lists = ensureChild(doc, node, QStringLiteral("KeywordLists"));
+		// Duplicated Keywords/WordsStyle nodes — including aliased names
+		// mapping to the same list — collapse to the LAST occurrence at read
+		// time (readDefinition overwrites as it iterates, exactly like the
+		// original's feeding loop). The update must therefore patch that same
+		// effective node: touching only the first copy would leave the
+		// effective one unchanged and the edit would silently vanish on the
+		// next load. Inactive duplicates and comments are preserved untouched.
 		QHash<int, QDomElement> keywordNodes;
 		for (auto child = lists.firstChildElement(QStringLiteral("Keywords")); !child.isNull(); child = child.nextSiblingElement(QStringLiteral("Keywords")))
 		{
 			const int id = keywordIds().value(child.attribute(QStringLiteral("name")), -1);
-			if (id >= 0 && !keywordNodes.contains(id))
+			if (id >= 0)
 				keywordNodes.insert(id, child);
 		}
 		for (int i = 0; i < SCE_USER_KWLIST_TOTAL; ++i)
@@ -1132,7 +1152,7 @@ private:
 		for (auto child = styles.firstChildElement(QStringLiteral("WordsStyle")); !child.isNull(); child = child.nextSiblingElement(QStringLiteral("WordsStyle")))
 		{
 			const int id = styleIds().value(child.attribute(QStringLiteral("name")), -1);
-			if (id >= 0 && id < 24 && !styleNodes.contains(id))
+			if (id >= 0 && id < 24)
 				styleNodes.insert(id, child);
 		}
 		for (int i = 0; i < 24; ++i)

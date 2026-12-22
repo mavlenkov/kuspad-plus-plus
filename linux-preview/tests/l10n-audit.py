@@ -243,8 +243,8 @@ def audit():
     if set(en_port_only) != set(ru_port_only):
         diff = sorted(set(en_port_only) ^ set(ru_port_only))
         fail(f"english/russian port key sets differ: {diff[:5]}")
-    if len(en_port_only) != 194:
-        fail(f"expected 194 port keys in english, found {len(en_port_only)}")
+    if len(en_port_only) != 195:
+        fail(f"expected 195 port keys in english, found {len(en_port_only)}")
     for language, table in (("english", en_port), ("russian", ru_port)):
         for key, value in table.items():
             if not value.strip():
