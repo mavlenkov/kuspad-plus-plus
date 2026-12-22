@@ -2166,9 +2166,10 @@ mg = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
 # breaks deep in the middle and marker words at both ends.
 longmid = (' '.join('word%d' % i for i in range(2000)))
 longbody = 'HEAD\u2029' + longmid + '&#13;' + longmid + '&#13;\n' + longmid + '\nTAIL'
+repblocks = ('blk&#13;' * 80) + 'end'
 skw = ('<Keywords name="Keywords1">A&#13;B</Keywords>'
        '<Keywords name="Keywords2">' + longbody + '</Keywords>'
-       '<Keywords name="Keywords3"></Keywords><Keywords name="Keywords4"></Keywords>'
+       '<Keywords name="Keywords3">' + repblocks + '</Keywords><Keywords name="Keywords4"></Keywords>'
        '<Keywords name="Keywords5"></Keywords><Keywords name="Keywords6"></Keywords>'
        '<Keywords name="Keywords7"></Keywords><Keywords name="Keywords8"></Keywords>')
 sc = ('<?xml version="1.0" encoding="UTF-8" ?>\n'

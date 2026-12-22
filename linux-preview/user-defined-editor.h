@@ -103,7 +103,7 @@ public:
 		setPlainText(original);
 		document()->setModified(false);
 		_sepKinds.clear();
-		_graveyard.clear();
+		_history.clear();
 		_originalKinds.clear();
 		QString n0;
 		n0.reserve(original.size());
@@ -132,6 +132,9 @@ public:
 		_original = original;
 		_originalNormalized = n0;
 		_syncText = n0;
+		document()->clearUndoRedoStacks();
+		_history.append(_sepKinds);
+		_lastUndoSteps = document()->availableUndoSteps();
 		_tracking = true;
 	}
 
@@ -185,13 +188,22 @@ private:
 		return n;
 	}
 
-	// Incremental per-break bookkeeping driven by contentsChange. Position is
-	// in post-change document coordinates and a paragraph break occupies one
-	// position, so the splice is exact. Inherited breaks that get removed are
-	// buried with their surrounding context; a break later inserted in the
-	// same context — above all an undo of the removal, however Qt groups it —
-	// inherits the buried kind back instead of degrading to plain LF. A break
-	// typed at a genuinely different spot never matches the buried context.
+	// Incremental per-break bookkeeping driven by contentsChange, plus a
+	// deterministic operation journal: after every change the full separator-
+	// kind vector is snapshotted onto a stack mirroring the document's own
+	// undo history. The sign of the availableUndoSteps delta identifies an
+	// undo step exactly — Qt merges continuous typing into one command, which
+	// shows up as a zero delta and merely refreshes the top snapshot in
+	// place, while redo is indistinguishable from a fresh edit and needs no
+	// special handling at all: re-applied insertions are plain new breaks,
+	// re-applied removals drop whatever they drop. An undo therefore pops the
+	// snapshot of the reverted operation and restores the previous one, so a
+	// reverted removal of an inherited \r comes back with the exact original
+	// kind — no context matching, no heuristics, no capacity cap beyond the
+	// document's own undo history. The restore is applied only when the
+	// snapshot size matches the live break count; a mismatch (multipart undo
+	// units of exotic edit blocks) degrades to the incremental result instead
+	// of corrupting the vector.
 	void trackChange(int pos, int removed, int added)
 	{
 		if (!_tracking)
@@ -211,69 +223,43 @@ private:
 				++sepIndex;
 		const int remCount = countSeps(removedFrag);
 		const int addCount = countSeps(addedFrag);
-		// Bury removed inherited breaks with their pre-change context.
-		if (remCount > 0)
-		{
-			int scan = 0, seen = 0;
-			for (int i = 0; i < removedFrag.size() && seen < remCount; ++i)
-			{
-				if (removedFrag[i] != QChar(0x2029))
-					continue;
-				const int kindPos = sepIndex + seen;
-				if (kindPos < _sepKinds.size() && _sepKinds[kindPos] != SepKind::NewLF && _graveyard.size() < 64)
-				{
-					const int absPos = pos + scan;
-					Grave g;
-					g.kind = _sepKinds[kindPos];
-					g.leftCtx = _syncText.mid(qMax(0, absPos - 16), qMin(16, absPos));
-					g.rightCtx = _syncText.mid(absPos + 1, 16);
-					_graveyard.append(g);
-				}
-				++seen;
-				scan = i + 1;
-			}
-		}
 		if (sepIndex + remCount <= _sepKinds.size())
 			_sepKinds.remove(sepIndex, remCount);
 		else
 			_sepKinds.clear();
-		// Insert added breaks, reviving buried kinds on exact context match.
-		QString newSync = _syncText.left(pos) + addedFrag + _syncText.mid(pos + removed);
-		int addedSeen = 0;
-		for (int i = 0; i < addedFrag.size(); ++i)
+		for (int i = 0; i < addCount; ++i)
+			_sepKinds.insert(sepIndex + i, SepKind::NewLF);
+		_syncText = _syncText.left(pos) + addedFrag + _syncText.mid(pos + removed);
+
+		const int undoSteps = document()->availableUndoSteps();
+		const int delta = undoSteps - _lastUndoSteps;
+		_lastUndoSteps = undoSteps;
+		const int liveSeps = countSeps(_syncText);
+		if (delta < 0)
 		{
-			if (addedFrag[i] != QChar(0x2029))
-				continue;
-			SepKind kind = SepKind::NewLF;
-			const int absPos = pos + i;
-			const QString left = newSync.mid(qMax(0, absPos - 16), qMin(16, absPos));
-			const QString right = newSync.mid(absPos + 1, 16);
-			for (int g = _graveyard.size() - 1; g >= 0; --g)
-			{
-				if (_graveyard[g].leftCtx == left && _graveyard[g].rightCtx == right)
-				{
-					kind = _graveyard[g].kind;
-					_graveyard.remove(g);
-					break;
-				}
-			}
-			_sepKinds.insert(sepIndex + addedSeen, kind);
-			++addedSeen;
+			if (!_history.isEmpty())
+				_history.removeLast();
+			if (!_history.isEmpty() && _history.last().size() == liveSeps)
+				_sepKinds = _history.last();
 		}
-		_syncText = newSync;
+		else if (delta == 0)
+		{
+			if (!_history.isEmpty())
+				_history.last() = _sepKinds;
+		}
+		else
+			_history.append(_sepKinds);
+		if (_history.isEmpty())
+			_history.append(_sepKinds);
 	}
 
-	struct Grave
-	{
-		SepKind kind;
-		QString leftCtx, rightCtx;
-	};
 	QVector<SepKind> _sepKinds;
 	QVector<SepKind> _originalKinds;
-	QVector<Grave> _graveyard;
+	QVector<QVector<SepKind>> _history;
 	QString _syncText;
 	QString _original;
 	QString _originalNormalized;
+	int _lastUndoSteps = 0;
 	bool _tracking = false;
 };
 

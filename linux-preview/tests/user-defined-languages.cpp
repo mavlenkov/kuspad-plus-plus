@@ -2195,7 +2195,7 @@ void mergeStage()
 
 	// Round 6 (stage-101b): the shifted-break trap — delete an inherited
 	// break, type a new one elsewhere; the new break must stay plain LF and
-	// never inherit the buried CR bytes.
+	// never inherit the removed CR bytes.
 	{
 		// keywords4 currently has no break between D and E after round 5.
 		// Use ShiftCase keywords1, now A<CR><CRLF>B — pick the visible text
@@ -2222,7 +2222,7 @@ void mergeStage()
 		want6.remove(u'\r');
 		want6 += u'\n';
 		need(after6->keywords[SCE_USER_KWLIST_KEYWORDS5] == want6, qPrintable(QStringLiteral("shifted break inherited CR bytes: ") + after6->keywords[SCE_USER_KWLIST_KEYWORDS5]));
-		std::puts("PASS UDL merge: relocated break stays plain LF — no inheritance of the buried CR");
+		std::puts("PASS UDL merge: relocated break stays plain LF — no inheritance of the removed CR bytes");
 	}
 
 	// Round 7 (stage-101b): two edits at the far ends of a very long list —
@@ -2254,6 +2254,51 @@ void mergeStage()
 		want7 += u'Y';
 		need(after7->keywords[SCE_USER_KWLIST_KEYWORDS2] == want7, "far-end edits corrupted middle separators of a long list");
 		std::puts("PASS UDL merge: far-end edits in a long list keep every middle separator byte-exact");
+	}
+
+	// Round 8 (stage-101c): 80 identical blocks separated by inherited CR —
+	// beyond any reasonable capacity and indistinguishable by context. A
+	// selection spanning text AND breaks is deleted, then undone, then a
+	// suffix is typed; every inherited CR must survive byte-exact through
+	// the XML. The redo-branch death is covered implicitly: the suffix edit
+	// after undo must not resurrect or drop anything.
+	{
+		const auto *shift = store.byName(QStringLiteral("ShiftCase"));
+		QString repOrig = shift->keywords[SCE_USER_KWLIST_KEYWORDS3];
+		need(repOrig.count(u'\r') == 80 && repOrig.endsWith(QStringLiteral("end")), "repblocks fixture — proof vacuous");
+		const QString shiftPath = shift->sourcePath;
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("ShiftCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(1);
+		settle();
+		auto *sk3 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS3));
+		sk3->setFocus();
+		const QString internal8 = keywordInternalProbe(sk3);
+		const int startPos = internal8.indexOf(QChar(0x2029), 200) - 2;
+		auto cursor = sk3->textCursor();
+		cursor.setPosition(startPos);
+		cursor.setPosition(startPos + 6, QTextCursor::KeepAnchor); // spans text + break + text
+		sk3->setTextCursor(cursor);
+		QTest::keyClick(sk3, Qt::Key_Backspace);
+		settle();
+		QTest::keyClick(sk3, Qt::Key_Z, Qt::ControlModifier); // undo the deletion
+		settle();
+		QTest::keyClick(sk3, Qt::Key_End, Qt::ControlModifier);
+		QTest::keyClicks(sk3, QStringLiteral("SFX"));
+		settle();
+		clickClose(dialog);
+		const auto *after8 = store.byName(QStringLiteral("ShiftCase"));
+		need(after8->keywords[SCE_USER_KWLIST_KEYWORDS3] == repOrig + QStringLiteral("SFX"), "repeated-blocks undo+suffix corrupted inherited CRs");
+		// round-trip through the panel once more: reopen and close untouched —
+		// the file content must stay stable
+		const QByteArray xmlBefore8 = fileBytes(shiftPath);
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("ShiftCase"));
+		settle();
+		clickClose(dialog);
+		need(fileBytes(shiftPath) == xmlBefore8, "untouched reopen rewrote repeated-blocks XML");
+		std::puts("PASS UDL merge: 80 repeated blocks, break-spanning selection, undo and suffix keep every inherited CR exact");
 	}
 	finish(editor);
 }
