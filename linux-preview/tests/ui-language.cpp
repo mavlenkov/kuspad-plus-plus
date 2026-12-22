@@ -24,6 +24,7 @@
 #include <QPersistentModelIndex>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QListWidget>
 #include <QMainWindow>
 #include <QMenuBar>
@@ -736,10 +737,12 @@ void verify(QMainWindow &window, const Labels &labels)
 		// dialog close, and only the scratch row commits without touching any
 		// file — the seeded mini.xml stays byte-exact by construction of the
 		// scenario, while every preservation check still runs on real input.
-		auto *udlKeywords = stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
-		check(udlKeywords && udlKeywords->text().isEmpty(), "empty scratch keywords before the draft");
-		udlKeywords->setText(QStringLiteral("draftword"));
-		udlKeywords->setCursorPosition(5);
+		auto *udlKeywords = stage90->udl->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+		check(udlKeywords && udlKeywords->toPlainText().isEmpty(), "empty scratch keywords before the draft");
+		udlKeywords->setPlainText(QStringLiteral("draftword"));
+		auto udlDraftCursor = udlKeywords->textCursor();
+		udlDraftCursor.setPosition(5);
+		udlKeywords->setTextCursor(udlDraftCursor);
 		stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->setChecked(true);
 		udlTabs->setCurrentIndex(1);
 		// Docking state is runtime chrome: the switchable caption of the dock
@@ -854,8 +857,8 @@ void verify(QMainWindow &window, const Labels &labels)
 			check(firstGroupEn, "keyword group titles retranslated live");
 			check(stage90->udl->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"))->horizontalHeaderItem(0)->text() == QLatin1String("Foreground color"),
 				"style table header retranslated live");
-			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"))->text() == QLatin1String("draftword"), "keyword draft survives the visible switch");
-			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"))->cursorPosition() == 5, "keyword caret survives the visible switch");
+			check(stage90->udl->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"))->toPlainText() == QLatin1String("draftword"), "keyword draft survives the visible switch");
+			check(stage90->udl->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"))->textCursor().position() == 5, "keyword caret survives the visible switch");
 			check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->isChecked(), "case flag survives the visible switch");
 			check(udlTabsEn->currentIndex() == 1, "current UDL tab survives the visible switch");
 			check(stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"))->currentIndex() == 0, "scratch selection survives the visible switch");
@@ -870,9 +873,9 @@ void verify(QMainWindow &window, const Labels &labels)
 			// row restores the uncommitted draft — no write either way.
 			auto *udlComboEn = stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"));
 			udlComboEn->setCurrentIndex(1);
-			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"))->text() == QLatin1String("alpha"), "mini keywords load after the switch");
+			check(stage90->udl->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"))->toPlainText() == QLatin1String("alpha"), "mini keywords load after the switch");
 			udlComboEn->setCurrentIndex(0);
-			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"))->text() == QLatin1String("draftword"), "scratch draft survives the selection round trip");
+			check(stage90->udl->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"))->toPlainText() == QLatin1String("draftword"), "scratch draft survives the selection round trip");
 			editor->send(SCI_GOTOPOS, editor->send(SCI_GETLENGTH));
 			command(window, IDM_SEARCH_FINDINCREMENT);
 			stage90->bar = window.findChild<QWidget *>(QStringLiteral("incrementalFindBar"));
@@ -913,7 +916,7 @@ void verify(QMainWindow &window, const Labels &labels)
 			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlCommentLineOpen"))->accessibleName() == QStringLiteral("Kommentaranfang:"),
 				"row caption accessible name back in German");
 			panelsCheck(window, *panelExpect("german"), "back in German on the visible switch");
-			check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"))->text() == QStringLiteral("draftword"), "keyword draft survives the second visible switch");
+			check(stage90->udl->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"))->toPlainText() == QStringLiteral("draftword"), "keyword draft survives the second visible switch");
 			check(stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"))->currentIndex() == 0, "scratch selection survives the second visible switch");
 			check(stage90->findChars->windowTitle() == QStringLiteral("Suche nach Zeichencodes"), "FindCharsInRange back in German on the visible switch");
 			check(stage90->column->windowTitle() == QStringLiteral("Block-Editor"), "Column Editor back in German on the visible switch");
@@ -1233,7 +1236,7 @@ void verify(QMainWindow &window, const Labels &labels)
 						"hidden style table header retranslated");
 					check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlCommentLineOpen"))->accessibleName() == QStringLiteral("Открытие"),
 						"hidden row caption accessible name retranslated");
-					check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"))->text() == QStringLiteral("draftword"), "keyword draft survives the hidden switch");
+					check(stage90->udl->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"))->toPlainText() == QStringLiteral("draftword"), "keyword draft survives the hidden switch");
 					check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->isChecked(), "case flag survives the hidden switch");
 					check(udlTabsRu->currentIndex() == 1, "current UDL tab survives the hidden switch");
 					check(stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"))->currentIndex() == 0, "scratch selection survives the hidden switch");
@@ -1243,9 +1246,9 @@ void verify(QMainWindow &window, const Labels &labels)
 					// still without any write to the definition file.
 					command(window, IDM_LANG_USER_DLG);
 					check(stage90->udlDock->isVisible(), "UDL panel reopens after the hidden switch");
-					auto *keywordsRu = stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"));
-					check(keywordsRu->text() == QStringLiteral("draftword"), "draft intact when the panel reopens");
-					keywordsRu->setText(QStringLiteral("draftwordx"));
+					auto *keywordsRu = stage90->udl->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+					check(keywordsRu->toPlainText() == QStringLiteral("draftword"), "draft intact when the panel reopens");
+					keywordsRu->setPlainText(QStringLiteral("draftwordx"));
 					const QString afterUdl = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
 					check(afterUdl == editedContent, "document bytes unchanged by the UDL work after the switch");
 				}
@@ -1431,7 +1434,7 @@ void verify(QMainWindow &window, const Labels &labels)
 						check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->text() == QLatin1String("Ignore case"), "case checkbox back in English");
 						check(stage90->udl->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"))->horizontalHeaderItem(0)->text() == QLatin1String("Foreground color"),
 							"style table header back in English");
-						check(stage90->udl->findChild<QLineEdit *>(QStringLiteral("udlKeywords1"))->text() == QLatin1String("draftwordx"), "keyword draft survives the reverse switch");
+						check(stage90->udl->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"))->toPlainText() == QLatin1String("draftwordx"), "keyword draft survives the reverse switch");
 						check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->isChecked(), "case flag survives the reverse switch");
 						check(stage90->udl->findChild<QTabWidget *>(QStringLiteral("udlTabs"))->currentIndex() == 1, "current UDL tab survives the reverse switch");
 						check(stage90->udl->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"))->currentIndex() == 0, "scratch selection survives the reverse switch");
