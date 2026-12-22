@@ -251,35 +251,33 @@ inline int digitCount(qint64 lines)
 // The wrap feedback guard of the dynamic width, one per view. With word wrap
 // on, the width computation is circular: the last visible document line
 // depends on the wrap layout, which depends on the margin width itself. Near
-// a digit boundary both widths can be self-contradicting — the wider margin
-// rewraps the text narrower, pushing the boundary line out of the viewport,
-// the narrower one pulls it back in — and every SCN_PAINTED then flips the
-// width back and forth without any user input, repainting the text area
-// endlessly (the user-visible flicker; measured pre-fix: the width alternating
-// every frame or two long after the wheel stopped, X11 and Wayland). The
-// cycle needs no width history to break: every width change beyond the first
-// at the same unchanged view is necessarily caused by the previous change
-// itself — real navigation always moves the view or the caret, zooms, resizes
-// or edits first. So the guard grants exactly one width change per view
-// state: the change is applied and the state snapshot taken; while neither
-// the scroll position, caret, line count, zoom, lines-on-screen nor wrap mode
-// deviate from that snapshot, further changes are refused — the margin keeps
-// its committed width, never repainting back at the reverted one, and the
-// oscillation dies after at most the transition that was already in flight.
-// In the true limit cycle the anchored document position is frozen exactly
-// (the rewrap re-anchors it content-perfectly), so the freeze engages
-// reliably; any genuine scroll — wheel, keys, scrollbar or programmatic —
-// moves the position and re-arms the exact dynamic tracking at the very next
-// frame, in both directions across every digit boundary. The constant mode
-// and the hidden margin cannot feed back (the line count and zero do not
-// depend on the wrap layout) and apply directly.
+// a digit boundary both widths can be self-contradicting, and every
+// SCN_PAINTED then flips the width back and forth without any user input —
+// a strict period-2 limit cycle repainting the text area endlessly (the
+// user-visible flicker). The cycle needs BOTH directions though: growth alone
+// can only ratchet once and is always safe to grant — a wider margin is
+// benign while clipped numbers are a real defect — so the guard gates only
+// the SHRINK. A shrink is legitimate exactly when the view state changed
+// since the last applied change; on an unmoved view it is necessarily the
+// width change itself talking and is refused, so the conflict always commits
+// to the wider width and no repaint at the reverted width ever happens. The
+// scroll position is tracked both as the document line at the viewport top
+// (frozen exactly in the limit cycle, immune to the rewrap shake) and as the
+// visual row (so navigation inside one huge wrapped line re-arms too); caret,
+// line count, zoom, lines-on-screen, the widget width (horizontal resize
+// rewraps) and the wrap mode complete the snapshot. Without word wrap no
+// feedback exists at all and both directions apply directly. Fold commands
+// and margin clicks invalidate the snapshot at the call sites, because
+// folding changes the visible content without moving anything in it.
 struct LineWidthFeedback
 {
 	bool valid = false;
-	long topLine = -1; // the document line at the top of the viewport — wrap-noise free, unlike the visual row
+	long topLine = -1;    // document line at the viewport top — wrap-noise free
+	long firstVisible = -1; // visual row — moves inside huge wrapped lines
 	long linesOnScreen = -1;
 	long lineCount = 0;
 	long caret = -1;
+	long editWidth = -1;  // widget width — the horizontal resize watch
 	int zoom = 0;
 	int wrapMode = -1;
 };
@@ -319,30 +317,35 @@ inline void updateLineNumberWidth(ScintillaEditBase &editor, const QSettings &pr
 	}
 	if (current == width)
 		return;
-	// The scroll position of the snapshot is the document line at the top of
-	// the viewport, not the visual row: the visual row shakes with the rewrap
-	// churn (hundreds of rows inside huge wrapped lines), while the anchored
-	// content line only moves with genuine navigation. Scrolling inside one
-	// huge wrapped line does not re-arm the guard — but it never needs to:
-	// the last visible document line, and with it the width demand, is
-	// constant there by construction.
+	// No feedback without word wrap: the wrap layout cannot answer the width
+	// change, so both directions apply directly.
+	const int wrapModeNow = static_cast<int>(editor.send(SCI_GETWRAPMODE, 0, 0));
+	if (wrapModeNow == SC_WRAP_NONE)
+	{
+		editor.send(SCI_SETMARGINWIDTHN, 0, width);
+		return;
+	}
 	const auto firstVisibleNow = editor.send(SCI_GETFIRSTVISIBLELINE, 0, 0);
 	const auto topLineNow = editor.send(SCI_DOCLINEFROMVISIBLE, firstVisibleNow, 0);
 	const auto lineCountNow = editor.send(SCI_GETLINECOUNT, 0, 0);
 	const auto caretNow = editor.send(SCI_GETCURRENTPOS, 0, 0);
 	const int zoomNow = static_cast<int>(editor.send(SCI_GETZOOM, 0, 0));
-	const int wrapModeNow = static_cast<int>(editor.send(SCI_GETWRAPMODE, 0, 0));
-	if (feedback.valid && feedback.topLine == topLineNow && feedback.linesOnScreen == linesVisible
-		&& feedback.lineCount == lineCountNow && feedback.caret == caretNow && feedback.zoom == zoomNow && feedback.wrapMode == wrapModeNow)
-		return; // the view has not moved since the last change: this reversal is the width change itself talking
+	const long editWidthNow = editor.width();
+	const bool moved = !feedback.valid || feedback.topLine != topLineNow || feedback.firstVisible != firstVisibleNow
+		|| feedback.linesOnScreen != linesVisible || feedback.lineCount != lineCountNow || feedback.caret != caretNow
+		|| feedback.zoom != zoomNow || feedback.wrapMode != wrapModeNow || feedback.editWidth != editWidthNow;
+	if (width < current && !moved)
+		return; // a shrink on an unmoved view is the width change itself talking — the cycle would never repaint at the committed width
 	editor.send(SCI_SETMARGINWIDTHN, 0, width);
 	feedback.valid = true;
 	feedback.topLine = topLineNow;
+	feedback.firstVisible = firstVisibleNow;
 	feedback.linesOnScreen = linesVisible;
 	feedback.lineCount = lineCountNow;
 	feedback.caret = caretNow;
 	feedback.zoom = zoomNow;
 	feedback.wrapMode = wrapModeNow;
+	feedback.editWidth = editWidthNow;
 }
 
 inline int scaled(ScintillaEditBase &editor, int base)

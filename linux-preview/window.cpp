@@ -4339,6 +4339,10 @@ void PreviewWindow::preparePage(DocumentPage &page)
 		if (int(pscn->nmhdr.code) == SCN_PAINTED)
 			NppMargins::updateLineNumberWidth(page, _preferences, page.lineWidthFeedback);
 	});
+	// Margin clicks can fold without touching anything in the width snapshot.
+	connect(&page, &ScintillaEditBase::marginClicked, &page, [&page](Scintilla::Position, Scintilla::KeyMod, int) {
+		page.lineWidthFeedback = NppMargins::LineWidthFeedback{};
+	});
 	page.keepSelectionOnRightClick = [this] { return NppEditing::rightClickKeepsSelection(_preferences); };
 	page.editShortcutFallback = [this](QKeyEvent *key) {
 		if (key->modifiers() & ~(Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier | Qt::KeypadModifier))
@@ -12861,6 +12865,10 @@ void PreviewWindow::addViewMenu()
 	for (int id : NppFolding::commandIds)
 		onCommand(id, [this, id] {
 		NppFolding::execute(*currentDocument(), id, NppEditing::foldToggleable(_preferences));
+		// Folding changes the visible content without moving anything in the
+		// width guard snapshot — re-arm it explicitly so the margin width
+		// follows the fold in both directions.
+		currentDocument()->lineWidthFeedback = NppMargins::LineWidthFeedback{};
 		queueMapReload();
 	});
 	onCommand(IDM_VIEW_SUMMARY, &PreviewWindow::showSummary);
