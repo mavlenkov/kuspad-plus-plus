@@ -1305,6 +1305,118 @@ void stageFlicker(QMainWindow &window)
 	check(widthSuffices(), qPrintable(QStringLiteral("phase G: width sufficient after fold/unfold, width %1 endline %2")
 		.arg(page.send(SCI_GETMARGINWIDTHN, 0)).arg(endline())));
 
+	// Phase G2 — rewrap-noise immunity at zoom 2, the reviewed oscillation:
+	// the blob line is UNFOLDED, so giant lines sit inside and above the
+	// viewport and every width change rewraps megabytes of text — the visual
+	// row of the viewport top shakes back and forth with the width itself
+	// (measured on the user fixture: firstVisible 40602/40603 alternating
+	// with the width 32/40 after the wheel stopped). That shake is not
+	// navigation and must not re-arm anything: the strict windows must be
+	// frozen, convergence bounded to a few direct transitions.
+	page.send(SCI_GOTOLINE, 1007);
+	settle(120);
+	command(window, IDM_VIEW_UNFOLD_CURRENT);
+	settle(350);
+	check(page.send(SCI_GETLINEVISIBLE, 1008) == 1, "phase G2: blob line unfolded above the viewport");
+	command(window, IDM_VIEW_ZOOMIN);
+	settle(250);
+	command(window, IDM_VIEW_ZOOMIN);
+	settle(400);
+	check(page.send(SCI_GETZOOM) == 2, qPrintable(QStringLiteral("phase G2: zoom 2, got %1").arg(page.send(SCI_GETZOOM))));
+	for (long target : {999L, 1002L})
+	{
+		scan.reset();
+		long at = -1;
+		for (int tries = 0; tries < 6; ++tries)
+		{
+			page.send(SCI_SETFIRSTVISIBLELINE, page.send(SCI_VISIBLEFROMDOCLINE, target) - page.send(SCI_LINESONSCREEN));
+			settleScan(scan, 300);
+			at = endline();
+			if (qAbs(at - target) <= 1)
+				break;
+		}
+		check(qAbs(at - target) <= 1, qPrintable(QStringLiteral("phase G2: position %1 converged at zoom 2, endline %2").arg(target).arg(at)));
+		settleScan(scan, 700);
+		check(scan.flips <= 3, qPrintable(QStringLiteral("phase G2: direct transitions at zoom 2 endline %1: %2 flips, widths %3")
+			.arg(at).arg(scan.flips).arg(scan.widthList())));
+		scan.reset();
+		scanFor(scan, 900);
+		check(scan.flips == 0, qPrintable(QStringLiteral("phase G2: width frozen at zoom 2 endline %1: %2 flips, widths %3")
+			.arg(at).arg(scan.flips).arg(scan.widthList())));
+		check(widthSuffices(), qPrintable(QStringLiteral("phase G2: width sufficient at zoom 2 endline %1, width %2")
+			.arg(at).arg(page.send(SCI_GETMARGINWIDTHN, 0))));
+	}
+	// the exact reviewed repro: real wheel steps with zoom 2 and unfolded
+	// giants, then silence — not a single flip after the wheel stops
+	placeEndline(1001);
+	settle(200);
+	for (int i = 0; i < 4; ++i)
+	{
+		QWheelEvent wheel2(viewport->rect().center(), viewport->mapToGlobal(viewport->rect().center()),
+			QPoint(0, 0), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+		QApplication::sendEvent(viewport, &wheel2);
+		settle(110);
+	}
+	settle(400);
+	scan.reset();
+	scanFor(scan, 1200);
+	check(scan.flips == 0, qPrintable(QStringLiteral("phase G2: width oscillating after the wheel stopped at zoom 2: %1 flips, widths %2")
+		.arg(scan.flips).arg(scan.widthList())));
+	check(widthSuffices(), "phase G2: width sufficient after the wheel stop at zoom 2");
+	// the same noise immunity at the 10000 boundary of the big document —
+	// reusing the phase-D view handle, scan object and endline helper
+	pageAt(window, 1);
+	settle(300);
+	if (!big.send(SCI_GETWRAPMODE))
+		command(window, IDM_VIEW_WRAP);
+	settle(300);
+	command(window, IDM_VIEW_ZOOMIN);
+	settle(250);
+	command(window, IDM_VIEW_ZOOMIN);
+	settle(400);
+	long bigAtG2 = -1;
+	bigScan.reset();
+	for (int tries = 0; tries < 6; ++tries)
+	{
+		big.send(SCI_SETFIRSTVISIBLELINE, big.send(SCI_VISIBLEFROMDOCLINE, 10002) - big.send(SCI_LINESONSCREEN));
+		settleScan(bigScan, 300);
+		bigAtG2 = bigEndline();
+		if (qAbs(bigAtG2 - 10002) <= 1)
+			break;
+	}
+	check(qAbs(bigAtG2 - 10002) <= 1, qPrintable(QStringLiteral("phase G2: big position converged at zoom 2, endline %1").arg(bigAtG2)));
+	settleScan(bigScan, 700);
+	check(bigScan.flips <= 3, qPrintable(QStringLiteral("phase G2: direct transitions at 10000 zoom 2: %1 flips, widths %2")
+		.arg(bigScan.flips).arg(bigScan.widthList())));
+	bigScan.reset();
+	scanFor(bigScan, 900);
+	check(bigScan.flips == 0, qPrintable(QStringLiteral("phase G2: width frozen at 10000 zoom 2: %1 flips, widths %2")
+		.arg(bigScan.flips).arg(bigScan.widthList())));
+	{
+		const int bigNeeded = qMax(3, digitsOf(bigEndline()));
+		check(big.send(SCI_GETMARGINWIDTHN, 0) >= 8 + bigNeeded * digitPx,
+			qPrintable(QStringLiteral("phase G2: big width sufficient at 10000 zoom 2, width %1 endline %2")
+				.arg(big.send(SCI_GETMARGINWIDTHN, 0)).arg(bigEndline())));
+	}
+	// restore everything the preservation phase compares: zoom 0 in both
+	// documents, the blob refolded, the caret back at the fold header
+	command(window, IDM_VIEW_ZOOMOUT);
+	settle(200);
+	command(window, IDM_VIEW_ZOOMOUT);
+	settle(250);
+	pageAt(window, 0);
+	settle(250);
+	command(window, IDM_VIEW_ZOOMOUT);
+	settle(200);
+	command(window, IDM_VIEW_ZOOMOUT);
+	settle(250);
+	check(page.send(SCI_GETZOOM) == 0, qPrintable(QStringLiteral("phase G2: zoom restored, got %1").arg(page.send(SCI_GETZOOM))));
+	page.send(SCI_GOTOLINE, 1007);
+	settle(120);
+	command(window, IDM_VIEW_FOLD_CURRENT);
+	settle(300);
+	check(page.send(SCI_GETLINEVISIBLE, 1008) == 0, "phase G2: blob line refolded for the preservation phase");
+
 	// Phase H — preservation: caret, selection, bytes, dirty flag and the
 	// hidden-line set survived every phase; undo then restores exact bytes.
 	check(page.send(SCI_GETMODIFY) == modified0, "document dirty state preserved");

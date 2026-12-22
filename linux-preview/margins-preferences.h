@@ -261,19 +261,25 @@ inline int digitCount(qint64 lines)
 // since the last applied change; on an unmoved view it is necessarily the
 // width change itself talking and is refused, so the conflict always commits
 // to the wider width and no repaint at the reverted width ever happens. The
-// scroll position is tracked both as the document line at the viewport top
-// (frozen exactly in the limit cycle, immune to the rewrap shake) and as the
-// visual row (so navigation inside one huge wrapped line re-arms too); caret,
-// line count, zoom, lines-on-screen, the widget width (horizontal resize
-// rewraps) and the wrap mode complete the snapshot. Without word wrap no
-// feedback exists at all and both directions apply directly. Fold commands
-// and margin clicks invalidate the snapshot at the call sites, because
-// folding changes the visible content without moving anything in it.
+// scroll position is tracked ONLY as the document line at the viewport top —
+// it is frozen exactly in the limit cycle, while the visual row is not a
+// usable signal at all: the rewrap of the giant lines above the viewport,
+// triggered by the width change itself, shifts the visual row back and forth
+// by one (measured 40602/40603 alternating with the width 32/40), so counting
+// it as navigation re-arms the shrink on every frame and re-establishes the
+// very oscillation the guard exists to break. Navigation inside one huge
+// wrapped line therefore does not re-arm either — by design, because the
+// width requirement cannot change there: the last visible document line is
+// the same giant line throughout. Caret, line count, zoom, lines-on-screen,
+// the widget width (horizontal resize rewraps) and the wrap mode complete the
+// snapshot. Without word wrap no feedback exists at all and both directions
+// apply directly. Fold commands and margin clicks invalidate the snapshot at
+// the call sites, because folding changes the visible content without moving
+// anything in it.
 struct LineWidthFeedback
 {
 	bool valid = false;
-	long topLine = -1;    // document line at the viewport top — wrap-noise free
-	long firstVisible = -1; // visual row — moves inside huge wrapped lines
+	long topLine = -1;    // document line at the viewport top — the only scroll signal
 	long linesOnScreen = -1;
 	long lineCount = 0;
 	long caret = -1;
@@ -331,7 +337,7 @@ inline void updateLineNumberWidth(ScintillaEditBase &editor, const QSettings &pr
 	const auto caretNow = editor.send(SCI_GETCURRENTPOS, 0, 0);
 	const int zoomNow = static_cast<int>(editor.send(SCI_GETZOOM, 0, 0));
 	const long editWidthNow = editor.width();
-	const bool moved = !feedback.valid || feedback.topLine != topLineNow || feedback.firstVisible != firstVisibleNow
+	const bool moved = !feedback.valid || feedback.topLine != topLineNow
 		|| feedback.linesOnScreen != linesVisible || feedback.lineCount != lineCountNow || feedback.caret != caretNow
 		|| feedback.zoom != zoomNow || feedback.wrapMode != wrapModeNow || feedback.editWidth != editWidthNow;
 	if (width < current && !moved)
@@ -339,7 +345,6 @@ inline void updateLineNumberWidth(ScintillaEditBase &editor, const QSettings &pr
 	editor.send(SCI_SETMARGINWIDTHN, 0, width);
 	feedback.valid = true;
 	feedback.topLine = topLineNow;
-	feedback.firstVisible = firstVisibleNow;
 	feedback.linesOnScreen = linesVisible;
 	feedback.lineCount = lineCountNow;
 	feedback.caret = caretNow;
