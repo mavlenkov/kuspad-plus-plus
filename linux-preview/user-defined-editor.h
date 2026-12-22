@@ -27,6 +27,8 @@
 #include <QStandardPaths>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStringList>
+#include <QTextBlock>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTimer>
@@ -70,6 +72,130 @@ public:
 		setMinimumHeight(fontMetrics().lineSpacing() * 4 + 10);
 	}
 };
+
+// Exact internal text of the multiline document: blocks joined by the U+2029
+// paragraph separator. Unlike toPlainText() — which flattens NBSP to a plain
+// space and every separator to \n — the document itself keeps NBSP, U+2028,
+// supplementary characters and spaces byte-exact; only the four input line
+// breaks (\n, \r, \r\n and a literal U+2029) share the single internal
+// U+2029 representation. The merge below recovers which is which.
+static QString keywordInternalText(const QPlainTextEdit *edit)
+{
+	QStringList parts;
+	for (auto block = edit->document()->begin(); block.isValid(); block = block.next())
+		parts.append(block.text());
+	return parts.join(QChar(0x2029));
+}
+
+// Exact per-position alignment of b against a: result[j] = i means b[j] is the
+// same character as a[i], -1 marks content without a counterpart. Common
+// prefix/suffix are matched positionally; the remaining middle — tiny for any
+// localized edit like typing, paste, deletion or an undo step — is aligned by
+// edit distance. A wholesale rewrite beyond the cell budget leaves the middle
+// unaligned: its separators count as freshly typed, never as inherited.
+static QVector<int> alignNormalizedText(const QString &a, const QString &b)
+{
+	QVector<int> map(b.size(), -1);
+	int p = 0;
+	while (p < a.size() && p < b.size() && a[p] == b[p]) { map[p] = p; ++p; }
+	int s = 0;
+	while (s < a.size() - p && s < b.size() - p && a[a.size() - 1 - s] == b[b.size() - 1 - s])
+	{
+		map[b.size() - 1 - s] = a.size() - 1 - s;
+		++s;
+	}
+	const int la = a.size() - p - s, lb = b.size() - p - s;
+	if (!la || !lb || qint64(la + 1) * (lb + 1) > 4000000)
+		return map;
+	const int stride = lb + 1;
+	QVector<int> dist((la + 1) * stride);
+	const auto at = [&](int i, int j) -> int & { return dist[i * stride + j]; };
+	for (int i = 0; i <= la; ++i) at(i, 0) = i;
+	for (int j = 0; j <= lb; ++j) at(0, j) = j;
+	for (int i = 1; i <= la; ++i)
+		for (int j = 1; j <= lb; ++j)
+		{
+			const int cost = a[p + i - 1] == b[p + j - 1] ? 0 : 1;
+			at(i, j) = qMin(qMin(at(i - 1, j) + 1, at(i, j - 1) + 1), at(i - 1, j - 1) + cost);
+		}
+	// Traceback: exact matches win first — an inherited separator must align
+	// with its original counterpart whenever the optimum allows it — then
+	// insertions and deletions; substitutions are the last resort. Taking a
+	// substitution diagonal eagerly would compress the whole middle into
+	// replacements and never align anything, losing every inherited byte.
+	int i = la, j = lb;
+	while (i > 0 || j > 0)
+	{
+		if (i > 0 && j > 0 && a[p + i - 1] == b[p + j - 1] && at(i, j) == at(i - 1, j - 1))
+		{
+			map[p + j - 1] = p + i - 1;
+			--i; --j;
+		}
+		else if (i > 0 && at(i, j) == at(i - 1, j) + 1)
+			--i;
+		else if (j > 0 && at(i, j) == at(i, j - 1) + 1)
+			--j;
+		else
+		{
+			--i; --j;
+		}
+	}
+	return map;
+}
+
+// Reconstruct the true dictionary string of an edited multiline field. The
+// panel keeps the loaded original as the authority: separators that survive
+// aligned in the widget are written back with their exact original bytes —
+// \r, \r\n and even a literal U+2029 entered the XML only as character
+// references and must not silently flatten to \n when the user appends,
+// pastes, deletes or undoes somewhere else in the field. Separators without
+// an aligned original counterpart are consciously typed or pasted line
+// breaks and become plain \n — never resurrected as former characters.
+// When every edit is undone the internal text equals the normalized original
+// exactly and the original is returned byte for byte, so a reproducible
+// no-op never rewrites the XML. All non-separator content — NBSP, U+2028,
+// supplementary planes, spaces, empty lines — needs no merge at all because
+// the document stores it faithfully.
+static QString mergeEditedKeywordText(const QString &original, const QString &internal)
+{
+	constexpr QChar sep(0x2029);
+	QString n0;
+	n0.reserve(original.size());
+	QHash<int, QString> originAt;
+	for (int i = 0; i < original.size(); ++i)
+	{
+		const QChar c = original[i];
+		if (c == u'\r' || c == u'\n' || c == sep)
+		{
+			if (c == u'\r' && i + 1 < original.size() && original[i + 1] == u'\n')
+			{
+				originAt.insert(n0.size(), QStringLiteral("\r\n"));
+				++i;
+			}
+			else
+				originAt.insert(n0.size(), QString(c));
+			n0 += sep;
+		}
+		else
+			n0 += c;
+	}
+	if (internal == n0)
+		return original;
+	const QVector<int> map = alignNormalizedText(n0, internal);
+	QString out;
+	out.reserve(internal.size() + 8);
+	for (int j = 0; j < internal.size(); ++j)
+	{
+		if (internal[j] != sep)
+		{
+			out += internal[j];
+			continue;
+		}
+		const int ai = map.value(j, -1);
+		out += ai >= 0 && originAt.contains(ai) ? originAt.value(ai) : QString(u'\n');
+	}
+	return out;
+}
 
 // Modeless public editor behind Language > User Defined Language > Define your
 // language.  The upstream window is a docking dialog; in Qt the docking shell
@@ -784,11 +910,10 @@ private:
 			// original is authoritative while the field carries no real edit;
 			// editing and undoing all the way back is free as well, because the
 			// visible bytes then match the original again.
-			const QString widgetText = it.value()->toPlainText();
-			if (!_keywordDirty.contains(it.key()) || widgetText == _loadedKeywordText.value(it.key()))
+			if (!_keywordDirty.contains(it.key()))
 				def.keywords[it.key()] = _loadedKeywordText.value(it.key());
 			else
-				def.keywords[it.key()] = widgetText;
+				def.keywords[it.key()] = mergeEditedKeywordText(_loadedKeywordText.value(it.key()), keywordInternalText(it.value()));
 		}
 		def.keywords[SCE_USER_KWLIST_COMMENTS] = indexedText(_commentParts);
 		def.keywords[SCE_USER_KWLIST_DELIMITERS] = indexedText(_delimiterParts);

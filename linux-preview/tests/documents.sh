@@ -2149,6 +2149,18 @@ mc = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
       '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
       '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
 (cfg / "multilineCase.xml").write_text(mc, encoding="utf-8")
+# Stage-101a fixture: the exact adversarial acceptance content in all eight
+# keyword lists — NBSP, U+2028, U+2029 literals, CR only as a &#13; reference,
+# double spaces, a supplementary-plane wolf and empty lines.
+body = 'A\u00a0\u0411\u2028C\u2029D&#13;E  \U0001F43A\n\nZ'
+kw = ''.join('<Keywords name="Keywords%d">' % i + body + '</Keywords>' for i in range(1, 9))
+mg = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+      '<NotepadPlus><UserLang name="MergeCase" ext="mgc" udlVersion="2.1">'
+      '<Settings><Global caseIgnored="no" /></Settings>'
+      '<KeywordLists>' + kw + '</KeywordLists>'
+      '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
+      '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
+(cfg / "mergeCase.xml").write_text(mg, encoding="utf-8")
 PYRETAIN
     printf 'token0000 x token4199 Финал\n' > sample.rtc
     for run in english russian; do
@@ -2166,6 +2178,14 @@ PYRETAIN
         cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$mcfg/"
         cp "$case_dir/retainxml/multilineCase.xml" "$mcfg/kuspad-plus-plus/userDefineLangs/multilineCase.xml"
         timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$mcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=multiline \
+            "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
+    done
+    for run in english russian; do
+        gcfg="$case_dir/mergecfg-$run"
+        mkdir -p "$gcfg"
+        cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$gcfg/"
+        cp "$case_dir/retainxml/mergeCase.xml" "$gcfg/kuspad-plus-plus/userDefineLangs/mergeCase.xml"
+        timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$gcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=merge \
             "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
     done
     # The complete public editor workflow is driven only through the modeless

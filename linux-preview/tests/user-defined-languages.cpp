@@ -26,7 +26,9 @@
 #include <QComboBox>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QTextBlock>
 #include <QTextCursor>
+#include <QStringList>
 #include <QMainWindow>
 #include <QPushButton>
 #include <QRadioButton>
@@ -84,6 +86,16 @@ QWidget *openUdlPanel(QMainWindow &window);
 void clickClose(QWidget *dialog);
 void selectUdl(QWidget *dialog, const QString &name);
 QByteArray fileBytes(const QString &path);
+
+// Internal multiline text exactly as the document stores it: blocks joined by
+// U+2029, the probe-side mirror of keywordInternalText in user-defined-editor.h.
+static QString keywordInternalProbe(QPlainTextEdit *edit)
+{
+	QStringList parts;
+	for (auto block = edit->document()->begin(); block.isValid(); block = block.next())
+		parts.append(block.text());
+	return parts.join(QChar(0x2029));
+}
 
 QJsonObject treeShape(QTreeWidget &tree)
 {
@@ -1997,6 +2009,107 @@ void multilineStage()
 	finish(editor);
 }
 
+// Stage-101a merge probe: the exact adversarial content of the acceptance —
+// NBSP, U+2028, U+2029, a carriage return that entered the XML only as &#13;,
+// double spaces, a supplementary-plane wolf and empty lines — lives in all
+// eight keyword lists. Editing one field must not corrupt the pre-existing
+// characters of that field or any neighbour; a fully undone edit must not
+// rewrite the XML at all.
+void mergeStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	auto &store = NppUdl::Store::instance();
+	const auto *fixture = store.byName(QStringLiteral("MergeCase"));
+	need(fixture, "MergeCase fixture missing");
+	const QString original = fixture->keywords[SCE_USER_KWLIST_KEYWORDS1];
+	need(original.contains(QChar(0x00A0)) && original.contains(QChar(0x2028)) && original.contains(QChar(0x2029)) && original.contains(u'\r') && original.contains(QStringLiteral("\U0001F43A")), "adversarial fixture content missing — proof vacuous");
+	for (int i = 1; i < 8; ++i)
+		need(fixture->keywords[SCE_USER_KWLIST_KEYWORDS1 + i] == original, "fixture lists differ — proof vacuous");
+	const QString xmlPath = fixture->sourcePath;
+	const QByteArray xmlStart = fileBytes(xmlPath);
+
+	// Round 1: Ctrl+End and real typing in the first field only.
+	auto *dialog = openUdlPanel(*window);
+	selectUdl(dialog, QStringLiteral("MergeCase"));
+	auto *tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+	tabsPanel->setCurrentIndex(1);
+	settle();
+	auto *keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+	need(keywords, "keywords1 missing");
+	keywords->setFocus();
+	settle();
+	QTest::keyClick(keywords, Qt::Key_End, Qt::ControlModifier);
+	QTest::keyClicks(keywords, QStringLiteral("Tail"));
+	settle();
+	clickClose(dialog);
+	const auto *round1 = store.byName(QStringLiteral("MergeCase"));
+	need(round1->keywords[SCE_USER_KWLIST_KEYWORDS1] == original + QStringLiteral("Tail"), qPrintable(QStringLiteral("append corrupted pre-existing characters: ") + round1->keywords[SCE_USER_KWLIST_KEYWORDS1]));
+	for (int i = 1; i < 8; ++i)
+		need(round1->keywords[SCE_USER_KWLIST_KEYWORDS1 + i] == original, "neighbour list corrupted by an edit elsewhere");
+	std::puts("PASS UDL merge: Ctrl+End append keeps NBSP, separators, CR and spaces byte-exact");
+
+	// Round 2: insertion plus a conscious Enter in the middle of the second
+	// field, then deletion of the double space — both in one commit.
+	dialog = openUdlPanel(*window);
+	selectUdl(dialog, QStringLiteral("MergeCase"));
+	tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+	tabsPanel->setCurrentIndex(1);
+	settle();
+	auto *keywords2 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS2));
+	need(keywords2, "keywords2 missing");
+	keywords2->setFocus();
+	// Internal positions: the lone CR is one paragraph break inside the widget.
+	const QString internalForm = keywordInternalProbe(keywords2);
+	int posAfterD = internalForm.indexOf(u'D') + 1;
+	need(posAfterD > 0, "fixture letter D missing");
+	auto cursor = keywords2->textCursor();
+	cursor.setPosition(posAfterD);
+	keywords2->setTextCursor(cursor);
+	QTest::keyClicks(keywords2, QStringLiteral("XY"));
+	QTest::keyClick(keywords2, Qt::Key_Return);
+	settle();
+	// Delete the double space later in the same field: select exactly two.
+	const int spaces = keywordInternalProbe(keywords2).indexOf(QStringLiteral("  "));
+	need(spaces > posAfterD, "double space missing");
+	cursor = keywords2->textCursor();
+	cursor.setPosition(spaces);
+	cursor.setPosition(spaces + 2, QTextCursor::KeepAnchor);
+	keywords2->setTextCursor(cursor);
+	QTest::keyClick(keywords2, Qt::Key_Backspace);
+	settle();
+	clickClose(dialog);
+	const auto *round2 = store.byName(QStringLiteral("MergeCase"));
+	QString expected2 = original;
+	expected2.insert(original.indexOf(u'D') + 1, QStringLiteral("XY\n"));
+	expected2.remove(QStringLiteral("  "));
+	need(round2->keywords[SCE_USER_KWLIST_KEYWORDS2] == expected2, qPrintable(QStringLiteral("mid-list edit corrupted content: ") + round2->keywords[SCE_USER_KWLIST_KEYWORDS2]));
+	need(round2->keywords[SCE_USER_KWLIST_KEYWORDS1] == original + QStringLiteral("Tail"), "round-1 edit lost in round 2");
+	need(round2->keywords[SCE_USER_KWLIST_KEYWORDS3] == original, "untouched neighbour corrupted in round 2");
+	std::puts("PASS UDL merge: mid-list insertion, conscious newline and deletion preserve CRLF-era bytes");
+
+	// Round 3: edit then undo everything with real Ctrl+Z — a reproducible
+	// no-op must not rewrite the XML at all.
+	const QByteArray xmlBeforeUndo = fileBytes(xmlPath);
+	dialog = openUdlPanel(*window);
+	selectUdl(dialog, QStringLiteral("MergeCase"));
+	tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+	tabsPanel->setCurrentIndex(1);
+	settle();
+	auto *keywords3 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS3));
+	keywords3->setFocus();
+	QTest::keyClicks(keywords3, QStringLiteral("abc"));
+	settle();
+	for (int i = 0; i < 8; ++i)
+		QTest::keyClick(keywords3, Qt::Key_Z, Qt::ControlModifier);
+	settle();
+	clickClose(dialog);
+	need(fileBytes(xmlPath) == xmlBeforeUndo, "fully undone edit rewrote the XML — phantom modification");
+	std::puts("PASS UDL merge: reproducible no-op after Ctrl+Z never rewrites the XML");
+	finish(editor);
+}
+
 void stage()
 {
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
@@ -2027,6 +2140,7 @@ void stage()
 	else if (mode == "retain") retainStage();
 	else if (mode == "retain-restart") retainRestartStage();
 	else if (mode == "multiline") multilineStage();
+	else if (mode == "merge") mergeStage();
 	else lexerStage();
 }
 void schedule() { QTimer::singleShot(500, [] { stage(); }); }
