@@ -443,11 +443,40 @@ inline QVector<IndexedUnit> parseIndexedUnits(const QString &encoded)
 			++pos;
 		}
 		unit.token = encoded.mid(start, pos - start);
-		if (unit.token.size() >= 2 && unit.token[0].isDigit() && unit.token[1].isDigit())
-			unit.part = (unit.token[0].digitValue()) * 10 + unit.token[1].digitValue();
+		// Indices are strictly ASCII: the original prefix is _itow output and
+		// retrieve compares exact characters, so non-ASCII digits (Arabic-Indic
+		// ٢٣ and friends) are alien content, never part numbers. QChar::isDigit
+		// is deliberately NOT used here.
+		if (unit.token.size() >= 2 && unit.token[0] >= u'0' && unit.token[0] <= u'9'
+			&& unit.token[1] >= u'0' && unit.token[1] <= u'9')
+			unit.part = (unit.token[0].unicode() - u'0') * 10 + (unit.token[1].unicode() - u'0');
 		units.append(unit);
 	}
 	return units;
+}
+
+// Nested restart scan of one token, mirroring decodeIndexedPart exactly: a
+// part restarts where two ASCII digits follow an interior space. Inside a
+// token spaces exist only within ((...)) groups, so nested restarts are the
+// ambiguous hand-written overlap the original itself cannot round-trip. The
+// scan returns positions in ascending order for surgical excision.
+struct NestedRestart
+{
+	int part;
+	int pos; // token offset of the first prefix digit
+};
+
+inline QVector<NestedRestart> scanNestedRestarts(const QString &token)
+{
+	QVector<NestedRestart> restarts;
+	for (int k = 1; k + 1 < token.size(); ++k)
+	{
+		if (token[k - 1] != u' ')
+			continue;
+		if (token[k] >= u'0' && token[k] <= u'9' && token[k + 1] >= u'0' && token[k + 1] <= u'9')
+			restarts.append({(token[k].unicode() - u'0') * 10 + (token[k + 1].unicode() - u'0'), k});
+	}
+	return restarts;
 }
 
 // Surgical rebuild of an encoded indexed list after editing some parts.
@@ -459,36 +488,103 @@ inline QVector<IndexedUnit> parseIndexedUnits(const QString &encoded)
 // and unedited parts are verbatim, neither gluing nor silent loss can occur:
 // every byte of the output is either canonical by the original format or a
 // byte that was already there.
+//
+// Nested restarts — two ASCII digits after a space inside a ((...)) group —
+// make one byte range visible in two part boxes at once (retrieve restarts
+// even inside groups, so 23((a 01b)) shows ((a 01b)) in part 23 AND b)) in
+// part 01). Exact co-preservation under an edit of either side is provably
+// impossible — the original itself corrupts this case by canonical rebuild.
+// The port's documented safe resolution, verified by reparse in both
+// directions:
+//  * editing the ENCLOSING part relocates every unedited nested part into
+//    its own canonical token (the part's full original display, re-encoded
+//    by convertTo) — nothing is lost: 23((a 01b)) with 23→z becomes
+//    "23z 01b))", and both sides reparse to their exact displays;
+//  * editing a NESTED part excises exactly the two prefix digits of its
+//    nested restart inside the unedited host token — the edited part can
+//    then never re-decode the stale bytes, while every other byte of the
+//    host display survives: 23((a 01b)) with 01→X becomes "23((a b)) 01X".
+//    The two excised digits are the documented boundary: they are jointly
+//    owned by both displays and re-attribute to the edited part.
+// New and relocated parts append in numeric order — never in hash order.
 inline QString spliceIndexedParts(const QString &originalEncoded, const QHash<int, QString> &canonicalByPart)
 {
 	const QVector<IndexedUnit> units = parseIndexedUnits(originalEncoded);
+	const QSet<int> edited = QSet<int>(canonicalByPart.keyBegin(), canonicalByPart.keyEnd());
+
+	// Unedited nested parts whose host token is edited or relocated lose
+	// their nested bytes — they relocate to canonical tokens of their full
+	// original display instead. Every token of a relocated part is then
+	// superseded everywhere, so the relocation never duplicates.
+	QSet<int> relocate;
+	bool relocateScan = true;
+	while (relocateScan) // relocation of a host cascades to its own nested parts
+	{
+		relocateScan = false;
+		for (const auto &unit : units)
+		{
+			if (!edited.contains(unit.part) && !relocate.contains(unit.part))
+				continue;
+			for (const auto &restart : scanNestedRestarts(unit.token))
+			{
+				if (restart.part == unit.part || edited.contains(restart.part) || relocate.contains(restart.part))
+					continue;
+				relocate.insert(restart.part);
+				relocateScan = true;
+			}
+		}
+	}
+
+	// The canonical text of a relocated part is its full original display
+	// re-encoded by convertTo of the original — the visible content survives
+	// exactly; only the encoding layout normalizes to the original format.
+	QHash<int, QString> emitText = canonicalByPart;
+	for (const int part : relocate)
+		emitText.insert(part, canonicalIndexedPart(part, decodeIndexedPart(originalEncoded, part)));
+	const QSet<int> emitParts = QSet<int>(emitText.keyBegin(), emitText.keyEnd());
+
 	QString out;
-	QSet<int> replaced;
+	QSet<int> emitted;
 	for (const auto &unit : units)
 	{
-		if (canonicalByPart.contains(unit.part))
+		if (emitParts.contains(unit.part))
 		{
-			if (!replaced.contains(unit.part))
+			if (!emitted.contains(unit.part))
 			{
 				out += unit.gap;
-				out += canonicalByPart.value(unit.part);
-				replaced.insert(unit.part);
+				out += emitText.value(unit.part);
+				emitted.insert(unit.part);
 			}
-			// Later tokens of an edited part collapse into the canonical
+			// Later tokens of an emitted part collapse into the canonical
 			// replacement — their exact bytes are superseded, never lost:
 			// their content is what the edit box showed when editing began.
 			continue;
 		}
+		// Unedited leading token: excise the two prefix digits of every
+		// nested restart belonging to an emitted part — those parts now live
+		// in their own canonical tokens, and leaving the stale digits would
+		// re-decode the old bytes into the edited display. Every other byte
+		// of the token — group structure, content, whitespace — is verbatim.
+		QString token = unit.token;
+		const QVector<NestedRestart> restarts = scanNestedRestarts(token);
+		for (int r = restarts.size() - 1; r >= 0; --r)
+			if (emitParts.contains(restarts[r].part))
+				token.remove(restarts[r].pos, 2);
 		out += unit.gap;
-		out += unit.token;
+		out += token;
 	}
-	for (auto it = canonicalByPart.begin(); it != canonicalByPart.end(); ++it)
+	// Parts without any leading token append at the end in numeric order —
+	// the only place that never disturbs the preserved layout.
+	QList<int> pending;
+	for (auto it = emitText.begin(); it != emitText.end(); ++it)
+		if (!emitted.contains(it.key()))
+			pending.append(it.key());
+	std::sort(pending.begin(), pending.end());
+	for (const int part : pending)
 	{
-		if (replaced.contains(it.key()))
-			continue;
 		if (!out.isEmpty() && !out.endsWith(u' '))
 			out += u' ';
-		out += it.value();
+		out += emitText.value(part);
 	}
 	return out;
 }

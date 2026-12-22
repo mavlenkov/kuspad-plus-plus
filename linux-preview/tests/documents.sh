@@ -2243,6 +2243,37 @@ sc4 = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
        '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
        '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
 (cfg / "spliceCase.xml").write_text(sc4, encoding="utf-8")
+# Stage-104a fixtures: ArabicCase proves indices are strictly ASCII — the
+# Arabic-Indic digits of the leading token are alien content (retrieve of the
+# original compares exact characters against the _itow prefix) — and that
+# newly created parts append in numeric order; NestedCase/NestedCaseB carry
+# the ambiguous nested restart 23((a 01b)) where one byte range is visible in
+# two part boxes at once.
+abody = '\u0662\u0663foreign 23y 75unknown'
+ac = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+      '<NotepadPlus><UserLang name="ArabicCase" ext="arc" udlVersion="2.1">'
+      '<Settings><Global caseIgnored="no" /></Settings>'
+      '<KeywordLists>'
+      '<Keywords name="Comments">00simple</Keywords>'
+      '<Keywords name="Delimiters">' + abody + '</Keywords>'
+      '<Keywords name="Keywords1">seedkw</Keywords>'
+      '</KeywordLists>'
+      '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
+      '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
+(cfg / "arabicCase.xml").write_text(ac, encoding="utf-8")
+nbody = '23((a 01b))'
+for nname, next_ in (("nestedCase", "ntc"), ("nestedCaseB", "ntb")):
+    nc = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+          '<NotepadPlus><UserLang name="' + nname + '" ext="' + next_ + '" udlVersion="2.1">'
+          '<Settings><Global caseIgnored="no" /></Settings>'
+          '<KeywordLists>'
+          '<Keywords name="Comments">00simple</Keywords>'
+          '<Keywords name="Delimiters">' + nbody + '</Keywords>'
+          '<Keywords name="Keywords1">seedkw</Keywords>'
+          '</KeywordLists>'
+          '<Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" />'
+          '<WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" nesting="0" /></Styles></UserLang></NotepadPlus>\n')
+    (cfg / (nname + ".xml")).write_text(nc, encoding="utf-8")
 PYRETAIN
     printf 'token0000 x token4199 Финал\n' > sample.rtc
     for run in english russian; do
@@ -2284,6 +2315,9 @@ PYRETAIN
         mkdir -p "$scfg"
         cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$scfg/"
         cp "$case_dir/retainxml/spliceCase.xml" "$scfg/kuspad-plus-plus/userDefineLangs/spliceCase.xml"
+        cp "$case_dir/retainxml/arabicCase.xml" "$scfg/kuspad-plus-plus/userDefineLangs/arabicCase.xml"
+        cp "$case_dir/retainxml/nestedCase.xml" "$scfg/kuspad-plus-plus/userDefineLangs/nestedCase.xml"
+        cp "$case_dir/retainxml/nestedCaseB.xml" "$scfg/kuspad-plus-plus/userDefineLangs/nestedCaseB.xml"
         timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$scfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=indexed \
             "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
     done

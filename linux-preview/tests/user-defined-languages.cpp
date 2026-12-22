@@ -960,7 +960,13 @@ void selectUdl(QWidget *dialog, const QString &name)
 	auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"));
 	need(combo, "language combo missing");
 	const int row = combo->findText(name);
-	need(row >= 0, "language row missing");
+	if (row < 0)
+	{
+		QStringList rows;
+		for (int i = 0; i < combo->count(); ++i)
+			rows.append(combo->itemText(i));
+		need(false, qPrintable(QStringLiteral("language row missing: [") + name + QStringLiteral("] have ") + rows.join(u'|')));
+	}
 	combo->setCurrentIndex(row);
 }
 
@@ -2909,6 +2915,137 @@ void indexedStage()
 		need(fileBytes(xmlPath) == xmlBefore5, "reverted keystrokes rewrote the XML");
 		need(bytes(*editor) == docBefore && !editor->send(SCI_GETMODIFY), "indexed keystrokes reached the document");
 		std::puts("PASS UDL indexed: plain Return inert, Ctrl+Return inserts, Tab navigates, document clean");
+	}
+
+	// Round 6 — stage-104a review case 1: indices are strictly ASCII. The
+	// Arabic-Indic leading token is alien content, never part 23 — editing
+	// the real part 23 leaves it byte-exact. Newly created parts append in
+	// numeric order regardless of edit order or hash ordering.
+	{
+		const auto *afixture = store.byName(QStringLiteral("ArabicCase"));
+		need(afixture, "ArabicCase fixture missing");
+		const QString axml = afixture->sourcePath;
+		need(afixture->keywords[SCE_USER_KWLIST_DELIMITERS] == QStringLiteral("\u0662\u0663foreign 23y 75unknown"),
+			"ArabicCase seed damaged — proof vacuous");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("ArabicCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		auto *part23 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter8Close"));
+		auto *part5 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter2Close"));
+		auto *part2 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Close"));
+		need(part23 && part5 && part2, "arabic delimiter boxes missing");
+		need(keywordInternalProbe(part23) == QStringLiteral("y"),
+			qPrintable(QStringLiteral("part 23 display wrong — ASCII decode broken: [") + keywordInternalProbe(part23) + QStringLiteral("]")));
+		need(keywordInternalProbe(part5).isEmpty() && keywordInternalProbe(part2).isEmpty(), "phantom delimiter display");
+		// Edit the higher new part first: numeric append order must not
+		// depend on edit order or QHash iteration.
+		part5->setFocus();
+		QTest::keyClicks(part5, QStringLiteral("p"));
+		settle();
+		part2->setFocus();
+		QTest::keyClicks(part2, QStringLiteral("q"));
+		settle();
+		part23->setFocus();
+		QTest::keyClick(part23, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClicks(part23, QStringLiteral("z"));
+		settle();
+		clickClose(dialog);
+		const QString want = QStringLiteral("\u0662\u0663foreign 23z 75unknown 02q 05p");
+		const QString got = reparseList(axml, QStringLiteral("Delimiters"));
+		need(got == want, qPrintable(QStringLiteral("arabic-index splice wrong: [") + got + QStringLiteral("] want [") + want + QStringLiteral("]")));
+		need(NppUdl::decodeIndexedPart(got, 23) == QStringLiteral("z"), "part 23 decode wrong after splice");
+		need(NppUdl::decodeIndexedPart(got, 2) == QStringLiteral("q") && NppUdl::decodeIndexedPart(got, 5) == QStringLiteral("p"),
+			"appended parts do not re-decode");
+		std::puts("PASS UDL indexed: non-ASCII digits stay alien, new parts append in numeric order");
+	}
+
+	// Round 7 — stage-104a review case 2, enclosing side: 23((a 01b)) shows
+	// one byte range in two boxes. Editing part 23 relocates the unedited
+	// nested part 01 into its own canonical token — nothing lost, both sides
+	// reparse to their exact displays.
+	{
+		const auto *nfixture = store.byName(QStringLiteral("NestedCase"));
+		need(nfixture, "NestedCase fixture missing");
+		const QString nxml = nfixture->sourcePath;
+		need(nfixture->keywords[SCE_USER_KWLIST_DELIMITERS] == QStringLiteral("23((a 01b))"), "NestedCase seed damaged — proof vacuous");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("nestedCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		auto *part23 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter8Close"));
+		auto *part1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Escape"));
+		need(part23 && part1, "nested delimiter boxes missing");
+		need(keywordInternalProbe(part23) == QStringLiteral("((a 01b))"),
+			qPrintable(QStringLiteral("nested part 23 display wrong: [") + keywordInternalProbe(part23) + QStringLiteral("]")));
+		need(keywordInternalProbe(part1) == QStringLiteral("b))"),
+			qPrintable(QStringLiteral("nested part 01 display wrong: [") + keywordInternalProbe(part1) + QStringLiteral("]")));
+		part23->setFocus();
+		QTest::keyClick(part23, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClicks(part23, QStringLiteral("z"));
+		settle();
+		clickClose(dialog);
+		const QString want = QStringLiteral("23z 01b))");
+		const QString got = reparseList(nxml, QStringLiteral("Delimiters"));
+		need(got == want, qPrintable(QStringLiteral("nested enclosing splice wrong: [") + got + QStringLiteral("] want [") + want + QStringLiteral("]")));
+		need(NppUdl::decodeIndexedPart(got, 23) == QStringLiteral("z"), "edited enclosing part does not re-decode");
+		need(NppUdl::decodeIndexedPart(got, 1) == QStringLiteral("b))"), "nested neighbour display lost or corrupted");
+		std::puts("PASS UDL indexed: editing the enclosing part relocates the nested neighbour losslessly");
+	}
+
+	// Round 8 — stage-104a review case 2, nested side: editing the nested
+	// part must round-trip exactly; the stale nested restart digits are
+	// excised from the host token (documented boundary — the two digits are
+	// jointly owned), every other host byte survives. Undo back to the
+	// original value never rewrites the list.
+	{
+		const auto *nbfixture = store.byName(QStringLiteral("NestedCaseB"));
+		need(nbfixture, "NestedCaseB fixture missing");
+		const QString nbxml = nbfixture->sourcePath;
+		need(nbfixture->keywords[SCE_USER_KWLIST_DELIMITERS] == QStringLiteral("23((a 01b))"), "NestedCaseB seed damaged — proof vacuous");
+		const QByteArray xmlBefore8 = fileBytes(nbxml);
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("nestedCaseB"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		auto *part1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Escape"));
+		need(part1, "nestedB delimiter box missing");
+		part1->setFocus();
+		QTest::keyClick(part1, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClicks(part1, QStringLiteral("X"));
+		settle();
+		for (int i = 0; i < 4; ++i)
+			QTest::keyClick(part1, Qt::Key_Z, Qt::ControlModifier);
+		settle();
+		clickClose(dialog);
+		need(fileBytes(nbxml) == xmlBefore8, "undone nested edit rewrote the XML — phantom modification");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("nestedCaseB"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		tabsPanel->setCurrentIndex(3);
+		settle();
+		part1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Escape"));
+		need(keywordInternalProbe(part1) == QStringLiteral("b))"), "nested display wrong after the undone round trip");
+		part1->setFocus();
+		QTest::keyClick(part1, Qt::Key_A, Qt::ControlModifier);
+		QTest::keyClicks(part1, QStringLiteral("X"));
+		settle();
+		clickClose(dialog);
+		const QString want = QStringLiteral("23((a b)) 01X");
+		const QString got = reparseList(nbxml, QStringLiteral("Delimiters"));
+		need(got == want, qPrintable(QStringLiteral("nested reverse splice wrong: [") + got + QStringLiteral("] want [") + want + QStringLiteral("]")));
+		need(NppUdl::decodeIndexedPart(got, 1) == QStringLiteral("X"),
+			qPrintable(QStringLiteral("edited nested part does not round-trip: [") + NppUdl::decodeIndexedPart(got, 1) + QStringLiteral("]")));
+		need(NppUdl::decodeIndexedPart(got, 23) == QStringLiteral("((a b))"), "host display damaged beyond the shared digits");
+		int occurrences = 0;
+		for (int i = 0; i + 1 < got.size(); ++i)
+			if (got[i] == u'0' && got[i + 1] == u'1')
+				++occurrences;
+		need(occurrences == 1, qPrintable(QStringLiteral("duplicated nested prefix in output: ") + got));
+		std::puts("PASS UDL indexed: editing the nested part round-trips exactly, no duplication, undo clean");
 	}
 	finish(editor);
 }
