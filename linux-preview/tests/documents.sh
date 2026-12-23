@@ -2901,6 +2901,9 @@ EOFSM
         timeout 60s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/sm-$lang" LC_ALL=C.UTF-8 \
             NPP_UI_LANGUAGE="$lang" PREVIEW_SM_STAGE=restart \
             "$preview/work/kuspad-plus-plus" -nosession sm-doc.txt
+        timeout 60s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/sm-$lang" LC_ALL=C.UTF-8 \
+            NPP_UI_LANGUAGE="$lang" PREVIEW_SM_STAGE=cleared \
+            "$preview/work/kuspad-plus-plus" -nosession sm-doc.txt
 
         corrupt_cfg="$case_dir/sm-corrupt-$lang/kuspad-plus-plus"
         mkdir -m 700 -p "$corrupt_cfg"
@@ -4388,6 +4391,16 @@ fi
 probe_timeout=30s
 if [[ $probe == macros ]]; then
     probe_timeout=160s
+    # IDC_EDIT_TOGGLEMACRORECORDING acceptance on pinned EN/RU profiles: the
+    # generic run below follows the ambient locale, these two pin the
+    # interface language explicitly. Isolated profiles — the stage writes a
+    # named macro into the profile shortcuts.xml.
+    for toggle_lang in english russian; do
+        togglecfg="$case_dir/mactoggle-$toggle_lang"
+        mkdir -m 700 -p "$togglecfg"
+        timeout 60s "${probe_env[@]}" XDG_CONFIG_HOME="$togglecfg" LC_ALL=C.UTF-8 NPP_UI_LANGUAGE="$toggle_lang" PREVIEW_MACRO_TOGGLE=1 \
+            "$preview/work/kuspad-plus-plus" -nosession second.txt
+    done
 fi
 timeout "$probe_timeout" "${probe_env[@]}" "$preview/work/kuspad-plus-plus" -nosession second.txt unicode.txt
 if [[ $probe == file-history || $probe == find-history || $probe == column-editor || $probe == mark-styles || $probe == search-extras || $probe == macros ]]; then

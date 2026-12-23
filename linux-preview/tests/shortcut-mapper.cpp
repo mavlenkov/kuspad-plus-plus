@@ -407,6 +407,50 @@ QString localized(const char *english, const char *russianText)
 	return russian() ? QString::fromUtf8(russianText) : QString::fromLatin1(english);
 }
 
+// IDC_EDIT_TOGGLEMACRORECORDING of resource.h (IDCMD+5): the non-menu command
+// of the original accelerator table. Its hidden window action carries no menu
+// parent, so commandAction() cannot find it — the numeric data id can.
+constexpr int toggleMacroRecordingId = 50005;
+
+QString toggleName()
+{
+	return russian() ? QString::fromUtf8("Запись Макроса  (старт/стоп)") : QStringLiteral("Toggle macro recording");
+}
+
+QAction *toggleAction(QMainWindow &window)
+{
+	for (auto *candidate : window.findChildren<QAction *>())
+		if (candidate->data().toInt() == int(toggleMacroRecordingId) && !qobject_cast<QMenu *>(candidate->parent()))
+			return candidate;
+	return nullptr;
+}
+
+bool recordingActive(QMainWindow &window)
+{
+	auto *start = commandAction(window, IDM_MACRO_STARTRECORDINGMACRO);
+	auto *stop = commandAction(window, IDM_MACRO_STOPRECORDINGMACRO);
+	check(start && stop, "recording menu actions exist");
+	return !start->isEnabled() && stop->isEnabled();
+}
+
+void pressToggleKey(QMainWindow &window, bool useF10)
+{
+	auto &page = editor(window);
+	window.activateWindow();
+	page.setFocus();
+	pump(10);
+	QTest::keyClick(&page, useF10 ? Qt::Key_F10 : Qt::Key_R,
+		Qt::KeyboardModifiers(Qt::ControlModifier | Qt::ShiftModifier));
+	pump(30);
+}
+
+void expectToggleStroke(bool ctrl, bool alt, bool shift, int key)
+{
+	const auto section = xmlSection(QStringLiteral("InternalCommands"));
+	const auto node = childByAttribute(section, QStringLiteral("Shortcut"), QStringLiteral("id"), QString::number(int(toggleMacroRecordingId)));
+	expectStroke(node, ctrl, alt, shift, key, QStringLiteral("InternalCommands Toggle macro recording"));
+}
+
 void verifyStaticUi(QDialog &mapper)
 {
 	check(mapper.isModal(), "mapper dialog is modal");
@@ -769,6 +813,67 @@ void verifyScintillaInvalidRefusal(QDialog &mapper)
 	std::printf("PASS scintilla invalid stroke refusal: add/apply disabled, clearing stays possible, cancel byte-identical\n");
 }
 
+// The non-menu toggle row of the Main menu tab: localized nativeLang name of
+// id 50005, Macro category, the default Ctrl+Shift+R of Parameters.cpp:480 —
+// and the row must be editable exactly like a menu command.
+void verifyToggleRow(QDialog &mapper, const QString &expectedKeys)
+{
+	chooseTab(mapper, 0);
+	setFilter(mapper, toggleName());
+	auto *table = tableAt(mapper, 0);
+	const int row = findExactRow(*table, toggleName(), 0);
+	check(row >= 0, "toggle macro recording row exists in the main tab");
+	auto *keysCell = table->item(row, 1);
+	auto *categoryCell = table->item(row, 2);
+	check(keysCell && keysCell->text() == expectedKeys,
+		"toggle row shows its binding: " + (keysCell ? keysCell->text() : QStringLiteral("<none>")));
+	check(categoryCell && categoryCell->text() == localized("Macro", "Макросы"),
+		"toggle row carries the Macro category: " + (categoryCell ? categoryCell->text() : QStringLiteral("<none>")));
+	setFilter(mapper, QString());
+	pump(10);
+}
+
+void editToggleCommand(QDialog &mapper)
+{
+	verifyToggleRow(mapper, QStringLiteral("Ctrl+Shift+R"));
+	chooseTab(mapper, 0);
+	setFilter(mapper, toggleName());
+	selectExactRow(mapper, 0, toggleName());
+	check(!control<QPushButton>(mapper, "shortcutMapperDelete")->isEnabled(),
+		"Delete stays disabled for the non-menu toggle row exactly like for menu commands");
+	modifySelected(mapper, [](QDialog &subdialog) {
+		check(control<QLineEdit>(subdialog, "shortcutEditName")->isReadOnly(), "toggle command name is read-only");
+		// Ctrl+Shift+P is the default Playback binding of the same fixture
+		// profile: the conflict warning of the original must name it live.
+		setStroke(subdialog, true, false, true, QStringLiteral("P"));
+		auto *conflict = control<QLabel>(subdialog, "shortcutEditConflict");
+		const QString expected = russian() ? QStringLiteral("!!! НАЙДЕН КОНФЛИКТ !!!") : QStringLiteral("CONFLICT FOUND!");
+		check(!conflict->isHidden() && conflict->text() == expected, "toggle row exposes the live conflict against Playback");
+		setStroke(subdialog, true, false, true, QStringLiteral("F10"));
+		check(conflict->isHidden(), "changing to Ctrl+Shift+F10 clears the toggle conflict warning");
+	});
+	expectToggleStroke(true, false, true, 0x79); // VK_F10
+	std::printf("PASS toggle row: localized Macro-category row, conflict warning, reassignment in XML\n");
+}
+
+// The reassignment is live without any restart. These key events need the
+// modal mapper closed — they run from the main stage body afterwards.
+void verifyToggleLiveAfterReassign(QMainWindow &window)
+{
+	// Real key events with the focus inside the editor; the default stroke
+	// is inert from the reassignment on.
+	pressToggleKey(window, false);
+	check(!recordingActive(window), "Ctrl+Shift+R no longer toggles after the reassignment");
+	pressToggleKey(window, true);
+	check(recordingActive(window), "Ctrl+Shift+F10 starts the recording live");
+	pressToggleKey(window, true);
+	check(!recordingActive(window), "Ctrl+Shift+F10 stops the recording live");
+	auto *action = toggleAction(window);
+	check(action && action->shortcut().toString(QKeySequence::PortableText) == QStringLiteral("Ctrl+Shift+F10"),
+		"hidden toggle action carries the reassigned shortcut live");
+	std::printf("PASS toggle reassignment live through real key events\n");
+}
+
 void mainStage()
 {
 	auto *window = mainWindow();
@@ -780,6 +885,7 @@ void mainStage()
 		verifyStaticUi(mapper);
 		editMacrosAndRunCommands(mapper);
 		editMainMenuCommand(mapper);
+		editToggleCommand(mapper);
 		editPluginCommand(mapper, *window);
 		verifyInvalidStrokeRefusal(mapper);
 		verifyScintillaInvalidRefusal(mapper);
@@ -788,6 +894,7 @@ void mainStage()
 		closeMapper(mapper);
 	});
 	verifyLiveStateAfterMainEdits(*window);
+	verifyToggleLiveAfterReassign(*window);
 	verifyXmlAfterMainEdits();
 	std::printf("PASS %s shortcut mapper main-stage UI, live bindings, XML persistence and foreign-node preservation\n",
 		russian() ? "Russian" : "English");
@@ -817,7 +924,58 @@ void restartStage()
 	});
 	check(selectAll->shortcut().isEmpty(), "Clear on the restored main-menu binding removes the live QAction shortcut");
 	expectInternalStroke(false, false, false, 0);
-	std::printf("PASS %s shortcut mapper restart restoration and Clear persistence\n", russian() ? "Russian" : "English");
+
+	// The reassigned non-menu toggle survived the real process restart.
+	expectToggleStroke(true, false, true, 0x79);
+	auto *action = toggleAction(*window);
+	check(action && action->shortcut().toString(QKeySequence::PortableText) == QStringLiteral("Ctrl+Shift+F10"),
+		"hidden toggle action restored its custom shortcut after restart");
+	pressToggleKey(*window, false);
+	check(!recordingActive(*window), "Ctrl+Shift+R stays inert after the restart");
+	pressToggleKey(*window, true);
+	check(recordingActive(*window), "Ctrl+Shift+F10 starts recording after the restart");
+	pressToggleKey(*window, true);
+	check(!recordingActive(*window), "Ctrl+Shift+F10 stops recording after the restart");
+
+	// Clear on the restored row: the entry falls to Key=0, the live action
+	// loses the binding and no stroke toggles any more.
+	openMapper(*window, [&](QDialog &mapper) {
+		chooseTab(mapper, 0);
+		setFilter(mapper, toggleName());
+		selectExactRow(mapper, 0, toggleName());
+		control<QPushButton>(mapper, "shortcutMapperClear")->click();
+		pump(80);
+		closeMapper(mapper);
+	});
+	expectToggleStroke(false, false, false, 0);
+	check(action->shortcut().isEmpty(), "Clear on the toggle row removes the live shortcut");
+	pressToggleKey(*window, true);
+	check(!recordingActive(*window), "cleared Ctrl+Shift+F10 no longer toggles");
+	pressToggleKey(*window, false);
+	check(!recordingActive(*window), "cleared Ctrl+Shift+R stays inert as well");
+	std::printf("PASS %s shortcut mapper restart restoration, toggle persistence and Clear\n", russian() ? "Russian" : "English");
+	qApp->quit();
+}
+
+// Third process on the same profile: the cleared non-menu binding must stay
+// cleared — the Key=0 entry of shortcuts.xml is authoritative exactly like
+// the original treats it, never a fallback to the default Ctrl+Shift+R.
+void clearedStage()
+{
+	auto *window = mainWindow();
+	check(window, "main window exists for the cleared stage");
+	expectToggleStroke(false, false, false, 0);
+	auto *action = toggleAction(*window);
+	check(action && action->shortcut().isEmpty(), "cleared toggle binding stays empty after the second restart");
+	pressToggleKey(*window, true);
+	check(!recordingActive(*window), "Ctrl+Shift+F10 stays inert after the cleared restart");
+	pressToggleKey(*window, false);
+	check(!recordingActive(*window), "Ctrl+Shift+R does not resurrect after the cleared restart");
+	openMapper(*window, [&](QDialog &mapper) {
+		verifyToggleRow(mapper, QString());
+		closeMapper(mapper);
+	});
+	std::printf("PASS %s cleared toggle binding survives the restart, default not resurrected\n", russian() ? "Russian" : "English");
 	qApp->quit();
 }
 
@@ -850,6 +1008,8 @@ void schedule()
 			mainStage();
 		else if (mode == QStringLiteral("restart"))
 			restartStage();
+		else if (mode == QStringLiteral("cleared"))
+			clearedStage();
 		else if (mode == QStringLiteral("corrupt"))
 			corruptStage();
 		else

@@ -388,6 +388,114 @@ void pumpScan()
 
 // Records a small macro through real key events, then replays it in the same
 // document: the typed sequence appears twice, one Undo removes the playback.
+// IDC_EDIT_TOGGLEMACRORECORDING of the original: Ctrl+Shift+R is a non-menu
+// accelerator sharing the unconditional toggle handler of the two menu
+// commands (NppCommands.cpp:1451). Every press here is a real key event with
+// the focus inside the editor — never a direct command invocation.
+void toggleKeyChecks(Editor &e)
+{
+	const auto recording = [&e] {
+		return !e.action(IDM_MACRO_STARTRECORDINGMACRO).isEnabled()
+			&& e.action(IDM_MACRO_STOPRECORDINGMACRO).isEnabled();
+	};
+	const auto toggleKey = [&e] {
+		QTest::keyClick(&e.page, Qt::Key_R, Qt::KeyboardModifiers(Qt::ControlModifier | Qt::ShiftModifier));
+		QCoreApplication::processEvents();
+	};
+	e.reset("");
+	e.page.setFocus();
+	QCoreApplication::processEvents();
+	check(!recording(), "toggle: not recording initially");
+
+	// The neighbouring strokes of the original are NOT the toggle: neither
+	// Ctrl+R nor Ctrl+Alt+R may start a recording.
+	QTest::keyClick(&e.page, Qt::Key_R, Qt::KeyboardModifiers(Qt::ControlModifier));
+	QCoreApplication::processEvents();
+	check(!recording(), "toggle: Ctrl+R does not start recording");
+	QTest::keyClick(&e.page, Qt::Key_R, Qt::KeyboardModifiers(Qt::ControlModifier | Qt::AltModifier));
+	QCoreApplication::processEvents();
+	check(!recording(), "toggle: Ctrl+Alt+R does not start recording");
+	check(e.text().isEmpty(), "toggle: neighbour strokes type nothing");
+
+	// Start, type, stop — everything through the physical key.
+	toggleKey();
+	check(recording(), "toggle: Ctrl+Shift+R starts recording");
+	QTest::keyClicks(&e.page, "tm");
+	QCoreApplication::processEvents();
+	check(e.text() == "tm", "toggle: typed text lands while recording");
+	toggleKey();
+	check(!recording(), "toggle: second Ctrl+Shift+R stops recording");
+	check(e.action(IDM_MACRO_PLAYBACKRECORDEDMACRO).isEnabled(), "toggle: playback enabled after the key-recorded macro");
+	check(e.text() == "tm", "toggle: the switching strokes themselves type nothing");
+
+	// No self-recording of the switcher: the playback must reproduce exactly
+	// the two typed characters — a recorded toggle step would restart the
+	// recording or corrupt the sequence, and any extra text proves leakage.
+	e.page.send(SCI_CLEARALL);
+	e.page.send(SCI_SETSEL, 0, 0);
+	e.run(IDM_MACRO_PLAYBACKRECORDEDMACRO);
+	QCoreApplication::processEvents();
+	check(e.text() == "tm", "toggle: playback reproduces exactly the typed text");
+	check(e.page.send(SCI_CANUNDO), "toggle: playback undoable");
+	e.page.send(SCI_UNDO);
+	check(e.text().isEmpty(), "toggle: single undo reverts the playback");
+	check(!recording(), "toggle: playback does not restart recording");
+
+	// Repeated switching: the second recording replaces the first exactly
+	// like the menu-driven recorder.
+	e.reset("");
+	e.page.setFocus();
+	QCoreApplication::processEvents();
+	toggleKey();
+	check(recording(), "toggle: restart recording for the replacement round");
+	QTest::keyClicks(&e.page, "z");
+	toggleKey();
+	toggleKey();
+	check(recording(), "toggle: third press records again");
+	QTest::keyClicks(&e.page, "q");
+	toggleKey();
+	check(!recording(), "toggle: fourth press stops again");
+	e.page.send(SCI_CLEARALL);
+	e.page.send(SCI_SETSEL, 0, 0);
+	e.run(IDM_MACRO_PLAYBACKRECORDEDMACRO);
+	QCoreApplication::processEvents();
+	check(e.text() == "q", "toggle: re-recording replaced the previous macro exactly");
+
+	// The key-recorded macro saves through the real name dialog without
+	// corrupting shortcuts.xml.
+	e.reset("");
+	e.page.setFocus();
+	toggleKey();
+	QTest::keyClicks(&e.page, "sd");
+	toggleKey();
+	saveMacroWithName(e, QStringLiteral("toggle-key-macro"));
+	const QByteArray xml = readShortcuts();
+	check(xml.contains("toggle-key-macro"), "toggle: saved macro written to shortcuts.xml");
+	check(xml.mid(xml.indexOf("toggle-key-macro"), 400).contains("sParam=\"s\"") || xml.mid(xml.indexOf("toggle-key-macro"), 400).contains("sParam=\"d\""),
+		"toggle: saved macro carries its recorded steps");
+
+	// Read-only documents: the switcher itself is an application command and
+	// keeps toggling, while the document content stays frozen.
+	// The modal save dialog above takes the window activation away with it;
+	// the interactive user clicking back into the editor is what activates the
+	// window again — window-level shortcuts resolve only then.
+	e.reset("frozen\n");
+	e.window.activateWindow();
+	e.page.setFocus();
+	QCoreApplication::processEvents();
+	e.page.send(SCI_SETREADONLY, 1);
+	toggleKey();
+	check(recording(), "toggle: read-only document still toggles recording on");
+	QTest::keyClicks(&e.page, "xx");
+	QCoreApplication::processEvents();
+	toggleKey();
+	check(!recording(), "toggle: read-only document toggles recording off");
+	check(e.text() == "frozen\n", "toggle: read-only content untouched by recording rounds");
+	e.page.send(SCI_SETREADONLY, 0);
+	std::puts("PASS toggle macro recording key: start/type/stop, exact playback, undo, re-record, save dialog, read-only, neighbour strokes inert");
+	fflush(stdout);
+}
+
 void recordPlayback(Editor &e)
 {
 	// checkMacroState of the original before anything was recorded.
@@ -2299,6 +2407,11 @@ void verify()
 			auto *page = tabs ? qobject_cast<ScintillaEditBase *>(tabs->currentWidget()) : nullptr;
 			check(page, "real editor");
 			Editor editor{*window, *tabs, *page};
+			if (qEnvironmentVariableIsSet("PREVIEW_MACRO_TOGGLE"))
+			{
+				toggleKeyChecks(editor);
+				::_exit(0);
+			}
 			if (qEnvironmentVariableIsSet("PREVIEW_TEST_RESTART"))
 			{
 				legacyChecks(editor);

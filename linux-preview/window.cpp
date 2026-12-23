@@ -211,6 +211,12 @@
 namespace {
 enum class Encoding : unsigned { Utf8, Utf8Bom, Utf16Le, Utf16Be };
 
+// IDC_EDIT_TOGGLEMACRORECORDING of resource.h (IDCMD+5): a command of the
+// original's accelerator table that has no menu item — the shortcut mapper
+// still lists it in the Macro category of its Main menu tab with the default
+// Ctrl+Shift+R binding of Parameters.cpp:480.
+constexpr int toggleMacroRecordingCommand = 50005;
+
 struct DocumentInfo
 {
 	const char *endings;
@@ -1965,6 +1971,7 @@ private:
 	QVector<NamedMacro> _namedMacros;
 	QMenu *_macroMenu = nullptr;
 	QAction *_macroStaticTail = nullptr; // marker after which named macros are inserted
+	QAction *_toggleMacroRecordingAction = nullptr; // hidden window-level action of the non-menu toggle command
 	QVector<QAction *> _userCommandActions;
 	QStringList _runHistory; // session-local combo history of the Run dialog, like the original's persistent combo
 	QString _shortcutsBaseline; // sha256 hex of the shortcuts.xml bytes this instance loaded or wrote last
@@ -9294,6 +9301,8 @@ void PreviewWindow::loadUserCommands()
 	_shortcutsLoadAttempted = true;
 	const QString path = QFileInfo(_preferences.fileName()).absolutePath() + QStringLiteral("/shortcuts.xml");
 	_userCommands.clear();
+	if (_toggleMacroRecordingAction)
+		_toggleMacroRecordingAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R));
 	for (const int id : std::as_const(_internalXmlOverrideIds))
 		_menus.clearShortcutOverride(id);
 	_internalXmlOverrideIds.clear();
@@ -9345,12 +9354,20 @@ void PreviewWindow::loadUserCommands()
 		node = node.nextSiblingElement(QStringLiteral("Shortcut")))
 	{
 		const int id = node.attribute(QStringLiteral("id")).toInt();
-		if (!id || !_menus.command(id))
+		if (!id)
 			continue;
 		const auto key = strokeOf(node);
 		QList<QKeySequence> sequences;
 		if (const QKeySequence sequence = key.sequence(); !sequence.isEmpty())
 			sequences.append(sequence);
+		if (id == toggleMacroRecordingCommand)
+		{
+			if (_toggleMacroRecordingAction)
+				_toggleMacroRecordingAction->setShortcuts(sequences);
+			continue;
+		}
+		if (!_menus.command(id))
+			continue;
 		_menus.setShortcutOverride(id, sequences);
 		if (!_internalXmlOverrideIds.contains(id))
 			_internalXmlOverrideIds.append(id);
@@ -9781,6 +9798,25 @@ QVector<NppShortcutMapper::Item> PreviewWindow::shortcutMapperItems() const
 	int index = 0;
 	for (const auto &command : _menus.commandInfos())
 	{
+		// The non-menu toggle command precedes the recording entries in the
+		// accelerator table of the original (Parameters.cpp:480-482); its row
+		// joins the Macro category here at the same relative position. The
+		// name resolves through the same MainCommandNames localization as the
+		// menu rows — russian.xml carries the dedicated entry for id 50005.
+		if (command.id == IDM_MACRO_STARTRECORDINGMACRO)
+		{
+			Item toggle;
+			toggle.kind = Kind::MainMenu;
+			toggle.id = toggleMacroRecordingCommand;
+			toggle.index = index++;
+			toggle.name = NppUiLanguage::dialog("ShortcutMapper/MainCommandNames", toggleMacroRecordingCommand, QStringLiteral("Toggle macro recording"));
+			toggle.category = NppUiLanguage::plainCaption(NppUiLanguage::menu("Entries", QString::fromLatin1("macro"), QStringLiteral("Macro")));
+			if (_toggleMacroRecordingAction)
+				for (const auto &sequence : _toggleMacroRecordingAction->shortcuts())
+					if (const auto key = NppShortcutMapper::strokeFromSequence(sequence); key.key)
+						toggle.keys.append(key);
+			result.append(toggle);
+		}
 		Item item;
 		item.kind = Kind::MainMenu;
 		item.id = command.id;
@@ -9866,6 +9902,12 @@ bool PreviewWindow::applyShortcutMapperItem(const NppShortcutMapper::Item &origi
 			QList<QKeySequence> sequences;
 			if (const QKeySequence sequence = key.sequence(); !sequence.isEmpty())
 				sequences.append(sequence);
+			if (original.id == toggleMacroRecordingCommand)
+			{
+				if (_toggleMacroRecordingAction)
+					_toggleMacroRecordingAction->setShortcuts(sequences);
+				return true;
+			}
 			_menus.setShortcutOverride(original.id, sequences);
 			if (!_internalXmlOverrideIds.contains(original.id))
 				_internalXmlOverrideIds.append(original.id);
@@ -14528,6 +14570,18 @@ void PreviewWindow::addSearchMenu()
 	onCommand(IDM_SEARCH_CLEAR_CHANGE_HISTORY, [this] { clearChangesHistory(); });
 	onCommand(IDM_MACRO_STARTRECORDINGMACRO, [this] { if (!_recordingMacro) toggleMacroRecording(); });
 	onCommand(IDM_MACRO_STOPRECORDINGMACRO, [this] { if (_recordingMacro) toggleMacroRecording(); });
+	// IDC_EDIT_TOGGLEMACRORECORDING of NppCommands.cpp:1451 shares the exact
+	// handler of the two menu commands — an unconditional toggle, unlike the
+	// guarded menu entries above. Being an accelerator of the original rather
+	// than editor input, the switching stroke itself is never macro-recorded;
+	// a hidden window action reproduces exactly that because Qt delivers the
+	// shortcut without the key press ever reaching Scintilla.
+	_toggleMacroRecordingAction = new QAction(NppUiLanguage::dialog("ShortcutMapper/MainCommandNames",
+		toggleMacroRecordingCommand, QStringLiteral("Toggle macro recording")), this);
+	_toggleMacroRecordingAction->setData(toggleMacroRecordingCommand);
+	_toggleMacroRecordingAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R));
+	addAction(_toggleMacroRecordingAction);
+	connect(_toggleMacroRecordingAction, &QAction::triggered, this, [this] { toggleMacroRecording(); });
 	onCommand(IDM_MACRO_PLAYBACKRECORDEDMACRO, [this] {
 		if (!_macro.isEmpty() && !_recordingMacro)
 			macroPlayback(_macro);
