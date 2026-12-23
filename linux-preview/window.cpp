@@ -3171,6 +3171,16 @@ bool PreviewWindow::startSession(bool bypass, bool demo, bool monitorOnOpen)
 						// decided there whether anything survived at all.
 						if (!NppUdl::isCommand(entry.language))
 						{
+							// Every reachable case of this built-in branch is
+							// already decided by the caption comparison alone:
+							// a genuine manual entry keeps a non-generic caption
+							// (the numeric substitution protects its language
+							// either way), and the only generic-captioned entry
+							// — the unnamed pick, numeric IDM_LANG_USER — fell
+							// back to plain text inside addDocument no matter
+							// what the caption resolves to now, so its flag must
+							// stay cleared even when a user language carries the
+							// colliding caption since 255987b08.
 							const int resolved = Languages::fromSessionName(entry.lang);
 							if (resolved)
 								page->doc->manualLanguage = entry.lang != NppUiLanguage::commandCaption(IDM_LANG_USER);
@@ -3489,16 +3499,24 @@ bool PreviewWindow::loadSessionFile(const QString &path, bool *complete, QByteAr
 			importedPins.insert(page->doc.get(), item.tabPinned);
 			if (!item.lang.isEmpty())
 			{
-				// Same downgrade rule as the snapshot entries: the generic
-				// caption denotes no restorable language — applySessionFile
-				// already fell back to plain text — so the manual pick must
-				// not survive and block the Save As re-detection. A caption
-				// resolving to nothing at all (a foreign interface language,
-				// a since-removed user language) is no explicit setting of
-				// this session either; named user languages carry
-				// localization-independent names and keep resolving.
+				// Same downgrade rule as the snapshot entries: a caption
+				// resolving to nothing at all — the generic item with no
+				// same-named user language behind it, a foreign interface
+				// language, a since-removed user language — already fell back
+				// to plain text inside applySessionFile and is no explicit
+				// setting of this session either, so the manual pick must not
+				// survive and block the Save As re-detection; named user
+				// languages carry localization-independent names and keep
+				// resolving.
+				// 255987b08 of the original made even the generic caption a
+				// genuine resolution whenever a user language literally carries
+				// it — exactly like any other named caption — so the exception
+				// lifts only then; without such a user language the generic
+				// caption still denotes the unnamed state (NppIO.cpp:2586 — no
+				// restorable language) and the Save As re-detection stays free.
 				const int resolved = Languages::fromSessionName(item.lang);
-				page->doc->manualLanguage = resolved != 0 && item.lang != NppUiLanguage::commandCaption(IDM_LANG_USER);
+				page->doc->manualLanguage = resolved != 0
+					&& (item.lang != NppUiLanguage::commandCaption(IDM_LANG_USER) || NppUdl::isCommand(resolved));
 			}
 			if (i == view.activeIndex)
 				selected[group] = page;
@@ -4534,9 +4552,10 @@ bool PreviewWindow::addDocument(Source source, const QString &path, DocumentPage
 				// FOREIGN id (the .435 acceptance lost a document language to
 				// exactly that), and a merely moved language must keep its
 				// pick by exact name instead. The caption alone decides: the
-				// exactly cased user language wherever it now sits, a built-in
-				// shadowing the colliding caption, plain text through the
-				// generic exception — and when nothing resolves the language
+				// exactly cased user language wherever it now sits — since
+				// 255987b08 winning even a colliding built-in caption — plain
+				// text through the generic exception when no user language
+				// carries it — and when nothing resolves the language
 				// is gone: plain text WITHOUT the manual flag, so the next
 				// Save As re-detects by extension like a never-customized
 				// document, never the foreign numeric id.

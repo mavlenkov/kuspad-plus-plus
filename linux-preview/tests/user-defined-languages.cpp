@@ -5398,6 +5398,92 @@ void colourfixStage()
 	finish(editor);
 }
 
+// --- Generic-caption collision at Save As of an imported session (110a) ---
+// 255987b08 resolves even the generic caption to a genuine user language
+// when one literally carries it, but the import path stripped the manual
+// flag by the caption SPELLING — the real Save As then re-detected the
+// stock extension and the genuine named pick was lost. The unnamed fallback
+// (no such user language) must keep re-detecting exactly as before.
+
+QString collidingGenericName()
+{
+	return NppUiLanguage::commandCaption(IDM_LANG_USER);
+}
+
+void genericSaveasImportStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	const QString name = collidingGenericName();
+	auto *named = namedUdlAction(*window, name);
+	need(named, "colliding generic-named user language missing from the profile");
+	auto *editor = editorWithBytes(*window, "gensa-body");
+	need(editor, "imported collision fixture missing");
+	activateEditor(*window, editor);
+	need(named->isChecked(), "generic-captioned import did not resolve to the colliding user language");
+	need(editor->send(SCI_GETLEXER) == SCLEX_USER, "imported collision fixture does not run the user lexer");
+	const auto content = bytes(*editor);
+	const int keyword = content.indexOf("driftkeyword");
+	need(keyword >= 0 && editor->send(SCI_GETSTYLEINDEXAT, keyword) == SCE_USER_STYLE_KEYWORD1, "colliding import not styled by the user language");
+	need(statusLanguage(*window) == name, "status bar does not show the colliding user language");
+	// The real Save As of the menu under a stock-extension name: the genuine
+	// named pick is a manual setting and must survive — lexer, checkmark,
+	// status and token styles all unchanged.
+	const QString target = QString::fromUtf8(qgetenv("PREVIEW_UDL_TARGET").constData());
+	saveAsTo(*window, target.isEmpty() ? QStringLiteral("changed.cpp") : target);
+	settle(250);
+	need(named->isChecked(), "genuine named user language lost to the Save As re-detection");
+	need(editor->send(SCI_GETLEXER) == SCLEX_USER, "user lexer replaced by the stock extension lexer at Save As");
+	need(editor->send(SCI_GETSTYLEINDEXAT, keyword) == SCE_USER_STYLE_KEYWORD1, "user styling lost at Save As");
+	need(statusLanguage(*window) == name, "status bar lost the user language at Save As");
+	auto *cppAction = udlCommandAction(*window, IDM_LANG_CPP);
+	need(!cppAction || !cppAction->isChecked(), "Save As wrongly re-detected C++ over the genuine user language");
+	// The disk write itself is real and exact.
+	QFile saved(target.isEmpty() ? QStringLiteral("changed.cpp") : target);
+	need(saved.open(QIODevice::ReadOnly), "saved file missing on disk");
+	need(saved.readAll() == content, "saved bytes differ from the document");
+	std::puts("PASS generic-caption collision: genuine named pick survives the real Save As");
+	finish(nullptr);
+}
+
+void genericSaveasControlStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	// Control WITHOUT the user language: the very same generic caption is the
+	// unnamed state again — plain text, and the Save As re-detection by the
+	// stock extension must stay free exactly like before.
+	need(!namedUdlAction(*window, collidingGenericName()), "control profile wrongly carries the colliding user language");
+	auto *editor = editorWithBytes(*window, "gensa-body");
+	need(editor, "control fixture missing");
+	activateEditor(*window, editor);
+	need(editor->send(SCI_GETLEXER) != SCLEX_USER, "control fixture wrongly runs the user lexer");
+	need(statusLanguage(*window) == Languages::description(IDM_LANG_TEXT), "control fixture is not plain text");
+	const QString target = QString::fromUtf8(qgetenv("PREVIEW_UDL_TARGET").constData());
+	saveAsTo(*window, target.isEmpty() ? QStringLiteral("changed.cpp") : target);
+	settle(250);
+	auto *cppAction = udlCommandAction(*window, IDM_LANG_CPP);
+	need(cppAction && cppAction->isChecked(), "control Save As did not re-detect C++ — fallback changed");
+	need(editor->send(SCI_GETLEXER) == SCLEX_CPP, "control fixture does not run the C++ lexer after re-detection");
+	std::puts("PASS generic-caption control: unnamed fallback still re-detects at Save As");
+	finish(nullptr);
+}
+
+void genericSaveasRestartStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	const QString name = collidingGenericName();
+	auto *named = namedUdlAction(*window, name);
+	need(named, "colliding user language missing at the restart");
+	auto *editor = editorWithBytes(*window, "gensa-body");
+	need(editor, "saved document lost across the restart");
+	activateEditor(*window, editor);
+	need(named->isChecked(), "genuine named user language lost across the restart");
+	need(editor->send(SCI_GETLEXER) == SCLEX_USER, "user lexer not restored across the restart");
+	const int keyword = bytes(*editor).indexOf("driftkeyword");
+	need(keyword >= 0 && editor->send(SCI_GETSTYLEINDEXAT, keyword) == SCE_USER_STYLE_KEYWORD1, "user styling lost across the restart");
+	std::puts("PASS generic-caption collision: named pick survives the restart after Save As");
+	finish(nullptr);
+}
+
 // --- Same-name UDL vs built-in priority of session restoration (110) ---
 // 255987b08 of the original: the user-language loop of getLangFromMenuName
 // moved before the built-in loop, so a UDL literally named like a built-in
@@ -5591,6 +5677,9 @@ void stage()
 	else if (mode == "generic-restart") genericRestartStage();
 	else if (mode == "generic-collision") genericCollisionStage();
 	else if (mode == "generic-collision-restart") genericCollisionRestartStage();
+	else if (mode == "gensa-import") genericSaveasImportStage();
+	else if (mode == "gensa-control") genericSaveasControlStage();
+	else if (mode == "gensa-restart") genericSaveasRestartStage();
 	else if (mode == "priority-write") priorityWriteStage();
 	else if (mode == "priority-restart") priorityRestartStage();
 	else if (mode == "priority-gone") priorityGoneStage();

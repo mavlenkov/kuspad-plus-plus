@@ -2758,6 +2758,59 @@ PYPRIOIMP
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/priocfg-importctl" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=priority-import PREVIEW_UDL_CONTROL=1 \
         "$preview/work/kuspad-plus-plus" -nosession -openSession prio-import-session.xml || { echo "FAIL priority import control" >&2; exit 1; }
     sha256sum -c prio-fixtures.sha || { echo "FAIL priority fixture files changed on disk" >&2; exit 1; }
+    # Generic-caption collision at the real Save As of an imported session
+    # (110a): with the 255987b08 priority the generic caption itself resolves
+    # to a user language literally carrying it — a genuine named pick that
+    # must survive the Save As re-detection exactly like any other caption;
+    # without such a user language the unnamed fallback still re-detects.
+    printf 'gensa-body driftkeyword note\n' > gensa-target.txt
+    seed_gensa_collection() { # cfg udl-name
+        mkdir -p "$1/kuspad-plus-plus/userDefineLangs"
+        python3 - "$1/kuspad-plus-plus/userDefineLangs/collide-generic.xml" "$2" <<'PYGENSEED'
+import sys
+xml = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+       '<NotepadPlus><UserLang name="%s" ext="gqzz" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings>'
+       '<KeywordLists><Keywords name="Keywords1">driftkeyword</Keywords></KeywordLists><Styles /></UserLang></NotepadPlus>\n') % sys.argv[2]
+open(sys.argv[1], 'w', encoding='utf-8').write(xml)
+PYGENSEED
+    }
+    python3 - "$case_dir" <<'PYGENSA'
+import sys
+from pathlib import Path
+case = sys.argv[1]
+entry = ('<File firstVisibleLine="0" xOffset="0" scrollWidth="1" startPos="0" endPos="0" selMode="0" offset="0" wrapCount="1" '
+         'lang="%s" encoding="-1" userReadOnly="no" filename="%s" backupFilePath="" tabPinned="no" RTL="no" wordWrap="no" tabColourId="-1"/>')
+for suffix, caption in (('en', 'User-Defined'), ('ru', 'Пользовательский')):
+    body = ('<?xml version="1.0" encoding="UTF-8"?>\n<NotepadPlus>\n    <Session activeView="0">\n        <mainView activeIndex="0">\n            '
+            + entry % (caption, case + '/gensa-target.txt')
+            + '\n        </mainView>\n        <subView activeIndex="0"/>\n    </Session>\n</NotepadPlus>\n')
+    Path(case, 'gensa-session-' + suffix + '.xml').write_text(body, encoding='utf-8')
+PYGENSA
+    gensa_import() { # cfg ui-language target session mode extra...
+        rm -f "$3"
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$1" NPP_UI_LANGUAGE="$2" PREVIEW_UDL_MODE="$5" PREVIEW_UDL_TARGET="$3" \
+            "$preview/work/kuspad-plus-plus" -nosession -openSession "$4"
+    }
+    # EN and RU — the exact reproduction conditions of the owner.
+    seed_gensa_collection "$case_dir/gsacfg-en" "User-Defined"
+    gensa_import "$case_dir/gsacfg-en" english changed-en.cpp gensa-session-en.xml gensa-import || { echo "FAIL generic saveas import (english)" >&2; exit 1; }
+    seed_gensa_collection "$case_dir/gsacfg-ru" "Пользовательский"
+    gensa_import "$case_dir/gsacfg-ru" russian changed-ru.cpp gensa-session-ru.xml gensa-import || { echo "FAIL generic saveas import (russian)" >&2; exit 1; }
+    # Control without the user language in BOTH interface languages: the
+    # unnamed fallback still leaves the Save As re-detection free.
+    mkdir -p "$case_dir/gsacfg-ctl-en/kuspad-plus-plus/userDefineLangs"
+    gensa_import "$case_dir/gsacfg-ctl-en" english changed-ctl-en.cpp gensa-session-en.xml gensa-control || { echo "FAIL generic saveas control (english)" >&2; exit 1; }
+    mkdir -p "$case_dir/gsacfg-ctl-ru/kuspad-plus-plus/userDefineLangs"
+    gensa_import "$case_dir/gsacfg-ctl-ru" russian changed-ctl-ru.cpp gensa-session-ru.xml gensa-control || { echo "FAIL generic saveas control (russian)" >&2; exit 1; }
+    # The restart chain: a NORMAL instance (-openSession without -nosession)
+    # writes its native snapshot on exit — the genuine pick must survive the
+    # whole way through the port's own session format too.
+    seed_gensa_collection "$case_dir/gsacfg-chain" "User-Defined"
+    rm -f changed-chain.cpp
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/gsacfg-chain" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=gensa-import PREVIEW_UDL_TARGET=changed-chain.cpp \
+        "$preview/work/kuspad-plus-plus" -openSession gensa-session-en.xml || { echo "FAIL generic saveas chain write" >&2; exit 1; }
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/gsacfg-chain" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=gensa-restart \
+        "$preview/work/kuspad-plus-plus" || { echo "FAIL generic saveas chain restart" >&2; exit 1; }
     # Two simultaneous editor processes sharing one profile. A holds an open
     # dirty dialog, B commits first; A must get a freshness refusal without
     # erasing B's accepted edit or exposing neither input nor foreign bytes.
