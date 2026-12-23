@@ -70,7 +70,7 @@ ALLOWED_ZERO_ID_KINDS = {"Menu", "Window", "DropList"}
 def compile_probe(directory):
     probe = directory / "parity.so"
     compile_result = subprocess.run([
-        "c++", "-std=c++17", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
+        "c++", "-std=c++20", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
         f"-I{REPO / 'scintilla/qt/ScintillaEditBase'}", f"-I{REPO / 'scintilla/include'}",
         f"-I{REPO / 'scintilla/src'}", f"-I{REPO / 'PowerEditor/src'}",
         str(PREVIEW / "tests/menu-parity.cpp"), f"@{PREVIEW / 'work/qt-widgets.flags'}", "-o", str(probe)],

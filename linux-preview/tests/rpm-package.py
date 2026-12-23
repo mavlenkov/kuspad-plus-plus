@@ -238,7 +238,7 @@ def compile_probe(scratch):
     probe_dir = scratch / "probe"
     probe_dir.mkdir()
     probe = probe_dir / "librpm-probe.so"
-    subprocess.run(["c++", "-std=c++17", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
+    subprocess.run(["c++", "-std=c++20", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
                     "-I" + str(scintilla / "qt/ScintillaEditBase"), "-I" + str(scintilla / "include"),
                     "-I" + str(scintilla / "src"), "-I" + str(preview.parent / "PowerEditor/src"),
                     str(PROBE_SOURCE), "@" + str(work / "qt-widgets.flags"),

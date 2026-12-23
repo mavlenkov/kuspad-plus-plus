@@ -8,5 +8,5 @@ export TMPDIR="$work/tmp"
 npp_isolate_begin "$work"
 trap 'npp_isolate_end' EXIT
 pkg-config --cflags --libs Qt6Core > "$work/qt.flags"
-c++ -std=c++17 -fPIC -I"$preview" "$preview/tests/session-store.cpp" @"$work/qt.flags" -o "$work/session-store-test"
+c++ -std=c++20 -fPIC -I"$preview" "$preview/tests/session-store.cpp" @"$work/qt.flags" -o "$work/session-store-test"
 "$work/session-store-test" "$work"

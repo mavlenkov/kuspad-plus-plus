@@ -1769,13 +1769,13 @@ def main():
             subprocess.run([preview / "run.sh", "--build-only"], env=env, check=True)
             scintilla = preview.parent / "scintilla"
             probe = root / "libvm-probe.so"
-            subprocess.run(["c++", "-std=c++17", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
+            subprocess.run(["c++", "-std=c++20", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
                             "-I" + str(scintilla / "qt/ScintillaEditBase"), "-I" + str(scintilla / "include"),
                             "-I" + str(scintilla / "src"), "-I" + str(preview.parent / "PowerEditor/src"),
                             str(preview / "tests/view-modes-compositor.cpp"), "@" + str(work / "qt-widgets.flags"),
                             "-o", probe], env=env, check=True)
             pinbin = root / "vm-x11-pin"
-            subprocess.run(["c++", "-std=c++17", "-O2", "-o", str(pinbin),
+            subprocess.run(["c++", "-std=c++20", "-O2", "-o", str(pinbin),
                             str(preview / "tests/vm-x11-pin.c"), "-lxcb"], env=env, check=True)
             scenario_x11(root, env, probe, pinbin)
             scenario_wayland(root, env, probe)

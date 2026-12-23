@@ -12,7 +12,7 @@ export TMPDIR="$case_dir"
 export QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=generic NPP_UI_LANGUAGE=russian
 unset NPP_PREVIEW_SNAPSHOT PREVIEW_TEST_RESTART
 pkg-config --cflags --libs Qt6Widgets Qt6Test > "$case_dir/qt.flags"
-c++ -std=c++17 -fPIC -shared -Wall -Wextra -I"$repo/PowerEditor/src" "$preview/tests/tab-preferences.cpp" \
+c++ -std=c++20 -fPIC -shared -Wall -Wextra -I"$repo/PowerEditor/src" "$preview/tests/tab-preferences.cpp" \
     "@$case_dir/qt.flags" -o "$case_dir/test.so"
 cd -- "$case_dir"
 touch first.txt second.txt

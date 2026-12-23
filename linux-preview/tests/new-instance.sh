@@ -61,7 +61,7 @@ DESKTOP
 make_logger "$case_dir/bin/google-chrome" chrome.log
 export PATH="$case_dir/bin:/usr/bin:/bin"
 
-c++ -std=c++17 -fPIC -shared -Wall -Wextra -DSCINTILLA_QT=1 \
+c++ -std=c++20 -fPIC -shared -Wall -Wextra -DSCINTILLA_QT=1 \
     -I"$repo/scintilla/qt/ScintillaEditBase" -I"$repo/scintilla/include" -I"$repo/scintilla/src" \
     -I"$repo/PowerEditor/src" -I"$repo/lexilla/include" -I"$repo/lexilla/lexlib" -I"$preview" -I"$preview/work" "$preview/tests/$probe.cpp" "@$preview/work/qt-widgets.flags" -I/usr/include/qt6/QtTest -lQt6Test -o "$case_dir/test.so"
 

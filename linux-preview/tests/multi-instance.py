@@ -1131,7 +1131,7 @@ def main():
         subprocess.run([preview / "run.sh", "--build-only"], env=env, check=True)
         scintilla = preview.parent / "scintilla"
         probe = root / "libmulti-instance-probe.so"
-        subprocess.run(["c++", "-std=c++17", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
+        subprocess.run(["c++", "-std=c++20", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
                         "-I" + str(scintilla / "qt/ScintillaEditBase"), "-I" + str(scintilla / "include"),
                         "-I" + str(scintilla / "src"), "-I" + str(preview.parent / "lexilla/include"),
                         "-I" + str(preview.parent / "lexilla/lexlib"),

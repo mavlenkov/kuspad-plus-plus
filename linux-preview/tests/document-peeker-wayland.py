@@ -94,7 +94,7 @@ def main():
                                env=dict(os.environ, PKG_CONFIG_PATH=os.environ.get("PKG_CONFIG_PATH", ""))).stdout.split()
         widgets_flags = (work / "qt-widgets.flags").read_text().split()
         repo = preview.parent
-        subprocess.run(["c++", "-std=c++17", "-fPIC", "-shared", "-O1", "-DSCINTILLA_QT=1",
+        subprocess.run(["c++", "-std=c++20", "-fPIC", "-shared", "-O1", "-DSCINTILLA_QT=1",
                         "-I" + str(repo / "scintilla/qt/ScintillaEditBase"), "-I" + str(repo / "scintilla/include"),
                         "-I" + str(repo / "scintilla/src"), "-I" + str(repo / "lexilla/include"),
                         "-I" + str(repo / "lexilla/lexlib"), "-I" + str(repo / "PowerEditor/src"),

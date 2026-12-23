@@ -341,7 +341,7 @@ def negative_probe_control(root, env, binary, big, label):
 
 
 def compile_injector(out_path):
-    subprocess.run(["c++", "-std=c++17", "-fPIC", "-shared", "-Wall",
+    subprocess.run(["c++", "-std=c++20", "-fPIC", "-shared", "-Wall",
                     str(preview / "tests/write-fault.cpp"), "-o", str(out_path)], check=True)
 
 
@@ -432,7 +432,7 @@ def main():
             # compile our own copy here for the compositor round.
             probe = wl_root / "libsession-probe.so"
             scintilla = preview.parent / "scintilla"
-            subprocess.run(["c++", "-std=c++17", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
+            subprocess.run(["c++", "-std=c++20", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
                             "-I" + str(scintilla / "qt/ScintillaEditBase"), "-I" + str(scintilla / "include"),
                             "-I" + str(scintilla / "src"), "-I" + str(preview.parent / "PowerEditor/src"),
                             str(preview / "tests/large-files.cpp"), "@" + str(work / "qt-widgets.flags"),

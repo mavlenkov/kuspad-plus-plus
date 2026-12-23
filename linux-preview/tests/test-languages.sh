@@ -21,7 +21,7 @@ fi
 export NPP_UI_CATALOGS="$preview/work/ui-languages.rcc"
 python3 "$preview/language-data.py" > "$work/language-data.inc"
 pkg-config --cflags --libs Qt6Widgets Qt6Xml > "$work/qt.flags"
-c++ -std=c++17 -fPIC -DSCINTILLA_QT=1 -include cstdint -include cstring \
+c++ -std=c++20 -fPIC -DSCINTILLA_QT=1 -include cstdint -include cstring \
     -I"$preview" -I"$work" -I"$repo/scintilla/include" -I"$repo/scintilla/src" \
     -I"$repo/scintilla/qt/ScintillaEditBase" -I"$repo/lexilla/include" -I"$repo/lexilla/lexlib" \
     "$preview/tests/languages.cpp" "$repo/lexilla/lexers/LexUser.cxx" "$repo/lexilla/lexlib"/*.cxx \

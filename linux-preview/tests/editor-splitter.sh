@@ -15,7 +15,7 @@ if [[ ! -e "$engines/libScintillaEditBase.so.5" ]]; then
     "$preview/run.sh" --build-only
 fi
 pkg-config --cflags --libs Qt6Widgets Qt6Test > "$case_dir/qt.flags"
-c++ -std=c++17 -fPIC -Wall -Wextra -Wpedantic -DSCINTILLA_QT=1 \
+c++ -std=c++20 -fPIC -Wall -Wextra -Wpedantic -DSCINTILLA_QT=1 \
     -I"$repo/scintilla/qt/ScintillaEditBase" -I"$repo/scintilla/include" -I"$repo/scintilla/src" \
     "$preview/tests/editor-splitter.cpp" -L"$engines" -lScintillaEditBase "@$case_dir/qt.flags" \
     "-Wl,-rpath,$engines" -o "$case_dir/check"

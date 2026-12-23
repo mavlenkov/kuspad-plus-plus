@@ -37,7 +37,7 @@ def kde_theme_available():
 def compile_probe(root, env):
     probe = root / "save-asis-focus.so"
     scintilla = preview.parent / "scintilla"
-    subprocess.run(["c++", "-std=c++17", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
+    subprocess.run(["c++", "-std=c++20", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
                     "-I" + str(scintilla / "qt/ScintillaEditBase"),
                     "-I" + str(scintilla / "include"), "-I" + str(scintilla / "src"),
                     "-I" + str(preview.parent / "lexilla/include"),

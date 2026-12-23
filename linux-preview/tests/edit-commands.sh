@@ -19,7 +19,7 @@ python3 "$preview/menu-data.py" "$testdir/menu-data.inc"
 pkg-config --cflags --libs Qt6Widgets Qt6Test > "$testdir/qt.flags"
 install -d -m 700 -- "$testdir/runtime"
 for test in edit-commands navigation; do
-    c++ -std=c++17 -O1 -fPIC -DSCINTILLA_QT=1 \
+    c++ -std=c++20 -O1 -fPIC -DSCINTILLA_QT=1 \
         -I"$repo/scintilla/qt/ScintillaEditBase" -I"$repo/scintilla/include" \
         -I"$repo/scintilla/src" -I"$testdir" "$preview/tests/$test.cpp" \
         -L"$engines" -lScintillaEditBase "@$testdir/qt.flags" "-Wl,-rpath,$engines" -o "$testdir/$test"

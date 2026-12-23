@@ -59,7 +59,7 @@ def main():
         bindir = root / "программы приём"
         bindir.mkdir()
         receiver = bindir / "приёмник тест"
-        subprocess.run(["c++", "-std=c++17", "-O2", preview / "tests" / "run-receiver.cpp",
+        subprocess.run(["c++", "-std=c++20", "-O2", preview / "tests" / "run-receiver.cpp",
                         "-o", receiver], env=env, check=True)
         out = root / "receiver.out"
 

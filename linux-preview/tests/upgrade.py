@@ -173,7 +173,7 @@ def compile_user_plugin(root):
     """Harmless native fixture used only to prove that a plugin owned by the
     user profile survives the package reinstall and is still loadable."""
     output = root / "upgrade-user-fixture.so"
-    subprocess.run(["c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-fPIC", "-shared",
+    subprocess.run(["c++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-fPIC", "-shared",
                     "-I" + str(preview), str(preview / "tests/plugin-import-fixture.cpp"),
                     "-o", output], check=True)
     return output

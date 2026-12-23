@@ -22,7 +22,7 @@ def run_suite(directory):
     flags = directory / "compiler.flags"
     flags.write_bytes(subprocess.check_output(
         ["pkg-config", "--cflags", "--libs", "Qt6Gui", "gio-2.0"], env=build_env))
-    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-fPIC", "-Wall", "-Wextra",
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++20", "-fPIC", "-Wall", "-Wextra",
                     Path(__file__).with_suffix(".cpp"), "@" + str(flags), "-o", binary],
                    env=build_env, check=True)
 

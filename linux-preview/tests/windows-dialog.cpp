@@ -231,8 +231,11 @@ struct Scenario
 		{
 			check(a.page->property("nppTabPinned").toBool() && clone->property("nppTabPinned").toBool(), "the original and the clone share the pin");
 			withQuestion([&] { run(window, IDM_WINDOW_SORT_FN_ASC); }, [&](QMessageBox &box) {
-				check(box.windowTitle() == (ru ? "Сортировка вкладок" : "Sort tabs question") &&
-					box.text() == (ru ? "Чтобы отсортировать вкладки, нужно снять закрепление. Открепить все закреплённые вкладки в этой области?" :
+				// b8038606a: the upstream russian.xml now carries UnPin2Sort itself,
+				// so the dialog shows the upstream wording instead of the retired
+				// port supplement.
+				check(box.windowTitle() == (ru ? "Прикрёплённые файлы..." : "Sort tabs question") &&
+					box.text() == (ru ? "Невозможно отсортировать закрепленные файлы. Открепить сначала все закрепленные файлы?" :
 						"Cannot sort pinned files. Unpin all pinned files firstly?"), "localized unpin question");
 				auto *choice = box.button(answer);
 				check(choice, "the unpin prompt offers Yes and No");

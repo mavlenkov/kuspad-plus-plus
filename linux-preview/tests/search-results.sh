@@ -19,7 +19,7 @@ sed -nE 's/^#define ((SCI_|SCFIND_|SC_CP_|SC_EOL_)[A-Z0-9_]+)[[:blank:]]+(0x[[:x
     "$repo/scintilla/include/Scintilla.h" "$repo/scintilla/include/BoostRegexSearch.h" > "$suite/messages.rs"
 PREVIEW_BUILD_DIR="$suite" rustc --edition=2024 --crate-type=staticlib "$preview/tests/search-results-ffi.rs" -o "$suite/libresults-test.a"
 pkg-config --cflags --libs Qt6Widgets Qt6Test > "$suite/qt-test.flags"
-c++ -std=c++17 -fPIC -DSCINTILLA_QT=1 -I"$preview" -I"$repo/scintilla/include" -I"$repo/scintilla/src" \
+c++ -std=c++20 -fPIC -DSCINTILLA_QT=1 -I"$preview" -I"$repo/scintilla/include" -I"$repo/scintilla/src" \
     -I"$repo/scintilla/qt/ScintillaEditBase" "$preview/tests/search-results.cpp" "$suite/libresults-test.a" \
     @"$suite/qt-test.flags" -L"$engines" -lScintillaEditBase -lm -ldl -lpthread "-Wl,-rpath,\$ORIGIN/../engines" -o "$suite/test-results"
 QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=generic XDG_CURRENT_DESKTOP=generic timeout 25 "$suite/test-results"

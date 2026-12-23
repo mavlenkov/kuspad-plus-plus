@@ -15,7 +15,7 @@ python3 "$preview/toolbar-data.py" "$case_dir/toolbar-data.inc" "$case_dir/toolb
 qt_libexec=$(pkg-config --variable=libexecdir Qt6Core)
 "$qt_libexec/rcc" "$case_dir/toolbar-icons.qrc" -o "$case_dir/resources.cpp"
 pkg-config --cflags --libs Qt6Widgets Qt6Test > "$case_dir/qt.flags"
-c++ -std=c++17 -fPIC -Wall -Wextra -Wpedantic -I"$case_dir" "$preview/tests/toolbar.cpp" \
+c++ -std=c++20 -fPIC -Wall -Wextra -Wpedantic -I"$case_dir" "$preview/tests/toolbar.cpp" \
     "$case_dir/resources.cpp" "@$case_dir/qt.flags" -o "$case_dir/check"
 export QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=generic QT_STYLE_OVERRIDE=Fusion
 "$case_dir/check"

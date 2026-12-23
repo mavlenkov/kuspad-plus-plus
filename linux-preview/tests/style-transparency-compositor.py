@@ -55,7 +55,7 @@ def compile_tools(root):
     pkg = subprocess.run(["pkg-config", "--cflags", "--libs", "Qt6Test"],
                          capture_output=True, text=True, check=True,
                          env=dict(os.environ, PKG_CONFIG_PATH=os.environ.get("PKG_CONFIG_PATH", ""))).stdout.split()
-    subprocess.run(["c++", "-std=c++17", "-fPIC", "-shared", "-O1", "-DSCINTILLA_QT=1",
+    subprocess.run(["c++", "-std=c++20", "-fPIC", "-shared", "-O1", "-DSCINTILLA_QT=1",
                     "-I" + str(repo / "scintilla/qt/ScintillaEditBase"), "-I" + str(repo / "scintilla/include"),
                     "-I" + str(repo / "scintilla/src"), "-I" + str(repo / "lexilla/include"),
                     "-I" + str(repo / "lexilla/lexlib"), "-I" + str(repo / "PowerEditor/src"),
@@ -63,7 +63,7 @@ def compile_tools(root):
                     str(preview / "tests/style-configurator.cpp"), *widgets_flags, *pkg,
                     "-o", str(probe_so)], check=True)
     grabber = root / "x11-screen-grab"
-    subprocess.run(["c++", "-std=c++17", "-O1", "-fPIC",
+    subprocess.run(["c++", "-std=c++20", "-O1", "-fPIC",
                     str(preview / "tests/x11-screen-grab.cpp"), *widgets_flags,
                     "-o", str(grabber)], check=True)
     return probe_so, grabber

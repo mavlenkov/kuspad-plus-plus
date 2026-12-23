@@ -584,7 +584,7 @@ def compile_plugin_import_probe(root, env):
     compile_env = dict(env)
     compile_env.pop("LD_PRELOAD", None)
     probe = root / "libplugin-import-probe.so"
-    subprocess.run(["c++", "-std=c++17", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
+    subprocess.run(["c++", "-std=c++20", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
                     "-I" + str(scintilla / "qt/ScintillaEditBase"), "-I" + str(scintilla / "include"),
                     "-I" + str(scintilla / "src"), "-I" + str(preview.parent / "lexilla/include"),
                     "-I" + str(preview.parent / "lexilla/lexlib"),
@@ -592,11 +592,11 @@ def compile_plugin_import_probe(root, env):
                     str(preview / "tests/plugin-import.cpp"), "@" + str(work / "qt-widgets.flags"),
                     "-o", probe], env=compile_env, check=True)
     fixture = root / "plugin-import-fixture.so"
-    subprocess.run(["c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-fPIC", "-shared",
+    subprocess.run(["c++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-fPIC", "-shared",
                     "-I" + str(preview), str(preview / "tests/plugin-import-fixture.cpp"),
                     "-o", fixture], env=compile_env, check=True)
     plain = root / "plugin-import-plain.so"
-    subprocess.run(["c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-fPIC", "-shared",
+    subprocess.run(["c++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-fPIC", "-shared",
                     str(preview / "tests/plugin-import-plain.cpp"),
                     "-o", plain], env=compile_env, check=True)
     return probe, fixture, plain

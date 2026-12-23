@@ -17,7 +17,7 @@ fi
 python3 "$preview/menu-data.py" "$case_dir/menu-data.inc"
 python3 "$preview/view-data.py" "$case_dir/view-data.inc"
 pkg-config --cflags --libs Qt6Widgets Qt6Test Qt6Xml > "$case_dir/qt.flags"
-c++ -std=c++17 -fPIC -Wall -Wextra -Wpedantic -DSCINTILLA_QT=1 \
+c++ -std=c++20 -fPIC -Wall -Wextra -Wpedantic -DSCINTILLA_QT=1 \
     -I"$repo/scintilla/qt/ScintillaEditBase" -I"$repo/scintilla/include" -I"$repo/scintilla/src" \
     -I"$repo/lexilla/include" -I"$repo/lexilla/lexlib" -I"$case_dir" "$preview/tests/view-options.cpp" -L"$engines" \
     -lScintillaEditBase "@$case_dir/qt.flags" "-Wl,-rpath,$engines" -o "$case_dir/check"

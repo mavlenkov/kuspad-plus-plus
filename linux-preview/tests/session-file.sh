@@ -8,7 +8,7 @@ trap 'npp_isolate_end; rm -rf -- "$case_dir"' EXIT
 npp_isolate_begin "$case_dir"
 export TMPDIR="$case_dir"
 pkg-config --cflags --libs Qt6Core > "$case_dir/qt.flags"
-c++ -std=c++17 -fPIC -Wall -Wextra -Wpedantic "$preview/tests/session-file.cpp" "@$case_dir/qt.flags" -o "$case_dir/check"
+c++ -std=c++20 -fPIC -Wall -Wextra -Wpedantic "$preview/tests/session-file.cpp" "@$case_dir/qt.flags" -o "$case_dir/check"
 "$case_dir/check" "$case_dir"
 python3 - "$case_dir/export.xml" <<'PY'
 import sys

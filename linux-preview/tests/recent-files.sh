@@ -11,6 +11,6 @@ npp_isolate_begin "$case_dir"
 export TMPDIR="$case_dir"
 python3 "$preview/menu-data.py" "$case_dir/menu-data.inc"
 pkg-config --cflags --libs Qt6Widgets Qt6Test > "$case_dir/qt.flags"
-c++ -std=c++17 -fPIC -Wall -Wextra -Wpedantic -I"$case_dir" "$preview/tests/recent-files.cpp" \
+c++ -std=c++20 -fPIC -Wall -Wextra -Wpedantic -I"$case_dir" "$preview/tests/recent-files.cpp" \
     "@$case_dir/qt.flags" -o "$case_dir/check"
 QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=generic QT_STYLE_OVERRIDE=Fusion "$case_dir/check" "$case_dir/history.ini"

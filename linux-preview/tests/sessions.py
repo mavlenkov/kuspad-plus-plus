@@ -439,7 +439,7 @@ def main(exercise=exercise, probe_source=preview / "tests/sessions.cpp", scratch
         probe = root / "libsession-probe.so"
         test_flags = subprocess.run(["pkg-config", "--cflags", "--libs", "Qt6Test"],
                                     capture_output=True, text=True, check=True, env=env).stdout.split()
-        subprocess.run(["c++", "-std=c++17", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
+        subprocess.run(["c++", "-std=c++20", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
                         "-I" + str(scintilla / "qt/ScintillaEditBase"), "-I" + str(scintilla / "include"),
                         "-I" + str(scintilla / "src"), "-I" + str(preview.parent / "lexilla/include"),
                         "-I" + str(preview.parent / "lexilla/lexlib"),

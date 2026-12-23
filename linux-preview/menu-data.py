@@ -53,7 +53,9 @@ def read_positions():
 def read_keys():
     source = (SRC / "Parameters.cpp").read_text(encoding="utf-8")
     names_source = (SRC / "WinControls/shortcut/shortcut.cpp").read_text(encoding="utf-8")
-    names = dict((key, name) for name, key in re.findall(r'^\s*{\s*"([^"]+)",\s*(VK_\w+)\s*}', names_source, re.M))
+    # Upstream b8038606a widened the literals: the entries are now L"Name"
+    # wide strings, still paired with the same VK_ constants.
+    names = dict((key, name) for name, key in re.findall(r'^\s*{\s*L?"([^"]+)",\s*(VK_\w+)\s*}', names_source, re.M))
     aliases = {
         "BACK": "Backspace", "TAB": "Tab", "RETURN": "Return", "SPACE": "Space",
         "PRIOR": "PgUp", "NEXT": "PgDown", "INSERT": "Ins", "DELETE": "Del",

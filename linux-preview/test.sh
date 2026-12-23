@@ -20,7 +20,7 @@ PREVIEW_BUILD_DIR="$work" rustc --edition=2024 --test "$preview/main.rs" \
     -L "native=$work" -L "native=$work/engines" -l dylib=preview-window \
     -C "link-arg=-Wl,--enable-new-dtags,-rpath,\$ORIGIN:\$ORIGIN/engines" -o "$work/core-tests"
 "$work/core-tests"
-c++ -std=c++17 -fPIC -Wall -Wextra "$preview/tests/encoding-detector.cpp" -L"$work" -lpreview-window \
+c++ -std=c++20 -fPIC -Wall -Wextra "$preview/tests/encoding-detector.cpp" -L"$work" -lpreview-window \
     "@$work/qt-widgets.flags" "-Wl,-rpath,\$ORIGIN" -o "$work/encoding-detector-tests"
 for language in english russian; do
     LC_ALL=C NPP_UI_LANGUAGE="$language" "$work/encoding-detector-tests" -1
@@ -28,13 +28,13 @@ done
 if [[ $(LC_ALL=ru_RU.cp1251 locale charmap 2>/dev/null) == CP1251 ]]; then
     LC_ALL=ru_RU.cp1251 "$work/encoding-detector-tests" 1251
 fi
-c++ -std=c++17 -fPIC -Wall -Wextra "$preview/tests/window-order.cpp" "@$work/qt-widgets.flags" -o "$work/window-order-tests"
+c++ -std=c++20 -fPIC -Wall -Wextra "$preview/tests/window-order.cpp" "@$work/qt-widgets.flags" -o "$work/window-order-tests"
 "$work/window-order-tests"
-c++ -std=c++17 -fPIC -Wall -Wextra "$preview/tests/log-monitor.cpp" "@$work/qt-widgets.flags" -o "$work/log-monitor-tests"
+c++ -std=c++20 -fPIC -Wall -Wextra "$preview/tests/log-monitor.cpp" "@$work/qt-widgets.flags" -o "$work/log-monitor-tests"
 "$work/log-monitor-tests"
-c++ -std=c++17 -fPIC -Wall -Wextra "$preview/tests/file-rename.cpp" "@$work/qt-widgets.flags" -o "$work/file-rename-tests"
+c++ -std=c++20 -fPIC -Wall -Wextra "$preview/tests/file-rename.cpp" "@$work/qt-widgets.flags" -o "$work/file-rename-tests"
 "$work/file-rename-tests"
-c++ -std=c++17 -fPIC -pthread -Wall -Wextra "$preview/tests/find-file-paths.cpp" "@$work/qt-widgets.flags" -o "$work/find-file-path-tests"
+c++ -std=c++20 -fPIC -pthread -Wall -Wextra "$preview/tests/find-file-paths.cpp" "@$work/qt-widgets.flags" -o "$work/find-file-path-tests"
 "$work/find-file-path-tests"
 python3 -B "$preview/tests/startup.py"
 python3 -B "$preview/tests/private-desktop-check.py"

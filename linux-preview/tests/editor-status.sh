@@ -17,7 +17,7 @@ if [[ ! -e "$engines/libScintillaEditBase.so" ]]; then
 fi
 python3 "$preview/language-data.py" > "$work/language-data.inc"
 pkg-config --cflags --libs Qt6Widgets Qt6Test Qt6Xml > "$work/qt-test.flags"
-c++ -std=c++17 -fPIC -DSCINTILLA_QT=1 -I"$preview" -I"$work" -I"$repo/scintilla/include" -I"$repo/scintilla/src" \
+c++ -std=c++20 -fPIC -DSCINTILLA_QT=1 -I"$preview" -I"$work" -I"$repo/scintilla/include" -I"$repo/scintilla/src" \
     -I"$repo/scintilla/qt/ScintillaEditBase" -I"$repo/lexilla/include" -I"$repo/lexilla/lexlib" "$preview/tests/editor-status.cpp" @"$work/qt-test.flags" \
     -L"$engines" -lScintillaEditBase "-Wl,-rpath,\$ORIGIN/../engines" -o "$work/test-editor-status"
 export QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=generic XDG_CURRENT_DESKTOP=generic

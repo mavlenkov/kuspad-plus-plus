@@ -41,7 +41,7 @@ COLOUR_TOLERANCE = 2
 def compile_probe(directory):
     probe = directory / "appicon.so"
     result = subprocess.run([
-        "c++", "-std=c++17", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
+        "c++", "-std=c++20", "-fPIC", "-shared", "-Wall", "-Wextra", "-DSCINTILLA_QT=1",
         f"-I{REPO / 'scintilla/qt/ScintillaEditBase'}", f"-I{REPO / 'scintilla/include'}",
         f"-I{REPO / 'scintilla/src'}", f"-I{REPO / 'PowerEditor/src'}",
         str(PREVIEW / "tests/app-icon.cpp"), f"@{PREVIEW / 'work/qt-widgets.flags'}", "-o", str(probe)],

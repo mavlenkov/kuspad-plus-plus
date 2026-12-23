@@ -72,7 +72,7 @@ if [[ $probe == print ]]; then
     pkg-config --cflags --libs Qt6PrintSupport > "$case_dir/qt-print.flags"
     probe_flags+=("@$case_dir/qt-print.flags")
 fi
-c++ -std=c++17 -fPIC -shared -Wall -Wextra -DSCINTILLA_QT=1 \
+c++ -std=c++20 -fPIC -shared -Wall -Wextra -DSCINTILLA_QT=1 \
     -I"$repo/scintilla/qt/ScintillaEditBase" -I"$repo/scintilla/include" -I"$repo/scintilla/src" -I"$repo/lexilla/include" -I"$repo/lexilla/lexlib" \
     -I"$repo/PowerEditor/src" -I"$preview" -I"$preview/work" "$preview/tests/$probe.cpp" "@$preview/work/qt-widgets.flags" "${probe_flags[@]}" -o "$case_dir/test.so"
 cd -- "$case_dir"
@@ -1335,9 +1335,9 @@ if [[ $probe == print ]]; then
 fi
 if [[ $probe == plugin-import ]]; then
     mkdir -p "исходники плагинов"
-    c++ -std=c++17 -O2 -Wall -Wextra -fPIC -shared -I"$preview" \
+    c++ -std=c++20 -O2 -Wall -Wextra -fPIC -shared -I"$preview" \
         "$preview/tests/plugin-import-fixture.cpp" -o "исходники плагинов/импорт фикстура.so"
-    c++ -std=c++17 -O2 -Wall -Wextra -fPIC -shared \
+    c++ -std=c++20 -O2 -Wall -Wextra -fPIC -shared \
         "$preview/tests/plugin-import-plain.cpp" -o "исходники плагинов/plain library.so"
     printf 'MZ not a linux shared object\n' > "исходники плагинов/windows-plugin.dll"
     printf '<root><child атрибут="значение">текст</child></root>\r\n' > pretty.xml
@@ -1392,7 +1392,7 @@ if [[ $probe == run ]]; then
     # test binary in a directory with spaces and Cyrillic, recording argv as
     # delivered. No network, shell scripts or system services are involved.
     mkdir -p "probe bin"
-    c++ -std=c++17 -O2 -Wall -Wextra "$preview/tests/run-receiver.cpp" -o "probe bin/receiver"
+    c++ -std=c++20 -O2 -Wall -Wextra "$preview/tests/run-receiver.cpp" -o "probe bin/receiver"
     cp -- "probe bin/receiver" before
     mkdir -p "документы probe"
     printf 'hello \xd0\xbc\xd0\xb8\xd1\x80 testword\n' > "документы probe/файл тест.txt"
