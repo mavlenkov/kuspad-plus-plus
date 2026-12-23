@@ -43,15 +43,20 @@
 namespace {
 struct Labels
 {
-	const char *language, *file, *replace, *projects, *count, *result;
+	// about/syslang are port-layer values: the rebranded About caption of the
+	// ? menu and the system-language row of the Preferences selector — native
+	// for the supplement languages, english fallback for the rest.
+	const char *language, *file, *replace, *projects, *count, *result, *about, *syslang;
 };
 
 constexpr Labels cases[] = {
-	{"german", "&Datei", "Ersetzen", "In Projekten suchen", "Z&ählen", "Zähler: 2 Treffer"},
-	{"russian", "&Файл", "Замена", "Найти в Проектах", "&Подсчитать", "Подсчёт: 2 совпадений"},
-	{"english", "&File", "Replace", "Find in Projects", "Coun&t", "Count: 2 matches"},
-	{"welsh", "&Ffeil", "Newid", "Find in Projects", "Cyfrif", "Count: 2 matches"},
-	{"arabic", "&ملف", "استبدال", "Find in Projects", "مجمو&ع", "المجموع: 2 تطابق."}
+	{"german", "&Datei", "Ersetzen", "In Projekten suchen", "Z&ählen", "Zähler: 2 Treffer", "Über Кусьпад++", "Systemsprache"},
+	{"russian", "&Файл", "Замена", "Найти в Проектах", "&Подсчитать", "Подсчёт: 2 совпадений", "О программе...", "Язык системы"},
+	{"english", "&File", "Replace", "Find in Projects", "Coun&t", "Count: 2 matches", "About Кусьпад++", "System language"},
+	{"french", "&Fichier", "Remplacer", "Rechercher dans les projets", "Compter", "Compter : 2 résultats", "À propos de Кусьпад++", "Langue du système"},
+	{"ukrainian", "Файл", "Замінити", "Знайти в проєктах", "Підрахунок", "Підрахунок: 2 збігів", "Про Кусьпад++", "Мова системи"},
+	{"welsh", "&Ffeil", "Newid", "Find in Projects", "Cyfrif", "Count: 2 matches", "About Кусьпад++", "System language"},
+	{"arabic", "&ملف", "استبدال", "Find in Projects", "مجمو&ع", "المجموع: 2 تطابق.", "About Кусьпад++", "System language"}
 };
 
 struct PreferenceLabels
@@ -66,6 +71,8 @@ constexpr PreferenceLabels preferenceCases[] = {
 	{"german", "Optionen", "Allgemein"},
 	{"russian", "Настройки", "Основные"},
 	{"english", "Preferences", "General"},
+	{"french", "Préférences", "Général"},
+	{"ukrainian", "Налаштування", "Загальні"},
 	{"welsh", "Dewisiadau", "Cyffredin"},
 	{"arabic", "تفضيلات", "عام"}
 };
@@ -91,7 +98,9 @@ const PreferenceLabels *preferenceFor(const QByteArray &language)
 QByteArray targetLanguage(const QByteArray &expected)
 {
 	if (expected == "german") return "russian";
-	if (expected == "russian") return "welsh";
+	if (expected == "russian") return "french";
+	if (expected == "french") return "ukrainian";
+	if (expected == "ukrainian") return "welsh";
 	if (expected == "welsh") return "arabic";
 	if (expected == "arabic") return "german";
 	return "english";
@@ -549,6 +558,15 @@ void verify(QMainWindow &window, const Labels &labels)
 {
 	check(window.menuBar()->actions().first()->text() == labels.file, "main menu follows selected language");
 	check(qApp->isRightToLeft() == (QByteArray(labels.language) == "arabic"), "interface layout direction");
+	// The port brand layer in the running editor: the About link caption of the
+	// ? menu speaks the supplement language natively, everything else falls
+	// back to English — never silently, the audit pins the exact set.
+	QString aboutCaption;
+	for (auto *action : window.findChildren<QAction *>())
+		if (action->data().toInt() == IDM_ABOUT)
+			aboutCaption = action->text();
+	if (aboutCaption != QString::fromUtf8(labels.about))
+		qFatal("Interface language: brand caption '%s' expected '%s'", qPrintable(aboutCaption), labels.about);
 	command(window, IDM_SEARCH_REPLACE);
 	auto *dialog = window.findChild<QDialog *>("findDialog");
 	check(dialog && dialog->isVisible() && dialog->windowTitle() == labels.replace, "Replace dialog title");
@@ -822,6 +840,8 @@ void verify(QMainWindow &window, const Labels &labels)
 		preferences->findChild<QListWidget *>()->setCurrentRow(0);
 		auto *list = preferences->findChild<QComboBox *>("uiLanguage");
 		check(list && list->isVisible(), "the General page has a language selector");
+		if (list->itemText(0) != QString::fromUtf8(labels.syslang))
+			qFatal("Interface language: system language row '%s' expected '%s'", qPrintable(list->itemText(0)), labels.syslang);
 		const int index = list->findData(select);
 		check(index >= 0, "the catalog or system language is selectable");
 		if (integrity)
@@ -1513,6 +1533,14 @@ void verify(QMainWindow &window, const Labels &labels)
 					return;
 				}
 			}
+			// The port brand layer follows the switch live: the About link
+			// caption of the ? menu in the target language.
+			QString aboutAfter;
+			for (auto *action : window.findChildren<QAction *>())
+				if (action->data().toInt() == IDM_ABOUT)
+					aboutAfter = action->text();
+			if (aboutAfter != QString::fromUtf8(targetMenu->about))
+				qFatal("Interface language: brand caption after the switch '%s' expected '%s'", qPrintable(aboutAfter), targetMenu->about);
 			// The status bar panes speak the new language: the position pane of
 			// the upstream statusbar-Ln-Col string.
 			if (target == "russian")

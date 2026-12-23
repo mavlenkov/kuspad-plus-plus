@@ -113,16 +113,21 @@ def write_json(path, data):
 # upstream parity (positions, ids and count are untouched), but the product
 # they point to is Кусьпад++: the destinations live in about-tools.h and lead
 # to the port repository, its documentation, the bug report form and — because
-# Discussions are disabled — the Issues section. English captions apply to
-# every language without an explicit entry here: the port documentation exists
-# in English and Russian only, and a halfway-translated caption would still
-# send the user to one of those two pages.
+# Discussions are disabled — the Issues section. Every catalog language may
+# carry its own caption row here; languages without one fall back to English —
+# the port documentation exists in English and Russian only, and the link
+# still leads to one of those two pages.
 BRAND_MENU_CAPTIONS = {
-    "47000": {"ru": "О программе...", "en": "About Кусьпад++"},
-    "47001": {"ru": "Страница Кусьпад++", "en": "Кусьпад++ Home"},
-    "47002": {"ru": "Документация", "en": "Documentation"},
-    "47003": {"ru": "Сообщить об ошибке", "en": "Report a Bug"},
-    "47004": {"ru": "Обсуждения (Issues)", "en": "Discussions (Issues)"},
+    "47000": {"en": "About Кусьпад++", "russian": "О программе...",
+              "german": "Über Кусьпад++", "french": "À propos de Кусьпад++", "ukrainian": "Про Кусьпад++"},
+    "47001": {"en": "Кусьпад++ Home", "russian": "Страница Кусьпад++",
+              "german": "Кусьпад++-Startseite", "french": "Accueil de Кусьпад++", "ukrainian": "Домашня сторінка Кусьпад++"},
+    "47002": {"en": "Documentation", "russian": "Документация",
+              "german": "Dokumentation", "french": "Documentation", "ukrainian": "Документація"},
+    "47003": {"en": "Report a Bug", "russian": "Сообщить об ошибке",
+              "german": "Fehler melden", "french": "Signaler un bogue", "ukrainian": "Повідомити про ваду"},
+    "47004": {"en": "Discussions (Issues)", "russian": "Обсуждения (Issues)",
+              "german": "Diskussionen (Issues)", "french": "Discussions (Issues)", "ukrainian": "Обговорення (Issues)"},
 }
 
 
@@ -136,9 +141,11 @@ def apply_brand(language, data):
     except the User Defined Languages collection entry, which genuinely leads
     to the upstream community catalogue and keeps the factual attribution."""
     result = dict(data)
-    russian = language == "russian"
     for command, captions in BRAND_MENU_CAPTIONS.items():
-        result[f"menu/Commands/{command}"] = captions["ru" if russian else "en"]
+        # Any catalog language may carry its own caption; the rest fall back to
+        # English because the port documentation exists in English and Russian
+        # only, and the link still leads to one of those two pages.
+        result[f"menu/Commands/{command}"] = captions.get(language, captions["en"])
     # Keys whose text genuinely speaks about the upstream project rather than
     # this application: the User Defined Languages collection entry leads to
     # the upstream community catalogue, and the XP updater lines describe the

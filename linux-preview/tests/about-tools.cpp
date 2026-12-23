@@ -402,6 +402,8 @@ QString expectedDebugTitle(const QByteArray &language)
 
 QString expectedAboutTitle(const QByteArray &language)
 {
+	if (language == "german")
+		return QString::fromUtf8("Über Кусьпад++");
 	if (language == "russian")
 		return QString::fromUtf8("\u041e \u043f\u0440\u043e\u0433\u0440\u0430\u043c\u043c\u0435");
 	return QString::fromUtf8("About \u041a\u0443\u0441\u044c\u043f\u0430\u0434++");

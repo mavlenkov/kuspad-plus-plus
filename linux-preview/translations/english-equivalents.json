@@ -1,0 +1,26 @@
+{
+  "german": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy",
+    "run.save-name"
+  ],
+  "french": [
+    "about.link-discussions",
+    "about.link-docs",
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "ukrainian": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "russian": [
+    "app.title"
+  ]
+}

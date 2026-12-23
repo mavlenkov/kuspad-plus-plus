@@ -9,13 +9,24 @@ What is verified (FAIL = a port-side defect, the test exits non-zero):
   * the English generated catalog carries every upstream English key and every
     port/ key — the fallback chain can never end in an empty string for a key
     the application actually resolves through the catalogs;
-  * the supplements exist exactly for english and russian, their port/ key sets
-    are identical (the count is derived from the table, not hardcoded), no value is empty, the $TOKENS$/%1 parameters of
-    every russian port/ value match the english one of the same key as multisets,
-    and every passthrough entry (message/, dialog/, misc/... full catalog paths)
-    of both supplements is known to upstream english.xml and keeps the parameter
-    multiset of its original — including the entries currently dormant behind
-    nativeLang text;
+  * the supplements of translations/*.json exist at least for english, every
+    supplement language is one of the 96 upstream catalog stems, no file carries
+    a duplicated JSON key, their port/ key sets are identical to the english one,
+    no value is empty, the $TOKENS$/%1 parameters of every port/ value of every
+    language match the english one of the same key as multisets, and every
+    passthrough entry (message/, dialog/, misc/... full catalog paths) of every
+    supplement is known to upstream english.xml and keeps the parameter multiset
+    of its original — including the entries currently dormant behind nativeLang
+    text;
+  * no port/ value of a translated supplement is byte-identical to the english
+    reference outside the exact declared exception set of
+    translations/english-equivalents.json — an unlisted identity is a suspected
+    untranslated leftover, a listed non-identity is a stale exception, and both
+    fail the audit. Natural lexical coincidences and technical values (brand,
+    anchors, fixture filenames) belong in that file, never forced rewording;
+  * the generated catalog of every supplement language serves every port/ key
+    with the supplement's own value — proof the runtime artifact carries the
+    translation rather than a silent english fallback;
   * every port/ key statically referenced from the linux-preview sources exists
     in both supplements — a missing one would surface as a visibly empty caption;
   * the placeholder filter invariant holds in the final generated artifacts of
@@ -229,39 +240,61 @@ def audit():
     if len(baseline) < 1500:
         fail(f"english baseline suspiciously small: {len(baseline)}")
 
+    def no_duplicates(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicated key {key}")
+            result[key] = value
+        return result
+
     supplements = {}
     for path in sorted((PREVIEW / "translations").glob("*.json")):
-        supplements[path.stem] = json.loads(path.read_text(encoding="utf-8"))
-    if set(supplements) != {"english", "russian"}:
-        fail(f"unexpected supplement files: {sorted(supplements)}")
+        if path.stem == "english-equivalents":
+            continue
+        try:
+            supplements[path.stem] = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=no_duplicates)
+        except ValueError as error:
+            fail(f"{path.name}: {error}")
+    if "english" not in supplements:
+        fail("translations/english.json missing — it is the fallback end of every lookup")
+    for language in supplements:
+        if language not in catalogs:
+            fail(f"supplement language {language} is not one of the 96 upstream catalog stems")
     # The mapping mirrors ui-language-data.py exactly: identifiers containing "/"
     # are full catalog paths (gap fills), bare words become port/ keys.
-    en_port = {k if "/" in k else "port/" + k: v for k, v in supplements["english"].items()}
-    ru_port = {k if "/" in k else "port/" + k: v for k, v in supplements["russian"].items()}
-    en_port_only = {k: v for k, v in en_port.items() if k.startswith("port/")}
-    ru_port_only = {k: v for k, v in ru_port.items() if k.startswith("port/")}
-    if set(en_port_only) != set(ru_port_only):
-        diff = sorted(set(en_port_only) ^ set(ru_port_only))
-        fail(f"english/russian port key sets differ: {diff[:5]}")
+    tables = {language: {k if "/" in k else "port/" + k: v for k, v in table.items()}
+              for language, table in supplements.items()}
+    port_only = {language: {k: v for k, v in table.items() if k.startswith("port/")}
+                 for language, table in tables.items()}
+    en_port = tables["english"]
+    en_port_only = port_only["english"]
     if len(en_port_only) != 197:
         fail(f"expected 197 port keys in english, found {len(en_port_only)}")
-    for language, table in (("english", en_port), ("russian", ru_port)):
+    for language in sorted(tables):
+        table = tables[language]
+        diff = sorted(set(en_port_only) ^ set(port_only[language]))
+        if diff:
+            fail(f"english/{language} port key sets differ: {diff[:5]}")
         for key, value in table.items():
-            if not value.strip():
+            if not isinstance(value, str) or not value.strip():
                 fail(f"empty or whitespace-only value {key} in {language} supplement")
             if not key.startswith("port/") and key not in baseline:
                 fail(f"{language} supplement passthrough entry {key} is unknown to upstream english.xml — it could never display")
-    for key in en_port_only:
-        if tokens(en_port_only[key]) != tokens(ru_port_only[key]):
-            fail(f"placeholder mismatch between english and russian port values of {key}: "
-                 f"{tokens(en_port_only[key])} vs {tokens(ru_port_only[key])}")
+    for language in sorted(tables):
+        if language == "english":
+            continue
+        for key in en_port_only:
+            if tokens(en_port_only[key]) != tokens(port_only[language][key]):
+                fail(f"placeholder mismatch between english and {language} port values of {key}: "
+                     f"{tokens(en_port_only[key])} vs {tokens(port_only[language][key])}")
     # The passthrough entries of the supplements — active gap fills AND dormant
     # mirrors alike — must keep the exact parameter multiset of the upstream
     # english.xml original of the same key: these strings carry counts and user
     # input, and a broken or missing token would corrupt the formatting in either
     # language regardless of whether the entry currently wins the merge.
-    for language, table in (("english", en_port), ("russian", ru_port)):
-        for key, value in table.items():
+    for language in sorted(tables):
+        for key, value in tables[language].items():
             # Unknown keys never reach this line silently: the emptiness/unknown-key
             # validation above already failed the audit for them.
             if key.startswith("port/"):
@@ -269,6 +302,34 @@ def audit():
             if tokens(value) != tokens(english_xml[key]):
                 fail(f"placeholder multiset mismatch in {language} supplement {key}: "
                      f"{tokens(value)} vs english.xml {tokens(english_xml[key])}")
+
+    # Byte-identity with the english reference is the fingerprint of an
+    # untranslated leftover — but natural lexical coincidences and technical
+    # values (brand, anchors, fixture filenames) coincide legitimately. The
+    # exception set is exact in both directions: an unlisted identity fails as
+    # a suspected leftover, a listed non-identity fails as a stale exception.
+    equivalents_path = PREVIEW / "translations/english-equivalents.json"
+    if not equivalents_path.is_file():
+        fail("translations/english-equivalents.json missing — declare the coincidence exceptions")
+    try:
+        equivalents = json.loads(equivalents_path.read_text(encoding="utf-8"), object_pairs_hook=no_duplicates)
+    except ValueError as error:
+        fail(f"english-equivalents.json: {error}")
+    if set(equivalents) != set(supplements) - {"english"}:
+        fail(f"english-equivalents.json languages {sorted(equivalents)} do not match the non-english supplements "
+             f"{sorted(set(supplements) - {'english'})}")
+    for language in sorted(equivalents):
+        declared = equivalents[language]
+        if not isinstance(declared, list) or len(declared) != len(set(declared)):
+            fail(f"english-equivalents.json {language}: not a duplicate-free list")
+        unknown = sorted(k for k in declared if "port/" + k not in en_port_only)
+        if unknown:
+            fail(f"english-equivalents.json {language} lists keys unknown to the english supplement: {unknown[:4]}")
+        actual = sorted(k[len("port/"):] for k in en_port_only
+                        if port_only[language].get(k) == en_port_only[k])
+        if actual != sorted(declared):
+            fail(f"english-identity mismatch in {language}: actual {actual} vs declared {sorted(declared)} — "
+                 "a silent english fallback or a stale exception")
 
     refs, unresolved_dialog = referenced_keys()
     missing_port_refs = sorted(k for k in refs["port"] if "port/" + k not in en_port_only)
@@ -291,6 +352,16 @@ def audit():
     for key in en_port_only:
         if key not in en_gen:
             fail(f"english generated catalog lost port key {key}")
+    # The artifact the runtime actually resolves: every supplement language must
+    # serve every port/ key with the supplement's own value — anything else is a
+    # silent english fallback inside the shipped catalog.
+    for language in sorted(port_only):
+        gen = generated.get(language)
+        if gen is None:
+            fail(f"generated catalog for supplement language {language} missing")
+        for key, value in port_only[language].items():
+            if gen.get(key) != value:
+                fail(f"generated {language} does not serve the supplement value of {key} — silent fallback in the artifact")
 
     en_tokens = {key: token_set(english_xml[key]) for key in baseline if token_set(english_xml[key])}
 
@@ -368,18 +439,20 @@ def audit():
     # a supplement passthrough entry can never shadow upstream text, it either fills an
     # upstream gap or rests dormant. Both are legitimate; the only defect class is an
     # override unknown to upstream english.xml altogether — it could never display.
-    ru_xml = catalogs["russian"]["xml"]
-    fills, dormant = [], []
-    for key in sorted(k for k in ru_port if not k.startswith("port/")):
-        if key not in baseline:
-            fail(f"russian supplement override {key} is unknown to upstream english.xml")
-        (dormant if key in ru_xml else fills).append(key)
-    russian_detail["overrides"] = fills
-    russian_detail["dormant"] = dormant
+    passthrough_detail = {}
+    for language in sorted(tables):
+        xml = catalogs[language]["xml"]
+        fills, dormant = [], []
+        for key in sorted(k for k in tables[language] if not k.startswith("port/")):
+            (dormant if key in xml else fills).append(key)
+        passthrough_detail[language] = {"fills": fills, "dormant": dormant}
+    russian_detail["overrides"] = passthrough_detail.get("russian", {}).get("fills", [])
+    russian_detail["dormant"] = passthrough_detail.get("russian", {}).get("dormant", [])
 
     return {
         "rows": rows, "totals": totals, "baseline": len(baseline),
         "russian": russian_detail, "unresolved_dialog": unresolved_dialog,
+        "supplements": sorted(supplements), "passthrough": passthrough_detail,
         "candidates": len(candidates),
         "candidate_channels": (len(literal_candidates), len(menu_candidates), len(id_candidates)),
         "outside_baseline": sorted((refs["misc"] | refs["message"] | refs["panel"]
@@ -408,7 +481,7 @@ def report(data):
     out.append("# Аудит языковых каталогов интерфейса (96 каталогов)\n")
     out.append(f"Генерируется `python3 -B tests/l10n-audit.py --update`, проверяется `--check` в штатном test.sh. "
                "Исходные данные — upstream `PowerEditor/installer/nativeLang/*.xml` этого дерева, дополнения порта "
-               f"`translations/english.json` и `translations/russian.json` ({data['port_keys']} ключей `port/` в каждом). Аудит сравнивает "
+               f"`translations/*.json` ({', '.join(data['supplements'])}; {data['port_keys']} ключей `port/` в каждом). Аудит сравнивает "
                "перегенерированные JSON-каталоги с файлами `work/ui-languages/*.json` — промежуточными данными сборки; "
                "сам поставляемый бинарный `ui-languages.rcc` напрямую не инспектируется (он упаковывает те же JSON штатным rcc).\n")
     out.append("## Методика\n")
@@ -424,8 +497,8 @@ def report(data):
                "сравнение множеств, а не кратностей). Судьба такого ключа в Windows-сборке оригинала аудитом не проверялась.\n"
                "* **Лишние** — ключи, которых нет в english.xml. Их достижимость из приложения аудит не анализирует: часть может быть "
                "устаревшими строками upstream, часть — использоваться ветками, не перенесёнными в порт.\n"
-               "* **port/** — ключи специфики Linux-переноса из supplements; остальные языки получают их английской подстановкой "
-               f"(EN/RU имеют по {data['port_keys']} — паритет подтверждён инвариантом теста).\n"
+               "* **port/** — ключи специфики Linux-переноса из supplements; языки без supplement получают их английской подстановкой "
+               f"({', '.join(data['supplements'])} имеют по {data['port_keys']} — паритет подтверждён инвариантом теста).\n"
                "* Текст, совпадающий с английским, НЕ считается непереведённым: имена, аббревиатуры и числа совпадают законно.\n"
                "* Колонка **Ключей** — размер финального сгенерированного каталога после всех слоёв (XML + supplements + бренд + фильтр); "
                "включает лишние и port/ ключи, поэтому само по себе не мера качества перевода.\n"
@@ -454,34 +527,43 @@ def report(data):
                f"каналы пересекаются). Разброс полноты между каталогами — свойство upstream-переводов этого дерева; "
                f"сравнительных рейтингов аудит не строит, потому что размер каталога включает лишние и port/ ключи.\n")
     ru = data["russian"]
-    out.append("## Русский каталог — детализация\n")
-    out.append(f"Отсутствуют в upstream russian.xml ({len(ru['absent'])}):\n")
-    for key in ru["absent"]:
-        out.append(f"* `{key}`")
-    out.append(f"\nПустые значения: {len(ru['empty'])}; отброшено фильтром параметров: {len(ru['drops'])}.\n")
-    out.append("Заполнение supplement'ом `translations/russian.json` (upstream-пробелы, не тени поверх существующего перевода):\n")
-    for key in ru["overrides"]:
-        out.append(f"* `{key}`")
+    out.append("## Каталоги с supplement'ами — детализация\n")
+    for name in sorted(data["supplements"]):
+        row = next(r for r in data["rows"] if r["name"] == name)
+        pt = data["passthrough"].get(name, {"fills": [], "dormant": []})
+        out.append(f"### {name}\n")
+        out.append(f"Ключей в финальном каталоге {row['keys']}, из них port/ {row['port']}; нет в upstream XML {row['absent']}, "
+                   f"пустых {row['empty']}, отброшено фильтром {row['drops']}, лишних {row['extra']}, "
+                   f"кандидаты англ. подстановки {row['refmissing']}.\n")
+        if pt["fills"]:
+            out.append("Заполнение supplement'ом upstream-пробелов (не тени поверх существующего перевода): "
+                       + ", ".join(f"`{k}`" for k in pt["fills"]) + ".\n")
+        if pt["dormant"]:
+            out.append("Дремлющие зеркала passthrough (upstream XML уже несёт ключ — запись ждёт своего пробела): "
+                       + ", ".join(f"`{k}`" for k in pt["dormant"]) + ".\n")
+        if not pt["fills"] and not pt["dormant"]:
+            out.append("Passthrough-заполнений нет — upstream XML языка обслуживает все проверенные ключи сам.\n")
     out.append("")
-    out.append(f"Кандидаты английской подстановки из единого множества ({data['candidates']} ключей), не обслуживаемые финальным "
-               f"русским каталогом: "
-               + (", ".join(f"`{k}`" for k in ru["refmissing"]) if ru["refmissing"] else "ни одного по этой оценке")
-               + ". `dialog/Preference/Scintillas/6280` — реально используемая строка порта: чекбокс `wordWrapByDefault` страницы "
-               "Editing настроек читает её через `dialog(\"Preference/Scintillas\", id)` с вычисляемым id; с upstream b8038606a "
-               "русское значение приходит из самого nativeLang russian.xml, а заполнение supplement'а снято как ставшее тенью. "
-               "Оставшиеся три заполнения RU (NetworkPathWarning/6 и две misc/-подсказки) — запасные строки неперенесённых "
-               "upstream-веток: живых читателей в порте у них сегодня нет. Прочие кандидаты требуют поведенческой проверки, "
-               "оценка сама по себе не доказательство.\n")
+    out.append("Замечания по русскому каталогу: `dialog/Preference/Scintillas/6280` — реально используемая строка порта: чекбокс "
+               "`wordWrapByDefault` страницы Editing настроек читает её через `dialog(\"Preference/Scintillas\", id)` с вычисляемым id; "
+               "с upstream b8038606a русское значение приходит из самого nativeLang russian.xml, а заполнение supplement'а снято как "
+               "ставшее тенью. Заполнения RU (NetworkPathWarning/6 и две misc/-подсказки) и единственное заполнение UK "
+               "(replace-and-stop-tip) — запасные строки неперенесённых upstream-веток: живых читателей в порте у них сегодня нет. "
+               "Прочие кандидаты требуют поведенческой проверки, оценка сама по себе не доказательство.\n")
     out.append("## Причины расхождений\n")
     out.append("1. **Неполнота upstream-переводов** — подавляющее большинство расхождений: XML языка не содержит части строк "
                "(или содержит пустые оболочки). Перенос эти строки не добавляет и не удаляет.\n"
                "2. **Фильтр неверных плейсхолдеров** — штатная защита генератора: отличающееся множество `$TOKENS$`/`%1` в переводе "
                "отбрасывается, иначе форматирование счётчиков и подстановок выдало бы мусор.\n"
-               f"3. **Собственные строки Linux** — ключи `port/` ({data['port_keys']} в EN и RU). Остальные языки получают их английскими — "
-               "осознанное решение, а не дефект: перевод специфики порта на 94 языка — отдельная задача.\n"
-               "4. **Пределы аудита**: проверяемые инварианты `--check` (паритет ключей и параметров EN/RU supplements, присутствие "
-               "каждого referenced `port/`-ключа, отсутствие пустых и whitespace-only значений во ВСЕХ записях обоих supplements, "
-               "известность каждой message/-записи upstream english.xml и кратность её параметров оригиналу, целостность фильтра "
+               f"3. **Собственные строки Linux** — ключи `port/` ({data['port_keys']} на язык в {len(data['supplements'])} supplement'ах: "
+               f"{', '.join(data['supplements'])}). Остальные {96 - len(data['supplements'])} языков получают их английскими — "
+               "осознанное решение владельца с обязательным покрытием всех 96 каталогов до стабильного выпуска.\n"
+               "4. **Пределы аудита**: проверяемые инварианты `--check` (паритет ключей и параметров всех supplements с английским, "
+               "отсутствие дублирующихся JSON-ключей в каждом файле, присутствие "
+               "каждого referenced `port/`-ключа, отсутствие пустых и whitespace-only значений во ВСЕХ записях всех supplements, "
+               "известность каждой passthrough-записи upstream english.xml и кратность её параметров оригиналу, точное двустороннее "
+               "равенство фактических совпадений с английским объявленным исключениям english-equivalents.json, обслуживание каждого "
+               "port/ ключа собственным значением supplement'а в сгенерированном каталоге, целостность фильтра "
                "плейсхолдеров по правилу множеств, отсутствие пустых значений в финальных каталогах, байтовая воспроизводимость JSON "
                "с work/ui-languages) в текущем дереве выполняются — в пределах "
                "этого охвата дефектов не выявлено. Это НЕ доказательство отсутствия дефектов переноса вообще: статический охват частичен — "
@@ -517,7 +599,7 @@ def main():
         if target.read_text(encoding="utf-8") != report(data):
             fail("l10n-audit.md is stale — regenerate with --update")
         print(f"PASS l10n-audit: 96 catalogs verified ({data['baseline']} baseline keys, "
-              f"port={data['port_keys']} EN/RU parity, regenerated JSON byte-identical "
+              f"port={data['port_keys']} x{len(data['supplements'])} supplements parity, regenerated JSON byte-identical "
               f"with work/ui-languages/*.json, report in sync)")
         return
     fail("usage: l10n-audit.py --update|--check")
