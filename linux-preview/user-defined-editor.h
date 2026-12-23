@@ -1761,16 +1761,30 @@ private:
 		bg->setText(itemText(row, 1));
 		bg->setObjectName(QStringLiteral("udlStyleBgColor"));
 		form->addRow(sectionLabel("StylerDialog", 25007), bg);
-		const int fontStyle = itemText(row, 2).toInt();
+		const QString fontStyleText = itemText(row, 2);
+		const int fontStyle = fontStyleText.toInt();
+		// STYLE_NOT_USED neutralization of the original (UserDefineDialog.cpp:1846):
+		// -1 means "inherit the default", it is NOT a bit set — every bit of -1
+		// reads as set in two's complement, so the checkboxes must be computed
+		// from FONTSTYLE_NONE instead of lighting bold+italic+underline.
+		const int fontStyleDisplay = fontStyle < 0 ? 0 : fontStyle;
 		auto *bold = new QCheckBox(sectionLabel("StylerDialog", 25001), &dialog);
 		auto *italic = new QCheckBox(sectionLabel("StylerDialog", 25002), &dialog);
 		auto *underline = new QCheckBox(sectionLabel("StylerDialog", 25003), &dialog);
 		bold->setObjectName(QStringLiteral("udlStyleBold"));
 		italic->setObjectName(QStringLiteral("udlStyleItalic"));
 		underline->setObjectName(QStringLiteral("udlStyleUnderline"));
-		bold->setChecked(fontStyle & 1);
-		italic->setChecked(fontStyle & 2);
-		underline->setChecked(fontStyle & 4);
+		bold->setChecked(fontStyleDisplay & 1);
+		italic->setChecked(fontStyleDisplay & 2);
+		underline->setChecked(fontStyleDisplay & 4);
+		// Inheritance has no checkbox of its own, so the original -1 survives
+		// only as long as the user never touches the three boxes: the first
+		// toggle — even an exploratory check/uncheck of the same box — commits
+		// the style to the explicit bit set shown at that moment. Untouched
+		// boxes keep the stored value verbatim through any other edit.
+		bool fontStyleTouched = false;
+		for (auto *box : {bold, italic, underline})
+			connect(box, &QCheckBox::toggled, &dialog, [&fontStyleTouched] { fontStyleTouched = true; });
 		auto *flags = new QHBoxLayout;
 		flags->addWidget(bold);
 		flags->addWidget(italic);
@@ -1829,16 +1843,42 @@ private:
 		connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 		if (dialog.exec() != QDialog::Accepted)
 			return;
-		int mask = 0;
+		// The checkbox set covers only the low 20 nesting bits of the original
+		// mapper; any other bits stored in the value are not represented by the
+		// dialog and must round-trip verbatim — same for the high bits of
+		// fontStyle/colorStyle the three/four checkboxes do not own.
+		const int nestingStored = itemText(row, 4).toInt();
+		int knownBits = 0, checkedBits = 0;
 		for (const auto &[check, bit] : checks)
+		{
+			knownBits |= bit;
 			if (check->isChecked())
-				mask |= bit;
-		int styleBits = (bold->isChecked() ? 1 : 0) | (italic->isChecked() ? 2 : 0) | (underline->isChecked() ? 4 : 0);
-		int colourBits = (fgTransparent->isChecked() ? 0 : 1) | (bgTransparent->isChecked() ? 0 : 2);
-		const QStringList values{fg->text().trimmed().toUpper(), bg->text().trimmed().toUpper(), QString::number(styleBits), fontSize->text().trimmed(),
-			QString::number(mask), fontName->text().trimmed(), QString::number(colourBits)};
+				checkedBits |= bit;
+		}
+		const int mask = (nestingStored & ~knownBits) | checkedBits;
+		// A negative fontStyle is the STYLE_NOT_USED sentinel, not a bit set —
+		// once the user touches the boxes the inheritance is abandoned and the
+		// new value is exactly the checked bits; only for a real bit set are
+		// the unrepresented high bits carried over.
+		const int styleBits = fontStyleTouched
+			? (fontStyle >= 0 ? fontStyle & ~7 : 0) | (bold->isChecked() ? 1 : 0) | (italic->isChecked() ? 2 : 0) | (underline->isChecked() ? 4 : 0)
+			: fontStyle;
+		const int colorStyleStored = itemText(row, 6).isEmpty() ? 3 : itemText(row, 6).toInt();
+		const int colourBits = (colorStyleStored & ~3) | (fgTransparent->isChecked() ? 0 : 1) | (bgTransparent->isChecked() ? 0 : 2);
+		// The font name is verbatim data — font families with meaningful
+		// spacing must round-trip byte-exact, only the hex colours and the
+		// numeric size are normalized.
+		QStringList values{fg->text().trimmed().toUpper(), bg->text().trimmed().toUpper(), QString::number(styleBits), fontSize->text().trimmed(),
+			QString::number(mask), fontName->text(), QString::number(colourBits)};
+		if (!fontStyleTouched)
+			values[2] = fontStyleText;
+		// OK without changes writes nothing and does not dirty the panel —
+		// only columns whose value actually moved are rewritten.
+		bool anyChange = false;
 		for (int column = 0; column < values.size(); ++column)
 		{
+			if (itemText(row, column) == values[column])
+				continue;
 			auto *item = _styles->item(row, column);
 			if (!item)
 			{
@@ -1846,7 +1886,9 @@ private:
 				_styles->setItem(row, column, item);
 			}
 			item->setText(values[column]);
+			anyChange = true;
 		}
-		edited();
+		if (anyChange)
+			edited();
 	}
 };

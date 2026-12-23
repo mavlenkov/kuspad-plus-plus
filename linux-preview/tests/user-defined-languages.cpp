@@ -559,7 +559,7 @@ void workflowStage()
 	// The selected style is edited in the visible styler dialog, not by Store calls.
 	auto *styleSelect = dialog->findChild<QComboBox *>(QStringLiteral("udlStyleSelect"));
 	need(styleSelect, "style selector missing");
-	styleSelect->setCurrentIndex(SCE_USER_STYLE_KEYWORD1);
+	styleSelect->setCurrentIndex(SCE_USER_STYLE_COMMENTLINE);
 	bool stylerHandled = false;
 	QTimer::singleShot(0, [&] {
 		auto *styler = qobject_cast<QDialog *>(QApplication::activeModalWidget());
@@ -583,7 +583,29 @@ void workflowStage()
 	QApplication::processEvents();
 	need(stylerHandled, "styler dialog was not used");
 	settle(160);
-	need(editor->send(SCI_STYLEGETBACK, SCE_USER_STYLE_KEYWORD1) == editor->send(SCI_STYLEGETBACK, STYLE_DEFAULT), "transparent background colour was applied to the live UDL style");
+	need(editor->send(SCI_STYLEGETBACK, SCE_USER_STYLE_COMMENTLINE) == editor->send(SCI_STYLEGETBACK, STYLE_DEFAULT), "transparent background colour was applied to the live UDL style");
+
+	// The greyed-out side of the original's nesting masks: the keyword-row
+	// styler shows every nesting box disabled (SCE_USER_MASK_NESTING_NONE),
+	// and an OK without any change writes nothing — the stored fixture bits
+	// of the style survive the round trip verbatim.
+	styleSelect->setCurrentIndex(SCE_USER_STYLE_KEYWORD1);
+	bool keywordStylerHandled = false;
+	QTimer::singleShot(0, [&] {
+		auto *styler = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		need(styler && styler->objectName() == QStringLiteral("udlStylerDialog"), "keyword styler dialog missing");
+		auto *nesting = styler->findChild<QCheckBox *>(QStringLiteral("udlNestingKeyword1"));
+		auto *bold = styler->findChild<QCheckBox *>(QStringLiteral("udlStyleBold"));
+		need(nesting && bold, "keyword styler controls missing");
+		need(!nesting->isEnabled(), "keyword-row nesting checkbox must be greyed out like the original");
+		need(bold->isChecked(), "fixture keyword bold bit not shown in the styler");
+		keywordStylerHandled = true;
+		styler->accept();
+	});
+	udlButton(dialog, "udlStyler")->click();
+	QApplication::processEvents();
+	need(keywordStylerHandled, "keyword styler dialog was not used");
+	settle(120);
 
 	// Dock/undock is a real public control and returns to the docked state.
 	udlButton(dialog, "udlDock")->click();
@@ -612,10 +634,12 @@ void workflowStage()
 	need(copy->keywords[SCE_USER_KWLIST_NUMBER_PREFIX1] == QStringLiteral("0x") && copy->keywords[SCE_USER_KWLIST_OPERATORS1] == QStringLiteral("+ -") &&
 		copy->keywords[SCE_USER_KWLIST_COMMENTS].contains(QStringLiteral("00##")) && copy->keywords[SCE_USER_KWLIST_DELIMITERS].contains(QStringLiteral("00[")),
 		"Save As copy lost keyword/comment/delimiter properties");
-	need(copy->styles[SCE_USER_STYLE_KEYWORD1].foreground == NppUdl::colour(QStringLiteral("00AA00")) &&
-		(copy->styles[SCE_USER_STYLE_KEYWORD1].fontStyle & 1) && (copy->styles[SCE_USER_STYLE_KEYWORD1].nesting & SCE_USER_MASK_NESTING_KEYWORD1) &&
-		!(copy->styles[SCE_USER_STYLE_KEYWORD1].colorStyle & 2),
+	need(copy->styles[SCE_USER_STYLE_COMMENTLINE].foreground == NppUdl::colour(QStringLiteral("00AA00")) &&
+		(copy->styles[SCE_USER_STYLE_COMMENTLINE].fontStyle & 1) && (copy->styles[SCE_USER_STYLE_COMMENTLINE].nesting & SCE_USER_MASK_NESTING_KEYWORD1) &&
+		!(copy->styles[SCE_USER_STYLE_COMMENTLINE].colorStyle & 2),
 		"Save As copy lost edited style properties");
+	need(copy->styles[SCE_USER_STYLE_KEYWORD1].fontStyle == 1 && copy->styles[SCE_USER_STYLE_KEYWORD1].nesting == 0,
+		"untouched keyword style did not survive the no-change OK round trip");
 
 	// The cloned copy remains normally editable. Give it a distinct extension and
 	// commit that edit by switching away through the public combo, leaving the
@@ -777,7 +801,7 @@ void workflowTransferRestartStage()
 	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
 	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
 	const auto *def = NppUdl::Store::instance().byName(QStringLiteral("TransferredLanguage"));
-	need(def && def->extensions == QStringLiteral("tfr") && def->styles[SCE_USER_STYLE_KEYWORD1].foreground == NppUdl::colour(QStringLiteral("00AA00")),
+	need(def && def->extensions == QStringLiteral("tfr") && def->styles[SCE_USER_STYLE_COMMENTLINE].foreground == NppUdl::colour(QStringLiteral("00AA00")),
 		"transferred UDL did not persist through restart");
 	std::puts("PASS transferred UDL persists through restart");
 	finish(editor);
@@ -4195,15 +4219,17 @@ void indexedStage()
 	}
 
 	// Round 29 — stage-106: the per-group Styler buttons of the original
-	// (UserDefineDialog.rc IDC_*_STYLER x23). Every style-owning group of the
+	// (UserDefineDialog.rc IDC_*_STYLER ×24). Every style-owning group of the
 	// four tabs carries a real pushbutton captioned from its exact catalog id;
 	// clicking it opens the shared styler dialog on the row of exactly the
 	// style the original wires it to (UserDefineDialog.cpp handlers), with
 	// the nesting checkboxes enabled only for COMMENT/COMMENTLINE/DELIMITER1-8
 	// — the rows the original opens with the default mask instead of
-	// SCE_USER_MASK_NESTING_NONE. Cancel discards, OK writes only that row,
-	// dirty field drafts survive, and after the commit the colours land in
-	// the correct WordsStyle nodes of the XML.
+	// SCE_USER_MASK_NESTING_NONE. The pass below drives all 24 buttons through
+	// real clicks: each writes a row-unique colour, the enablement of the
+	// nesting boxes is classified for every row, Cancel discards, dirty field
+	// drafts survive, and after the commit all 24 colours land in exactly the
+	// WordsStyle nodes of their own styles.
 	{
 		const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";
 		const QByteArray xmlBefore29 = fileBytes(xmlPath);
@@ -4213,28 +4239,41 @@ void indexedStage()
 		auto *table = dialog->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"));
 		auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("udlStyleSelect"));
 		need(table && combo, "round 29 style table or combo missing");
-		// All 23 buttons of the original exist, captioned from their catalog
-		// ids — in Russian the default-style button is the catalog's distinct
-		// caption, proving the per-id wiring rather than one shared string.
-		static const char *allButtons[] = {
-			"udlStylerDefault", "udlStylerFolderCode1", "udlStylerFolderCode2", "udlStylerFolderComment",
-			"udlStylerKeyword1", "udlStylerKeyword2", "udlStylerKeyword3", "udlStylerKeyword4",
-			"udlStylerKeyword5", "udlStylerKeyword6", "udlStylerKeyword7", "udlStylerKeyword8",
-			"udlStylerCommentLine", "udlStylerComment", "udlStylerNumber",
-			"udlStylerOperator", "udlStylerDelimiter1", "udlStylerDelimiter2", "udlStylerDelimiter3", "udlStylerDelimiter4",
-			"udlStylerDelimiter5", "udlStylerDelimiter6", "udlStylerDelimiter7", "udlStylerDelimiter8"};
-		for (const char *name : allButtons)
+		// The exact button → tab → style-row wiring of the original handlers
+		// (UserDefineDialog.cpp:194-756), all 24 of them.
+		struct Binding { const char *button; int tab; int row; };
+		static const Binding bindings[24] = {
+			{"udlStylerDefault", 0, SCE_USER_STYLE_DEFAULT},
+			{"udlStylerFolderCode1", 0, SCE_USER_STYLE_FOLDER_IN_CODE1},
+			{"udlStylerFolderCode2", 0, SCE_USER_STYLE_FOLDER_IN_CODE2},
+			{"udlStylerFolderComment", 0, SCE_USER_STYLE_FOLDER_IN_COMMENT},
+			{"udlStylerKeyword1", 1, SCE_USER_STYLE_KEYWORD1}, {"udlStylerKeyword2", 1, SCE_USER_STYLE_KEYWORD2},
+			{"udlStylerKeyword3", 1, SCE_USER_STYLE_KEYWORD3}, {"udlStylerKeyword4", 1, SCE_USER_STYLE_KEYWORD4},
+			{"udlStylerKeyword5", 1, SCE_USER_STYLE_KEYWORD5}, {"udlStylerKeyword6", 1, SCE_USER_STYLE_KEYWORD6},
+			{"udlStylerKeyword7", 1, SCE_USER_STYLE_KEYWORD7}, {"udlStylerKeyword8", 1, SCE_USER_STYLE_KEYWORD8},
+			{"udlStylerCommentLine", 2, SCE_USER_STYLE_COMMENTLINE}, {"udlStylerComment", 2, SCE_USER_STYLE_COMMENT},
+			{"udlStylerNumber", 2, SCE_USER_STYLE_NUMBER},
+			{"udlStylerOperator", 3, SCE_USER_STYLE_OPERATOR},
+			{"udlStylerDelimiter1", 3, SCE_USER_STYLE_DELIMITER1}, {"udlStylerDelimiter2", 3, SCE_USER_STYLE_DELIMITER2},
+			{"udlStylerDelimiter3", 3, SCE_USER_STYLE_DELIMITER3}, {"udlStylerDelimiter4", 3, SCE_USER_STYLE_DELIMITER4},
+			{"udlStylerDelimiter5", 3, SCE_USER_STYLE_DELIMITER5}, {"udlStylerDelimiter6", 3, SCE_USER_STYLE_DELIMITER6},
+			{"udlStylerDelimiter7", 3, SCE_USER_STYLE_DELIMITER7}, {"udlStylerDelimiter8", 3, SCE_USER_STYLE_DELIMITER8}
+		};
+		// All 24 buttons exist, captioned from their catalog ids — in Russian
+		// the default-style button is the catalog's distinct caption, proving
+		// the per-id wiring rather than one shared string.
+		for (const auto &binding : bindings)
 		{
-			auto *button = dialog->findChild<QPushButton *>(QLatin1String(name));
-			need(button, (QByteArray("round 29 button missing: ") + name).constData());
+			auto *button = dialog->findChild<QPushButton *>(QLatin1String(binding.button));
+			need(button, (QByteArray("round 29 button missing: ") + binding.button).constData());
 			const QString want = russian
-				? (name == QByteArray("udlStylerDefault") ? QStringLiteral("Настроить") : QStringLiteral("Стиль"))
+				? (QLatin1String(binding.button) == QLatin1String("udlStylerDefault") ? QStringLiteral("Настроить") : QStringLiteral("Стиль"))
 				: QStringLiteral("Styler");
-			need(button->text() == want, qPrintable(QStringLiteral("round 29 caption mismatch %1: [%2] want [%3]").arg(QLatin1String(name), button->text(), want)));
+			need(button->text() == want, qPrintable(QStringLiteral("round 29 caption mismatch %1: [%2] want [%3]").arg(QLatin1String(binding.button), button->text(), want)));
 		}
 		// Placement: each button lives inside the group of its own style —
 		// the keyword button's parent group is the ordinal group caption of
-		// the original, the delimiter button's parent is its delimiter group.
+		// the original, the operator button's parent is the operators group.
 		auto *kw3Button = dialog->findChild<QPushButton *>(QStringLiteral("udlStylerKeyword3"));
 		auto *kw3Group = qobject_cast<QGroupBox *>(kw3Button->parentWidget());
 		need(kw3Group && kw3Group->title() == (russian ? QString::fromUtf8("3-я группа") : QStringLiteral("3rd Group")),
@@ -4268,77 +4307,56 @@ void indexedStage()
 			return item ? item->text() : QString();
 		};
 
-		// A dirty field draft must survive styler round trips untouched.
+		// A dirty field draft must survive all 24 styler round trips untouched.
 		auto *keywords1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
 		need(keywords1, "round 29 keywords1 field missing");
 		keywords1->setPlainText(QStringLiteral("draftkw"));
 		settle();
 
-		// KEYWORD3 — correct row, nesting greyed out (NESTING_NONE in the
-		// original), the shared combo follows the group button.
-		const QString kw3Before = cellText(SCE_USER_STYLE_KEYWORD3, 0);
-		const QString kw4Before = cellText(SCE_USER_STYLE_KEYWORD4, 0);
-		driveStyler("udlStylerKeyword3", 1, true, [&](QDialog *styler) {
-			auto *nesting = styler->findChild<QCheckBox *>(QStringLiteral("udlNestingKeyword1"));
-			need(nesting && !nesting->isEnabled(), "keyword styler nesting must be greyed out like the original");
-			auto *fg = styler->findChild<QLineEdit *>(QStringLiteral("udlStyleFgColor"));
-			need(fg, "round 29 fg field missing");
-			fg->setText(QStringLiteral("123456"));
-		});
-		settle();
-		need(cellText(SCE_USER_STYLE_KEYWORD3, 0) == QStringLiteral("123456"), "keyword3 styler wrote the wrong row");
-		need(cellText(SCE_USER_STYLE_KEYWORD4, 0) == kw4Before, "keyword3 styler leaked into the keyword4 row");
-		need(combo->currentIndex() == SCE_USER_STYLE_KEYWORD3, "shared style selector did not follow the group button");
-		need(keywords1->toPlainText() == QStringLiteral("draftkw"), "field draft lost through the styler round trip");
+		// All 24 buttons, each writing a row-unique colour: the exact-binding
+		// proof — the write lands in the row of the button's own style and
+		// nowhere else, and the nesting boxes are enabled exactly for the rows
+		// the original opens with the default mask (COMMENT/COMMENTLINE and
+		// DELIMITER1-8), greyed out for the rest.
+		auto rowColour = [](int row) { return QStringLiteral("1%1").arg(row, 5, 10, QLatin1Char('0')); };
+		bool comboChecked = false;
+		for (const auto &binding : bindings)
+		{
+			const int row = binding.row;
+			const bool wantNesting = row == SCE_USER_STYLE_COMMENT || row == SCE_USER_STYLE_COMMENTLINE
+				|| (row >= SCE_USER_STYLE_DELIMITER1 && row <= SCE_USER_STYLE_DELIMITER8);
+			const QString neighbourBefore = cellText((row + 1) % 24, 0);
+			driveStyler(binding.button, binding.tab, true, [&](QDialog *styler) {
+				auto *nesting = styler->findChild<QCheckBox *>(QStringLiteral("udlNestingKeyword1"));
+				need(nesting && nesting->isEnabled() == wantNesting,
+					qPrintable(QStringLiteral("nesting enablement wrong for row %1").arg(row)));
+				auto *fg = styler->findChild<QLineEdit *>(QStringLiteral("udlStyleFgColor"));
+				need(fg, "round 29 fg field missing");
+				fg->setText(rowColour(row));
+			});
+			settle();
+			need(cellText(row, 0) == rowColour(row), qPrintable(QStringLiteral("styler of %1 wrote the wrong row").arg(QLatin1String(binding.button))));
+			need(cellText((row + 1) % 24, 0) == neighbourBefore, qPrintable(QStringLiteral("styler of %1 leaked into the neighbour row").arg(QLatin1String(binding.button))));
+			if (!comboChecked)
+			{
+				need(combo->currentIndex() == row, "shared style selector did not follow the group button");
+				comboChecked = true;
+			}
+		}
+		need(keywords1->toPlainText() == QStringLiteral("draftkw"), "field draft lost across the 24 styler round trips");
 		need(fileBytes(xmlPath) == xmlBefore29, "styler wrote the XML before the commit");
-
-		// COMMENTLINE — nesting enabled like the original (default mask -1).
-		driveStyler("udlStylerCommentLine", 2, true, [&](QDialog *styler) {
-			auto *nesting = styler->findChild<QCheckBox *>(QStringLiteral("udlNestingComment"));
-			need(nesting && nesting->isEnabled(), "commentline styler nesting must be enabled like the original");
-			auto *fg = styler->findChild<QLineEdit *>(QStringLiteral("udlStyleFgColor"));
-			fg->setText(QStringLiteral("234567"));
-		});
-		settle();
-		need(cellText(SCE_USER_STYLE_COMMENTLINE, 0) == QStringLiteral("234567"), "commentline styler wrote the wrong row");
 
 		// NUMBER — Cancel discards everything.
 		const QString numberBefore = cellText(SCE_USER_STYLE_NUMBER, 0);
 		driveStyler("udlStylerNumber", 2, false, [&](QDialog *styler) {
-			auto *nesting = styler->findChild<QCheckBox *>(QStringLiteral("udlNestingNumbers"));
-			need(nesting && !nesting->isEnabled(), "number styler nesting must be greyed out like the original");
-			auto *fg = styler->findChild<QLineEdit *>(QStringLiteral("udlStyleFgColor"));
-			fg->setText(QStringLiteral("FEDCBA"));
+			styler->findChild<QLineEdit *>(QStringLiteral("udlStyleFgColor"))->setText(QStringLiteral("FEDCBA"));
 		});
 		settle();
 		need(cellText(SCE_USER_STYLE_NUMBER, 0) == numberBefore, "cancelled number styler still wrote the row");
-
-		// DELIMITER5 — correct row, nesting enabled; DEFAULT — row 0,
-		// nesting greyed; OPERATOR — row 12, nesting greyed.
-		driveStyler("udlStylerDelimiter5", 3, true, [&](QDialog *styler) {
-			auto *nesting = styler->findChild<QCheckBox *>(QStringLiteral("udlNestingDelimiter1"));
-			need(nesting && nesting->isEnabled(), "delimiter styler nesting must be enabled like the original");
-			styler->findChild<QLineEdit *>(QStringLiteral("udlStyleFgColor"))->setText(QStringLiteral("345678"));
-		});
-		settle();
-		need(cellText(SCE_USER_STYLE_DELIMITER5, 0) == QStringLiteral("345678"), "delimiter5 styler wrote the wrong row");
-		driveStyler("udlStylerDefault", 0, true, [&](QDialog *styler) {
-			auto *nesting = styler->findChild<QCheckBox *>(QStringLiteral("udlNestingKeyword1"));
-			need(nesting && !nesting->isEnabled(), "default styler nesting must be greyed out like the original");
-			styler->findChild<QLineEdit *>(QStringLiteral("udlStyleBgColor"))->setText(QStringLiteral("456789"));
-		});
-		settle();
-		need(cellText(SCE_USER_STYLE_DEFAULT, 1) == QStringLiteral("456789"), "default styler wrote the wrong row or column");
-		driveStyler("udlStylerOperator", 3, true, [&](QDialog *styler) {
-			styler->findChild<QLineEdit *>(QStringLiteral("udlStyleFgColor"))->setText(QStringLiteral("56789A"));
-		});
-		settle();
-		need(cellText(SCE_USER_STYLE_OPERATOR, 0) == QStringLiteral("56789A"), "operator styler wrote the wrong row");
-		need(keywords1->toPlainText() == QStringLiteral("draftkw"), "field draft lost across the styler round trips");
 		need(bytes(*editor) == docBefore && !editor->send(SCI_GETMODIFY), "styler round trips reached the document");
 
-		// Commit at close: the colours land in exactly the WordsStyle nodes
-		// of their styles — the real proof of the per-group styleID wiring.
+		// Commit at close: all 24 colours land in exactly the WordsStyle nodes
+		// of their own styles — the final proof of the per-group styleID wiring.
 		clickClose(dialog);
 		QDomDocument dom;
 		need(static_cast<bool>(dom.setContent(fileBytes(xmlPath))), "round 29 XML unparseable after commit");
@@ -4349,14 +4367,161 @@ void indexedStage()
 					return el.attribute(QStringLiteral("fgColor"));
 			return QString();
 		};
-		need(styleFg(QStringLiteral("KEYWORDS3")) == QStringLiteral("123456"), "committed KEYWORDS3 node missing the styler colour");
-		need(styleFg(QStringLiteral("LINE COMMENTS")) == QStringLiteral("234567"), "committed COMMENTLINE node missing the styler colour");
-		need(styleFg(QStringLiteral("DELIMITERS5")) == QStringLiteral("345678"), "committed DELIMITER5 node missing the styler colour");
-		need(styleFg(QStringLiteral("OPERATORS")) == QStringLiteral("56789A"), "committed OPERATOR node missing the styler colour");
+		for (const auto &binding : bindings)
+			need(styleFg(QString::fromLatin1(NppUdl::styleName(binding.row))) == rowColour(binding.row),
+				qPrintable(QStringLiteral("committed %1 node missing the styler colour of its own button").arg(QLatin1String(NppUdl::styleName(binding.row)))));
 		need(styleFg(QStringLiteral("NUMBERS")) != QStringLiteral("FEDCBA"), "cancelled number colour leaked into the XML");
 		need(QString::fromUtf8(fileBytes(xmlPath)).contains(QStringLiteral("draftkw")), "committed XML lost the field draft");
 		need(bytes(*editor) == docBefore && !editor->send(SCI_GETMODIFY), "styler commit dirtied the document");
-		std::puts("PASS UDL indexed: per-group Styler buttons edit their exact rows, masks match, Cancel discards, drafts survive");
+		std::puts("PASS UDL indexed: all 24 per-group Styler buttons edit their exact rows, masks match, Cancel discards, drafts survive");
+	}
+
+	// Round 30 — stage-106a: STYLE_NOT_USED inheritance in the shared styler.
+	// fontStyle -1 is the inherit sentinel of the original, not a bit set —
+	// the original neutralizes it for display (UserDefineDialog.cpp:1846) so
+	// the boxes must be unchecked; editing only a colour must not collapse the
+	// inheritance into the displayed bits, an OK without changes writes
+	// nothing at all, Cancel discards, an explicit checkbox choice becomes the
+	// exact bits and survives the XML round trip, and the bits the dialog
+	// does not represent (high nesting/colorStyle/fontStyle bits, verbatim
+	// font-name spacing) round-trip untouched.
+	{
+		const QString ihPath = udlDir + QStringLiteral("/inheritcase.xml");
+		writeFileBytesE(ihPath, QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
+			"<NotepadPlus><UserLang name=\"InheritCase\" ext=\"ihc\" udlVersion=\"2.1\">"
+			"<Settings><Global caseIgnored=\"no\" /></Settings>"
+			"<KeywordLists><Keywords name=\"Keywords1\">ihkw</Keywords></KeywordLists>"
+			"<Styles>"
+			"<WordsStyle name=\"DEFAULT\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" />"
+			"<WordsStyle name=\"DELIMITERS2\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"-1\" fontName=\" Lead  Trail \" colorStyle=\"5\" nesting=\"262145\" />"
+			"<WordsStyle name=\"DELIMITERS3\" fgColor=\"000000\" bgColor=\"FFFFFF\" nesting=\"0\" />"
+			"</Styles></UserLang></NotepadPlus>\n"));
+		store.reload();
+		const auto *ih = store.byName(QStringLiteral("InheritCase"));
+		need(ih, "InheritCase fixture missing");
+		need(ih->styles[SCE_USER_STYLE_DELIMITER2].fontStyle == -1, "fixture delimiter2 fontStyle not -1 — proof vacuous");
+		need(ih->styles[SCE_USER_STYLE_DELIMITER3].fontStyle == -1, "missing fontStyle attribute not read as STYLE_NOT_USED");
+		need(ih->styles[SCE_USER_STYLE_DELIMITER2].nesting == 262145 && ih->styles[SCE_USER_STYLE_DELIMITER2].colorStyle == 5,
+			"fixture high bits damaged — proof vacuous");
+		need(ih->styles[SCE_USER_STYLE_DELIMITER2].fontName == QStringLiteral(" Lead  Trail "), "fixture font-name spacing damaged");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("InheritCase"));
+		tabsPanel = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+		auto driveStyler30 = [&](const char *buttonName, bool accept, const std::function<void(QDialog *)> &body) {
+			tabsPanel->setCurrentIndex(3);
+			settle();
+			bool ran = false;
+			QTimer::singleShot(0, [&] {
+				auto *styler = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+				if (styler && styler->objectName() == QStringLiteral("udlStylerDialog"))
+				{
+					ran = true;
+					body(styler);
+					if (accept) styler->accept(); else styler->reject();
+				}
+			});
+			udlButton(dialog, buttonName)->click();
+			QApplication::processEvents();
+			need(ran, (QByteArray("round 30 styler did not open for: ") + buttonName).constData());
+		};
+		auto fontBits = [](QDialog *styler) {
+			auto *bold = styler->findChild<QCheckBox *>(QStringLiteral("udlStyleBold"));
+			auto *italic = styler->findChild<QCheckBox *>(QStringLiteral("udlStyleItalic"));
+			auto *underline = styler->findChild<QCheckBox *>(QStringLiteral("udlStyleUnderline"));
+			need(bold && italic && underline, "round 30 font checkboxes missing");
+			return QStringList{QString::number(bold->isChecked()), QString::number(italic->isChecked()), QString::number(underline->isChecked())};
+		};
+
+		// 1) The neutralized display: fontStyle -1 shows every box UNCHECKED,
+		// never the all-bits-set of two's complement. An OK without changes
+		// writes nothing — the close leaves the XML byte-exact.
+		const QByteArray xmlBefore30 = fileBytes(ihPath);
+		driveStyler30("udlStylerDelimiter2", true, [&](QDialog *styler) {
+			need(fontBits(styler) == QStringList{"0", "0", "0"}, "STYLE_NOT_USED lit the font checkboxes — neutralization missing");
+			auto *nesting = styler->findChild<QCheckBox *>(QStringLiteral("udlNestingDelimiter1"));
+			need(nesting && nesting->isChecked() && nesting->isEnabled(), "stored nesting bit not shown in the enabled delimiter styler");
+		});
+		settle();
+		clickClose(dialog);
+		need(fileBytes(ihPath) == xmlBefore30, "OK without changes rewrote the XML");
+
+		// 2) Colour-only edit: the inheritance survives — fontStyle stays -1,
+		// high bits of nesting/colorStyle and the verbatim font name untouched.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("InheritCase"));
+		driveStyler30("udlStylerDelimiter2", true, [&](QDialog *styler) {
+			need(fontBits(styler) == QStringList{"0", "0", "0"}, "reopened STYLE_NOT_USED lit the font checkboxes");
+			styler->findChild<QLineEdit *>(QStringLiteral("udlStyleFgColor"))->setText(QStringLiteral("AA00AA"));
+		});
+		settle();
+		clickClose(dialog);
+		QString written = QString::fromUtf8(fileBytes(ihPath));
+		need(written.contains(QStringLiteral("fgColor=\"AA00AA\"")), "colour-only edit did not write the colour");
+		need(written.contains(QStringLiteral("fontStyle=\"-1\"")), "colour-only edit collapsed the STYLE_NOT_USED inheritance");
+		need(written.contains(QStringLiteral("nesting=\"262145\"")), "colour-only edit lost unrepresented nesting bits");
+		need(written.contains(QStringLiteral("colorStyle=\"5\"")), "colour-only edit lost unrepresented colorStyle bits");
+		need(written.contains(QStringLiteral("fontName=\" Lead  Trail \"")), "font-name spacing corrupted by the colour edit");
+
+		// 3) Cancel discards even an explicit checkbox choice.
+		const QByteArray xmlBeforeCancel = fileBytes(ihPath);
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("InheritCase"));
+		driveStyler30("udlStylerDelimiter3", false, [&](QDialog *styler) {
+			need(fontBits(styler) == QStringList{"0", "0", "0"}, "missing-attribute fontStyle lit the checkboxes");
+			styler->findChild<QCheckBox *>(QStringLiteral("udlStyleBold"))->setChecked(true);
+			styler->findChild<QLineEdit *>(QStringLiteral("udlStyleFgColor"))->setText(QStringLiteral("FF0000"));
+		});
+		settle();
+		clickClose(dialog);
+		need(fileBytes(ihPath) == xmlBeforeCancel, "cancelled styler still wrote into the XML");
+
+		// 4) Explicit choice: bold+italic becomes exactly fontStyle 3, survives
+		// the reload truth that a restart reads; the delimiter1 nesting bit
+		// stays, toggling delimiter2 adds it without losing the unknown high bit.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("InheritCase"));
+		driveStyler30("udlStylerDelimiter2", true, [&](QDialog *styler) {
+			styler->findChild<QCheckBox *>(QStringLiteral("udlStyleBold"))->setChecked(true);
+			styler->findChild<QCheckBox *>(QStringLiteral("udlStyleItalic"))->setChecked(true);
+			styler->findChild<QCheckBox *>(QStringLiteral("udlNestingDelimiter2"))->setChecked(true);
+		});
+		settle();
+		clickClose(dialog);
+		written = QString::fromUtf8(fileBytes(ihPath));
+		need(written.contains(QStringLiteral("fontStyle=\"3\"")), "explicit checkbox choice not written as exact bits");
+		need(written.contains(QStringLiteral("nesting=\"262147\"")),
+			qPrintable(QStringLiteral("nesting bits wrong after explicit toggle — unknown high bit lost? ") + written));
+		store.reload();
+		ih = store.byName(QStringLiteral("InheritCase"));
+		need(ih && ih->styles[SCE_USER_STYLE_DELIMITER2].fontStyle == 3, "explicit font bits did not survive the reload truth");
+		need(ih->styles[SCE_USER_STYLE_DELIMITER2].nesting == 262147, "explicit nesting bits did not survive the reload truth");
+		need(ih->styles[SCE_USER_STYLE_DELIMITER3].fontStyle == -1, "untouched delimiter3 lost its inheritance through a neighbour edit");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("InheritCase"));
+		driveStyler30("udlStylerDelimiter2", false, [&](QDialog *styler) {
+			need(fontBits(styler) == QStringList{"1", "1", "0"}, "persisted explicit bits not shown on reopen");
+		});
+		settle();
+		clickClose(dialog);
+
+		// 5) A verbatim font-name edit keeps every space byte-exact.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("InheritCase"));
+		driveStyler30("udlStylerDelimiter2", true, [&](QDialog *styler) {
+			styler->findChild<QLineEdit *>(QStringLiteral("udlStyleFontName"))->setText(QStringLiteral("Wide  Spaced  Name"));
+		});
+		settle();
+		clickClose(dialog);
+		written = QString::fromUtf8(fileBytes(ihPath));
+		need(written.contains(QStringLiteral("fontName=\"Wide  Spaced  Name\"")), "verbatim font-name edit lost its inner spacing");
+		store.reload();
+		ih = store.byName(QStringLiteral("InheritCase"));
+		need(ih && ih->styles[SCE_USER_STYLE_DELIMITER2].fontName == QStringLiteral("Wide  Spaced  Name"), "edited font name did not survive the reload");
+		need(bytes(*editor) == docBefore && !editor->send(SCI_GETMODIFY), "round 30 dirtied the document");
+		QFile::remove(ihPath);
+		store.reload();
+		need(!store.byName(QStringLiteral("InheritCase")), "round 30 restore failed");
+		std::puts("PASS UDL indexed: STYLE_NOT_USED inheritance neutralized and preserved, exact bits explicit, unknown bits verbatim");
 	}
 
 	QFile::remove(importSource);
