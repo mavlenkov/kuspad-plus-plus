@@ -45,23 +45,41 @@ fi
 # input edit must meet a fresh directory exactly once — afterwards the
 # unchanged incremental profile stays the fast make no-op of the dependency
 # graph above. The fingerprint covers the transformed .pro, the lexilla
-# makefile and this script (home of every -after/override flag); a comment-only
-# edit of this script costs one full rebuild, which is the conservative
-# direction. Stale versioned directories are pure regenerated cache inside
-# engines-build — never user data — and are cleaned here so the cache does
-# not grow without bound; a cache being rebuilt is NOT deleted under a
-# concurrent run because the flock above serializes every invocation.
+# makefile, this script (home of every -after/override flag) and the effective
+# core5compat mode — switching between the system Qt core5compat and an
+# NPP_QT_CORE5COMPAT_INCLUDE overlay (or moving the overlay path) reshapes
+# INCLUDEPATH/LIBS without touching any object input, so it must meet a fresh
+# directory too; a comment-only edit of this script costs one full rebuild,
+# which is the conservative direction.
 fingerprint() {
 	sha256sum -- "$@" | sha256sum | cut -c1-12
 }
-qtfp=$(fingerprint "$mirror/qt/ScintillaEditBase/ScintillaEditBase.pro" "$preview/build-engines.sh")
+# Deletion discipline: only directories PROVABLY created by this script may be
+# cleaned. Ownership proof is the marker file written at creation with this
+# exact content, inside a strictly version-shaped name (prefix plus twelve
+# hex digits). Anything else inside engines-build — the legacy unversioned
+# qt-O2/lexilla of earlier iterations, foreign directories, user files, even
+# lookalike names without the marker — is never removed; unprovable leftovers
+# simply stay behind. Wide glob deletion is deliberately absent.
+cache_marker_content='build-engines.sh object cache — regenerated output, safe to discard'
+drop_stale_cache() {
+	local active=$1 family=$2 candidate base
+	for candidate in "$build/$family"-????????????; do
+		[[ -d $candidate ]] || continue
+		base=${candidate##*/}
+		[[ $base =~ ^${family}-[0-9a-f]{12}$ ]] || continue
+		[[ $candidate == "$active" ]] && continue
+		[[ -f $candidate/.npp-engines-objects ]] || continue
+		[[ $(cat -- "$candidate/.npp-engines-objects") == "$cache_marker_content" ]] || continue
+		rm -rf -- "$candidate"
+	done
+}
+qt_compat_desc="core5compat=${NPP_QT_CORE5COMPAT_INCLUDE:-system-qt}"
+qtfp=$({ printf '%s\n' "$qt_compat_desc"; sha256sum -- "$mirror/qt/ScintillaEditBase/ScintillaEditBase.pro" "$preview/build-engines.sh"; } | sha256sum | cut -c1-12)
 qtdir="$build/qt-O2-$qtfp"
-for stale in "$build"/qt-O2 "$build"/qt-O2-*; do
-	if [[ -e $stale && $stale != "$qtdir" ]]; then
-		rm -rf -- "$stale"
-	fi
-done
+drop_stale_cache "$qtdir" qt-O2
 mkdir -p -- "$qtdir"
+printf '%s' "$cache_marker_content" > "$qtdir/.npp-engines-objects"
 
 qt_args=()
 if [[ -n ${NPP_QT_CORE5COMPAT_INCLUDE:-} ]]; then
@@ -92,12 +110,9 @@ make -j"${JOBS:-4}"
 
 lexfp=$(fingerprint "$repo/lexilla/src/makefile" "$preview/build-engines.sh")
 lexdir="$build/lexilla-$lexfp"
-for stale in "$build"/lexilla "$build"/lexilla-*; do
-	if [[ -e $stale && $stale != "$lexdir" ]]; then
-		rm -rf -- "$stale"
-	fi
-done
+drop_stale_cache "$lexdir" lexilla
 mkdir -p -- "$lexdir/src"
+printf '%s' "$cache_marker_content" > "$lexdir/.npp-engines-objects"
 cd -- "$lexdir/src"
 ln -sfnT -- "$repo/scintilla" ../../scintilla
 for dir in include lexlib lexers; do

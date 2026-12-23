@@ -72,6 +72,14 @@ if [[ $probe == print ]]; then
     pkg-config --cflags --libs Qt6PrintSupport > "$case_dir/qt-print.flags"
     probe_flags+=("@$case_dir/qt-print.flags")
 fi
+if [[ $probe == about-tools ]]; then
+    # Expected engine pair read straight from the upstream version.txt files of
+    # this tree — deliberately NOT from the product's own bridge-version.inc,
+    # so the probe compares two independent derivations of the same fact.
+    test_sciver=$(sed -E 's/^([0-9])([0-9])([0-9]).*/\1.\2.\3/' "$repo/scintilla/version.txt")
+    test_lexver=$(sed -E 's/^([0-9])([0-9])([0-9]).*/\1.\2.\3/' "$repo/lexilla/version.txt")
+    probe_flags+=("-DNPP_TEST_SCINTILLA_VERSION=\"$test_sciver\"" "-DNPP_TEST_LEXILLA_VERSION=\"$test_lexver\"")
+fi
 c++ -std=c++20 -fPIC -shared -Wall -Wextra -DSCINTILLA_QT=1 \
     -I"$repo/scintilla/qt/ScintillaEditBase" -I"$repo/scintilla/include" -I"$repo/scintilla/src" -I"$repo/lexilla/include" -I"$repo/lexilla/lexlib" \
     -I"$repo/PowerEditor/src" -I"$preview" -I"$preview/work" "$preview/tests/$probe.cpp" "@$preview/work/qt-widgets.flags" "${probe_flags[@]}" -o "$case_dir/test.so"

@@ -233,7 +233,10 @@ void debugInfoDialog(QMainWindow &window, bool russian)
 	check(text.contains(QLatin1String("Qt platform: offscreen")), "actual QPA platform reported, not the environment");
 	check(text.contains(QLatin1String("Display server: none (offscreen platform)")), "factual headless display state");
 	check(text.contains(QLatin1String("Qt version: 6")), "real qt version fact");
-	check(text.contains(QLatin1String("Scintilla/Lexilla included: 5.6.9/5.5.5")), "scintilla/lexilla versions from this tree");
+	// The expected pair arrives from documents.sh, which extracts it directly from
+	// scintilla/version.txt and lexilla/version.txt of this tree — no product artifact
+	// participates, so a mismatch here is a real product defect, not a shared typo.
+	check(text.contains(QLatin1String("Scintilla/Lexilla included: " NPP_TEST_SCINTILLA_VERSION "/" NPP_TEST_LEXILLA_VERSION)), "scintilla/lexilla versions from this tree");
 	check(text.contains(QLatin1String("Built with: GCC")), "compiler fact");
 	check(text.contains(QLatin1String("Path: ")), "binary path fact");
 	check(!text.contains(QLatin1String("WinGUp")), "no invented win32 facts");

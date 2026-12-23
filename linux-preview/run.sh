@@ -115,6 +115,18 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
     scih="$repo/scintilla/include/Scintilla.h"
     boosth="$repo/scintilla/include/BoostRegexSearch.h"
     lexh="$repo/lexilla/include/SciLexer.h"
+    # The bridge compiles lexilla/lexlib/*.cxx straight into itself and reads the
+    # Qt backend headers, edit-extras.h and plugin-api.h like any preview header;
+    # it also links the freshly built engine libraries. None of these is a single
+    # stable path, so they are scanned here and OR-ed into the guard below —
+    # an update of any of them must rebuild the bridge, not just the engines.
+    bridge_extra_stale=
+    for dep in "$repo"/lexilla/lexlib/*.cxx "$repo/scintilla/qt/ScintillaEditBase"/*.h         "$preview/edit-extras.h" "$preview/plugin-api.h"         "$engines/libScintillaEditBase.so.5" "$engines/liblexilla.so"; do
+        if [[ -e $dep && ( ! -s $bridge || $dep -nt $bridge ) ]]; then
+            bridge_extra_stale=1
+            break
+        fi
+    done
     if [[ ! -s "$bridge" || "$preview/window.cpp" -nt "$bridge" || "$preview/ui-language.h" -nt "$bridge" ||
         "$repo/PowerEditor/src/WinControls/Preference/preference_rc.h" -nt "$bridge" ||
         "$repo/PowerEditor/src/ScintillaComponent/FindReplaceDlg_rc.h" -nt "$bridge" || "$preview/search-messages.h" -nt "$bridge" || "$preview/view-modes.h" -nt "$bridge" || "$preview/kwin-keepabove.h" -nt "$bridge" || "$preview/upstream-menu.h" -nt "$bridge" || "$preview/shortcut-mapper.h" -nt "$bridge" || "$preview/document-tabs.h" -nt "$bridge" || "$preview/find-dialog.h" -nt "$bridge" || "$preview/find-history.h" -nt "$bridge" || "$preview/find-chars-in-range.h" -nt "$bridge" || "$preview/incremental-find.h" -nt "$bridge" || "$preview/change-history.h" -nt "$bridge" || "$preview/macro.h" -nt "$bridge" || "$preview/macro-menu-ids.inc" -nt "$bridge" ||
@@ -138,7 +150,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
         "$preview/mark-styles.h" -nt "$bridge" || "$work/mark-colours.inc" -nt "$bridge" ||
         "$preview/languages.h" -nt "$bridge" || "$preview/bsl-lexer.h" -nt "$bridge" || "$preview/port-languages.h" -nt "$bridge" || "$preview/style-theme.h" -nt "$bridge" || "$preview/autocomplete-colours.h" -nt "$bridge" || "$preview/style-configurator.h" -nt "$bridge" || "$preview/user-defined-languages.h" -nt "$bridge" || "$preview/user-defined-editor.h" -nt "$bridge" || "$preview/windows.h" -nt "$bridge" || "$repo/lexilla/lexers/LexUser.cxx" -nt "$bridge" || "$work/language-data.inc" -nt "$bridge" ||
         "$preview/upstream-menu.h" -nt "$bridge" || "$preview/tab-context.h" -nt "$bridge" || "$work/tab-context.inc" -nt "$bridge" || "$preview/context-menu.h" -nt "$bridge" || "$work/context-menu.inc" -nt "$bridge" || "$menu_data" -nt "$bridge" || "$repo/PowerEditor/src/menuCmdID.h" -nt "$bridge" ||
-        "$tab_icons" -nt "$bridge" || "$scih" -nt "$bridge" || "$boosth" -nt "$bridge" || "$lexh" -nt "$bridge" || "$0" -nt "$bridge" ]]; then
+        "$tab_icons" -nt "$bridge" || "$scih" -nt "$bridge" || "$boosth" -nt "$bridge" || "$lexh" -nt "$bridge" || "$0" -nt "$bridge" || -n "$bridge_extra_stale" ]]; then
         # An edit during compilation must still be newer than the published output.
         touch -- "$started"
         pkg-config --cflags --libs Qt6Widgets Qt6Concurrent Qt6DBus Qt6PrintSupport Qt6Xml xcb > "$work/qt-widgets.flags"
@@ -163,7 +175,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
     plugin="$work/plugins/xmltools/xmltools.so"
     plugin_source="$preview/plugins/xmltools/xmltools-plugin.cpp"
     plugin_engine="$preview/plugins/xmltools/quickxml"
-    if [[ -f "$plugin_source" ]] && { [[ ! -f "$plugin" ]] || [[ "$plugin_source" -nt "$plugin" ]] || [[ "$0" -nt "$plugin" ]] || [[ "$scih" -nt "$plugin" ]] || [[ -n $(find "$plugin_engine" -newer "$plugin" -print -quit 2>/dev/null) ]]; }; then
+    if [[ -f "$plugin_source" ]] && { [[ ! -f "$plugin" ]] || [[ "$plugin_source" -nt "$plugin" ]] || [[ "$preview/plugin-api.h" -nt "$plugin" ]] || [[ "$0" -nt "$plugin" ]] || [[ "$scih" -nt "$plugin" ]] || [[ -n $(find "$plugin_engine" -newer "$plugin" -print -quit 2>/dev/null) ]]; }; then
         mkdir -p "$work/plugins/xmltools"
         c++ -std=c++20 -O2 -w -fPIC -shared -include cstring -include cctype -I"$repo/scintilla/include" $(pkg-config --cflags Qt6Core) "$plugin_source" "$plugin_engine/XmlParser.cpp" "$plugin_engine/XmlFormater.cpp" $(pkg-config --libs Qt6Core) -o "$plugin.new"
         mv -- "$plugin.new" "$plugin"
