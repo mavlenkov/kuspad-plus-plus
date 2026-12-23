@@ -2495,6 +2495,10 @@ PYCOLLIDE
         cp "$case_dir/collisioncfg/kuspad-plus-plus/userDefineLangs/Colliding.xml" "$ccfg/kuspad-plus-plus/userDefineLangs/"
         timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$ccfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=generic-collision \
             "$preview/work/kuspad-plus-plus" collide.txt sample.rgt
+        # Both interface iterations prove the kept-collision Save As under one
+        # fixed name in this shared directory: the previous proof output must
+        # not trigger the overwrite confirmation of the real Save As dialog.
+        rm -f collision-kept.cpp
         timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$ccfg" NPP_UI_LANGUAGE="$target" PREVIEW_UDL_MODE=generic-collision-restart \
             "$preview/work/kuspad-plus-plus"
     done
@@ -2594,11 +2598,13 @@ PYLEGACY
     seed_drift_collection "$case_dir/driftcfg-collide-en"
     drift_write "$case_dir/driftcfg-collide-en" russian "None (Normal Text)" || { echo "FAIL drift write (collide-en)" >&2; exit 1; }
     drift_restart "$case_dir/driftcfg-collide-en" russian collide-survive "None (Normal Text)" || { echo "FAIL drift restart (collide-en)" >&2; exit 1; }
-    # 8. The same caption under its OWN interface language collides with the
-    # current menu: the built-in wins, exactly like the original menu walk.
+    # 8. The same caption under its OWN interface language is the upstream
+    # 255987b08 priority reversal: the user-language loop of getLangFromMenuName
+    # moved before the built-in loop, so even the plain-text caption of the
+    # current menu no longer shadows a named user language — it survives.
     seed_drift_collection "$case_dir/driftcfg-collide-current"
     drift_write "$case_dir/driftcfg-collide-current" english "None (Normal Text)" || { echo "FAIL drift write (collide-current)" >&2; exit 1; }
-    drift_restart "$case_dir/driftcfg-collide-current" english collide-plain "None (Normal Text)" || { echo "FAIL drift restart (collide-current)" >&2; exit 1; }
+    drift_restart "$case_dir/driftcfg-collide-current" english collide-survive "None (Normal Text)" || { echo "FAIL drift restart (collide-current)" >&2; exit 1; }
     # Session-pinned languages of AUTO-detected files — no manual pick anywhere
     # (the 99a acceptance): a restored entry never re-detects. A plain-text
     # document stays plain even when a user language receives its extension
@@ -2671,6 +2677,87 @@ PYAUTOIMP
     sha256sum -c auto-doc.sha || { echo "FAIL auto fixture file changed on disk" >&2; exit 1; }
     # The snapshot backup never touches the disk file behind the document.
     sha256sum -c drift-doc.sha || { echo "FAIL drift fixture file changed on disk" >&2; exit 1; }
+    # Same-name UDL vs built-in priority of session restoration (110, the
+    # 255987b08 reversal of the original): a user language literally named
+    # "PowerShell" — the caption is not localized, so the collision is live
+    # in EN and RU alike — wins every caption-only resolution (foreign XML
+    # import included), while the numeric id of the port's own snapshot keeps
+    # the explicit built-in pick from any substitution. Extension conflicts
+    # resolve user-first exactly like Buffer.cpp:322 of the original.
+    printf 'prio-udl-body plain text\n' > prio-udl.txt
+    printf 'prio-builtin-body plain text\n' > prio-builtin.txt
+    printf 'prio-ext-body comment\n' > prio-ext.ps1
+    printf 'prio-control body\n' > prio-control.cpp
+    printf 'prio-import-body plain\n' > prio-imp.txt
+    printf 'prio-import-control body\n' > prio-impctl.txt
+    python3 - <<'PYPRIOFIX'
+from pathlib import Path
+Path('prio-unicode.txt').write_bytes(b'\xef\xbb\xbf' + 'prio-unicode-body привет\r\nмир\r\n'.encode('utf-8'))
+PYPRIOFIX
+    sha256sum prio-unicode.txt prio-udl.txt prio-builtin.txt prio-ext.ps1 prio-control.cpp > prio-fixtures.sha
+    seed_prio_collection() {
+        mkdir -p "$1/kuspad-plus-plus/userDefineLangs"
+        python3 - "$1/kuspad-plus-plus/userDefineLangs/powershell-udl.xml" <<'PYPRIOUDL'
+import sys
+xml = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+       '<NotepadPlus><UserLang name="PowerShell" ext="ps1" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings>'
+       '<KeywordLists><Keywords name="Keywords1">priokw</Keywords></KeywordLists><Styles /></UserLang></NotepadPlus>\n')
+open(sys.argv[1], 'w', encoding='utf-8').write(xml)
+PYPRIOUDL
+    }
+    prio_write() { # cfg ui-language
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$1" NPP_UI_LANGUAGE="$2" PREVIEW_UDL_MODE=priority-write \
+            "$preview/work/kuspad-plus-plus" prio-udl.txt prio-builtin.txt prio-ext.ps1 prio-control.cpp prio-unicode.txt
+    }
+    prio_restart() { # cfg ui-language mode
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$1" NPP_UI_LANGUAGE="$2" PREVIEW_UDL_MODE="$3" \
+            "$preview/work/kuspad-plus-plus"
+    }
+    # EN and RU native snapshots: both explicit picks survive the restart,
+    # the extension fixture keeps its auto-detected UDL, unicode/BOM/EOL,
+    # the dirty edit and the clone all survive; the C++ control is untouched.
+    for target in english russian; do
+        pcfg="$case_dir/priocfg-$target"
+        seed_prio_collection "$pcfg"
+        prio_write "$pcfg" "$target" || { echo "FAIL priority write ($target)" >&2; exit 1; }
+        prio_restart "$pcfg" "$target" priority-restart || { echo "FAIL priority restart ($target)" >&2; exit 1; }
+    done
+    # Cross-language: written under English, restored under Russian.
+    pcfg="$case_dir/priocfg-cross"
+    seed_prio_collection "$pcfg"
+    prio_write "$pcfg" english || { echo "FAIL priority write (cross)" >&2; exit 1; }
+    prio_restart "$pcfg" russian priority-restart || { echo "FAIL priority restart (cross)" >&2; exit 1; }
+    # The definition gone from the collection: no document is lost, the
+    # caption is a valid built-in menu item again, content and edits intact.
+    pcfg="$case_dir/priocfg-gone"
+    seed_prio_collection "$pcfg"
+    prio_write "$pcfg" english || { echo "FAIL priority write (gone)" >&2; exit 1; }
+    rm "$pcfg/kuspad-plus-plus/userDefineLangs/powershell-udl.xml"
+    prio_restart "$pcfg" english priority-gone || { echo "FAIL priority restart (gone)" >&2; exit 1; }
+    # Foreign XML import of the original format: no numeric ids at all — the
+    # ambiguous caption alone resolves user-first; unknown attributes of the
+    # entries are inert; the built-in control caption is unaffected. And the
+    # control WITHOUT the coincidence — an empty collection — keeps the very
+    # same caption on the built-in, proving the reversal is no blanket capture.
+    python3 - "$case_dir" <<'PYPRIOIMP'
+import sys
+from pathlib import Path
+case = sys.argv[1]
+entry = ('<File firstVisibleLine="0" xOffset="0" scrollWidth="1" startPos="0" endPos="0" selMode="0" offset="0" wrapCount="1" '
+         'lang="%s" encoding="-1" userReadOnly="no" filename="%s" backupFilePath="" tabPinned="no" RTL="no" wordWrap="no" tabColourId="-1" futureUnknown="x"/>')
+body = ('<?xml version="1.0" encoding="UTF-8"?>\n<NotepadPlus>\n    <Session activeView="0">\n        <mainView activeIndex="0">\n            '
+        + entry % ('PowerShell', case + '/prio-imp.txt') + '\n            '
+        + entry % ('C++', case + '/prio-impctl.txt')
+        + '\n        </mainView>\n        <subView activeIndex="0"/>\n    </Session>\n</NotepadPlus>\n')
+Path(case, 'prio-import-session.xml').write_text(body, encoding='utf-8')
+PYPRIOIMP
+    seed_prio_collection "$case_dir/priocfg-import"
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/priocfg-import" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=priority-import \
+        "$preview/work/kuspad-plus-plus" -nosession -openSession prio-import-session.xml || { echo "FAIL priority import" >&2; exit 1; }
+    mkdir -p "$case_dir/priocfg-importctl/kuspad-plus-plus/userDefineLangs"
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/priocfg-importctl" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=priority-import PREVIEW_UDL_CONTROL=1 \
+        "$preview/work/kuspad-plus-plus" -nosession -openSession prio-import-session.xml || { echo "FAIL priority import control" >&2; exit 1; }
+    sha256sum -c prio-fixtures.sha || { echo "FAIL priority fixture files changed on disk" >&2; exit 1; }
     # Two simultaneous editor processes sharing one profile. A holds an open
     # dirty dialog, B commits first; A must get a freshness refusal without
     # erasing B's accepted edit or exposing neither input nor foreign bytes.

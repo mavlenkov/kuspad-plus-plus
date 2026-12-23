@@ -48,6 +48,7 @@
 
 namespace {
 void need(bool value, const char *message) { if (!value) qFatal("UDL: %s", message); }
+template <typename T> T *need2(T *ptr, const char *message) { need(ptr != nullptr, message); return ptr; }
 void settle(int ms = 120) { QTest::qWait(ms); QApplication::processEvents(); }
 
 QByteArray bytes(ScintillaEditBase &editor)
@@ -1395,11 +1396,10 @@ void saveAsTo(QMainWindow &window, const QString &name)
 	need(false, "save-as command missing");
 }
 
-// Collision contract of getLangFromMenuName (Notepad_plus.cpp:7369-7392): the
-// comparison walks built-ins and the generic item first, so a named language
-// literally carrying the generic caption of the RUNNING localization is
-// shadowed by it — in another interface language the very same caption is an
-// ordinary named entry again.
+// Collision contract of getLangFromMenuName after 255987b08 of the original
+// (Notepad_plus.cpp:7370-7396): the user-language loop precedes the built-in
+// loop, so a named language literally carrying even the generic caption of the
+// RUNNING localization wins the comparison in every interface language.
 void genericCollisionStage()
 {
 	auto *window = mainWindow(); need(window, "window");
@@ -1453,30 +1453,16 @@ void genericCollisionRestartStage()
 	settle();
 	auto *cppAction = udlCommandAction(*window, IDM_LANG_CPP);
 	need(cppAction, "C++ menu action missing");
-	if (russian)
-	{
-		// The caption is no caption of the Russian generic item, so the named
-		// language wins the comparison here exactly like in the original.
-		need(named->isChecked(), "colliding named language did not restore under another interface language");
-		// A genuine manual setting: re-saving under a .cpp name must not re-detect.
-		saveAsTo(*window, QStringLiteral("collision-kept.cpp"));
-		settle(250);
-		need(named->isChecked(), "surviving colliding named language lost its manual flag at save-as");
-		need(!cppAction->isChecked(), "surviving colliding named language wrongly re-detected at save-as");
-	}
-	else
-	{
-		need(!named->isChecked(), "colliding named language wrongly beat the generic caption");
-		need(statusLanguage(*window) == Languages::description(IDM_LANG_TEXT), "shadowed collision did not restore as plain text");
-		// The internal snapshot first applies the colliding named language by its
-		// numeric id and only then downgrades it through the caption — the manual
-		// flag of that numeric application must not survive, or the real Save As
-		// below could never re-detect the language of the new extension.
-		saveAsTo(*window, QStringLiteral("collision-renamed.cpp"));
-		settle(250);
-		need(cppAction->isChecked(), "save-as did not re-detect C++ after the shadowed collision downgrade");
-		need(statusLanguage(*window) == Languages::description(IDM_LANG_CPP), "status bar does not show the re-detected collision language");
-	}
+	// 255987b08 of the original reversed the comparison order: the user-language
+	// loop precedes even the generic item, so the colliding named language wins
+	// in EVERY interface language now — a genuine manual setting that must not
+	// re-detect when re-saving under a stock extension.
+	need(named->isChecked(), russian ? "colliding named language did not restore under another interface language"
+		: "colliding named language lost the priority of its own interface language");
+	saveAsTo(*window, QStringLiteral("collision-kept.cpp"));
+	settle(250);
+	need(named->isChecked(), "surviving colliding named language lost its manual flag at save-as");
+	need(!cppAction->isChecked(), "surviving colliding named language wrongly re-detected at save-as");
 	// Other named languages are untouched by the collision in every interface language.
 	tabs->setCurrentIndex(controlRow);
 	settle();
@@ -1561,8 +1547,9 @@ void genericSaveAsRestartStage()
 // capture time, so any definition change shifts it: restoration must follow
 // the exact name wherever it moved, downgrade to plain text WITHOUT the
 // manual flag when the name is gone or changed case — never the foreign
-// numeric occupier — and let a colliding CURRENT menu caption win for
-// built-ins only, exactly like the menu walk of the original.
+// numeric occupier — and let the exactly cased user language win every
+// caption collision, exactly like the menu walk of the original after
+// 255987b08.
 
 QAction *namedUdlAction(QMainWindow &window, const QString &name)
 {
@@ -1761,11 +1748,23 @@ ScintillaEditBase *editorWithBytes(QMainWindow &window, const char *marker)
 
 void activateEditor(QMainWindow &window, ScintillaEditBase *editor)
 {
-	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
-	if (!tabs)
-		return;
-	for (int i = 0; i < tabs->count(); ++i)
-		if (tabs->widget(i) == editor) { tabs->setCurrentIndex(i); settle(); return; }
+	// Tab index alone never leaves the OTHER view active: the language menu
+	// checkmarks and the status bar follow the focused view, so a two-view
+	// session needs the real focus transfer of the original activation.
+	for (const auto &name : {QStringLiteral("mainDocumentTabs"), QStringLiteral("subDocumentTabs")})
+	{
+		auto *tabs = window.findChild<QTabWidget *>(name);
+		if (!tabs)
+			continue;
+		for (int i = 0; i < tabs->count(); ++i)
+			if (tabs->widget(i) == editor)
+			{
+				tabs->setCurrentIndex(i);
+				editor->setFocus();
+				settle();
+				return;
+			}
+	}
 }
 
 void driftAutoWriteStage()
@@ -5399,6 +5398,180 @@ void colourfixStage()
 	finish(editor);
 }
 
+// --- Same-name UDL vs built-in priority of session restoration (110) ---
+// 255987b08 of the original: the user-language loop of getLangFromMenuName
+// moved before the built-in loop, so a UDL literally named like a built-in
+// (the PowerShell pair here) wins every caption-only resolution — foreign
+// XML sessions included — while the numeric ids of the port's own snapshot
+// still protect the explicit built-in pick from any substitution. Extension
+// detection, the menu checkmarks, the active lexer, Unicode/BOM/EOL state,
+// clones, dirty bytes and unknown session fields all survive the restarts.
+
+void priorityWriteStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *udlAction = namedUdlAction(*window, QStringLiteral("PowerShell"));
+	need(udlAction, "UDL PowerShell missing from the language menu");
+	auto *builtinAction = udlCommandAction(*window, IDM_LANG_POWERSHELL);
+	need(builtinAction, "built-in PowerShell missing from the language menu");
+	need(udlAction->text() == builtinAction->text(), "fixture vacuous: the captions do not collide");
+	// The explicit UDL pick: menu selection, checkmark, user lexer.
+	activateEditor(*window, need2(editorWithBytes(*window, "prio-udl-body"), "udl fixture missing"));
+	udlAction->trigger();
+	settle();
+	need(udlAction->isChecked(), "UDL PowerShell not applied by its menu pick");
+	need(!builtinAction->isChecked(), "UDL PowerShell pick wrongly checked the built-in twin");
+	auto *udlEditor = editorWithBytes(*window, "prio-udl-body");
+	need(udlEditor && udlEditor->send(SCI_GETLEXER) != SCLEX_POWERSHELL, "UDL document runs the built-in lexer");
+	need(statusLanguage(*window) == QStringLiteral("PowerShell"), "status bar does not show the UDL name");
+	// The explicit built-in pick on the second fixture.
+	activateEditor(*window, need2(editorWithBytes(*window, "prio-builtin-body"), "built-in fixture missing"));
+	builtinAction->trigger();
+	settle();
+	need(builtinAction->isChecked(), "built-in PowerShell not applied by its menu pick");
+	need(!udlAction->isChecked(), "built-in PowerShell pick wrongly checked the UDL twin");
+	auto *builtinEditor = editorWithBytes(*window, "prio-builtin-body");
+	need(builtinEditor && builtinEditor->send(SCI_GETLEXER) == SCLEX_POWERSHELL, "built-in document does not run SCLEX_POWERSHELL");
+	need(statusLanguage(*window) == QStringLiteral("Windows PowerShell"), "status bar does not show the built-in description");
+	// The extension fixture gets NO manual pick: auto-detection decides it.
+	auto *extEditor = editorWithBytes(*window, "prio-ext-body");
+	need(extEditor, "extension fixture missing");
+	activateEditor(*window, extEditor);
+	settle();
+	need(udlAction->isChecked(), "extension conflict did not auto-detect the UDL twin");
+	// The unicode fixture: dirty cyrillic edit on top of the BOM/CRLF bytes.
+	auto *unicodeEditor = editorWithBytes(*window, "prio-unicode-body");
+	need(unicodeEditor, "unicode fixture missing");
+	activateEditor(*window, unicodeEditor);
+	const auto length = unicodeEditor->send(SCI_GETLENGTH);
+	const QString addition = QStringLiteral("+правка");
+	const auto utf8 = addition.toUtf8();
+	unicodeEditor->send(SCI_INSERTTEXT, length, reinterpret_cast<sptr_t>(utf8.constData()));
+	settle();
+	need(bytes(*unicodeEditor).contains(QStringLiteral("+\u043f\u0440\u0430\u0432\u043a\u0430").toUtf8()), "cyrillic edit not in the document");
+	// Clone the UDL document into the other view.
+	activateEditor(*window, need2(editorWithBytes(*window, "prio-udl-body"), "udl fixture gone before clone"));
+	for (auto *candidate : window->findChildren<QAction *>())
+		if (candidate->data().toInt() == IDM_VIEW_CLONE_TO_ANOTHER_VIEW) { candidate->trigger(); break; }
+	settle(250);
+	// No finish(): the dirty bytes must land in the exit-time snapshot.
+	qApp->quit();
+}
+
+void priorityRestartStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *udlAction = namedUdlAction(*window, QStringLiteral("PowerShell"));
+	auto *builtinAction = udlCommandAction(*window, IDM_LANG_POWERSHELL);
+	need(udlAction && builtinAction, "PowerShell twins missing after the restart");
+	// The UDL pick survives: caption-only evidence already resolves user-first.
+	auto *udlEditor = editorWithBytes(*window, "prio-udl-body");
+	need(udlEditor, "UDL fixture lost across the restart");
+	activateEditor(*window, udlEditor);
+	need(udlAction->isChecked(), "UDL PowerShell did not survive the restart");
+	need(!builtinAction->isChecked(), "restored UDL document wrongly checked the built-in twin");
+	need(udlEditor->send(SCI_GETLEXER) != SCLEX_POWERSHELL, "restored UDL document runs the built-in lexer");
+	// The explicit built-in pick survives TOO — the numeric snapshot id must
+	// never be substituted by the colliding caption, so both twins coexist.
+	auto *builtinEditor = editorWithBytes(*window, "prio-builtin-body");
+	need(builtinEditor, "built-in fixture lost across the restart");
+	activateEditor(*window, builtinEditor);
+	if (!builtinAction->isChecked())
+	{
+		std::printf("FACT builtin-doc lexer=%ld udlChecked=%d status=<%s>\n", builtinEditor->send(SCI_GETLEXER),
+			udlAction->isChecked() ? 1 : 0, statusLanguage(*window).toUtf8().constData());
+		need(false, "explicit built-in PowerShell lost to the colliding UDL caption");
+	}
+	need(builtinEditor->send(SCI_GETLEXER) == SCLEX_POWERSHELL, "restored built-in document does not run SCLEX_POWERSHELL");
+	need(statusLanguage(*window) == QStringLiteral("Windows PowerShell"), "restored built-in not described as built-in");
+	// The extension fixture keeps its auto-detected UDL.
+	activateEditor(*window, need2(editorWithBytes(*window, "prio-ext-body"), "extension fixture lost"));
+	need(udlAction->isChecked(), "extension fixture lost its auto-detected UDL across the restart");
+	// Control document untouched by the collision: plain C++ throughout.
+	activateEditor(*window, need2(editorWithBytes(*window, "prio-control"), "control fixture lost"));
+	auto *cppAction = udlCommandAction(*window, IDM_LANG_CPP);
+	need(cppAction && cppAction->isChecked(), "control C++ document hit by the collision");
+	// Unicode, BOM, EOL and the dirty edit all survived.
+	auto *unicodeEditor = editorWithBytes(*window, "prio-unicode-body");
+	need(unicodeEditor, "unicode fixture lost across the restart");
+	activateEditor(*window, unicodeEditor);
+	need(bytes(*unicodeEditor).contains(QStringLiteral("\u043f\u0440\u0438\u0432\u0435\u0442").toUtf8()), "unicode content lost across the restart");
+	need(bytes(*unicodeEditor).contains(QStringLiteral("+\u043f\u0440\u0430\u0432\u043a\u0430").toUtf8()), "dirty cyrillic edit lost across the restart");
+	need(unicodeEditor->send(SCI_GETMODIFY), "restored unicode document is not dirty");
+	need(unicodeEditor->send(SCI_GETEOLMODE) == SC_EOL_CRLF, "CRLF state lost across the restart");
+	auto *charset = window->findChild<QLabel *>(QStringLiteral("statusCharset"));
+	need(charset && charset->text() == QStringLiteral("UTF-8-BOM"), "BOM encoding state lost across the restart");
+	// The clone survived in the second view.
+	int clones = 0;
+	for (auto *view : window->findChildren<ScintillaEditBase *>())
+		if (bytes(*view).contains("prio-udl-body"))
+			++clones;
+	need(clones >= 2, "clone of the UDL document did not survive the restart");
+	std::puts("PASS same-name UDL/built-in priority: both explicit picks, extension conflict, unicode/BOM/EOL, clone");
+	finish(nullptr);
+}
+
+void priorityGoneStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	// The UDL definition is gone from the collection: the caption is again a
+	// valid built-in menu item, so the documents fall back to the BUILT-IN
+	// PowerShell — content, edits and clones untouched, no document lost.
+	auto *builtinAction = udlCommandAction(*window, IDM_LANG_POWERSHELL);
+	need(builtinAction, "built-in PowerShell missing after the UDL removal");
+	need(!namedUdlAction(*window, QStringLiteral("PowerShell")), "removed UDL still sits in the menu");
+	auto *udlEditor = editorWithBytes(*window, "prio-udl-body");
+	need(udlEditor, "document lost when its UDL disappeared");
+	activateEditor(*window, udlEditor);
+	need(builtinAction->isChecked(), "disappeared UDL did not fall back to the built-in caption twin");
+	need(udlEditor->send(SCI_GETLEXER) == SCLEX_POWERSHELL, "fallback document does not run SCLEX_POWERSHELL");
+	auto *unicodeEditor = editorWithBytes(*window, "prio-unicode-body");
+	need(unicodeEditor && bytes(*unicodeEditor).contains(QStringLiteral("+\u043f\u0440\u0430\u0432\u043a\u0430").toUtf8()), "unicode edit lost when the UDL disappeared");
+	std::puts("PASS same-name priority: disappeared UDL falls back to the built-in twin without data loss");
+	finish(nullptr);
+}
+
+void priorityImportStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	// Foreign XML of the original format: no numeric ids at all, the caption
+	// alone decides — user-first exactly like the original after 255987b08.
+	auto *udlAction = namedUdlAction(*window, QStringLiteral("PowerShell"));
+	auto *builtinAction = udlCommandAction(*window, IDM_LANG_POWERSHELL);
+	need(builtinAction, "built-in PowerShell missing at the import");
+	const bool controlOnly = qgetenv("PREVIEW_UDL_CONTROL") == "1";
+	need(controlOnly ? !udlAction : udlAction != nullptr, controlOnly ? "control profile wrongly carries the UDL twin" : "UDL PowerShell missing at the import");
+	auto *imported = editorWithBytes(*window, "prio-import-body");
+	need(imported, "imported ambiguous fixture missing");
+	activateEditor(*window, imported);
+	if (controlOnly)
+	{
+		// Control WITHOUT the coincidence: no user language in the profile at
+		// all, so the very same ambiguous caption must keep resolving to the
+		// built-in exactly like before — the priority reversal is not a
+		// blanket capture of built-in captions.
+		need(builtinAction->isChecked(), "control import without the UDL twin lost the built-in resolution");
+	}
+	else
+	{
+		need(udlAction->isChecked(), "imported ambiguous caption did not resolve to the UDL");
+		need(!builtinAction->isChecked(), "imported ambiguous caption wrongly kept the built-in");
+	}
+	// The control without any coincidence: a built-in caption with no UDL
+	// twin resolves to the built-in exactly as before.
+	auto *control = editorWithBytes(*window, "prio-import-control");
+	need(control, "imported control fixture missing");
+	activateEditor(*window, control);
+	auto *cppAction = udlCommandAction(*window, IDM_LANG_CPP);
+	need(cppAction && cppAction->isChecked(), "imported control caption lost its built-in resolution");
+	need(!udlAction || !udlAction->isChecked(), "imported control wrongly resolved to the UDL");
+	std::puts(controlOnly
+		? "PASS same-name priority control: without the coincidence the caption stays built-in"
+		: "PASS same-name priority: foreign XML import resolves ambiguous captions user-first");
+	finish(nullptr);
+}
+
+
 void stage()
 {
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
@@ -5418,6 +5591,10 @@ void stage()
 	else if (mode == "generic-restart") genericRestartStage();
 	else if (mode == "generic-collision") genericCollisionStage();
 	else if (mode == "generic-collision-restart") genericCollisionRestartStage();
+	else if (mode == "priority-write") priorityWriteStage();
+	else if (mode == "priority-restart") priorityRestartStage();
+	else if (mode == "priority-gone") priorityGoneStage();
+	else if (mode == "priority-import") priorityImportStage();
 	else if (mode == "generic-saveas") genericSaveAsStage();
 	else if (mode == "generic-saveas-restart") genericSaveAsRestartStage();
 	else if (mode == "drift-write") driftWriteStage();

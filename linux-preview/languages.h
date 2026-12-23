@@ -233,23 +233,25 @@ inline int currentMenuCommand(const QString &name)
 
 inline int fromSessionName(const QString &name)
 {
-	// Priority of the original menu walk, then the port's compatibility
-	// additions strictly after it: (1) the generic caption of the running
-	// localization denotes no restorable language (NppIO.cpp:2586 — the
-	// unnamed definition is dialog state); (2) the captions of the CURRENT
-	// menu win every comparison, so a user language colliding with one of
-	// them is shadowed by the built-in exactly like in the original;
-	// (3) only when no current caption matches does an exactly cased named
-	// user language resolve — localization-independent by construction;
-	// (4) the cross-localization fallback table is mere compatibility for
+	// 255987b08 of the original: the user-language loop of getLangFromMenuName
+	// moved BEFORE the built-in loop — an exactly cased named user language
+	// wins every comparison now, including the captions of the current menu
+	// and even the generic item, exactly like a UDL extension wins over a
+	// stock extension. The port's compatibility additions stay strictly after
+	// the original walk: (1) the generic caption of the running localization
+	// denotes no restorable language (NppIO.cpp:2586 — the unnamed definition
+	// is dialog state) whenever no user language literally carries it;
+	// (2) the captions of the CURRENT menu decide between built-ins;
+	// (3) the cross-localization fallback table is mere compatibility for
 	// sessions written under another interface language and must never
-	// hijack a named user language that is still present.
+	// hijack a named user language that is still present. Case sensitivity
+	// follows lstrcmp of the original at every step.
+	if (const int udl = NppUdl::Store::instance().commandForName(name, Qt::CaseSensitive))
+		return udl;
 	if (name == NppUiLanguage::commandCaption(IDM_LANG_USER))
 		return IDM_LANG_TEXT;
 	if (const int current = currentMenuCommand(name))
 		return current;
-	if (const int udl = NppUdl::Store::instance().commandForName(name, Qt::CaseSensitive))
-		return udl;
 	const auto utf8 = name.toUtf8();
 	for (const auto &entry : Detail::sessionNames)
 		if (utf8 == entry.pattern)
