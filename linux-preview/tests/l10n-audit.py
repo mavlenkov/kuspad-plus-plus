@@ -331,6 +331,33 @@ def audit():
             fail(f"english-identity mismatch in {language}: actual {actual} vs declared {sorted(declared)} — "
                  "a silent english fallback or a stale exception")
 
+    # Localized references to live menu commands inside port strings: the
+    # mnemonic-stripped caption the user actually sees in this language — or
+    # the real English command when the upstream XML of the language skips it,
+    # which is exactly what the runtime fallback would display. A paraphrased
+    # or foreign caption sends the user hunting for a menu entry that does not
+    # exist, so the reference must contain the caption verbatim.
+    command_references = {
+        "io.unrepresentable": "45010",
+        "run.validate-dirty": "49001",
+        "run.save-unvalidated": "49001",
+        "run.validate-bad": "49001",
+    }
+    for language in sorted(port_only):
+        gen = generated.get(language)
+        en_gen_local = generated.get("english")
+        for key, command in sorted(command_references.items()):
+            bare = "port/" + key
+            if bare not in port_only[language]:
+                fail(f"{language} supplement lost {bare} — key parity should have caught this")
+            caption = gen.get(f"menu/Commands/{command}") or en_gen_local.get(f"menu/Commands/{command}")
+            if not caption:
+                fail(f"menu/Commands/{command} missing even in english — the reference target does not exist")
+            caption = caption.replace("&&", "\x00").replace("&", "").replace("\x00", "&")
+            if caption not in port_only[language][bare]:
+                fail(f"{language} {key} does not name the actual caption of command {command} "
+                     f"({caption!r}) — a localized reference drifted from the menu")
+
     refs, unresolved_dialog = referenced_keys()
     missing_port_refs = sorted(k for k in refs["port"] if "port/" + k not in en_port_only)
     if missing_port_refs:
@@ -412,6 +439,17 @@ def audit():
         for key in kept:
             if key not in gen and key not in en_port_only:
                 fail(f"valid translation dropped by mistake: {name}:{key}")
+        # Values, not only presence: every upstream key surviving in the final
+        # artifact must carry exactly the XML-derived text of this language as
+        # the branding layer rewrites it — a foreign or stale value behind a
+        # present key is the same class of defect as a missing key.
+        branded = uild.apply_brand(name, xml)
+        for key, value in xml.items():
+            if key in drops or not value:
+                continue
+            if key in gen and gen[key] != branded.get(key):
+                fail(f"generated {name}:{key} carries a foreign value: {gen[key][:60]!r} "
+                     f"instead of the XML-derived {str(branded.get(key))[:60]!r}")
         # Candidate estimate of keys this language's final catalog cannot serve:
         # the intersection of the precomputed candidate set with the keys absent
         # from the generated catalog. See the report for the channels and their
@@ -544,11 +582,17 @@ def report(data):
         if not pt["fills"] and not pt["dormant"]:
             out.append("Passthrough-заполнений нет — upstream XML языка обслуживает все проверенные ключи сам.\n")
     out.append("")
+    fill_facts = []
+    for name in sorted(data["supplements"]):
+        pt = data["passthrough"].get(name, {"fills": []})
+        for key in pt["fills"]:
+            fill_facts.append(f"{name}: `{key}`")
     out.append("Замечания по русскому каталогу: `dialog/Preference/Scintillas/6280` — реально используемая строка порта: чекбокс "
                "`wordWrapByDefault` страницы Editing настроек читает её через `dialog(\"Preference/Scintillas\", id)` с вычисляемым id; "
                "с upstream b8038606a русское значение приходит из самого nativeLang russian.xml, а заполнение supplement'а снято как "
-               "ставшее тенью. Заполнения RU (NetworkPathWarning/6 и две misc/-подсказки) и единственное заполнение UK "
-               "(replace-and-stop-tip) — запасные строки неперенесённых upstream-веток: живых читателей в порте у них сегодня нет. "
+               "ставшее тенью. Фактические заполнения supplement'ов этого дерева ("
+               + ("; ".join(fill_facts) if fill_facts else "ни одного")
+               + ") — запасные строки неперенесённых upstream-веток: живых читателей в порте у них сегодня нет. "
                "Прочие кандидаты требуют поведенческой проверки, оценка сама по себе не доказательство.\n")
     out.append("## Причины расхождений\n")
     out.append("1. **Неполнота upstream-переводов** — подавляющее большинство расхождений: XML языка не содержит части строк "

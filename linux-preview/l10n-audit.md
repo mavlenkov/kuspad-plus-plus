@@ -150,7 +150,7 @@ Passthrough-заполнений нет — upstream XML языка обслуж
 Заполнение supplement'ом upstream-пробелов (не тени поверх существующего перевода): `misc/replace-and-stop-tip`.
 
 
-Замечания по русскому каталогу: `dialog/Preference/Scintillas/6280` — реально используемая строка порта: чекбокс `wordWrapByDefault` страницы Editing настроек читает её через `dialog("Preference/Scintillas", id)` с вычисляемым id; с upstream b8038606a русское значение приходит из самого nativeLang russian.xml, а заполнение supplement'а снято как ставшее тенью. Заполнения RU (NetworkPathWarning/6 и две misc/-подсказки) и единственное заполнение UK (replace-and-stop-tip) — запасные строки неперенесённых upstream-веток: живых читателей в порте у них сегодня нет. Прочие кандидаты требуют поведенческой проверки, оценка сама по себе не доказательство.
+Замечания по русскому каталогу: `dialog/Preference/Scintillas/6280` — реально используемая строка порта: чекбокс `wordWrapByDefault` страницы Editing настроек читает её через `dialog("Preference/Scintillas", id)` с вычисляемым id; с upstream b8038606a русское значение приходит из самого nativeLang russian.xml, а заполнение supplement'а снято как ставшее тенью. Фактические заполнения supplement'ов этого дерева (russian: `dialog/NetworkPathWarning/6`; russian: `misc/networkpathwarning-serverwhitelist-tip`; russian: `misc/replace-and-stop-tip`; ukrainian: `misc/replace-and-stop-tip`) — запасные строки неперенесённых upstream-веток: живых читателей в порте у них сегодня нет. Прочие кандидаты требуют поведенческой проверки, оценка сама по себе не доказательство.
 
 ## Причины расхождений
 
