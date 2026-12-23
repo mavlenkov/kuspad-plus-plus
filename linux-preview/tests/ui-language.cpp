@@ -756,6 +756,7 @@ void verify(QMainWindow &window, const Labels &labels)
 		auto *styleTable = stage90->udl->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"));
 		check(styleTable && styleTable->horizontalHeaderItem(0)->text() == QStringLiteral("Vordergrundfarbe:"), "style table header in the startup language");
 		check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlStyler"))->text() == QStringLiteral("Stil …"), "styler button in the startup language");
+		check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlStylerKeyword1"))->text() == QStringLiteral("Stil …"), "group styler button in the startup language");
 	}
 
 	if (integrity)
@@ -851,6 +852,7 @@ void verify(QMainWindow &window, const Labels &labels)
 			check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlCaseIgnored"))->text() == QLatin1String("Ignore case"), "case checkbox retranslated live");
 			check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlDock"))->text() == QLatin1String("Undock"), "docked caption retranslated live");
 			check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlStyler"))->text() == QLatin1String("Styler"), "styler button retranslated live");
+			check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlStylerKeyword1"))->text() == QLatin1String("Styler"), "group styler button retranslated live");
 			bool firstGroupEn = false;
 			for (auto *group : stage90->udl->findChildren<QGroupBox *>())
 				firstGroupEn |= group->title() == QLatin1String("1st Group");
@@ -1225,6 +1227,7 @@ void verify(QMainWindow &window, const Labels &labels)
 					check(stage90->udl->findChild<QCheckBox *>(QStringLiteral("udlFoldCompact"))->text() == QStringLiteral("Компакт. свёрт. (пустые линии тоже)"), "hidden fold checkbox retranslated");
 					check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlDock"))->text() == QStringLiteral("Открепить"), "hidden docked caption retranslated");
 					check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlStyler"))->text() == QStringLiteral("Настроить"), "hidden styler button retranslated");
+					check(stage90->udl->findChild<QPushButton *>(QStringLiteral("udlStylerKeyword1"))->text() == QStringLiteral("Стиль"), "hidden group styler button retranslated");
 					bool firstGroupRu = false, operatorsRu = false;
 					for (auto *group : stage90->udl->findChildren<QGroupBox *>())
 					{

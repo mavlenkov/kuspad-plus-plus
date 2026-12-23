@@ -810,25 +810,57 @@ private:
 		return scroll;
 	}
 
+	// One factory for every per-group Styler button of the original. The
+	// original places a "Styler" pushbutton inside each style-owning group of
+	// the four tabs (UserDefineDialog.rc: IDC_DEFAULT_STYLER, the folder,
+	// keyword, comment/number, operator and delimiter buttons) opening the
+	// shared Styler dialog for exactly the style of that group; the captions
+	// come from the group section of the catalog, never a hardcoded string.
+	// The section argument is the short catalog section ("Folder" and friends)
+	// exactly like the surrounding builders: sectionLabel prepends UserDefine/
+	// for the lookup while track() registers the full path for retranslate().
+	QPushButton *stylerButton(QWidget *parent, const char *section, int labelId, int styleId, const QString &objectName)
+	{
+		auto *button = new QPushButton(sectionLabel(section, labelId), parent);
+		button->setObjectName(objectName);
+		track(button, (QStringLiteral("UserDefine/") + QLatin1String(section)).toLatin1(), labelId);
+		connect(button, &QPushButton::clicked, this, [this, styleId] {
+			_styleSelect->setCurrentIndex(styleId);
+			editStyle(styleId);
+		});
+		return button;
+	}
+
 	void buildFolderTab()
 	{
 		auto *page = new QWidget(this);
 		auto *grid = new QGridLayout(page);
+		// The Default-style group of the original (UserDefineDialog.rc
+		// IDC_DEFAULT_DESCGROUP_STATIC) owns nothing but its Styler button.
+		auto *defaults = new QGroupBox(sectionLabel("Folder", 21101), page);
+		track(defaults, "UserDefine/Folder", 21101);
+		auto *defaultForm = new QFormLayout(defaults);
+		defaultForm->addRow(stylerButton(defaults, "Folder", 21102, SCE_USER_STYLE_DEFAULT, QStringLiteral("udlStylerDefault")));
+		grid->addWidget(defaults, 0, 0, 1, 3);
 		_foldCompact = new QCheckBox(sectionLabel("Folder", 21106), page);
 		_foldCompact->setObjectName(QStringLiteral("udlFoldCompact"));
 		track(_foldCompact, "UserDefine/Folder", 21106);
-		grid->addWidget(_foldCompact, 0, 0, 1, 3);
+		grid->addWidget(_foldCompact, 1, 0, 1, 3);
 		connect(_foldCompact, &QCheckBox::toggled, this, [this] { edited(); });
-		const struct { const char *section; int group; int keyword; int row; } specs[] = {
-			{"Folder", 21220, SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN, 1},
-			{"Folder", 21320, SCE_USER_KWLIST_FOLDERS_IN_CODE2_OPEN, 2},
-			{"Folder", 21420, SCE_USER_KWLIST_FOLDERS_IN_COMMENT_OPEN, 3}
+		const struct { const char *section; int group; int keyword; int row; int styleId; const char *object; } specs[] = {
+			{"Folder", 21220, SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN, 2, SCE_USER_STYLE_FOLDER_IN_CODE1, "udlStylerFolderCode1"},
+			{"Folder", 21320, SCE_USER_KWLIST_FOLDERS_IN_CODE2_OPEN, 3, SCE_USER_STYLE_FOLDER_IN_CODE2, "udlStylerFolderCode2"},
+			{"Folder", 21420, SCE_USER_KWLIST_FOLDERS_IN_COMMENT_OPEN, 4, SCE_USER_STYLE_FOLDER_IN_COMMENT, "udlStylerFolderComment"}
 		};
 		for (const auto &spec : specs)
 		{
 			auto *group = new QGroupBox(sectionLabel(spec.section, spec.group), page);
 			track(group, "UserDefine/Folder", spec.group);
 			auto *form = new QFormLayout(group);
+			// The original puts the Styler button at the top of its group,
+			// ahead of the open/middle/close fields (21227/21327/21427 are
+			// group-base + 7 in the catalog).
+			form->addRow(stylerButton(group, "Folder", spec.group + 7, spec.styleId, QString::fromLatin1(spec.object)));
 			addRow(form, spec.section, spec.group + 4, spec.keyword);
 			addRow(form, spec.section, spec.group + 5, spec.keyword + 1);
 			addRow(form, spec.section, spec.group + 6, spec.keyword + 2);
@@ -859,6 +891,10 @@ private:
 			connect(prefix, &QCheckBox::toggled, this, [this] { edited(); });
 			_prefix[i] = prefix;
 			form->addRow(prefix);
+			// Catalog ids of the original: keyword-group Styler is group base + 21
+			// (22122 .. 22622), one per keyword style KEYWORD1..KEYWORD8.
+			form->addRow(stylerButton(group, "Keywords", groupIds[i] + 21, SCE_USER_STYLE_KEYWORD1 + i,
+				QStringLiteral("udlStylerKeyword%1").arg(i + 1)));
 			grid->addWidget(group, i / 2, i % 2);
 		}
 		_tabs->addTab(scrollable(page), NppUiLanguage::attribute("UserDefine/Keywords", "title", QStringLiteral("Keywords Lists")));
@@ -911,12 +947,14 @@ private:
 		addPart(_commentParts, 0, QStringLiteral("udlCommentLineOpen"), line, lineForm, 23323);
 		addPart(_commentParts, 1, QStringLiteral("udlCommentLineContinue"), line, lineForm, 23324);
 		addPart(_commentParts, 2, QStringLiteral("udlCommentLineClose"), line, lineForm, 23325);
+		lineForm->addRow(stylerButton(line, "Comment", 23326, SCE_USER_STYLE_COMMENTLINE, QStringLiteral("udlStylerCommentLine")));
 		grid->addWidget(line, 1, 0);
 		auto *block = new QGroupBox(sectionLabel("Comment", 23101), page);
 		track(block, "UserDefine/Comment", 23101);
 		auto *blockForm = new QFormLayout(block);
 		addPart(_commentParts, 3, QStringLiteral("udlCommentOpen"), block, blockForm, 23122);
 		addPart(_commentParts, 4, QStringLiteral("udlCommentClose"), block, blockForm, 23123);
+		blockForm->addRow(stylerButton(block, "Comment", 23124, SCE_USER_STYLE_COMMENT, QStringLiteral("udlStylerComment")));
 		grid->addWidget(block, 1, 1);
 
 		auto *numbers = new QGroupBox(sectionLabel("Comment", 23201), page);
@@ -947,6 +985,7 @@ private:
 			connect(radio, &QRadioButton::toggled, this, [this] { edited(); });
 		}
 		numberForm->addRow(decimal);
+		numberForm->addRow(stylerButton(numbers, "Comment", 23220, SCE_USER_STYLE_NUMBER, QStringLiteral("udlStylerNumber")));
 		grid->addWidget(numbers, 2, 0, 1, 2);
 
 		_rawComments = uncappedLineEdit(this);
@@ -970,6 +1009,7 @@ private:
 		auto *operatorForm = new QFormLayout(operators);
 		addRow(operatorForm, "Operator", 24116, SCE_USER_KWLIST_OPERATORS1);
 		addRow(operatorForm, "Operator", 24117, SCE_USER_KWLIST_OPERATORS2);
+		operatorForm->addRow(stylerButton(operators, "Operator", 24113, SCE_USER_STYLE_OPERATOR, QStringLiteral("udlStylerOperator")));
 		grid->addWidget(operators, 0, 0, 1, 2);
 		_delimiterParts.resize(24);
 		static const int base[8] = {24201, 24301, 24401, 24451, 24501, 24551, 24601, 24651};
@@ -994,6 +1034,10 @@ private:
 			make(0, QStringLiteral("Open"), labelBase);
 			make(1, QStringLiteral("Escape"), labelBase + 1);
 			make(2, QStringLiteral("Close"), labelBase + 2);
+			// Delimiter Styler is group base + 22 in the catalog (24223 .. 24673),
+			// matching SCE_USER_STYLE_DELIMITER1..8 of the original handlers.
+			form->addRow(stylerButton(group, "Operator", base[i] + 22, SCE_USER_STYLE_DELIMITER1 + i,
+				QStringLiteral("udlStylerDelimiter%1").arg(i + 1)));
 			grid->addWidget(group, 1 + i / 2, i % 2);
 		}
 		_rawDelimiters = uncappedLineEdit(this);
@@ -1756,6 +1800,12 @@ private:
 			{QStringLiteral("Operator1"), 25026}, {QStringLiteral("Operator2"), 25027}, {QStringLiteral("Numbers"), 25028}
 		};
 		const int nesting = itemText(row, 4).toInt();
+		// The original enables the nesting checkboxes only for the styles whose
+		// StylerDlg was opened with the default mask -1: COMMENT, COMMENTLINE
+		// and DELIMITER1..8 (UserDefineDialog.cpp — every other IDC_*_STYLER
+		// passes SCE_USER_MASK_NESTING_NONE, greying them out).
+		const bool nestingEnabled = row == SCE_USER_STYLE_COMMENT || row == SCE_USER_STYLE_COMMENTLINE
+			|| (row >= SCE_USER_STYLE_DELIMITER1 && row <= SCE_USER_STYLE_DELIMITER8);
 		QVector<QPair<QCheckBox *, int>> checks;
 		for (int i = 0; i < names.size(); ++i)
 		{
@@ -1766,6 +1816,7 @@ private:
 			auto *check = new QCheckBox(sectionLabel("StylerDialog", labelIds.value(names[i])), nestingGroup);
 			check->setObjectName(QStringLiteral("udlNesting") + names[i]);
 			check->setChecked(nesting & mask);
+			check->setEnabled(nestingEnabled);
 			nestingGrid->addWidget(check, i / 3, i % 3);
 			checks.append({check, mask});
 		}
