@@ -2373,6 +2373,16 @@ PYRETAIN
         cp "$case_dir/retainxml/zetaCase.xml" "$scfg/kuspad-plus-plus/userDefineLangs/zetaCase.xml"
         timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$scfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=indexed \
             "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
+        # Stage-108a colour probe: a standalone process with minimal state —
+        # the indexed rounds accumulate enough panel instances that sharing
+        # one more round with them is pointer-unsafe; the coverage is the
+        # strict manual hex validation of both fields, the lenient strtol XML
+        # reading and the empty-attribute black/inheritance distinction.
+        cfcfg="$case_dir/colourfixcfg-$run"
+        mkdir -p "$cfcfg"
+        cp -a "$case_dir/udlcfg/kuspad-plus-plus" "$cfcfg/"
+        timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$cfcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=colourfix \
+            "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
     done
     # The complete public editor workflow is driven only through the modeless
     # panel buttons, modal name/export/import dialogs and the Language menu. The

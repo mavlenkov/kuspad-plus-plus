@@ -963,12 +963,19 @@ void clickClose(QWidget *dialog)
 {
 	auto *close = dialog->findChild<QPushButton *>(QStringLiteral("udlClose"));
 	need(close, "close button missing");
-	QTimer::singleShot(0, [] {
+	// A repeating answerer, not a one-shot: when the commit path crosses an
+	// event-processing boundary before the refusal box opens, a single-shot
+	// zero timer is already spent and the modal deadlocks the run. The poll
+	// keeps watching for the whole close operation instead.
+	QTimer poll;
+	QObject::connect(&poll, &QTimer::timeout, [] {
 		if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
 			box->accept();
 	});
+	poll.start(5);
 	close->click();
 	settle(160);
+	poll.stop();
 }
 
 void clickCloseKeepAfterRefusal(QWidget *dialog, QString *title = nullptr, QString *text = nullptr, QString *keepText = nullptr, QString *discardText = nullptr)
@@ -4657,8 +4664,12 @@ void indexedStage()
 		selectUdl(dialog, QStringLiteral("ColourCase"));
 		auto openStyler31 = [&](const char *buttonName, const std::function<void(QDialog *)> &body) {
 			// keywords live on the Keywords tab, delimiters on the last one —
-			// same tab wiring as the round-29 bindings.
-			tabsPanel->setCurrentIndex(QString::fromLatin1(buttonName).contains(QStringLiteral("Keyword")) ? 1 : 3);
+			// same tab wiring as the round-29 bindings. The widget is looked up
+			// on the LIVE dialog every time — a pointer captured from an earlier
+			// panel instance is use-after-free.
+			auto *tabs31 = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+			need(tabs31, "round 31 panel tabs missing");
+			tabs31->setCurrentIndex(QString::fromLatin1(buttonName).contains(QStringLiteral("Keyword")) ? 1 : 3);
 			settle();
 			bool ran = false;
 			QTimer::singleShot(0, [&] {
@@ -4859,7 +4870,290 @@ void indexedStage()
 		std::puts("PASS UDL indexed: colour swatches pick/repaint/refuse exactly, transparency greys, foreign colours verbatim");
 	}
 
+
 	QFile::remove(importSource);
+	finish(editor);
+}
+
+// Stage-108a colour probe — a standalone process with minimal state. The
+// strict manual hex validation (exactly six ASCII hex digits after trim, or
+// explicit clearing for inheritance — 0x1234/+12345 never slip through in
+// either field), the lenient full-strtol XML reading of the original
+// (trailing garbage invalidates, extended valid values take the low RGB),
+// the fgColor="" black vs missing-attribute inheritance distinction and the
+// undo rescue back to the loaded bytes — all verified byte-exact through
+// unrelated writes, export and reload. Runs in its own process because the
+// indexed probe accumulated enough state to make dialog pointer reuse
+// unsafe across rounds.
+void colourfixStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	auto &store = NppUdl::Store::instance();
+	const auto *anchor = store.byName(QStringLiteral("regexGlobalTest"));
+	need(anchor, "colourfix anchor language missing");
+	const QString udlDir = QFileInfo(anchor->sourcePath).absolutePath();
+	const QByteArray docBefore = bytes(*editor);
+	need(!editor->send(SCI_GETMODIFY), "document dirty before the colourfix test");
+	const auto writeFileBytesE = [](const QString &path, const QByteArray &bytes) {
+		QFile file(path);
+		need(file.open(QIODevice::WriteOnly), "colourfix external write failed");
+		file.write(bytes);
+		file.close();
+	};
+
+		need(NppUdl::colour(QStringLiteral("112233zz")) == -1, "trailing-garbage colour truncated instead of invalidated");
+		need(NppUdl::colour(QString()) == 0, "empty colour string must parse as black like the original strVal");
+		need(NppUdl::colour(QStringLiteral("FF0000")) == 0x0000FF, "plain colour parse wrong");
+		need(NppUdl::colour(QStringLiteral("11223344")) == int(0x11443322), "extended colour must take the low RGB with the high byte preserved");
+		const QString cfPath = udlDir + QStringLiteral("/colourfix.xml");
+		writeFileBytesE(cfPath, QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
+			"<NotepadPlus><UserLang name=\"ColourFix\" ext=\"cfx\" udlVersion=\"2.1\">"
+			"<Settings><Global caseIgnored=\"no\" /></Settings>"
+			"<KeywordLists><Keywords name=\"Keywords1\">cfkw</Keywords></KeywordLists>"
+			"<Styles>"
+			"<WordsStyle name=\"DEFAULT\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" />"
+			"<WordsStyle name=\"DELIMITERS1\" fgColor=\"112233zz\" bgColor=\"FFFFFF\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
+			"<WordsStyle name=\"DELIMITERS2\" bgColor=\"\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
+			"<WordsStyle name=\"DELIMITERS3\" fgColor=\"\" bgColor=\"FFFFFF\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
+			"<WordsStyle name=\"DELIMITERS4\" fgColor=\"11223344\" bgColor=\"FFFFFF\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
+			"<WordsStyle name=\"KEYWORDS1\" fgColor=\"aa00bb\" bgColor=\"DDDDDD\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
+			"</Styles></UserLang></NotepadPlus>\n"));
+		store.reload();
+		const auto *cf = store.byName(QStringLiteral("ColourFix"));
+		need(cf, "round 32 fixture not loaded");
+		need(cf->styles[SCE_USER_STYLE_DELIMITER3].foreground == 0 && !cf->styles[SCE_USER_STYLE_DELIMITER3].foregroundRaw.isNull()
+			&& cf->styles[SCE_USER_STYLE_DELIMITER3].foregroundRaw.isEmpty(),
+			"fgColor=\"\" must load as black with the empty verbatim carrier");
+		need(cf->styles[SCE_USER_STYLE_DELIMITER2].foreground < 0 && cf->styles[SCE_USER_STYLE_DELIMITER2].foregroundRaw.isNull(),
+			"missing fgColor must load as plain inheritance");
+		need(cf->styles[SCE_USER_STYLE_DELIMITER2].background == 0 && !cf->styles[SCE_USER_STYLE_DELIMITER2].backgroundRaw.isNull()
+			&& cf->styles[SCE_USER_STYLE_DELIMITER2].backgroundRaw.isEmpty(),
+			"bgColor=\"\" must load as black with the empty verbatim carrier");
+		need(cf->styles[SCE_USER_STYLE_DELIMITER4].foreground == int(0x11443322) && cf->styles[SCE_USER_STYLE_DELIMITER4].foregroundRaw == QStringLiteral("11223344"),
+			"extended foreign colour did not load its low RGB with the verbatim carrier");
+		need(cf->styles[SCE_USER_STYLE_KEYWORD1].foreground == NppUdl::colour(QStringLiteral("aa00bb")) && cf->styles[SCE_USER_STYLE_KEYWORD1].foregroundRaw == QStringLiteral("aa00bb"),
+			"lowercase foreign colour lost its verbatim carrier");
+
+		// 1) Strict validation of the exact reported bypasses: 0x1234 and
+		// +12345 refuse the OK in both fields; lowercase valid hex passes.
+		auto *dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("ColourFix"));
+		auto openStyler32 = [&](const char *buttonName, const std::function<void(QDialog *)> &body) {
+			// The tab widget is looked up on the LIVE dialog every time — a pointer
+			// captured from an earlier panel instance is use-after-free.
+			auto *tabs32 = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+			need(tabs32, "round 32 panel tabs missing");
+			tabs32->setCurrentIndex(QString::fromLatin1(buttonName).contains(QStringLiteral("Keyword")) ? 1 : 3);
+			settle();
+			bool ran = false;
+			QTimer poll;
+			QObject::connect(&poll, &QTimer::timeout, [&] {
+				if (ran)
+					return;
+				auto *styler = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+				if (styler && styler->objectName() == QStringLiteral("udlStylerDialog"))
+				{
+					ran = true;
+					poll.stop();
+					body(styler);
+				}
+			});
+			poll.start(10);
+			auto *stylerButton = udlButton(dialog, buttonName);
+			stylerButton->click();
+			settle(100);
+			if (!ran)
+			{
+				// final grace pass: modal may have appeared without the poll firing
+				QApplication::processEvents();
+				poll.stop();
+				auto *styler = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+				if (styler && styler->objectName() == QStringLiteral("udlStylerDialog"))
+				{
+					ran = true;
+					body(styler);
+				}
+			}
+			need(ran, (QByteArray("round 32 styler did not open for: ") + buttonName).constData());
+		};
+		const QByteArray xmlBefore32 = fileBytes(cfPath);
+		for (const char *bypass : {"0x1234", "+12345"})
+			for (const char *field : {"udlStyleFgColor", "udlStyleBgColor"})
+		{
+			openStyler32("udlStylerKeyword1", [&, field](QDialog *styler) {
+				auto *hex = styler->findChild<QLineEdit *>(QString::fromLatin1(field));
+				auto *buttons = styler->findChild<QDialogButtonBox *>();
+				need(hex && buttons, "round 32 controls missing");
+				QTest::keyClick(hex, Qt::Key_A, Qt::ControlModifier);
+				QTest::keyClicks(hex, QString::fromLatin1(bypass));
+				bool warningSeen = false;
+				QTimer guard;
+				QObject::connect(&guard, &QTimer::timeout, [&] {
+					auto *warn = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+					if (warn)
+					{
+						warningSeen = true;
+						guard.stop();
+						warn->accept();
+					}
+				});
+				guard.start(5);
+				buttons->button(QDialogButtonBox::Ok)->click();
+				settle(100);
+				guard.stop();
+				need(warningSeen, (QByteArray("strict validation leaked: ") + bypass + " in " + field).constData());
+				styler->reject();
+			});
+			settle();
+		}
+		need(fileBytes(cfPath) == xmlBefore32, "refused bypass attempts still wrote into the XML");
+
+		// 2) Undo back to the loaded bytes restores everything: type into the
+		// foreign lowercase field, Ctrl+Z back — the OK writes nothing and the
+		// lowercase keeps its case; same undo rescue for unparseable foreign.
+		openStyler32("udlStylerKeyword1", [&](QDialog *styler) {
+			auto *hex = styler->findChild<QLineEdit *>(QStringLiteral("udlStyleFgColor"));
+			need(hex && hex->text() == QStringLiteral("aa00bb"), "lowercase foreign not displayed verbatim");
+			QTest::keyClick(hex, Qt::Key_A, Qt::ControlModifier);
+			QTest::keyClicks(hex, QStringLiteral("FFFFFF"));
+			need(hex->text() == QStringLiteral("FFFFFF"), "typing did not replace the foreign lowercase");
+			QTest::keyClick(hex, Qt::Key_Z, Qt::ControlModifier);
+			need(hex->text() == QStringLiteral("aa00bb"), "Ctrl+Z did not restore the loaded foreign bytes");
+			// The OK is exercised through the real button — a direct accept()
+			// would bypass the validation gate entirely. An undo-restored
+			// foreign value must pass without any warning exactly like an
+			// untouched one does.
+			auto *buttons2 = styler->findChild<QDialogButtonBox *>();
+			need(buttons2, "round 32 part2 buttons missing");
+			bool warningSeen2 = false;
+			QTimer guard2;
+			QObject::connect(&guard2, &QTimer::timeout, [&] {
+				if (auto *warn = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+				{
+					warningSeen2 = true;
+					warn->accept();
+				}
+			});
+			guard2.start(5);
+			buttons2->button(QDialogButtonBox::Ok)->click();
+			settle(100);
+			guard2.stop();
+			need(!warningSeen2, "undo-restored lowercase blocked the real OK with a warning");
+		});
+		settle();
+		clickClose(dialog);
+		need(fileBytes(cfPath) == xmlBefore32, "undo-restored lowercase flipped case or wrote at all");
+
+		// 3) Undo rescue of the validation too: type garbage over the
+		// unparseable foreign value, undo back — the OK passes and nothing is
+		// written, exactly like the data was never touched.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("ColourFix"));
+		openStyler32("udlStylerDelimiter1", [&](QDialog *styler) {
+			auto *hex = styler->findChild<QLineEdit *>(QStringLiteral("udlStyleFgColor"));
+			auto *buttons = styler->findChild<QDialogButtonBox *>();
+			need(hex && buttons && hex->text() == QStringLiteral("112233zz"), "unparseable foreign not displayed verbatim");
+			auto *swatch = styler->findChild<QPushButton *>(QStringLiteral("udlStyleFgSwatch"));
+			need(swatch && !swatch->styleSheet().contains(QStringLiteral("background")), "unparseable foreign must not paint a truncated substitute");
+			QTest::keyClick(hex, Qt::Key_A, Qt::ControlModifier);
+			QTest::keyClicks(hex, QStringLiteral("red"));
+			QTest::keyClick(hex, Qt::Key_Z, Qt::ControlModifier);
+			need(hex->text() == QStringLiteral("112233zz"), "Ctrl+Z did not restore the unparseable foreign bytes");
+			bool warningSeen = false;
+			QTimer guard;
+			QObject::connect(&guard, &QTimer::timeout, [&] {
+				auto *warn = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+				if (warn)
+				{
+					warningSeen = true;
+					warn->accept();
+				}
+			});
+			guard.start(5);
+			buttons->button(QDialogButtonBox::Ok)->click();
+			settle(100);
+			guard.stop();
+			need(!warningSeen, "undo-restored foreign value still blocked the OK");
+		});
+		settle();
+		clickClose(dialog);
+		need(fileBytes(cfPath) == xmlBefore32, "undo-restored unparseable foreign wrote into the XML");
+
+		// 4) An unrelated picker commit: every foreign colour state survives
+		// byte-exact — the empty attribute stays empty, the absent attribute
+		// stays absent, garbage and extended values verbatim.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("ColourFix"));
+		openStyler32("udlStylerKeyword1", [&](QDialog *styler) {
+			auto *swatch = styler->findChild<QPushButton *>(QStringLiteral("udlStyleBgSwatch"));
+			need(swatch, "round 32 bg swatch missing");
+			bool pickerSeen = false;
+			QTimer guard4;
+			QObject::connect(&guard4, &QTimer::timeout, [&] {
+				auto *picker = qobject_cast<QColorDialog *>(QApplication::activeModalWidget());
+				if (picker)
+				{
+					pickerSeen = true;
+					guard4.stop();
+					picker->setCurrentColor(QColor(QStringLiteral("#135790")));
+					picker->accept();
+				}
+			});
+			guard4.start(5);
+			swatch->click();
+			settle(100);
+			guard4.stop();
+			need(pickerSeen, "round 32 picker did not open");
+			auto *buttons4 = styler->findChild<QDialogButtonBox *>();
+			need(buttons4, "round 32 part4 buttons missing");
+			buttons4->button(QDialogButtonBox::Ok)->click();
+			settle(100);
+		});
+		settle();
+		clickClose(dialog);
+		QString written32 = QString::fromUtf8(fileBytes(cfPath));
+		need(written32.contains(QStringLiteral("bgColor=\"135790\"")), "picker commit missing from the XML");
+		need(written32.contains(QStringLiteral("fgColor=\"\"")), "fgColor=\"\" vanished through an unrelated write — black became inheritance");
+		need(written32.contains(QStringLiteral("bgColor=\"\"")), "bgColor=\"\" vanished through an unrelated write");
+		need(written32.contains(QStringLiteral("112233zz")), "unparseable foreign colour erased by an unrelated write");
+		need(written32.contains(QStringLiteral("11223344")), "extended foreign colour erased by an unrelated write");
+		need(written32.contains(QStringLiteral("aa00bb")), "lowercase foreign colour canonicalized by an unrelated write");
+		{
+			QDomDocument dom;
+			need(static_cast<bool>(dom.setContent(fileBytes(cfPath))), "round 32 XML unparseable after commit");
+			bool delimiters2HasFg = true;
+			for (auto el = dom.documentElement().firstChildElement(QStringLiteral("UserLang")).firstChildElement(QStringLiteral("Styles")).firstChildElement(QStringLiteral("WordsStyle"));
+				!el.isNull(); el = el.nextSiblingElement(QStringLiteral("WordsStyle")))
+				if (el.attribute(QStringLiteral("name")) == QStringLiteral("DELIMITERS2"))
+					delimiters2HasFg = el.hasAttribute(QStringLiteral("fgColor"));
+			need(!delimiters2HasFg, "absent fgColor gained a substitute through an unrelated write");
+		}
+		// reload truth: the distinction survives reading back — black stays
+		// black with the empty carrier, inheritance stays inheritance.
+		store.reload();
+		cf = store.byName(QStringLiteral("ColourFix"));
+		need(cf && cf->styles[SCE_USER_STYLE_DELIMITER3].foreground == 0 && cf->styles[SCE_USER_STYLE_DELIMITER3].foregroundRaw.isEmpty()
+			&& !cf->styles[SCE_USER_STYLE_DELIMITER3].foregroundRaw.isNull(), "fgColor=\"\" distinction lost through write+reload");
+		need(cf->styles[SCE_USER_STYLE_DELIMITER2].foreground < 0, "absent colour became black through write+reload");
+		need(cf->styles[SCE_USER_STYLE_KEYWORD1].background == NppUdl::colour(QStringLiteral("135790")), "picker commit did not survive the reload truth");
+		// export carries the same distinctions — both writers share the helper.
+		const int cfIndex = NppUdl::Store::instance().indexOfName(QStringLiteral("ColourFix"));
+		need(cfIndex >= 0, "ColourFix index missing for export");
+		const QString exportPath32 = udlDir + QStringLiteral("/colourfix-export.xml");
+		QString exportError;
+		need(NppUdl::Store::instance().exportDefinition(cfIndex, exportPath32, &exportError), qPrintable("round 32 export failed: " + exportError));
+		const QString exported32 = QString::fromUtf8(fileBytes(exportPath32));
+		need(exported32.contains(QStringLiteral("fgColor=\"\"")) && exported32.contains(QStringLiteral("112233zz")) && exported32.contains(QStringLiteral("aa00bb")),
+			"export lost the foreign colour distinctions");
+		QFile::remove(exportPath32);
+		need(bytes(*editor) == docBefore && !editor->send(SCI_GETMODIFY), "round 32 dirtied the document");
+		QFile::remove(cfPath);
+		store.reload();
+		need(!store.byName(QStringLiteral("ColourFix")), "round 32 restore failed");
+		std::puts("PASS UDL colourfix: strict manual hex, lenient XML parse, empty-attribute black vs inheritance verbatim, undo rescue");
+
 	finish(editor);
 }
 
@@ -4896,8 +5190,13 @@ void stage()
 	else if (mode == "merge") mergeStage();
 	else if (mode == "direct") directStage();
 	else if (mode == "indexed") indexedStage();
+	else if (mode == "colourfix") colourfixStage();
 	else lexerStage();
 }
-void schedule() { QTimer::singleShot(500, [] { stage(); }); }
+void schedule()
+{
+	setvbuf(stdout, nullptr, _IONBF, 0);
+	QTimer::singleShot(500, [] { stage(); });
+}
 }
 Q_COREAPP_STARTUP_FUNCTION(schedule)

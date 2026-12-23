@@ -1293,8 +1293,8 @@ private:
 		for (int row = 0; row < 24; ++row)
 		{
 			const auto &style = def.styles[row];
-			const QStringList values{!style.foregroundRaw.isEmpty() ? style.foregroundRaw : NppUdl::hexColour(style.foreground),
-				!style.backgroundRaw.isEmpty() ? style.backgroundRaw : NppUdl::hexColour(style.background),
+			const QStringList values{!style.foregroundRaw.isNull() ? style.foregroundRaw : NppUdl::hexColour(style.foreground),
+				!style.backgroundRaw.isNull() ? style.backgroundRaw : NppUdl::hexColour(style.background),
 				QString::number(style.fontStyle), style.fontSize ? QString::number(style.fontSize) : QString(), QString::number(style.nesting),
 				style.fontName, QString::number(style.colorStyle)};
 			for (int column = 0; column < values.size(); ++column)
@@ -1306,6 +1306,10 @@ private:
 					_styles->setItem(row, column, item);
 				}
 				item->setText(values[column]);
+				if (column == 0)
+					item->setData(foreignColourRole, style.foregroundRaw.isNull() ? QVariant() : QVariant(style.foregroundRaw));
+				if (column == 1)
+					item->setData(foreignColourRole, style.backgroundRaw.isNull() ? QVariant() : QVariant(style.backgroundRaw));
 			}
 		}
 		const bool named = index >= 0;
@@ -1360,12 +1364,35 @@ private:
 		{
 			auto &style = def.styles[row];
 			style.present = true;
-			style.foreground = NppUdl::colour(itemText(row, 0));
-			style.background = NppUdl::colour(itemText(row, 1));
-			const QString fgCanonical = style.foreground >= 0 ? NppUdl::hexColour(style.foreground) : QString();
-			const QString bgCanonical = style.background >= 0 ? NppUdl::hexColour(style.background) : QString();
-			style.foregroundRaw = !itemText(row, 0).isEmpty() && itemText(row, 0) != fgCanonical ? itemText(row, 0) : QString();
-			style.backgroundRaw = !itemText(row, 1).isEmpty() && itemText(row, 1) != bgCanonical ? itemText(row, 1) : QString();
+			// The empty cell is ambiguous on its own: foreign fgColor="" is
+			// black while a truly absent colour inherits. The presence marker
+			// stored with the cell at load time decides; a user edit rewrites
+			// the cell wholesale and drops the marker, so cleared-by-hand is
+			// always inheritance.
+			for (int colourColumn = 0; colourColumn < 2; ++colourColumn)
+			{
+				const QString text = itemText(row, colourColumn);
+				auto *cell = _styles->item(row, colourColumn);
+				const QVariant foreign = cell ? cell->data(foreignColourRole) : QVariant();
+				int &target = colourColumn == 0 ? style.foreground : style.background;
+				QString &raw = colourColumn == 0 ? style.foregroundRaw : style.backgroundRaw;
+				raw = QString();
+				if (text.isEmpty())
+				{
+					if (foreign.isValid())
+					{
+						target = 0;
+						raw = QStringLiteral("");
+					}
+					else
+						target = -1;
+					continue;
+				}
+				target = NppUdl::colour(text);
+				const QString canonical = target >= 0 ? NppUdl::hexColour(target) : QString();
+				if (text != canonical)
+					raw = text;
+			}
 			style.fontStyle = itemText(row, 2).toInt();
 			style.fontSize = itemText(row, 3).toInt();
 			style.nesting = itemText(row, 4).toInt();
@@ -1741,6 +1768,11 @@ private:
 		return masks.value(object);
 	}
 
+	// Qt::UserRole marker on the colour cells: valid QVariant (even an empty
+	// string) means the loaded foreign text was non-canonical — including the
+	// fgColor="" black — and the cell text is verbatim foreign data.
+	static constexpr int foreignColourRole = Qt::UserRole + 7;
+
 	void editStyle(int row)
 	{
 		if (row < 0 || row >= 24)
@@ -1800,13 +1832,24 @@ private:
 		// valid hex repaints the swatch, picking a colour writes the uppercase
 		// hex. An unparseable or empty value paints no swatch and is NEVER
 		// silently replaced by another colour.
-		auto colourFromHex = [](const QString &text) {
+		// Manual input is STRICT — exactly six ASCII hex digits after trim or
+		// explicit clearing for inheritance — even though reading the XML is
+		// the lenient strtol parse of the original: 0x1234 or +12345 must
+		// never slip through as if they were colours. One shared predicate
+		// drives both the swatch preview and the OK validation of both rows.
+		auto strictHexText = [](const QString &text) {
 			const QString trimmed = text.trimmed();
-			bool ok = false;
-			const unsigned value = trimmed.toUInt(&ok, 16);
-			if (!ok || trimmed.size() != 6)
+			if (trimmed.size() != 6)
+				return false;
+			for (const QChar c : trimmed)
+				if (!((c >= QLatin1Char('0') && c <= QLatin1Char('9')) || (c >= QLatin1Char('a') && c <= QLatin1Char('f')) || (c >= QLatin1Char('A') && c <= QLatin1Char('F'))))
+					return false;
+			return true;
+		};
+		auto colourFromHex = [strictHexText](const QString &text) {
+			if (!strictHexText(text))
 				return QColor();
-			return QColor::fromRgb(0xff000000u | value);
+			return QColor::fromRgb(0xff000000u | text.trimmed().toUInt(nullptr, 16));
 		};
 		auto paintSwatch = [](QPushButton *swatch, const QColor &colour) {
 			if (colour.isValid())
@@ -1814,8 +1857,7 @@ private:
 			else
 				swatch->setStyleSheet(QString());
 		};
-		bool fgTouched = false, bgTouched = false;
-		auto addColourRow = [&](int column, const QString &hexObject, const QString &swatchObject, int labelId, QLineEdit **hexOut, QPushButton **swatchOut, bool *touched) {
+		auto addColourRow = [&](int column, const QString &hexObject, const QString &swatchObject, int labelId, QLineEdit **hexOut, QPushButton **swatchOut) {
 			auto *hex = uncappedLineEdit(&dialog);
 			hex->setText(itemText(row, column));
 			hex->setObjectName(hexObject);
@@ -1827,17 +1869,11 @@ private:
 			connect(hex, &QLineEdit::textChanged, &dialog, [swatch, colourFromHex, paintSwatch](const QString &text) {
 				paintSwatch(swatch, colourFromHex(text));
 			});
-			// A plain line edit never rewrites itself — unlike the combos there
-			// is no autoselection hazard — so every textChanged IS a real edit
-			// (typed or picker-committed); only a never-changed field keeps
-			// the loaded bytes verbatim.
-			connect(hex, &QLineEdit::textChanged, &dialog, [touched] { *touched = true; });
-			connect(swatch, &QPushButton::clicked, &dialog, [hex, swatch, touched, colourFromHex] {
+			connect(swatch, &QPushButton::clicked, &dialog, [hex, swatch, colourFromHex] {
 				const QColor current = colourFromHex(hex->text());
 				const QColor chosen = QColorDialog::getColor(current.isValid() ? current : QColor(Qt::black), swatch);
 				if (!chosen.isValid())
 					return;
-				*touched = true;
 				hex->setText(QStringLiteral("%1").arg(chosen.rgb() & 0xffffff, 6, 16, QLatin1Char('0')).toUpper());
 			});
 			auto *rowLayout = new QHBoxLayout;
@@ -1847,10 +1883,12 @@ private:
 			*hexOut = hex;
 			*swatchOut = swatch;
 		};
+		const QString fgLoaded = itemText(row, 0);
+		const QString bgLoaded = itemText(row, 1);
 		QLineEdit *fg = nullptr, *bg = nullptr;
 		QPushButton *fgSwatch = nullptr, *bgSwatch = nullptr;
-		addColourRow(0, QStringLiteral("udlStyleFgColor"), QStringLiteral("udlStyleFgSwatch"), 25006, &fg, &fgSwatch, &fgTouched);
-		addColourRow(1, QStringLiteral("udlStyleBgColor"), QStringLiteral("udlStyleBgSwatch"), 25007, &bg, &bgSwatch, &bgTouched);
+		addColourRow(0, QStringLiteral("udlStyleFgColor"), QStringLiteral("udlStyleFgSwatch"), 25006, &fg, &fgSwatch);
+		addColourRow(1, QStringLiteral("udlStyleBgColor"), QStringLiteral("udlStyleBgSwatch"), 25007, &bg, &bgSwatch);
 		const QString fontStyleText = itemText(row, 2);
 		const int fontStyle = fontStyleText.toInt();
 		// STYLE_NOT_USED neutralization of the original (UserDefineDialog.cpp:1846):
@@ -1943,17 +1981,15 @@ private:
 			// is refused with an explanation and the dialog stays open. A
 			// foreign value the user never touched is not theirs — it passes
 			// through verbatim exactly like the font name does.
-			auto invalidUserHex = [](QLineEdit *hex, bool touched) {
-				if (!touched)
+			auto invalidUserHex = [strictHexText](QLineEdit *hex, const QString &loaded) {
+				if (hex->text() == loaded)
 					return false;
 				const QString trimmed = hex->text().trimmed();
 				if (trimmed.isEmpty())
 					return false;
-				bool ok = false;
-				trimmed.toUInt(&ok, 16);
-				return !ok || trimmed.size() != 6;
+				return !strictHexText(trimmed);
 			};
-			if (invalidUserHex(fg, fgTouched) || invalidUserHex(bg, bgTouched))
+			if (invalidUserHex(fg, fgLoaded) || invalidUserHex(bg, bgLoaded))
 			{
 				QMessageBox::warning(&dialog, NppUiLanguage::port("udl.invalid-color-title"), NppUiLanguage::port("udl.invalid-color-message"));
 				return;
@@ -1994,8 +2030,8 @@ private:
 		// Colours keep the loaded bytes unless the user actually edited or
 		// picked: lowercase or whitespace-significant foreign hex round-trips
 		// verbatim through OK-without-changes exactly like the font name.
-		QStringList values{fgTouched ? fg->text().trimmed().toUpper() : itemText(row, 0),
-			bgTouched ? bg->text().trimmed().toUpper() : itemText(row, 1), QString::number(styleBits),
+		QStringList values{fg->text() == fgLoaded ? fgLoaded : fg->text().trimmed().toUpper(),
+			bg->text() == bgLoaded ? bgLoaded : bg->text().trimmed().toUpper(), QString::number(styleBits),
 			fontSizeTouched ? fontSize->currentText() : fontSizeText,
 			QString::number(mask), fontNameTouched ? fontName->currentText() : fontNameText, QString::number(colourBits)};
 		if (!fontStyleTouched)
@@ -2014,6 +2050,10 @@ private:
 				_styles->setItem(row, column, item);
 			}
 			item->setText(values[column]);
+			// A user-rewritten colour cell is fresh canonical input — the
+			// foreign presence marker of the loaded bytes must not outlive it.
+			if (column == 0 || column == 1)
+				item->setData(foreignColourRole, QVariant());
 			anyChange = true;
 		}
 		if (anyChange)

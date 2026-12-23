@@ -134,6 +134,7 @@ inline bool sameStyle(const Style &a, const Style &b)
 	return a.foreground == b.foreground && a.background == b.background &&
 		a.fontStyle == b.fontStyle && a.fontSize == b.fontSize && a.colorStyle == b.colorStyle &&
 		a.nesting == b.nesting && a.fontName == b.fontName &&
+		a.foregroundRaw.isNull() == b.foregroundRaw.isNull() && a.backgroundRaw.isNull() == b.backgroundRaw.isNull() &&
 		a.foregroundRaw == b.foregroundRaw && a.backgroundRaw == b.backgroundRaw;
 }
 
@@ -168,13 +169,41 @@ inline bool yes(const QString &value) { return value.compare(QLatin1String("yes"
 
 inline int colour(const QString &hex)
 {
-	bool ok = false;
-	const unsigned value = hex.left(6).toUInt(&ok, 16);
-	if (!ok)
+	// strVal/hexStrVal of the original (Parameters.cpp:658-673): strtol in
+	// base 16 over the FULL string — leading whitespace skipped, an optional
+	// sign and 0x prefix accepted, any trailing byte invalidates the parse
+	// (a foreign "112233zz" must never collapse into "112233"), the empty
+	// string is 0. Valid extended values contribute their low RGB in Win32
+	// COLORREF order with the high byte OR-ed into the alpha region exactly
+	// like RGB()|(result & 0xFF000000) of Parameters.cpp:5496-5506.
+	if (hex.isEmpty())
+		return 0;
+	int pos = 0;
+	while (pos < hex.size() && hex[pos].isSpace())
+		++pos;
+	bool negative = false;
+	if (pos < hex.size() && (hex[pos] == QLatin1Char('+') || hex[pos] == QLatin1Char('-')))
+		negative = hex[pos++] == QLatin1Char('-');
+	if (pos + 1 < hex.size() && hex[pos] == QLatin1Char('0') && (hex[pos + 1] == QLatin1Char('x') || hex[pos + 1] == QLatin1Char('X')))
+		pos += 2;
+	quint32 value = 0;
+	int digits = 0;
+	for (; pos < hex.size(); ++pos)
+	{
+		const ushort c = hex[pos].unicode();
+		int digit = -1;
+		if (c >= '0' && c <= '9') digit = c - '0';
+		else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+		else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+		else break;
+		value = value * 16 + quint32(digit);
+		++digits;
+	}
+	if (!digits || pos != hex.size())
 		return -1;
-	// XML stores RRGGBB; Scintilla receives the Win32 COLORREF order used by
-	// the original StyleArray::addStyler conversion.
-	return int((value >> 16) | (value & 0xff00) | ((value & 0xff) << 16));
+	if (negative)
+		value = quint32(0) - value;
+	return int(((value >> 16) & 0xff) | (value & 0xff00) | ((value & 0xff) << 16) | (value & 0xff000000));
 }
 
 inline QString hexColour(int color)
@@ -184,13 +213,13 @@ inline QString hexColour(int color)
 
 inline void writeColourAttributes(QDomElement &item, const Style &input)
 {
-	if (!input.foregroundRaw.isEmpty())
+	if (!input.foregroundRaw.isNull())
 		item.setAttribute(QStringLiteral("fgColor"), input.foregroundRaw);
 	else if (input.foreground >= 0)
 		item.setAttribute(QStringLiteral("fgColor"), hexColour(input.foreground));
 	else
 		item.removeAttribute(QStringLiteral("fgColor"));
-	if (!input.backgroundRaw.isEmpty())
+	if (!input.backgroundRaw.isNull())
 		item.setAttribute(QStringLiteral("bgColor"), input.backgroundRaw);
 	else if (input.background >= 0)
 		item.setAttribute(QStringLiteral("bgColor"), hexColour(input.background));
@@ -267,19 +296,25 @@ inline bool readDefinition(const QDomElement &node, Definition &out, QString *er
 		if (style.present)
 			continue;
 		style.present = true;
+		// Presence IS the semantics (Parameters.cpp:5488-5506): the attribute
+		// only enters the parse when present, so a missing fgColor inherits
+		// while fgColor="" parses as the empty string — 0, black. The raw
+		// carrier (null vs non-null QString) keeps every non-canonical source
+		// text verbatim — unparseable garbage, lowercase/padded hex and the
+		// empty string alike — never substituted, never erased.
+		const bool hasFg = child.hasAttribute(QStringLiteral("fgColor"));
+		const bool hasBg = child.hasAttribute(QStringLiteral("bgColor"));
 		const QString fgAttr = child.attribute(QStringLiteral("fgColor"));
 		const QString bgAttr = child.attribute(QStringLiteral("bgColor"));
-		style.foreground = colour(fgAttr);
-		style.background = colour(bgAttr);
-		// The raw carrier is not only for unparseable garbage: a valid but
-		// non-canonical source text — lowercase hex, padding — is verbatim
-		// data of the foreign file too and round-trips byte-exact through
-		// unrelated writes exactly like the font name spacing does.
-		const QString fgCanonical = style.foreground >= 0 ? hexColour(style.foreground) : QString();
-		const QString bgCanonical = style.background >= 0 ? hexColour(style.background) : QString();
-		if (!fgAttr.isEmpty() && fgAttr != fgCanonical)
+		if (hasFg)
+			style.foreground = colour(fgAttr);
+		if (hasBg)
+			style.background = colour(bgAttr);
+		const QString fgCanonical = hasFg && style.foreground >= 0 ? hexColour(style.foreground) : QString();
+		const QString bgCanonical = hasBg && style.background >= 0 ? hexColour(style.background) : QString();
+		if (hasFg && fgAttr != fgCanonical)
 			style.foregroundRaw = fgAttr;
-		if (!bgAttr.isEmpty() && bgAttr != bgCanonical)
+		if (hasBg && bgAttr != bgCanonical)
 			style.backgroundRaw = bgAttr;
 		// intAttribute(..., STYLE_NOT_USED) of the original: a missing
 		// fontStyle is -1 and therefore never written into Scintilla at all —
