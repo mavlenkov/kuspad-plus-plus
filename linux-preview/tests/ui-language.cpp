@@ -55,6 +55,11 @@ constexpr Labels cases[] = {
 	{"english", "&File", "Replace", "Find in Projects", "Coun&t", "Count: 2 matches", "About Кусьпад++", "System language"},
 	{"french", "&Fichier", "Remplacer", "Rechercher dans les projets", "Compter", "Compter : 2 résultats", "À propos de Кусьпад++", "Langue du système"},
 	{"ukrainian", "Файл", "Замінити", "Знайти в проєктах", "Підрахунок", "Підрахунок: 2 збігів", "Про Кусьпад++", "Мова системи"},
+	{"spanish", "&Archivo", "Sustituir", "Buscar en proyectos", "Con&tar", "Encontradas 2 coincidencias", "Acerca de Кусьпад++", "Idioma del sistema"},
+	{"spanish_ar", "&Archivo", "Reemplazar", "Find in Projects", "Contar", "Count: 2 matches", "Acerca de Кусьпад++", "Idioma del sistema"},
+	{"portuguese", "&Ficheiro", "Substituir", "Localizar nos projetos", "Contar", "Total: 2 correspondências", "Acerca do Кусьпад++", "Idioma do sistema"},
+	{"brazilian_portuguese", "&Arquivo", "Substituir", "Localizar nos projetos", "Contar", "Total: 2 correspondências.", "Sobre o Кусьпад++", "Idioma do sistema"},
+	{"italian", "&File", "Sostituisci", "Cerca nei Progetti", "&Conta corrispondenze", "Conta: 2 corrispondenze trovate", "Informazioni su Кусьпад++", "Lingua del sistema"},
 	{"welsh", "&Ffeil", "Newid", "Find in Projects", "Cyfrif", "Count: 2 matches", "About Кусьпад++", "System language"},
 	{"arabic", "&ملف", "استبدال", "Find in Projects", "مجمو&ع", "المجموع: 2 تطابق.", "About Кусьпад++", "System language"}
 };
@@ -73,6 +78,11 @@ constexpr PreferenceLabels preferenceCases[] = {
 	{"english", "Preferences", "General"},
 	{"french", "Préférences", "Général"},
 	{"ukrainian", "Налаштування", "Загальні"},
+	{"spanish", "Preferencias", "Generales"},
+	{"spanish_ar", "Preferencias", "Generales"},
+	{"portuguese", "Preferências", "Geral"},
+	{"brazilian_portuguese", "Preferências", "Geral"},
+	{"italian", "Preferenze", "Generale"},
 	{"welsh", "Dewisiadau", "Cyffredin"},
 	{"arabic", "تفضيلات", "عام"}
 };
@@ -100,7 +110,12 @@ QByteArray targetLanguage(const QByteArray &expected)
 	if (expected == "german") return "russian";
 	if (expected == "russian") return "french";
 	if (expected == "french") return "ukrainian";
-	if (expected == "ukrainian") return "welsh";
+	if (expected == "ukrainian") return "spanish";
+	if (expected == "spanish") return "spanish_ar";
+	if (expected == "spanish_ar") return "portuguese";
+	if (expected == "portuguese") return "brazilian_portuguese";
+	if (expected == "brazilian_portuguese") return "italian";
+	if (expected == "italian") return "welsh";
 	if (expected == "welsh") return "arabic";
 	if (expected == "arabic") return "german";
 	return "english";

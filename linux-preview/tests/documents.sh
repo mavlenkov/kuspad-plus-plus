@@ -842,12 +842,17 @@ UDLMINI
 </NotepadPlus>
 WSFIXTURE
     sha256sum "$XDG_CONFIG_HOME/kuspad-plus-plus/userDefineLangs/mini.xml" > udl-mini-before.sha
-    for expected in german russian french ukrainian welsh arabic english; do
+    for expected in german russian french ukrainian spanish spanish_ar portuguese brazilian_portuguese italian welsh arabic english; do
         case $expected in
             german) choice=russian ;;
             russian) choice=french ;;
             french) choice=ukrainian ;;
-            ukrainian) choice=welsh ;;
+            ukrainian) choice=spanish ;;
+            spanish) choice=spanish_ar ;;
+            spanish_ar) choice=portuguese ;;
+            portuguese) choice=brazilian_portuguese ;;
+            brazilian_portuguese) choice=italian ;;
+            italian) choice=welsh ;;
             welsh) choice=arabic ;;
             arabic) choice="" ;;  # Restore the system language, then launch with an English locale.
             english) choice=english ;;

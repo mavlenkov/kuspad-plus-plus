@@ -119,15 +119,26 @@ def write_json(path, data):
 # still leads to one of those two pages.
 BRAND_MENU_CAPTIONS = {
     "47000": {"en": "About Кусьпад++", "russian": "О программе...",
-              "german": "Über Кусьпад++", "french": "À propos de Кусьпад++", "ukrainian": "Про Кусьпад++"},
+              "german": "Über Кусьпад++", "french": "À propos de Кусьпад++", "ukrainian": "Про Кусьпад++",
+              "spanish": "Acerca de Кусьпад++", "spanish_ar": "Acerca de Кусьпад++",
+              "portuguese": "Acerca do Кусьпад++", "brazilian_portuguese": "Sobre o Кусьпад++", "italian": "Informazioni su Кусьпад++"},
     "47001": {"en": "Кусьпад++ Home", "russian": "Страница Кусьпад++",
-              "german": "Кусьпад++-Startseite", "french": "Accueil de Кусьпад++", "ukrainian": "Домашня сторінка Кусьпад++"},
+              "german": "Кусьпад++-Startseite", "french": "Accueil de Кусьпад++", "ukrainian": "Домашня сторінка Кусьпад++",
+              "spanish": "Inicio de Кусьпад++", "spanish_ar": "Inicio de Кусьпад++",
+              "portuguese": "Página inicial do Кусьпад++", "brazilian_portuguese": "Página inicial do Кусьпад++",
+              "italian": "Pagina iniziale di Кусьпад++"},
     "47002": {"en": "Documentation", "russian": "Документация",
-              "german": "Dokumentation", "french": "Documentation", "ukrainian": "Документація"},
+              "german": "Dokumentation", "french": "Documentation", "ukrainian": "Документація",
+              "spanish": "Documentación", "spanish_ar": "Documentación",
+              "portuguese": "Documentação", "brazilian_portuguese": "Documentação", "italian": "Documentazione"},
     "47003": {"en": "Report a Bug", "russian": "Сообщить об ошибке",
-              "german": "Fehler melden", "french": "Signaler un bogue", "ukrainian": "Повідомити про ваду"},
+              "german": "Fehler melden", "french": "Signaler un bogue", "ukrainian": "Повідомити про ваду",
+              "spanish": "Informar de un error", "spanish_ar": "Informar un error",
+              "portuguese": "Comunicar um erro", "brazilian_portuguese": "Relatar um erro", "italian": "Segnala un errore"},
     "47004": {"en": "Discussions (Issues)", "russian": "Обсуждения (Issues)",
-              "german": "Diskussionen (Issues)", "french": "Discussions (Issues)", "ukrainian": "Обговорення (Issues)"},
+              "german": "Diskussionen (Issues)", "french": "Discussions (Issues)", "ukrainian": "Обговорення (Issues)",
+              "spanish": "Discusiones (Issues)", "spanish_ar": "Discusiones (Issues)",
+              "portuguese": "Debates (Issues)", "brazilian_portuguese": "Discussões (Issues)", "italian": "Discussioni (Issues)"},
 }
 
 

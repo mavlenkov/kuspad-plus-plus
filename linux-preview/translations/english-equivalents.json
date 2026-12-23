@@ -22,5 +22,36 @@
   ],
   "russian": [
     "app.title"
+  ],
+  "spanish": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "spanish_ar": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "portuguese": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "brazilian_portuguese": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "italian": [
+    "about.link-repo",
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
   ]
 }

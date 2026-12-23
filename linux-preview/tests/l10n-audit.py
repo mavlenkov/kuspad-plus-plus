@@ -338,25 +338,38 @@ def audit():
     # or foreign caption sends the user hunting for a menu entry that does not
     # exist, so the reference must contain the caption verbatim.
     command_references = {
-        "io.unrepresentable": "45010",
-        "run.validate-dirty": "49001",
-        "run.save-unvalidated": "49001",
-        "run.validate-bad": "49001",
+        "io.unrepresentable": ["45010"],
+        "run.validate-dirty": ["49001", "41014"],
+        "run.save-unvalidated": ["49001"],
+        "run.validate-bad": ["49001"],
     }
+
+    def plain_caption(text):
+        # Exactly ui-language.h plainCaption + commandCaption: strip the CJK
+        # "(&X)" suffix and the "&X" mnemonics, keep one literal '&' of "&&",
+        # trim, then drop the trailing ellipsis a menu caption may carry.
+        text = re.sub(r"\(&.\)|&(&?)", r"\1", text).strip()
+        if text.endswith("..."):
+            text = text[:-3]
+        elif text.endswith("…"):
+            text = text[:-1]
+        return text.strip()
+
     for language in sorted(port_only):
         gen = generated.get(language)
         en_gen_local = generated.get("english")
-        for key, command in sorted(command_references.items()):
+        for key, commands in sorted(command_references.items()):
             bare = "port/" + key
             if bare not in port_only[language]:
                 fail(f"{language} supplement lost {bare} — key parity should have caught this")
-            caption = gen.get(f"menu/Commands/{command}") or en_gen_local.get(f"menu/Commands/{command}")
-            if not caption:
-                fail(f"menu/Commands/{command} missing even in english — the reference target does not exist")
-            caption = caption.replace("&&", "\x00").replace("&", "").replace("\x00", "&")
-            if caption not in port_only[language][bare]:
-                fail(f"{language} {key} does not name the actual caption of command {command} "
-                     f"({caption!r}) — a localized reference drifted from the menu")
+            for command in commands:
+                caption = gen.get(f"menu/Commands/{command}") or en_gen_local.get(f"menu/Commands/{command}")
+                if not caption:
+                    fail(f"menu/Commands/{command} missing even in english — the reference target does not exist")
+                caption = plain_caption(caption)
+                if caption not in port_only[language][bare]:
+                    fail(f"{language} {key} does not name the actual caption of command {command} "
+                         f"({caption!r}) — a localized reference drifted from the menu")
 
     refs, unresolved_dialog = referenced_keys()
     missing_port_refs = sorted(k for k in refs["port"] if "port/" + k not in en_port_only)
@@ -435,7 +448,11 @@ def audit():
         for key in drops:
             if key in gen:
                 fail(f"placeholder filter failed to drop {name}:{key}")
-        kept = [k for k in en_tokens if k in xml and k not in drops]
+        # Presence covers EVERY non-empty upstream key surviving the placeholder
+        # filter — not only the token-bearing ones: a key without parameters is
+        # user-visible text exactly the same way, and its loss is as silent.
+        # (Empty shells never enter the xml catalog, so non-empty is implicit.)
+        kept = [k for k in xml if k not in drops]
         for key in kept:
             if key not in gen and key not in en_port_only:
                 fail(f"valid translation dropped by mistake: {name}:{key}")
