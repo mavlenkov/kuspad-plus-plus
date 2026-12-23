@@ -476,6 +476,7 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
 		{
 			checkMenuItem(IDM_LANG_USER_DLG, false);
 			_toolBar.setCheck(IDM_LANG_USER_DLG, false);
+			::SendMessage(hwnd, NPPM_INTERNAL_SAVESETTINGS, SAVESETTINGS_UDL, 0);
 			return TRUE;
 		}
 
@@ -4074,8 +4075,6 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
 			_subDocTab.setPinBtnImageList();
 			::SendMessage(_pPublicInterface->getHSelf(), NPPM_INTERNAL_REDUCETABBAR, 0, 0);
 
-			changeDocumentListIconSet(false);
-
 			_statusBar.setPartWidth(STATUSBAR_DOC_SIZE, DPIManagerV2::scale(220, dpi));
 			_statusBar.setPartWidth(STATUSBAR_CUR_POS, DPIManagerV2::scale(260, dpi));
 			_statusBar.setPartWidth(STATUSBAR_EOF_FORMAT, DPIManagerV2::scale(110, dpi));
@@ -4547,6 +4546,26 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
 			}
 			_invisibleEditView.execute(SCI_SETDOCPOINTER, 0, oldDoc);
 			_invisibleEditView.setCurrentBuffer(oldBuf);
+			return TRUE;
+		}
+
+		case NPPM_INTERNAL_SAVESETTINGS:
+		{
+			const int mask = SAVESETTINGS_PREFERENCES | SAVESETTINGS_UDL;
+			if (((wParam & mask) == 0) || ((wParam & ~mask) != 0))
+				return FALSE;
+
+			if ((wParam & SAVESETTINGS_PREFERENCES) != 0) // Preferences saving
+			{
+				saveGUIParams();
+				nppParam.saveConfig_xml();
+			}
+
+			if ((wParam & SAVESETTINGS_UDL) != 0) // UDL saving
+			{
+				saveUserDefineLangs();
+			}
+
 			return TRUE;
 		}
 
