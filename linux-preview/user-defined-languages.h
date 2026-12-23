@@ -170,16 +170,22 @@ inline bool yes(const QString &value) { return value.compare(QLatin1String("yes"
 inline int colour(const QString &hex)
 {
 	// strVal/hexStrVal of the original (Parameters.cpp:658-673): strtol in
-	// base 16 over the FULL string — leading whitespace skipped, an optional
-	// sign and 0x prefix accepted, any trailing byte invalidates the parse
-	// (a foreign "112233zz" must never collapse into "112233"), the empty
-	// string is 0. Valid extended values contribute their low RGB in Win32
-	// COLORREF order with the high byte OR-ed into the alpha region exactly
-	// like RGB()|(result & 0xFF000000) of Parameters.cpp:5496-5506.
+	// base 16 over the FULL string. strtol skips leading ASCII whitespace
+	// only (space/\\t/\\n/\\v/\\f/\\r — never NBSP), accepts an optional sign
+	// and the 0x prefix, saturates at the 32-bit long limits on overflow
+	// exactly like the Win32 long accumulation (LONG_MAX/LONG_MIN — never
+	// modular wraparound), and any trailing byte invalidates the parse.
+	// The empty string is 0. Valid extended values contribute their low RGB
+	// in Win32 COLORREF order with the high byte OR-ed into the alpha region
+	// exactly like RGB()|(result & 0xFF000000) of Parameters.cpp:5496-5506.
 	if (hex.isEmpty())
 		return 0;
 	int pos = 0;
-	while (pos < hex.size() && hex[pos].isSpace())
+	auto asciiSpace = [](QChar c) {
+		return c == QLatin1Char(' ') || c == QLatin1Char('\t') || c == QLatin1Char('\n')
+			|| c == QLatin1Char('\v') || c == QLatin1Char('\f') || c == QLatin1Char('\r');
+	};
+	while (pos < hex.size() && asciiSpace(hex[pos]))
 		++pos;
 	bool negative = false;
 	if (pos < hex.size() && (hex[pos] == QLatin1Char('+') || hex[pos] == QLatin1Char('-')))
@@ -188,6 +194,7 @@ inline int colour(const QString &hex)
 		pos += 2;
 	quint32 value = 0;
 	int digits = 0;
+	bool overflow = false;
 	for (; pos < hex.size(); ++pos)
 	{
 		const ushort c = hex[pos].unicode();
@@ -196,12 +203,25 @@ inline int colour(const QString &hex)
 		else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
 		else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
 		else break;
-		value = value * 16 + quint32(digit);
-		++digits;
+		// Saturate exactly like the 32-bit signed long of Win32 strtol: the
+		// positive ceiling is LONG_MAX, the negative one LONG_MIN — the
+		// accumulation never wraps modularly.
+		const quint32 limit = negative ? 0x80000000u : 0x7fffffffu;
+		if (!overflow && (value > (limit - quint32(digit)) / 16u))
+			overflow = true;
+		if (!overflow)
+		{
+			value = value * 16 + quint32(digit);
+			++digits;
+		}
+		else
+			++digits;
 	}
 	if (!digits || pos != hex.size())
 		return -1;
-	if (negative)
+	if (overflow)
+		value = negative ? 0x80000000u : 0x7fffffffu;
+	else if (negative)
 		value = quint32(0) - value;
 	return int(((value >> 16) & 0xff) | (value & 0xff00) | ((value & 0xff) << 16) | (value & 0xff000000));
 }

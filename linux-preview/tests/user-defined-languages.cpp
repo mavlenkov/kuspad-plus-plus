@@ -4907,6 +4907,17 @@ void colourfixStage()
 		need(NppUdl::colour(QString()) == 0, "empty colour string must parse as black like the original strVal");
 		need(NppUdl::colour(QStringLiteral("FF0000")) == 0x0000FF, "plain colour parse wrong");
 		need(NppUdl::colour(QStringLiteral("11223344")) == int(0x11443322), "extended colour must take the low RGB with the high byte preserved");
+		// stage-108b: the parse saturates to the signed 32-bit limits exactly
+		// like the Win32 strtol of the original instead of wrapping modulo.
+		need(NppUdl::colour(QStringLiteral("7FFFFFFF")) == NppUdl::colour(QStringLiteral("FFFFFFFF"))
+			&& NppUdl::colour(QStringLiteral("80000000")) == NppUdl::colour(QStringLiteral("7FFFFFFF"))
+			&& NppUdl::colour(QStringLiteral("112233445566")) == NppUdl::colour(QStringLiteral("7FFFFFFF")),
+			"overflow must saturate to the signed 32-bit limit like Win32 strtol, not wrap modulo");
+		need(NppUdl::colour(QStringLiteral("  FF")) == NppUdl::colour(QStringLiteral("FF"))
+			&& NppUdl::colour(QStringLiteral("\t10")) == NppUdl::colour(QStringLiteral("10")),
+			"leading ASCII whitespace must be skipped like strtol");
+		need(NppUdl::colour(QString::fromUtf8("\xC2\xA0""10")) == -1, "NBSP is not strtol whitespace — must invalidate like any other garbage");
+		need(NppUdl::colour(QStringLiteral("+10")) == NppUdl::colour(QStringLiteral("10")), "explicit plus must parse like strtol");
 		const QString cfPath = udlDir + QStringLiteral("/colourfix.xml");
 		writeFileBytesE(cfPath, QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
 			"<NotepadPlus><UserLang name=\"ColourFix\" ext=\"cfx\" udlVersion=\"2.1\">"
@@ -4918,6 +4929,7 @@ void colourfixStage()
 			"<WordsStyle name=\"DELIMITERS2\" bgColor=\"\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
 			"<WordsStyle name=\"DELIMITERS3\" fgColor=\"\" bgColor=\"FFFFFF\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
 			"<WordsStyle name=\"DELIMITERS4\" fgColor=\"11223344\" bgColor=\"FFFFFF\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
+			"<WordsStyle name=\"DELIMITERS5\" fgColor=\"01010203\" bgColor=\"FFFFFF\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
 			"<WordsStyle name=\"KEYWORDS1\" fgColor=\"aa00bb\" bgColor=\"DDDDDD\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
 			"</Styles></UserLang></NotepadPlus>\n"));
 		store.reload();
@@ -4933,6 +4945,8 @@ void colourfixStage()
 			"bgColor=\"\" must load as black with the empty verbatim carrier");
 		need(cf->styles[SCE_USER_STYLE_DELIMITER4].foreground == int(0x11443322) && cf->styles[SCE_USER_STYLE_DELIMITER4].foregroundRaw == QStringLiteral("11223344"),
 			"extended foreign colour did not load its low RGB with the verbatim carrier");
+		need(cf->styles[SCE_USER_STYLE_DELIMITER5].foreground == NppUdl::colour(QStringLiteral("01010203")),
+			"the reported 01010203 example did not parse to its effective colour");
 		need(cf->styles[SCE_USER_STYLE_KEYWORD1].foreground == NppUdl::colour(QStringLiteral("aa00bb")) && cf->styles[SCE_USER_STYLE_KEYWORD1].foregroundRaw == QStringLiteral("aa00bb"),
 			"lowercase foreign colour lost its verbatim carrier");
 
@@ -5148,6 +5162,121 @@ void colourfixStage()
 		need(exported32.contains(QStringLiteral("fgColor=\"\"")) && exported32.contains(QStringLiteral("112233zz")) && exported32.contains(QStringLiteral("aa00bb")),
 			"export lost the foreign colour distinctions");
 		QFile::remove(exportPath32);
+
+		// 5) stage-108b: the swatch and the picker start position show the
+		// EFFECTIVE colour — fgColor="" paints black, the extended 01010203
+		// paints #010203, foreign lowercase paints its real colour — instead
+		// of the empty swatch the installed build showed.
+		auto checkSwatchAndPicker = [&](const char *button, const QString &effectiveHex, const QByteArray &label) {
+			openStyler32(button, [&](QDialog *styler) {
+				auto *swatch = styler->findChild<QPushButton *>(QStringLiteral("udlStyleFgSwatch"));
+				need(swatch, "part5 swatch missing");
+				need(swatch->styleSheet().contains(QStringLiteral("background:")) && swatch->styleSheet().contains(effectiveHex),
+					qPrintable(label + ": swatch does not paint the effective colour — got stylesheet: " + swatch->styleSheet()));
+				bool pickerSeen = false, initialMatches = false;
+				QTimer guard5;
+				QObject::connect(&guard5, &QTimer::timeout, [&] {
+					auto *picker = qobject_cast<QColorDialog *>(QApplication::activeModalWidget());
+					if (picker)
+					{
+						pickerSeen = true;
+						guard5.stop();
+						initialMatches = picker->currentColor().name() == effectiveHex;
+						picker->reject();
+					}
+				});
+				guard5.start(5);
+				swatch->click();
+				settle(100);
+				guard5.stop();
+				need(pickerSeen, qPrintable(label + ": picker did not open"));
+				need(initialMatches, qPrintable(label + ": picker does not start at the effective colour"));
+				styler->reject();
+			});
+			settle();
+		};
+		const QByteArray xmlBeforePart5 = fileBytes(cfPath);
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("ColourFix"));
+		checkSwatchAndPicker("udlStylerDelimiter3", QStringLiteral("#000000"), QByteArray("empty-attribute black"));
+		checkSwatchAndPicker("udlStylerDelimiter5", QStringLiteral("#010203"), QByteArray("extended 01010203"));
+		checkSwatchAndPicker("udlStylerKeyword1", QStringLiteral("#aa00bb"), QByteArray("foreign lowercase"));
+		clickClose(dialog);
+		need(fileBytes(cfPath) == xmlBeforePart5, "swatch inspection wrote into the XML");
+
+		// 6) stage-108b: direct table cell editing of the colour columns goes
+		// through the same strict validation — invalid input is refused with
+		// the warning and the cell restored; a valid edit commits; clearing a
+		// foreign lowercase becomes inheritance (attribute absent) instead of
+		// black — the stale foreign marker no longer turns absence into black.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("ColourFix"));
+		auto *styleTable32 = dialog->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"));
+		need(styleTable32, "part6 style table missing");
+		auto driveCellEdit = [&](int row, int column, const QString &input, bool expectWarning) {
+			auto *cell = styleTable32->item(row, column);
+			need(cell, "part6 colour cell missing");
+			styleTable32->setCurrentItem(cell);
+			styleTable32->scrollToItem(cell);
+			styleTable32->setFocus();
+			styleTable32->editItem(cell);
+			settle();
+			// The item delegate editor is parented to the viewport; relying on
+			// the application focus chain is flaky in the nested session.
+			auto *le = styleTable32->viewport()->findChild<QLineEdit *>();
+			if (!le)
+				le = qobject_cast<QLineEdit *>(QApplication::focusWidget());
+			need(le, qPrintable(QStringLiteral("part6 real cell editor did not open (flags=%1)").arg(int(cell->flags()))));
+			QTest::keyClick(le, Qt::Key_A, Qt::ControlModifier);
+			if (!input.isEmpty())
+				QTest::keyClicks(le, input);
+			else
+				QTest::keyClick(le, Qt::Key_Delete);
+			bool warningSeen = false;
+			QTimer guard6;
+			QObject::connect(&guard6, &QTimer::timeout, [&] {
+				auto *warn = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+				if (warn)
+				{
+					warningSeen = true;
+					guard6.stop();
+					warn->accept();
+				}
+			});
+			guard6.start(5);
+			QTest::keyClick(le, Qt::Key_Return);
+			settle(100);
+			guard6.stop();
+			need(warningSeen == expectWarning, qPrintable(QStringLiteral("part6 warning expectation mismatch for input '%1'").arg(input)));
+		};
+		need(styleTable32->item(SCE_USER_STYLE_KEYWORD1, 0) && styleTable32->item(SCE_USER_STYLE_KEYWORD1, 0)->text() == QStringLiteral("aa00bb"),
+			"part6 foreign lowercase not shown in the table");
+		for (const char *invalid : {"0x1234", "+12345", "red"})
+		{
+			driveCellEdit(SCE_USER_STYLE_KEYWORD1, 0, QString::fromLatin1(invalid), true);
+			need(styleTable32->item(SCE_USER_STYLE_KEYWORD1, 0)->text() == QStringLiteral("aa00bb"),
+				qPrintable(QStringLiteral("part6 invalid cell edit '%1' was not refused+restored").arg(QString::fromLatin1(invalid))));
+		}
+		driveCellEdit(SCE_USER_STYLE_KEYWORD1, 0, QStringLiteral("FF0000"), false);
+		need(styleTable32->item(SCE_USER_STYLE_KEYWORD1, 0)->text() == QStringLiteral("FF0000"), "part6 valid cell edit did not commit");
+		driveCellEdit(SCE_USER_STYLE_KEYWORD1, 0, QString(), false);
+		need(styleTable32->item(SCE_USER_STYLE_KEYWORD1, 0)->text().isEmpty(), "part6 clearing did not commit");
+		clickClose(dialog);
+		{
+			QDomDocument dom6;
+			need(static_cast<bool>(dom6.setContent(fileBytes(cfPath))), "part6 XML unparseable after table edits");
+			bool keyword1HasFg = true;
+			for (auto el = dom6.documentElement().firstChildElement(QStringLiteral("UserLang")).firstChildElement(QStringLiteral("Styles")).firstChildElement(QStringLiteral("WordsStyle"));
+				!el.isNull(); el = el.nextSiblingElement(QStringLiteral("WordsStyle")))
+				if (el.attribute(QStringLiteral("name")) == QStringLiteral("KEYWORDS1"))
+					keyword1HasFg = el.hasAttribute(QStringLiteral("fgColor"));
+			need(!keyword1HasFg, "part6 clearing a foreign lowercase must become inheritance (attribute absent), not black");
+		}
+		store.reload();
+		cf = store.byName(QStringLiteral("ColourFix"));
+		need(cf && cf->styles[SCE_USER_STYLE_KEYWORD1].foreground < 0 && cf->styles[SCE_USER_STYLE_KEYWORD1].foregroundRaw.isNull(),
+			"part6 cleared colour did not reload as plain inheritance");
+
 		need(bytes(*editor) == docBefore && !editor->send(SCI_GETMODIFY), "round 32 dirtied the document");
 		QFile::remove(cfPath);
 		store.reload();

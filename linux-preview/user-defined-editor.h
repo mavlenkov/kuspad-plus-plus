@@ -662,7 +662,7 @@ private:
 	QRadioButton *_decimalDot = nullptr, *_decimalComma = nullptr, *_decimalBoth = nullptr;
 	QTableWidget *_styles = nullptr;
 	QComboBox *_styleSelect = nullptr;
-	bool _loading = false, _dirty = false;
+	bool _loading = false, _dirty = false, _colourEditGuard = false;
 	int _row = 0;
 	quint64 _syncedSerial = 0;
 	NppUdl::Definition _loadedBase;
@@ -1078,7 +1078,45 @@ private:
 			_styles->setVerticalHeaderItem(i, new QTableWidgetItem(QString::fromLatin1(NppUdl::styleName(i))));
 		layout->addWidget(_styles, 1);
 		_tabs->addTab(page, NppUiLanguage::attribute("UserDefine/StylerDialog", "title", QStringLiteral("Styler Dialog")));
-		connect(_styles, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *) { edited(); });
+		connect(_styles, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
+			if (_loading || !item)
+			{
+				edited();
+				return;
+			}
+			if (_colourEditGuard)
+				return;
+			const int column = item->column();
+			if (column == 0 || column == 1)
+			{
+				const QString text = item->text();
+				const QVariant foreign = item->data(foreignColourRole);
+				// Empty is never "foreign verbatim": an untouched empty attribute
+				// (the fgColor="" black) never raises an edit event, so an empty
+				// text arriving here IS a deliberate clearing — inheritance.
+				const bool foreignVerbatim = foreign.isValid() && !text.isEmpty() && text == foreign.toString();
+				// A user rewrite of the cell always drops the foreign presence
+				// marker — only byte-identical foreign text keeps it. This is
+				// what makes clearing a foreign lowercase inheritance instead
+				// of a stale-marker black.
+				const bool valid = text.isEmpty() || strictUdlHexText(text) || foreignVerbatim;
+				if (!valid)
+				{
+					// Refused exactly like the styler OK refusal: the cell goes
+					// back to the last accepted text and nothing is committed.
+					const QString prior = item->data(priorColourTextRole).toString();
+					_colourEditGuard = true;
+					item->setText(prior);
+					_colourEditGuard = false;
+					QMessageBox::warning(this, NppUiLanguage::port("udl.invalid-color-title"), NppUiLanguage::port("udl.invalid-color-message"));
+					return;
+				}
+				if (!foreignVerbatim)
+					item->setData(foreignColourRole, QVariant());
+				item->setData(priorColourTextRole, text);
+			}
+			edited();
+		});
 		connect(_styles, &QTableWidget::currentCellChanged, _styleSelect, [this](int row, int, int, int) {
 			if (row >= 0)
 				_styleSelect->setCurrentIndex(row);
@@ -1306,10 +1344,12 @@ private:
 					_styles->setItem(row, column, item);
 				}
 				item->setText(values[column]);
-				if (column == 0)
-					item->setData(foreignColourRole, style.foregroundRaw.isNull() ? QVariant() : QVariant(style.foregroundRaw));
-				if (column == 1)
-					item->setData(foreignColourRole, style.backgroundRaw.isNull() ? QVariant() : QVariant(style.backgroundRaw));
+				if (column == 0 || column == 1)
+				{
+					const QString raw = column == 0 ? style.foregroundRaw : style.backgroundRaw;
+					item->setData(foreignColourRole, raw.isNull() ? QVariant() : QVariant(raw));
+					item->setData(priorColourTextRole, values[column]);
+				}
 			}
 		}
 		const bool named = index >= 0;
@@ -1772,6 +1812,25 @@ private:
 	// string) means the loaded foreign text was non-canonical — including the
 	// fgColor="" black — and the cell text is verbatim foreign data.
 	static constexpr int foreignColourRole = Qt::UserRole + 7;
+	// The last accepted text of the colour cell — the restore target when a
+	// direct table edit fails the strict validation. Updated on load and on
+	// every accepted edit, never on a refused one.
+	static constexpr int priorColourTextRole = Qt::UserRole + 8;
+
+	// Manual colour input is strict everywhere — exactly six ASCII hex digits
+	// after trim or explicit clearing for inheritance — in the styler dialog
+	// and in direct table edits alike. Reading the XML stays the lenient
+	// strtol parse; this predicate governs only what the USER types.
+	static bool strictUdlHexText(const QString &text)
+	{
+		const QString trimmed = text.trimmed();
+		if (trimmed.size() != 6)
+			return false;
+		for (const QChar c : trimmed)
+			if (!((c >= QLatin1Char('0') && c <= QLatin1Char('9')) || (c >= QLatin1Char('a') && c <= QLatin1Char('f')) || (c >= QLatin1Char('A') && c <= QLatin1Char('F'))))
+				return false;
+		return true;
+	}
 
 	void editStyle(int row)
 	{
@@ -1837,16 +1896,27 @@ private:
 		// the lenient strtol parse of the original: 0x1234 or +12345 must
 		// never slip through as if they were colours. One shared predicate
 		// drives both the swatch preview and the OK validation of both rows.
-		auto strictHexText = [](const QString &text) {
-			const QString trimmed = text.trimmed();
-			if (trimmed.size() != 6)
-				return false;
-			for (const QChar c : trimmed)
-				if (!((c >= QLatin1Char('0') && c <= QLatin1Char('9')) || (c >= QLatin1Char('a') && c <= QLatin1Char('f')) || (c >= QLatin1Char('A') && c <= QLatin1Char('F'))))
-					return false;
-			return true;
+		auto strictHexText = [](const QString &text) { return strictUdlHexText(text); };
+		// The display colour of the STORED bytes is the lenient strtol parse of
+		// the original — the same value the lexer applies — so the swatch and
+		// the picker start position always match the real effective colour:
+		// fgColor="" paints black, an extended 01010203 paints its low RGB.
+		// Fresh user input stays strict — exactly six ASCII hex digits or a
+		// deliberate clear for inheritance — and never repaints on garbage.
+		auto colourRefToQColor = [](int cr) -> QColor {
+			if (cr < 0)
+				return QColor();
+			return QColor::fromRgb(0xff000000u | quint32((cr & 0xff) << 16) | quint32(cr & 0xff00) | quint32((cr >> 16) & 0xff));
 		};
-		auto colourFromHex = [strictHexText](const QString &text) {
+		auto effectiveColour = [strictHexText, colourRefToQColor](const QString &text, const QString &loaded, bool emptyIsBlack) -> QColor {
+			if (text.isEmpty())
+			{
+				if (text == loaded && emptyIsBlack)
+					return QColor(Qt::black);
+				return QColor();
+			}
+			if (text == loaded)
+				return colourRefToQColor(NppUdl::colour(text));
 			if (!strictHexText(text))
 				return QColor();
 			return QColor::fromRgb(0xff000000u | text.trimmed().toUInt(nullptr, 16));
@@ -1861,16 +1931,25 @@ private:
 			auto *hex = uncappedLineEdit(&dialog);
 			hex->setText(itemText(row, column));
 			hex->setObjectName(hexObject);
+			const QString loaded = itemText(row, column);
+			// The empty-attribute black of the XML arrives through the foreign
+			// presence marker of the cell: carrier valid + empty text is black,
+			// carrier absent + empty text is inheritance.
+			auto *cell = _styles->item(row, column);
+			const bool emptyIsBlack = cell && cell->data(foreignColourRole).isValid() && loaded.isEmpty();
+			auto displayColour = [effectiveColour, loaded, emptyIsBlack](const QString &text) {
+				return effectiveColour(text, loaded, emptyIsBlack);
+			};
 			auto *swatch = new QPushButton(&dialog);
 			swatch->setObjectName(swatchObject);
 			swatch->setAccessibleName(sectionLabel("StylerDialog", labelId));
 			swatch->setFixedSize(28, 24);
-			paintSwatch(swatch, colourFromHex(hex->text()));
-			connect(hex, &QLineEdit::textChanged, &dialog, [swatch, colourFromHex, paintSwatch](const QString &text) {
-				paintSwatch(swatch, colourFromHex(text));
+			paintSwatch(swatch, displayColour(hex->text()));
+			connect(hex, &QLineEdit::textChanged, &dialog, [swatch, displayColour, paintSwatch](const QString &text) {
+				paintSwatch(swatch, displayColour(text));
 			});
-			connect(swatch, &QPushButton::clicked, &dialog, [hex, swatch, colourFromHex] {
-				const QColor current = colourFromHex(hex->text());
+			connect(swatch, &QPushButton::clicked, &dialog, [hex, swatch, displayColour] {
+				const QColor current = displayColour(hex->text());
 				const QColor chosen = QColorDialog::getColor(current.isValid() ? current : QColor(Qt::black), swatch);
 				if (!chosen.isValid())
 					return;
