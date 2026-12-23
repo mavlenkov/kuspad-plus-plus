@@ -2908,7 +2908,7 @@ EOFSM
         # Applied-conflict acceptance of the accelerator order: three isolated
         # profiles seeding InternalCommands collisions straight into trusted
         # shortcuts.xml — no mapper driving needed to create the conflicts.
-        for scenario in a b c focus-new focus-copy focus-cut; do
+        for scenario in a b c focus-new focus-copy focus-cut focus-incfind focus-incfind-default; do
             ccfg="$case_dir/sm-cfl$scenario-$lang/kuspad-plus-plus"
             mkdir -m 700 -p "$ccfg"
             case $scenario in
@@ -2925,11 +2925,17 @@ EOFSM
                 inner='<Shortcut id="41001" Ctrl="no" Alt="no" Shift="no" Key="114" />'
                 stage=focus-new ;;
             focus-copy) # Wrap onto Ctrl+C — collides with Copy; the field copy must win by focus
-                inner='<Shortcut id="44022" Ctrl="yes" Alt="no" Shift="yes" Key="67" />'
+                inner='<Shortcut id="44022" Ctrl="yes" Alt="no" Shift="no" Key="67" />'
                 stage=focus-copy ;;
             focus-cut)  # Wrap onto Ctrl+X — collides with Cut; the field cut must win by focus
-                inner='<Shortcut id="44022" Ctrl="yes" Alt="no" Shift="yes" Key="88" />'
+                inner='<Shortcut id="44022" Ctrl="yes" Alt="no" Shift="no" Key="88" />'
                 stage=focus-cut ;;
+            focus-incfind)  # New onto Ctrl+Alt+I — collides with the default Find Increment binding
+                inner='<Shortcut id="41001" Ctrl="yes" Alt="yes" Shift="no" Key="73" />'
+                stage=focus-incfind ;;
+            focus-incfind-default)  # pure default bindings — no conflict at all
+                inner=''
+                stage=focus-incfind-default ;;
             esac
             cat > "$ccfg/shortcuts.xml" <<EOFCFL
 <?xml version="1.0" encoding="UTF-8" ?>

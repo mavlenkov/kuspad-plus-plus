@@ -15108,7 +15108,8 @@ QVector<QAction *> PreviewWindow::conflictedCandidates(QObject *target, QKeyEven
 // The focus-table priority of the original's message loop (winmain.cpp:1046,
 // Notepad_plus_Window.cpp:499, Notepad_plus.cpp:4089): while the focus lives
 // inside the incremental-find bar, the keys bound to IDM_SEARCH_FINDNEXT /
-// IDM_SEARCH_FINDPREV are translated by the dialog's OWN accelerator table
+// IDM_SEARCH_FINDPREV / IDM_SEARCH_FINDINCREMENT (incrFindAccIds of
+// shortcut.cpp:744) are translated by the dialog's OWN accelerator table
 // before the main one is ever consulted — they advance the incremental query
 // even when the same stroke is contested by an earlier main-menu command
 // (the accepted reproduction: IDM_FILE_NEW on F3 must not create a document
@@ -15123,7 +15124,11 @@ int PreviewWindow::incrementalFocusCommand(QObject *target, const QKeySequence &
 	auto *widget = static_cast<QWidget *>(target);
 	if (widget != _incrementalFind && !_incrementalFind->isAncestorOf(widget))
 		return 0;
-	for (int id : {IDM_SEARCH_FINDNEXT, IDM_SEARCH_FINDPREV})
+	// incrFindAccIds of shortcut.cpp:744 — all three commands of the dialog
+	// table, FINDINCREMENT included: its live binding must reach the bar's
+	// focusOrAdvance exactly like the original's dialog command, even when a
+	// main-menu command contests the stroke.
+	for (int id : {IDM_SEARCH_FINDNEXT, IDM_SEARCH_FINDPREV, IDM_SEARCH_FINDINCREMENT})
 		if (auto *action = _menus.command(id))
 			if (!action->shortcuts().isEmpty() && action->shortcuts().contains(stroke))
 				return id;
@@ -15177,6 +15182,8 @@ bool PreviewWindow::dispatchConflictedShortcut(QObject *target, QKeyEvent *event
 		{
 			if (focusCommand == IDM_SEARCH_FINDPREV)
 				_incrementalFind->advancePrevious();
+			else if (focusCommand == IDM_SEARCH_FINDINCREMENT)
+				_incrementalFind->focusOrAdvance();
 			else
 				_incrementalFind->advanceNext();
 		}

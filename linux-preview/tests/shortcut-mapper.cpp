@@ -612,6 +612,14 @@ void conflictCStage()
 	qApp->quit();
 }
 
+void expectActionStroke(QMainWindow &window, int id, const QKeySequence &stroke, const QString &what)
+{
+	auto *action = commandAction(window, id);
+	check(action, what + ": action exists");
+	check(action->shortcuts().contains(stroke), what + ": action carries the contested stroke " + stroke.toString() +
+		" — actual: " + (action->shortcuts().isEmpty() ? QStringLiteral("<none>") : action->shortcuts().first().toString()));
+}
+
 int tabCount(QMainWindow &window)
 {
 	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
@@ -699,6 +707,12 @@ void copyCutStage(bool cut)
 	field->setFocus();
 	pump(10);
 	QApplication::clipboard()->clear();
+	// The conflict must be real BEFORE the press — both the clipboard command
+	// and Wrap carry the contested stroke, so the winner is decided by the
+	// upstream table order, not by an accidentally unbound opponent.
+	const QKeySequence contested(int(Qt::ControlModifier) + (cut ? Qt::Key_X : Qt::Key_C));
+	expectActionStroke(*window, cut ? IDM_EDIT_CUT : IDM_EDIT_COPY, contested, cut ? QStringLiteral("focus-cut Cut") : QStringLiteral("focus-copy Copy"));
+	expectActionStroke(*window, IDM_VIEW_WRAP, contested, QStringLiteral("focus conflict opponent Wrap"));
 	const sptr_t wrapBefore = page.send(SCI_GETWRAPMODE);
 	const sptr_t lengthBefore = page.send(SCI_GETLENGTH);
 	pressWindowKey(*window, cut ? Qt::Key_X : Qt::Key_C, Qt::KeyboardModifiers(Qt::ControlModifier));
@@ -719,6 +733,59 @@ void copyCutStage(bool cut)
 
 void focusCopyStage() { copyCutStage(false); }
 void focusCutStage() { copyCutStage(true); }
+
+// IDM_FILE_NEW reassigned to Ctrl+Alt+I in the seeded XML — colliding with
+// the default binding of IDM_SEARCH_FINDINCREMENT. Inside the incremental
+// bar the dialog table translates first: the key must perform the ORIGINAL
+// command's focusOrAdvance — the query advances to the next match and no
+// document is created, even though New sits far earlier in winKeyDefs.
+void focusIncFindStage(bool conflicted)
+{
+	auto *window = mainWindow();
+	check(window, "main window exists for focus-incfind");
+	const QKeySequence contested(int(Qt::ControlModifier | Qt::AltModifier) + Qt::Key_I);
+	if (conflicted)
+	{
+		// Both contestants must hold the stroke before the press, or the
+		// scenario proves nothing about the focus-table priority.
+		expectActionStroke(*window, IDM_FILE_NEW, contested, QStringLiteral("incfind-conflict New"));
+		expectActionStroke(*window, IDM_SEARCH_FINDINCREMENT, contested, QStringLiteral("incfind-conflict FindIncrement"));
+	}
+	resetDocument(*window, "xx second yy second zz\n");
+	auto &page = editor(*window);
+	openIncrementalBar(*window);
+	auto *field = incrementalField(*window);
+	field->setText(QStringLiteral("second"));
+	pump(30);
+	field->setFocus();
+	pump(10);
+	check(page.send(SCI_GETSELECTIONSTART) == 3, "incfind: initial match at 3, got " + QString::number(page.send(SCI_GETSELECTIONSTART)));
+	const int docsBefore = tabCount(*window);
+	pressWindowKey(*window, Qt::Key_I, Qt::KeyboardModifiers(Qt::ControlModifier | Qt::AltModifier));
+	check(tabCount(*window) == docsBefore, "incfind: no new document inside the field");
+	check(page.send(SCI_GETSELECTIONSTART) == 13, "incfind: advanced to the second match at 13, got " + QString::number(page.send(SCI_GETSELECTIONSTART)));
+	if (!conflicted)
+	{
+		// The original dialog command with the focus OUTSIDE the edit field:
+		// it returns the focus first and does not advance (FindReplaceDlg.cpp
+		// IDM_SEARCH_FINDINCREMENT branch).
+		if (auto *box = window->findChild<QCheckBox *>(QStringLiteral("incrementalMatchCase")))
+		{
+			box->setFocus();
+			pump(10);
+			pressWindowKey(*window, Qt::Key_I, Qt::KeyboardModifiers(Qt::ControlModifier | Qt::AltModifier));
+			check(field->hasFocus(), "incfind: focus returns to the edit field first");
+			check(page.send(SCI_GETSELECTIONSTART) == 13, "incfind: no advance while refocusing");
+			check(tabCount(*window) == docsBefore, "incfind: still no new document");
+		}
+	}
+	std::printf("PASS %s focus priority: Ctrl+Alt+I in the incremental bar performs focusOrAdvance with the live binding%s\n",
+		russian() ? "Russian" : "English", conflicted ? " under the New conflict" : " on default bindings");
+	qApp->quit();
+}
+
+void focusIncFindConflictStage() { focusIncFindStage(true); }
+void focusIncFindDefaultStage() { focusIncFindStage(false); }
 
 void verifyStaticUi(QDialog &mapper)
 {
@@ -1289,6 +1356,10 @@ void schedule()
 			focusCopyStage();
 		else if (mode == QStringLiteral("focus-cut"))
 			focusCutStage();
+		else if (mode == QStringLiteral("focus-incfind"))
+			focusIncFindConflictStage();
+		else if (mode == QStringLiteral("focus-incfind-default"))
+			focusIncFindDefaultStage();
 		else if (mode == QStringLiteral("cleared"))
 			clearedStage();
 		else if (mode == QStringLiteral("corrupt"))
