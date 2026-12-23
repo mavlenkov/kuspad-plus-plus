@@ -121,7 +121,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
     # stable path, so they are scanned here and OR-ed into the guard below —
     # an update of any of them must rebuild the bridge, not just the engines.
     bridge_extra_stale=
-    for dep in "$repo"/lexilla/lexlib/*.cxx "$repo/scintilla/qt/ScintillaEditBase"/*.h         "$preview/edit-extras.h" "$preview/plugin-api.h"         "$engines/libScintillaEditBase.so.5" "$engines/liblexilla.so"; do
+    for dep in "$repo"/lexilla/lexlib/*.cxx "$repo"/lexilla/lexlib/*.h "$repo"/lexilla/include/*.h "$repo"/scintilla/include/*.h "$repo/scintilla/qt/ScintillaEditBase"/*.h         "$preview/edit-extras.h" "$preview/plugin-api.h"         "$engines/libScintillaEditBase.so.5" "$engines/liblexilla.so"; do
         if [[ -e $dep && ( ! -s $bridge || $dep -nt $bridge ) ]]; then
             bridge_extra_stale=1
             break

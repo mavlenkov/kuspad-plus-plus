@@ -76,8 +76,20 @@ if [[ $probe == about-tools ]]; then
     # Expected engine pair read straight from the upstream version.txt files of
     # this tree — deliberately NOT from the product's own bridge-version.inc,
     # so the probe compares two independent derivations of the same fact.
-    test_sciver=$(sed -E 's/^([0-9])([0-9])([0-9]).*/\1.\2.\3/' "$repo/scintilla/version.txt")
-    test_lexver=$(sed -E 's/^([0-9])([0-9])([0-9]).*/\1.\2.\3/' "$repo/lexilla/version.txt")
+    # Independent of run.sh on purpose: own extraction, own validation. The
+    # upstream format contract is exactly three digits (570 means 5.7.0) —
+    # anything else fails the probe build loudly instead of comparing garbage.
+    engine_version() {
+        local raw
+        read -r raw < "$1"
+        if [[ ! $raw =~ ^[0-9]{3}$ ]]; then
+            printf 'expected exactly 3 digits in %s, got <%s>\n' "$1" "$raw" >&2
+            exit 1
+        fi
+        printf '%s.%s.%s' "${raw:0:1}" "${raw:1:1}" "${raw:2:1}"
+    }
+    test_sciver=$(engine_version "$repo/scintilla/version.txt")
+    test_lexver=$(engine_version "$repo/lexilla/version.txt")
     probe_flags+=("-DNPP_TEST_SCINTILLA_VERSION=\"$test_sciver\"" "-DNPP_TEST_LEXILLA_VERSION=\"$test_lexver\"")
 fi
 c++ -std=c++20 -fPIC -shared -Wall -Wextra -DSCINTILLA_QT=1 \
@@ -1913,12 +1925,20 @@ UDLORDER
         mdcfg="$case_dir/stylecfg-modelmerge-$language"
         mkdir -p "$mdcfg/kuspad-plus-plus"
         cp -- "$preview/work/stylers.xml" "$mdcfg/kuspad-plus-plus/stylers.xml"
-        python3 - "$mdcfg/kuspad-plus-plus/stylers.xml" <<'PYMERGE'
-import sys
+        python3 - "$mdcfg/kuspad-plus-plus/stylers.xml" "$repo/PowerEditor/src/stylers.model.xml" <<'PYMERGE'
+import re, sys
 from pathlib import Path
 path = Path(sys.argv[1])
 data = path.read_text(encoding="utf-8")
-data = data.replace('modelDate="20261117"', 'modelDate="20200101"', 1)
+# The current date is never a written-down constant: it is read from the
+# generated user copy itself and cross-checked against the shipped upstream
+# model sample, so a version bump of the model can never strand this fixture,
+# and a product carrying a stale model fails right here.
+actual = re.search(r'modelDate="(\d{8})"', data)
+assert actual, 'generated stylers.xml carries an 8-digit modelDate'
+sample = re.search(r'modelDate="(\d{8})"', Path(sys.argv[2]).read_text(encoding="utf-8"))
+assert sample and sample.group(1) == actual.group(1), 'product copy carries the shipped model date'
+data = data.replace('modelDate="%s"' % actual.group(1), 'modelDate="20200101"', 1)
 assert 'modelDate="20200101"' in data
 # Delete the whole javascript.js lexer — the clone-back test.
 js_start = data.index('<LexerType name="javascript.js"')

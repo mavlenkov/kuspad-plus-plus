@@ -49,8 +49,9 @@ fi
 # core5compat mode — switching between the system Qt core5compat and an
 # NPP_QT_CORE5COMPAT_INCLUDE overlay (or moving the overlay path) reshapes
 # INCLUDEPATH/LIBS without touching any object input, so it must meet a fresh
-# directory too; a comment-only edit of this script costs one full rebuild,
-# which is the conservative direction.
+# directory too — and the qmake/Qt identity (binary path, QT_VERSION,
+# QT_INSTALL_LIBS/HEADERS); a comment-only edit of this script costs one full
+# rebuild, which is the conservative direction.
 fingerprint() {
 	sha256sum -- "$@" | sha256sum | cut -c1-12
 }
@@ -75,7 +76,9 @@ drop_stale_cache() {
 	done
 }
 qt_compat_desc="core5compat=${NPP_QT_CORE5COMPAT_INCLUDE:-system-qt}"
-qtfp=$({ printf '%s\n' "$qt_compat_desc"; sha256sum -- "$mirror/qt/ScintillaEditBase/ScintillaEditBase.pro" "$preview/build-engines.sh"; } | sha256sum | cut -c1-12)
+# The qmake/Qt identity is compile-shaping too: a different qmake binary or
+# Qt version emits different flags and paths without touching any object input.
+qtfp=$({ printf '%s\n' "$qt_compat_desc"; printf 'qmake=%s\n' "$(command -v "$qmake")"; "$qmake" -query QT_VERSION QT_INSTALL_LIBS QT_INSTALL_HEADERS; sha256sum -- "$mirror/qt/ScintillaEditBase/ScintillaEditBase.pro" "$preview/build-engines.sh"; } | sha256sum | cut -c1-12)
 qtdir="$build/qt-O2-$qtfp"
 drop_stale_cache "$qtdir" qt-O2
 mkdir -p -- "$qtdir"

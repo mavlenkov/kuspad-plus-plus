@@ -2691,10 +2691,26 @@ inline void modelMergeStage(QMainWindow &window)
 	const QByteArray crafted = fileBytes(QFileInfo(userXml).absolutePath() + QStringLiteral("/../crafted-copy.xml"));
 	check(fileBytes(userXml) == crafted, "the crafted old file is what the session started with");
 
+	// The current model date is never a written-down constant in the review:
+	// it is read from the byte content of the real installation bank this very
+	// session runs against, so an upstream modelDate bump cannot strand the
+	// stage, and a stale bank fails the length check right here.
+	const QByteArray bankBytes0 = fileBytes(store.appDir + QStringLiteral("/stylers.xml"));
+	const QByteArray dateKey = "modelDate=\"";
+	const int dateAt = bankBytes0.indexOf(dateKey);
+	check(dateAt > 0, "the real installation bank carries a modelDate");
+	const int dateBegin = dateAt + dateKey.size();
+	const int dateEnd = bankBytes0.indexOf('"', dateBegin);
+	check(dateEnd > dateBegin, "the bank modelDate is quoted");
+	const QByteArray realDate = bankBytes0.mid(dateBegin, dateEnd - dateBegin);
+	check(realDate.size() == 8, "the bank modelDate is an 8-digit stamp");
+	const QString realDateString = QString::fromLatin1(realDate);
+	const QByteArray realDateAttr = "modelDate=\"" + realDate + "\"";
+
 	// 1. In-memory merge proof against the real installation model.
 	check(store.active.valid, "the active theme loaded");
 	const auto root = store.active.document.documentElement();
-	check(root.attribute(QStringLiteral("modelDate")) == QStringLiteral("20261117"),
+	check(root.attribute(QStringLiteral("modelDate")) == realDateString,
 		"the old user copy is stamped with the model date in memory, got " + root.attribute(QStringLiteral("modelDate")));
 	check(store.active.lexers.contains(QStringLiteral("javascript.js")), "the deleted javascript.js lexer is back in memory — cloned from the model");
 	const auto cppGroup = store.active.lexers.value(QStringLiteral("cpp"));
@@ -2735,7 +2751,7 @@ inline void modelMergeStage(QMainWindow &window)
 	// 4b. An absent modelDate behaves like the oldest possible user file.
 	{
 		QByteArray bytes = modelBytes;
-		bytes.replace("modelDate=\"20261117\"", "");
+		bytes.replace(realDateAttr, "");
 		const int start = bytes.indexOf("<LexerType name=\"javascript.js\"");
 		const int end = bytes.indexOf("</LexerType>", start) + int(sizeof("</LexerType>") - 1);
 		bytes.remove(start, end - start);
@@ -2749,7 +2765,7 @@ inline void modelMergeStage(QMainWindow &window)
 	// user's EMBEDDED javascript colours where the mapping exists.
 	{
 		QByteArray bytes = modelBytes;
-		bytes.replace("modelDate=\"20261117\"", "modelDate=\"20200101\"");
+		bytes.replace(realDateAttr, "modelDate=\"20200101\"");
 		// Theme defaults become distinctive.
 		bytes.replace("<WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"000000\" bgColor=\"FFFFFF\"",
 			"<WidgetStyle name=\"Default Style\" styleID=\"32\" fgColor=\"112233\" bgColor=\"445566\"");
@@ -2800,7 +2816,7 @@ inline void modelMergeStage(QMainWindow &window)
 	// decimal row — in memory and therefore in any later save.
 	{
 		QByteArray bytes = modelBytes;
-		bytes.replace("modelDate=\"20261117\"", "modelDate=\"20200101\"");
+		bytes.replace(realDateAttr, "modelDate=\"20200101\"");
 		bytes.replace("<WidgetStyle name=\"Default Style\" styleID=\"32\"", "<WidgetStyle name=\"Default Style\" styleID=\"0x20\"");
 		writeFile(scratch + QStringLiteral("/HexTheme.xml"), bytes);
 		NppStyleTheme::Theme theme;
@@ -2819,7 +2835,7 @@ inline void modelMergeStage(QMainWindow &window)
 	// must survive the merge without a decimal zero clone shadowing it.
 	{
 		QByteArray bytes = modelBytes;
-		bytes.replace("modelDate=\"20261117\"", "modelDate=\"20200101\"");
+		bytes.replace(realDateAttr, "modelDate=\"20200101\"");
 		const QByteArray bashRow = "<WordsStyle name=\"DEFAULT\" styleID=\"0\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontName=\"\" fontStyle=\"0\" fontSize=\"\" />";
 		const int bashAt = bytes.indexOf("<LexerType name=\"bash\"");
 		check(bashAt > 0, "the real model has the bash lexer");
@@ -2862,7 +2878,7 @@ inline void modelMergeStage(QMainWindow &window)
 	check(cancelDone, "the cancel driver ran");
 	QApplication::processEvents();
 	check(fileBytes(userXml) == crafted, "Cancel writes nothing — the old bytes are exactly preserved");
-	check(NppStyleTheme::Store::instance().active.document.documentElement().attribute(QStringLiteral("modelDate")) == QStringLiteral("20261117"),
+	check(NppStyleTheme::Store::instance().active.document.documentElement().attribute(QStringLiteral("modelDate")) == realDateString,
 		"Cancel restores the pre-dialog MERGED memory state — the merge is not rolled back");
 	bool saveDone = false;
 	withDialog(window, [&](QDialog &dialog) {
@@ -2874,7 +2890,7 @@ inline void modelMergeStage(QMainWindow &window)
 	check(saveDone, "the save driver ran");
 	const QByteArray saved = fileBytes(userXml);
 	check(saved != crafted, "the explicit save finally writes the merged content");
-	check(saved.contains("modelDate=\"20261117\""), "the saved file carries the model date");
+	check(saved.contains(realDateAttr), "the saved file carries the model date");
 	check(saved.contains("name=\"javascript.js\""), "the saved file has the cloned lexer — QDom serializes cloned-element attributes in its own order, the XML is semantically identical");
 	check(saved.contains("mergecustomkey"), "the saved file keeps the user keywords");
 	check(saved.contains("ext=\"mergeext\""), "the saved file keeps the user ext");
