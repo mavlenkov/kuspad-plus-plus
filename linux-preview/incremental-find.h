@@ -202,15 +202,13 @@ public:
 			if (relocate)
 				relocate(_atTop);
 		});
-		// F3/Shift+F3 inside the bar belong to the incremental query, mirroring the
-		// accelerator table the original installs for its increment dialog
-		// (processIncrFindAccel): they must win over the application-wide find-next keys.
-		auto *forward3 = new QShortcut(QKeySequence(Qt::Key_F3), this);
-		forward3->setContext(Qt::WidgetWithChildrenShortcut);
-		connect(forward3, &QShortcut::activated, this, [this] { run(true, true); });
-		auto *backward3 = new QShortcut(QKeySequence(Qt::SHIFT + Qt::Key_F3), this);
-		backward3->setContext(Qt::WidgetWithChildrenShortcut);
-		connect(backward3, &QShortcut::activated, this, [this] { run(true, false); });
+		// The find-next/find-prev keys inside the bar belong to the incremental
+		// query — the accelerator table the original installs for its increment
+		// dialog (processIncrFindAccel). They are NOT hardcoded shortcuts here:
+		// the host window vetoes the shortcut machinery for the LIVE bindings
+		// of IDM_SEARCH_FINDNEXT/IDM_SEARCH_FINDPREV while the focus is inside
+		// the bar and routes the presses to advanceNext/advancePrevious, which
+		// both follows rebinding and survives conflicts with menu commands.
 		connect(_field, &QLineEdit::textChanged, this, [this] { run(false, true); });
 		connect(_previous, &QToolButton::clicked, this, [this] { run(true, false); });
 		connect(_next, &QToolButton::clicked, this, [this] { run(true, true); });
@@ -293,6 +291,12 @@ public:
 		if (!_field->text().isEmpty())
 			run(false, true);
 	}
+
+	// The accelerator-table advance of the original increment dialog — the
+	// host window routes the vetoed presses of the live Find Next/Previous
+	// bindings here while the bar owns the focus.
+	void advanceNext() { run(true, true); }
+	void advancePrevious() { run(true, false); }
 
 	// Ctrl+Alt+I inside the bar first returns focus to the edit field, then repeats forward.
 	bool focusOrAdvance()

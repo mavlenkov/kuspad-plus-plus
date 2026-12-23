@@ -9,7 +9,9 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMainWindow>
+#include <QClipboard>
 #include <QMessageBox>
+#include <QtTest/QTest>
 #include <QPushButton>
 #include <QTabWidget>
 #include <QTimer>
@@ -108,7 +110,33 @@ void verify()
 	assert(contents(second) == original && contents(first) == QByteArray("Мир"));
 	command(IDM_EDIT_CLEARREADONLYFORALLDOCS);
 	assert(!second->send(SCI_GETREADONLY));
-	puts("PASS search both documents, dock model and F4, confirmed batch replacement and independent undo");
+	// Ctrl+C with the focus inside the results tree copies the current row —
+	// the finder redirection of IDM_EDIT_COPY (NppCommands.cpp:533-537),
+	// delivered through the real window-system pipeline. The editor content
+	// must stay untouched.
+	{
+		auto group = model->index(0, 0);
+		auto file = model->index(0, 0, group);
+		auto row = model->index(0, 0, file);
+		tree->setCurrentIndex(row);
+		tree->setFocus();
+		QApplication::processEvents();
+		const QString expected = row.data().toString();
+		assert(!expected.isEmpty());
+		QApplication::clipboard()->clear();
+		main->activateWindow();
+		tree->setFocus();
+		QApplication::processEvents();
+		const auto beforeFirst = contents(first), beforeSecond = contents(second);
+		QTest::keyClick(main->windowHandle(), Qt::Key_C, Qt::ControlModifier);
+		QApplication::processEvents();
+		QTest::qWait(30);
+		QApplication::processEvents();
+		assert(QApplication::clipboard()->text() == expected);
+		assert(contents(first) == beforeFirst && contents(second) == beforeSecond);
+		first->setFocus();
+	}
+	puts("PASS search both documents, dock model and F4, results row Ctrl+C copy, confirmed batch replacement and independent undo");
 	qApp->exit();
 }
 void schedule() { QTimer::singleShot(0, verify); }

@@ -79,6 +79,11 @@ void verify(QMainWindow &window)
 	auto value = [list](int row) { return list->item(row)->data(Qt::UserRole).toString(); };
 	check(list->count() == 1 && value(0) == "latest", "first show reads the current clipboard only");
 	editor->send(SCI_SETSEL, 1, 3);
+	// The command copies the EDITOR only while the editing surface owns the
+	// focus (NppCommands.cpp:515-540) — with the focus inside this very panel
+	// the original redirects WM_COPY to the list control, which ignores it.
+	editor->setFocus();
+	QApplication::processEvents();
 	command(window, IDM_EDIT_COPY)->trigger();
 	check(list->count() == 2 && value(0) == "as", "editor Copy is tracked");
 	clipboard->setText("latest");

@@ -229,12 +229,23 @@ constexpr int IDC_EDIT_TOGGLEMACRORECORDING = toggleMacroRecordingCommand;
 // — the deterministic resolution of every key shared by several commands.
 #include "shortcut-order.inc"
 
+// One hash built once — a linear scan of the whole table per command per
+// keystroke is not acceptable on the typing path.
+const QHash<int, int> &acceleratorOrders()
+{
+	static const QHash<int, int> orders = [] {
+		QHash<int, int> map;
+		for (int i = 0; i < int(std::size(shortcutOrderWinKeyDefs)); ++i)
+			if (!map.contains(shortcutOrderWinKeyDefs[i]))
+				map.insert(shortcutOrderWinKeyDefs[i], i);
+		return map;
+	}();
+	return orders;
+}
+
 int acceleratorOrder(int id)
 {
-	for (int i = 0; i < int(std::size(shortcutOrderWinKeyDefs)); ++i)
-		if (shortcutOrderWinKeyDefs[i] == id)
-			return i;
-	return -1;
+	return acceleratorOrders().value(id, -1);
 }
 
 struct DocumentInfo
@@ -1976,8 +1987,11 @@ private:
 	bool dispatchConflictedShortcut(QObject *target, QKeyEvent *event);
 	bool vetoConflictedShortcut(QObject *target, QKeyEvent *event);
 	QVector<QAction *> conflictedCandidates(QObject *target, QKeyEvent *event);
+	int incrementalFocusCommand(QObject *target, const QKeySequence &stroke);
+	void editCopyCut(bool cut);
 	void installAcceleratorOrderFilter();
 	int _armedConflictStroke = 0;
+	int _armedFocusCommand = 0;
 	friend class AcceleratorOrderFilter;
 	QVector<NppShortcutMapper::Item> shortcutMapperItems() const;
 	bool applyShortcutMapperItem(const NppShortcutMapper::Item &original, const NppShortcutMapper::Item &edited, QString *error);
@@ -11641,6 +11655,37 @@ void PreviewWindow::trayNewAndPaste()
 	}
 }
 
+// IDM_EDIT_COPY / IDM_EDIT_CUT of NppCommands.cpp:515-540 verbatim in spirit:
+// the editor is the operand only while the editing surface itself owns the
+// focus. Everywhere else the clipboard operation belongs to the focused
+// control — the search-results rows for the finder, the native copy/cut of a
+// text input anywhere else — even when the editor carries a selection.
+void PreviewWindow::editCopyCut(bool cut)
+{
+	QWidget *focus = QApplication::focusWidget();
+	if (auto *editor = currentDocument())
+		if (focus == editor)
+		{
+			performEditCommand(cut ? SCI_CUT : SCI_COPY);
+			return;
+		}
+	if (!cut && _results && focus && (focus == _results || _results->isAncestorOf(focus)))
+	{
+		_results->copyCurrentRow();
+		return;
+	}
+	if (auto *lineEdit = qobject_cast<QLineEdit *>(focus))
+	{
+		if (cut)
+			lineEdit->cut();
+		else
+			lineEdit->copy();
+		return;
+	}
+	// ::SendMessage(focusedHwnd, WM_COPY/WM_CUT) of the original reaches every
+	// other control as well — and does nothing in buttons, labels and lists.
+}
+
 void PreviewWindow::performEditCommand(unsigned command)
 {
 	auto *editor = currentDocument();
@@ -11664,8 +11709,8 @@ void PreviewWindow::addEditMenu()
 	};
 	action(IDM_EDIT_UNDO, SCI_UNDO);
 	action(IDM_EDIT_REDO, SCI_REDO);
-	action(IDM_EDIT_CUT, SCI_CUT);
-	action(IDM_EDIT_COPY, SCI_COPY);
+	onCommand(IDM_EDIT_CUT, [this] { editCopyCut(true); });
+	onCommand(IDM_EDIT_COPY, [this] { editCopyCut(false); });
 	action(IDM_EDIT_PASTE, SCI_PASTE);
 	action(IDM_EDIT_DELETE, SCI_CLEAR);
 	action(IDM_EDIT_SELECTALL, SCI_SELECTALL);
@@ -15010,15 +15055,20 @@ QVector<QAction *> PreviewWindow::conflictedCandidates(QObject *target, QKeyEven
 	const int tableSize = int(std::size(shortcutOrderWinKeyDefs));
 	const auto infos = _menus.commandInfos();
 	for (int i = 0; i < infos.size(); ++i) {
+		QAction *action = _menus.command(infos[i].id);
+		// The order lookup runs only for actions that actually carry the
+		// contested stroke — never per command per keystroke.
+		if (!action || seen.contains(action) || !action->shortcuts().contains(stroke))
+			continue;
 		int order = acceleratorOrder(infos[i].id);
 		if (order < 0)
 			order = tableSize + i; // port-only commands keep menu order after the table
-		consider(_menus.command(infos[i].id), 0, order);
+		consider(action, 0, order);
 	}
 	for (QAction *action : actions()) {
 		bool ok = false;
 		const int id = action->data().toInt(&ok);
-		if (!ok)
+		if (!ok || seen.contains(action) || !action->shortcuts().contains(stroke))
 			continue;
 		int order = acceleratorOrder(id);
 		if (order < 0)
@@ -15055,13 +15105,49 @@ QVector<QAction *> PreviewWindow::conflictedCandidates(QObject *target, QKeyEven
 // veto is applied ONLY when the stroke really is double-booked: with zero or
 // one candidate the event chain stays byte-identical to an unfiltered
 // application.
+// The focus-table priority of the original's message loop (winmain.cpp:1046,
+// Notepad_plus_Window.cpp:499, Notepad_plus.cpp:4089): while the focus lives
+// inside the incremental-find bar, the keys bound to IDM_SEARCH_FINDNEXT /
+// IDM_SEARCH_FINDPREV are translated by the dialog's OWN accelerator table
+// before the main one is ever consulted — they advance the incremental query
+// even when the same stroke is contested by an earlier main-menu command
+// (the accepted reproduction: IDM_FILE_NEW on F3 must not create a document
+// in the field). The port mirrors that by vetoing the shortcut machinery for
+// exactly those strokes and routing the press to the bar in phase two. The
+// bindings are read live, so remapping Find Next re-arms the bar exactly like
+// updateShortcuts rebuilds the dialog tables of the original.
+int PreviewWindow::incrementalFocusCommand(QObject *target, const QKeySequence &stroke)
+{
+	if (!_incrementalFind || !_incrementalFind->isVisible() || !target->isWidgetType())
+		return 0;
+	auto *widget = static_cast<QWidget *>(target);
+	if (widget != _incrementalFind && !_incrementalFind->isAncestorOf(widget))
+		return 0;
+	for (int id : {IDM_SEARCH_FINDNEXT, IDM_SEARCH_FINDPREV})
+		if (auto *action = _menus.command(id))
+			if (!action->shortcuts().isEmpty() && action->shortcuts().contains(stroke))
+				return id;
+	return 0;
+}
+
 bool PreviewWindow::vetoConflictedShortcut(QObject *target, QKeyEvent *event)
 {
-	if (conflictedCandidates(target, event).isEmpty())
+	if (!target->isWidgetType())
+		return false;
+	auto *widget = static_cast<QWidget *>(target);
+	if (widget->window() != this || QApplication::activeModalWidget())
 		return false;
 	const Qt::KeyboardModifiers mods = event->modifiers() &
 		(Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::KeypadModifier);
-	_armedConflictStroke = int(mods) | event->key();
+	const int key = event->key();
+	if (key == 0 || key == Qt::Key_unknown || key == Qt::Key_Control ||
+		key == Qt::Key_Shift || key == Qt::Key_Alt || key == Qt::Key_Meta)
+		return false;
+	const QKeySequence stroke(int(mods) | key);
+	_armedFocusCommand = incrementalFocusCommand(target, stroke);
+	if (!_armedFocusCommand && conflictedCandidates(target, event).isEmpty())
+		return false;
+	_armedConflictStroke = int(mods) | key;
 	event->accept();
 	return true;
 }
@@ -15075,7 +15161,27 @@ bool PreviewWindow::dispatchConflictedShortcut(QObject *target, QKeyEvent *event
 		(Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::KeypadModifier);
 	if (!_armedConflictStroke || _armedConflictStroke != (int(mods) | event->key()))
 		return false;
+	// Established by the owner's acceptance trace on real X11/Wayland input:
+	// the vetoed press descends through QWidgetWindow FIRST — a QWindow, not a
+	// widget. Consuming it there (as the first revision did) ate the key
+	// before it could ever reach the focus widget, so nothing fired at all.
+	// The window stage must pass the press through; only the widget-level
+	// delivery that follows is ours to consume.
+	if (!target->isWidgetType())
+		return false;
+	const int focusCommand = std::exchange(_armedFocusCommand, 0);
 	_armedConflictStroke = 0;
+	if (focusCommand)
+	{
+		if (_incrementalFind && _incrementalFind->isVisible())
+		{
+			if (focusCommand == IDM_SEARCH_FINDPREV)
+				_incrementalFind->advancePrevious();
+			else
+				_incrementalFind->advanceNext();
+		}
+		return true;
+	}
 	const QVector<QAction *> candidates = conflictedCandidates(target, event);
 	if (candidates.isEmpty())
 		return true; // bindings changed mid-press — still consumed, never typed

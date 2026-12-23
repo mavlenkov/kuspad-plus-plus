@@ -459,13 +459,27 @@ void expectCommandStroke(int id, bool ctrl, bool alt, bool shift, int key, const
 	expectStroke(node, ctrl, alt, shift, key, what);
 }
 
+// Every conflicted key of this probe is delivered through the window system —
+// QTest::keyClick on the windowHandle enters the same QWindowSystemInterface
+// pipeline as physical input (QWidgetWindow first, shortcut machinery, then
+// the focus widget), which is exactly where the owner's acceptance run caught
+// the eaten press. Direct widget injection bypasses that pipeline and must
+// never be the delivery of a conflict assertion here.
+void pressWindowKey(QMainWindow &window, Qt::Key key, Qt::KeyboardModifiers mods = {})
+{
+	window.activateWindow();
+	pump(10);
+	QTest::keyClick(window.windowHandle(), key, mods);
+	pump(30);
+}
+
 void pressConflictKey(QMainWindow &window, Qt::Key key)
 {
 	auto &page = editor(window);
 	window.activateWindow();
 	page.setFocus();
 	pump(10);
-	QTest::keyClick(&page, key, Qt::KeyboardModifiers(Qt::ControlModifier | Qt::ShiftModifier));
+	QTest::keyClick(window.windowHandle(), key, Qt::KeyboardModifiers(Qt::ControlModifier | Qt::ShiftModifier));
 	pump(30);
 }
 
@@ -597,6 +611,114 @@ void conflictCStage()
 		russian() ? "Russian" : "English");
 	qApp->quit();
 }
+
+int tabCount(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	return tabs ? tabs->count() : -1;
+}
+
+QLineEdit *incrementalField(QMainWindow &window)
+{
+	auto *field = window.findChild<QLineEdit *>(QStringLiteral("incrementalField"));
+	check(field, "incremental field exists");
+	return field;
+}
+
+void openIncrementalBar(QMainWindow &window)
+{
+	commandAction(window, IDM_SEARCH_FINDINCREMENT)->trigger();
+	pump(30);
+	auto *bar = window.findChild<QWidget *>(QStringLiteral("incrementalFindBar"));
+	check(bar && bar->isVisible(), "incremental bar visible");
+}
+
+// IDM_FILE_NEW reassigned to F3 in the seeded XML — colliding with the
+// default Find Next binding. In the editor the upstream table order decides:
+// New sits far before Find Next in winKeyDefs, so exactly one new document is
+// created per press. Inside the incremental bar the dialog accelerator table
+// of the original translates first (winmain isDlgsMsg order), so the same
+// physical key advances the query and no document appears.
+void focusNewStage()
+{
+	auto *window = mainWindow();
+	check(window, "main window exists for focus-new");
+	resetDocument(*window, "alpha beta alpha beta alpha\n");
+	auto &page = editor(*window);
+	page.setFocus();
+	pump(10);
+	const int before = tabCount(*window);
+	pressWindowKey(*window, Qt::Key_F3);
+	check(tabCount(*window) == before + 1, "focus-new: exactly one new document for one press in the editor");
+	pressWindowKey(*window, Qt::Key_F3);
+	check(tabCount(*window) == before + 2, "focus-new: exactly one more document — no double firing, no eating");
+
+	// Back in the first document: the incremental bar owns F3 while focused.
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+	tabs->setCurrentIndex(0);
+	pump(20);
+	resetDocument(*window, "alpha beta alpha beta alpha\n");
+	openIncrementalBar(*window);
+	auto *field = incrementalField(*window);
+	field->setText(QStringLiteral("alpha"));
+	pump(30);
+	field->setFocus();
+	pump(10);
+	const sptr_t firstStart = page.send(SCI_GETSELECTIONSTART);
+	check(firstStart == 0, "focus-new: initial incremental match at position 0, got " + QString::number(firstStart));
+	const int docsBefore = tabCount(*window);
+	pressWindowKey(*window, Qt::Key_F3);
+	check(tabCount(*window) == docsBefore, "focus-new: no document created with the focus in the incremental field");
+	const sptr_t advanced = page.send(SCI_GETSELECTIONSTART);
+	check(advanced == 11, "focus-new: F3 advanced the query to the second alpha, got " + QString::number(advanced));
+	pressWindowKey(*window, Qt::Key_F3, Qt::KeyboardModifiers(Qt::ShiftModifier));
+	check(tabCount(*window) == docsBefore, "focus-new: Shift+F3 creates no document either");
+	check(page.send(SCI_GETSELECTIONSTART) == 0, "focus-new: Shift+F3 stepped the query back to the first alpha");
+	check(field->hasFocus(), "focus-new: the field keeps the focus through the advances");
+	std::printf("PASS %s focus priority: New-on-F3 conflict — editor creates exactly once, incremental field advances the query\n",
+		russian() ? "Russian" : "English");
+	qApp->quit();
+}
+
+void copyCutStage(bool cut)
+{
+	auto *window = mainWindow();
+	check(window, "main window exists for focus copy/cut");
+	resetDocument(*window, "zzzzzzzzzz\neditor text two\n");
+	auto &page = editor(*window);
+	openIncrementalBar(*window);
+	auto *field = incrementalField(*window);
+	field->setText(QStringLiteral("query-text"));
+	pump(20);
+	// The editor deliberately carries a selection the whole time: the
+	// redirection of the original keys on FOCUS, never on the editor state.
+	// Pinned AFTER the bar search settles, since the incremental query itself
+	// moves the editor selection onto its matches.
+	page.send(SCI_SETSEL, 0, 6);
+	field->setSelection(0, 5);
+	field->setFocus();
+	pump(10);
+	QApplication::clipboard()->clear();
+	const sptr_t wrapBefore = page.send(SCI_GETWRAPMODE);
+	const sptr_t lengthBefore = page.send(SCI_GETLENGTH);
+	pressWindowKey(*window, cut ? Qt::Key_X : Qt::Key_C, Qt::KeyboardModifiers(Qt::ControlModifier));
+	check(QApplication::clipboard()->text() == QStringLiteral("query"),
+		QString(cut ? "focus-cut: the field selection is cut into the clipboard, not the editor: " : "focus-copy: the field selection is copied, not the editor selection: ") + QApplication::clipboard()->text());
+	if (cut)
+		check(field->text() == QStringLiteral("-text"), "focus-cut: the field lost exactly its selection: " + field->text());
+	else
+		check(field->text() == QStringLiteral("query-text") && field->selectionStart() == 0,
+			"focus-copy: copy leaves the field text and selection intact");
+	check(page.send(SCI_GETLENGTH) == lengthBefore, "editor byte length untouched");
+	check(selectionStart(*window) == 0 && selectionEnd(*window) == 6, "editor selection untouched");
+	check(page.send(SCI_GETWRAPMODE) == wrapBefore, "the conflicted wrap never fired behind copy/cut");
+	std::printf("PASS %s focus redirection: %s in the incremental field operates on the field selection, editor untouched despite its selection\n",
+		russian() ? "Russian" : "English", cut ? "Ctrl+X cut" : "Ctrl+C copy");
+	qApp->quit();
+}
+
+void focusCopyStage() { copyCutStage(false); }
+void focusCutStage() { copyCutStage(true); }
 
 void verifyStaticUi(QDialog &mapper)
 {
@@ -1161,6 +1283,12 @@ void schedule()
 			conflictBStage();
 		else if (mode == QStringLiteral("conflict-c"))
 			conflictCStage();
+		else if (mode == QStringLiteral("focus-new"))
+			focusNewStage();
+		else if (mode == QStringLiteral("focus-copy"))
+			focusCopyStage();
+		else if (mode == QStringLiteral("focus-cut"))
+			focusCutStage();
 		else if (mode == QStringLiteral("cleared"))
 			clearedStage();
 		else if (mode == QStringLiteral("corrupt"))

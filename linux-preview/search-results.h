@@ -395,19 +395,30 @@ public:
 		}
 		_tree->setContextMenuPolicy(Qt::ActionsContextMenu);
 		auto *copy = _tree->addAction(NppUiLanguage::misc("finder-copy"));
-		copy->setShortcut(QKeySequence::Copy);
-		copy->setShortcutContext(Qt::WidgetShortcut);
-		connect(copy, &QAction::triggered, this, [this] {
-			const auto row = _tree->currentIndex();
-			if (row.isValid())
-				QApplication::clipboard()->setText(row.data().toString());
-		});
+		// No shortcut of its own: a widget-scoped Ctrl+C would stand against
+		// the window-scoped menu Copy as a Qt ambiguity in which NOTHING fires.
+		// The original has exactly one path — TranslateAccelerator raises
+		// IDM_EDIT_COPY and the handler redirects WM_COPY into the finder — so
+		// the port copies rows through the focus redirection of editCopyCut,
+		// which also follows the user's own Copy binding instead of a hardcoded
+		// Ctrl+C.
+		connect(copy, &QAction::triggered, this, [this] { copyCurrentRow(); });
 		auto *clear = _tree->addAction(NppUiLanguage::misc("finder-clear-all"));
 		connect(clear, &QAction::triggered, this, [this] {
 			_model.clear();
 			_contentWidth = 0;
 			applyColumnWidth();
 		});
+	}
+
+	// The one row copy of the finder's own context action, exposed so the
+	// focus-redirected IDM_EDIT_COPY of the main window performs exactly the
+	// same operation (NppCommands.cpp — finder->scintillaExecute(WM_COPY)).
+	void copyCurrentRow()
+	{
+		const auto row = _tree->currentIndex();
+		if (row.isValid())
+			QApplication::clipboard()->setText(row.data().toString());
 	}
 
 	void beginSearch(const QString &pattern) { _group = std::make_unique<SearchResultData::Group>(pattern); _file = nullptr; }

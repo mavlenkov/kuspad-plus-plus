@@ -51,7 +51,7 @@ if [[ ($probe == system-tray || $probe == binary-clipboard || $probe == bsl-lang
 fi
 npp_isolate_begin "$case_dir" "$isolation_mode"
 export TMPDIR="$case_dir"
-if [[ ($probe == system-tray || $probe == editor-context || $probe == searching || $probe == document-peeker || $probe == bsl-language) && $isolation_mode == x11 ]]; then
+if [[ ($probe == system-tray || $probe == editor-context || $probe == find-in-tabs || $probe == searching || $probe == document-peeker || $probe == bsl-language) && $isolation_mode == x11 ]]; then
     export QT_QPA_PLATFORM=xcb
     [[ $probe == editor-context ]] && export NPP_CONTEXT_XDOTOOL=1
 else
@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == binary-asis || $probe == data-safety || $probe == autocompletion || $probe == style-configurator || $probe == mute-sounds || $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == long-lines || $probe == editing1 || $probe == editing2 || $probe == margins || $probe == document-peeker || $probe == short-title || $probe == dark-mode ]]; then
+if [[ $probe == binary-asis || $probe == data-safety || $probe == autocompletion || $probe == style-configurator || $probe == mute-sounds || $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == find-in-tabs || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == long-lines || $probe == editing1 || $probe == editing2 || $probe == margins || $probe == document-peeker || $probe == short-title || $probe == dark-mode ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -2908,16 +2908,28 @@ EOFSM
         # Applied-conflict acceptance of the accelerator order: three isolated
         # profiles seeding InternalCommands collisions straight into trusted
         # shortcuts.xml — no mapper driving needed to create the conflicts.
-        for scenario in a b c; do
+        for scenario in a b c focus-new focus-copy focus-cut; do
             ccfg="$case_dir/sm-cfl$scenario-$lang/kuspad-plus-plus"
             mkdir -m 700 -p "$ccfg"
             case $scenario in
             a)  # toggle onto Ctrl+Shift+P — collides with the default Playback binding
-                inner='<Shortcut id="50005" Ctrl="yes" Alt="no" Shift="yes" Key="80" />' ;;
+                inner='<Shortcut id="50005" Ctrl="yes" Alt="no" Shift="yes" Key="80" />'
+                stage=conflict-a ;;
             b)  # Copy onto Ctrl+Shift+R — collides with the default toggle binding
-                inner='<Shortcut id="42002" Ctrl="yes" Alt="no" Shift="yes" Key="82" />' ;;
+                inner='<Shortcut id="42002" Ctrl="yes" Alt="no" Shift="yes" Key="82" />'
+                stage=conflict-b ;;
             c)  # Copy and Wrap both onto Ctrl+Shift+F12 — two ordinary commands
-                inner='<Shortcut id="42002" Ctrl="yes" Alt="no" Shift="yes" Key="123" /><Shortcut id="44022" Ctrl="yes" Alt="no" Shift="yes" Key="123" />' ;;
+                inner='<Shortcut id="42002" Ctrl="yes" Alt="no" Shift="yes" Key="123" /><Shortcut id="44022" Ctrl="yes" Alt="no" Shift="yes" Key="123" />'
+                stage=conflict-c ;;
+            focus-new)  # New onto F3 — collides with the default Find Next binding
+                inner='<Shortcut id="41001" Ctrl="no" Alt="no" Shift="no" Key="114" />'
+                stage=focus-new ;;
+            focus-copy) # Wrap onto Ctrl+C — collides with Copy; the field copy must win by focus
+                inner='<Shortcut id="44022" Ctrl="yes" Alt="no" Shift="yes" Key="67" />'
+                stage=focus-copy ;;
+            focus-cut)  # Wrap onto Ctrl+X — collides with Cut; the field cut must win by focus
+                inner='<Shortcut id="44022" Ctrl="yes" Alt="no" Shift="yes" Key="88" />'
+                stage=focus-cut ;;
             esac
             cat > "$ccfg/shortcuts.xml" <<EOFCFL
 <?xml version="1.0" encoding="UTF-8" ?>
@@ -2932,7 +2944,7 @@ EOFCFL
             hash=$(sha256sum "$ccfg/shortcuts.xml" | cut -d' ' -f1)
             printf '[run]\nshortcutsTrustedHash=%s\n' "$hash" > "$ccfg/kuspad-plus-plus.ini"
             timeout 60s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/sm-cfl$scenario-$lang" LC_ALL=C.UTF-8 \
-                NPP_UI_LANGUAGE="$lang" PREVIEW_SM_STAGE="conflict-$scenario" \
+                NPP_UI_LANGUAGE="$lang" PREVIEW_SM_STAGE="$stage" \
                 "$preview/work/kuspad-plus-plus" -nosession sm-doc.txt
         done
 
