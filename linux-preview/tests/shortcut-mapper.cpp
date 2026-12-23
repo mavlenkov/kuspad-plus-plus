@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QAction>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QCryptographicHash>
 #include <QDialog>
@@ -449,6 +450,152 @@ void expectToggleStroke(bool ctrl, bool alt, bool shift, int key)
 	const auto section = xmlSection(QStringLiteral("InternalCommands"));
 	const auto node = childByAttribute(section, QStringLiteral("Shortcut"), QStringLiteral("id"), QString::number(int(toggleMacroRecordingId)));
 	expectStroke(node, ctrl, alt, shift, key, QStringLiteral("InternalCommands Toggle macro recording"));
+}
+
+void expectCommandStroke(int id, bool ctrl, bool alt, bool shift, int key, const QString &what)
+{
+	const auto section = xmlSection(QStringLiteral("InternalCommands"));
+	const auto node = childByAttribute(section, QStringLiteral("Shortcut"), QStringLiteral("id"), QString::number(id));
+	expectStroke(node, ctrl, alt, shift, key, what);
+}
+
+void pressConflictKey(QMainWindow &window, Qt::Key key)
+{
+	auto &page = editor(window);
+	window.activateWindow();
+	page.setFocus();
+	pump(10);
+	QTest::keyClick(&page, key, Qt::KeyboardModifiers(Qt::ControlModifier | Qt::ShiftModifier));
+	pump(30);
+}
+
+sptr_t selectionStart(QMainWindow &window) { return editor(window).send(SCI_GETSELECTIONSTART); }
+sptr_t selectionEnd(QMainWindow &window) { return editor(window).send(SCI_GETSELECTIONEND); }
+
+void resetDocument(QMainWindow &window, const QByteArray &content)
+{
+	auto &page = editor(window);
+	page.send(SCI_SETUNDOCOLLECTION, 0);
+	page.send(SCI_CLEARALL);
+	page.sends(SCI_ADDTEXT, content.size(), content.constData());
+	page.send(SCI_EMPTYUNDOBUFFER);
+	page.send(SCI_SETSAVEPOINT);
+	page.send(SCI_SETUNDOCOLLECTION, 1);
+	page.send(SCI_SETSEL, 0, 0);
+}
+
+// IDC_EDIT_TOGGLEMACRORECORDING reassigned to Ctrl+Shift+P in the seeded XML —
+// the exact key of the default Playback binding. The original accelerator
+// table orders the toggle (winKeyDefs 340) BEFORE the playback (343), so the
+// first entry wins: every press toggles the recording and no playback runs.
+void conflictAStage()
+{
+	auto *window = mainWindow();
+	check(window, "main window exists for conflict A");
+	auto &page = editor(*window);
+	// A recorded macro first: Playback is only then an active command at all.
+	resetDocument(*window, "target\n");
+	commandAction(*window, IDM_MACRO_STARTRECORDINGMACRO)->trigger();
+	pump(20);
+	page.setFocus();
+	pump(10);
+	QTest::keyClicks(&page, "x");
+	pump(20);
+	commandAction(*window, IDM_MACRO_STOPRECORDINGMACRO)->trigger();
+	pump(20);
+	check(commandAction(*window, IDM_MACRO_PLAYBACKRECORDEDMACRO)->isEnabled(), "playback enabled after the recording");
+	check(!recordingActive(*window), "not recording before the conflicted press");
+
+	resetDocument(*window, "");
+	const sptr_t lengthBefore = page.send(SCI_GETLENGTH);
+	pressConflictKey(*window, Qt::Key_P);
+	check(recordingActive(*window), "conflict A: the earlier toggle wins over Playback — recording started");
+	check(page.send(SCI_GETLENGTH) == lengthBefore, "conflict A: no playback insertion happened");
+	pressConflictKey(*window, Qt::Key_P);
+	check(!recordingActive(*window), "conflict A: the second press stops the recording again");
+	check(page.send(SCI_GETLENGTH) == lengthBefore, "conflict A: still no playback insertion");
+
+	// While a modal dialog owns the input neither command may fire.
+	openMapper(*window, [&](QDialog &mapper) {
+		auto &inside = editor(*window);
+		QTest::keyClick(&inside, Qt::Key_P, Qt::KeyboardModifiers(Qt::ControlModifier | Qt::ShiftModifier));
+		pump(30);
+		check(!recordingActive(*window), "conflict A: modal dialog blocks the conflicted key entirely");
+		check(page.send(SCI_GETLENGTH) == lengthBefore, "conflict A: modal dialog blocks the playback as well");
+		closeMapper(mapper);
+	});
+	std::printf("PASS %s conflict resolution toggle-over-playback: deterministic winner, modal suppression\n",
+		russian() ? "Russian" : "English");
+	qApp->quit();
+}
+
+// IDM_EDIT_COPY reassigned to Ctrl+Shift+R in the seeded XML — the default key
+// of the toggle. Copy sits at winKeyDefs 28, far before the toggle's 340, so
+// copying wins: the clipboard receives the selection, the selection is
+// untouched and no recording starts.
+void conflictBStage()
+{
+	auto *window = mainWindow();
+	check(window, "main window exists for conflict B");
+	resetDocument(*window, "aaa bbb\n");
+	auto &page = editor(*window);
+	page.send(SCI_SETSEL, 0, 3);
+	QApplication::clipboard()->clear();
+	pressConflictKey(*window, Qt::Key_R);
+	check(QApplication::clipboard()->text() == QStringLiteral("aaa"),
+		"conflict B: copy wins over the toggle — clipboard carries the selection: " + QApplication::clipboard()->text());
+	check(selectionStart(*window) == 0 && selectionEnd(*window) == 3, "conflict B: selection untouched by the copy");
+	check(!recordingActive(*window), "conflict B: the toggle never fires behind the earlier copy");
+	std::printf("PASS %s conflict resolution copy-over-toggle on the toggle default key\n", russian() ? "Russian" : "English");
+	qApp->quit();
+}
+
+// Two ordinary menu commands on one key: IDM_EDIT_COPY (winKeyDefs 28) and
+// IDM_VIEW_WRAP (228) both reassigned to Ctrl+Shift+F12. Copy wins while the
+// conflict stands; clearing the copy binding in the mapper lets wrap fire —
+// the conflict resolution of the original live, without any restart.
+void conflictCStage()
+{
+	auto *window = mainWindow();
+	check(window, "main window exists for conflict C");
+	resetDocument(*window, "aaa bbb\n");
+	auto &page = editor(*window);
+	const sptr_t wrapBefore = page.send(SCI_GETWRAPMODE);
+	page.send(SCI_SETSEL, 0, 3);
+	QApplication::clipboard()->clear();
+	pressConflictKey(*window, Qt::Key_F12);
+	check(QApplication::clipboard()->text() == QStringLiteral("aaa"), "conflict C: copy wins over wrap while the conflict stands");
+	check(page.send(SCI_GETWRAPMODE) == wrapBefore, "conflict C: wrap does not fire behind the earlier copy");
+	check(selectionStart(*window) == 0 && selectionEnd(*window) == 3, "conflict C: selection untouched");
+
+	// Lift the conflict exactly like the interactive user: clear the copy
+	// binding inside the real mapper. Rows are in menu order — Edit before
+	// View — so the first Ctrl+Shift+F12 row is Copy.
+	openMapper(*window, [&](QDialog &mapper) {
+		chooseTab(mapper, 0);
+		setFilter(mapper, QStringLiteral("Ctrl+Shift+F12"));
+		auto *table = tableAt(mapper, 0);
+		check(table->rowCount() == 2, "conflict C: both conflicting rows are listed");
+		const QString copyName = localized("Copy", "Копировать");
+		check(table->item(0, 0) && table->item(0, 0)->text().contains(copyName),
+			"conflict C: the first conflicting row is the Copy command: " + (table->item(0, 0) ? table->item(0, 0)->text() : QStringLiteral("<none>")));
+		table->setCurrentCell(0, 0);
+		table->selectRow(0);
+		pump(10);
+		control<QPushButton>(mapper, "shortcutMapperClear")->click();
+		pump(80);
+		closeMapper(mapper);
+	});
+	expectCommandStroke(IDM_EDIT_COPY, false, false, false, 0, QStringLiteral("InternalCommands Copy cleared"));
+	expectCommandStroke(IDM_VIEW_WRAP, true, false, true, 123, QStringLiteral("InternalCommands Wrap intact"));
+	// The conflict is gone: the same physical key now reaches wrap alone.
+	QApplication::clipboard()->clear();
+	pressConflictKey(*window, Qt::Key_F12);
+	check(page.send(SCI_GETWRAPMODE) != wrapBefore, "conflict C: wrap fires once the copy binding is cleared");
+	check(QApplication::clipboard()->text().isEmpty(), "conflict C: cleared copy no longer fires");
+	std::printf("PASS %s conflict resolution two ordinary commands: copy-over-wrap deterministic, conflict lift live\n",
+		russian() ? "Russian" : "English");
+	qApp->quit();
 }
 
 void verifyStaticUi(QDialog &mapper)
@@ -1008,6 +1155,12 @@ void schedule()
 			mainStage();
 		else if (mode == QStringLiteral("restart"))
 			restartStage();
+		else if (mode == QStringLiteral("conflict-a"))
+			conflictAStage();
+		else if (mode == QStringLiteral("conflict-b"))
+			conflictBStage();
+		else if (mode == QStringLiteral("conflict-c"))
+			conflictCStage();
 		else if (mode == QStringLiteral("cleared"))
 			clearedStage();
 		else if (mode == QStringLiteral("corrupt"))

@@ -2905,6 +2905,37 @@ EOFSM
             NPP_UI_LANGUAGE="$lang" PREVIEW_SM_STAGE=cleared \
             "$preview/work/kuspad-plus-plus" -nosession sm-doc.txt
 
+        # Applied-conflict acceptance of the accelerator order: three isolated
+        # profiles seeding InternalCommands collisions straight into trusted
+        # shortcuts.xml — no mapper driving needed to create the conflicts.
+        for scenario in a b c; do
+            ccfg="$case_dir/sm-cfl$scenario-$lang/kuspad-plus-plus"
+            mkdir -m 700 -p "$ccfg"
+            case $scenario in
+            a)  # toggle onto Ctrl+Shift+P — collides with the default Playback binding
+                inner='<Shortcut id="50005" Ctrl="yes" Alt="no" Shift="yes" Key="80" />' ;;
+            b)  # Copy onto Ctrl+Shift+R — collides with the default toggle binding
+                inner='<Shortcut id="42002" Ctrl="yes" Alt="no" Shift="yes" Key="82" />' ;;
+            c)  # Copy and Wrap both onto Ctrl+Shift+F12 — two ordinary commands
+                inner='<Shortcut id="42002" Ctrl="yes" Alt="no" Shift="yes" Key="123" /><Shortcut id="44022" Ctrl="yes" Alt="no" Shift="yes" Key="123" />' ;;
+            esac
+            cat > "$ccfg/shortcuts.xml" <<EOFCFL
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus>
+    <InternalCommands>$inner</InternalCommands>
+    <Macros />
+    <UserDefinedCommands />
+    <PluginCommands />
+    <ScintillaKeys />
+</NotepadPlus>
+EOFCFL
+            hash=$(sha256sum "$ccfg/shortcuts.xml" | cut -d' ' -f1)
+            printf '[run]\nshortcutsTrustedHash=%s\n' "$hash" > "$ccfg/kuspad-plus-plus.ini"
+            timeout 60s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/sm-cfl$scenario-$lang" LC_ALL=C.UTF-8 \
+                NPP_UI_LANGUAGE="$lang" PREVIEW_SM_STAGE="conflict-$scenario" \
+                "$preview/work/kuspad-plus-plus" -nosession sm-doc.txt
+        done
+
         corrupt_cfg="$case_dir/sm-corrupt-$lang/kuspad-plus-plus"
         mkdir -m 700 -p "$corrupt_cfg"
         printf '<<< broken xml not a document' > "$corrupt_cfg/shortcuts.xml"

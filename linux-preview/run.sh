@@ -82,6 +82,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
     generate_table "$preview/menu-data.py" "$menu_data"
     generate_table "$preview/menu-data.py" "$work/tab-context.inc" --tab-context
     generate_table "$preview/menu-data.py" "$work/language-menu-order.inc" --lang-order
+    generate_table "$preview/menu-data.py" "$work/shortcut-order.inc" --key-order
     generate_table "$preview/context-menu-data.py" "$work/context-menu.inc" "$repo/PowerEditor/src/MISC/Common/NppConstants.h"
     generate_table "$preview/language-data.py" "$work/language-data.inc"
     generate_table "$preview/view-data.py" "$work/view-data.inc"
@@ -149,7 +150,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
         "$preview/column-edit.h" -nt "$bridge" || "$preview/column-dialog.h" -nt "$bridge" || "$preview/mark.h" -nt "$bridge" || "$preview/smart-highlight.h" -nt "$bridge" || "$preview/clickable-link.h" -nt "$bridge" || "$preview/tag-match.h" -nt "$bridge" || "$preview/performance-preferences.h" -nt "$bridge" || "$preview/editing-preferences.h" -nt "$bridge" || "$preview/margins-preferences.h" -nt "$bridge" ||
         "$preview/mark-styles.h" -nt "$bridge" || "$work/mark-colours.inc" -nt "$bridge" ||
         "$preview/languages.h" -nt "$bridge" || "$preview/bsl-lexer.h" -nt "$bridge" || "$preview/port-languages.h" -nt "$bridge" || "$preview/style-theme.h" -nt "$bridge" || "$preview/autocomplete-colours.h" -nt "$bridge" || "$preview/style-configurator.h" -nt "$bridge" || "$preview/user-defined-languages.h" -nt "$bridge" || "$preview/user-defined-editor.h" -nt "$bridge" || "$preview/windows.h" -nt "$bridge" || "$repo/lexilla/lexers/LexUser.cxx" -nt "$bridge" || "$work/language-data.inc" -nt "$bridge" ||
-        "$preview/upstream-menu.h" -nt "$bridge" || "$preview/tab-context.h" -nt "$bridge" || "$work/tab-context.inc" -nt "$bridge" || "$preview/context-menu.h" -nt "$bridge" || "$work/context-menu.inc" -nt "$bridge" || "$menu_data" -nt "$bridge" || "$repo/PowerEditor/src/menuCmdID.h" -nt "$bridge" ||
+        "$preview/upstream-menu.h" -nt "$bridge" || "$preview/tab-context.h" -nt "$bridge" || "$work/tab-context.inc" -nt "$bridge" || "$preview/context-menu.h" -nt "$bridge" || "$work/context-menu.inc" -nt "$bridge" || "$menu_data" -nt "$bridge" || "$work/shortcut-order.inc" -nt "$bridge" || "$repo/PowerEditor/src/menuCmdID.h" -nt "$bridge" ||
         "$tab_icons" -nt "$bridge" || "$scih" -nt "$bridge" || "$boosth" -nt "$bridge" || "$lexh" -nt "$bridge" || "$0" -nt "$bridge" || -n "$bridge_extra_stale" ]]; then
         # An edit during compilation must still be newer than the published output.
         touch -- "$started"
