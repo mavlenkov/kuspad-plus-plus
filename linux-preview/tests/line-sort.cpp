@@ -13,6 +13,15 @@
 #include <cstdio>
 #include <cstdlib>
 
+// C++20 makes u8 literals char8_t arrays that no longer decay to const char *.
+// Reinterpreting preserves the exact compile-time UTF-8 bytes at the
+// QByteArray/QString boundary; the u8 prefix stays as proof of the encoding.
+inline const char *asUtf8(const char8_t *text)
+{
+	return reinterpret_cast<const char *>(text);
+}
+
+
 namespace {
 void check(bool ok, const char *message)
 {
@@ -111,8 +120,8 @@ void pairs(QMainWindow &window, ScintillaEditBase &page)
 		reset(page, item.input);
 		sorted(window, page, item.down, item.descending);
 	}
-	reset(page, u8"\uE000\n\U00010000");
-	sorted(window, page, IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING, u8"\U00010000\n\uE000");
+	reset(page, asUtf8(u8"\uE000\n\U00010000"));
+	sorted(window, page, IDM_EDIT_SORTLINES_LEXICOGRAPHIC_ASCENDING, asUtf8(u8"\U00010000\n\uE000"));
 	reset(page, QByteArrayLiteral("b\0tail\na\0head"));
 	sorted(window, page, IDM_EDIT_SORTLINES_REVERSE_ORDER, QByteArrayLiteral("a\0head\nb\0tail"));
 	for (const auto &entry : {std::pair{SC_EOL_LF, QByteArray("\n")}, {SC_EOL_CRLF, QByteArray("\r\n")}, {SC_EOL_CR, QByteArray("\r")}})

@@ -35,6 +35,15 @@
 #include <QTreeView>
 #include <QTreeWidget>
 
+// C++20 makes u8 literals char8_t arrays that no longer decay to const char *.
+// Reinterpreting preserves the exact compile-time UTF-8 bytes at the
+// QByteArray/QString boundary; the u8 prefix stays as proof of the encoding.
+inline const char *asUtf8(const char8_t *text)
+{
+	return reinterpret_cast<const char *>(text);
+}
+
+
 namespace {
 const QString one = QStringLiteral("один.rs"), two = QStringLiteral("два.rs");
 const QString marker = QStringLiteral("МЕТКА"), replacement = QStringLiteral("ЗАМЕНА");
@@ -573,7 +582,7 @@ void exerciseWorkspaceSaveUnicode(QMainWindow &window)
 	command(window, IDM_VIEW_PROJECT_PANEL_1).trigger();
 	QApplication::processEvents();
 	check(first.openWorkspace(absolute("панель-1.xml"), true), "fixture workspace loaded");
-	check(first.workspaceFileExtension() == QString::fromUtf8(u8".область"), "correct Unicode extension normalized");
+	check(first.workspaceFileExtension() == QString::fromUtf8(asUtf8(u8".область")), "correct Unicode extension normalized");
 	bool probed = false;
 	driveFileDialog({}, true, "workspace copy picker unicode", [&probed](QFileDialog &dialog, QLineEdit &edit) {
 		typeFileNameKeys(&edit, QStringLiteral("копия"));
@@ -583,7 +592,7 @@ void exerciseWorkspaceSaveUnicode(QMainWindow &window)
 	});
 	check(first.saveWorkspaceAs(true), "unicode copy-as saves");
 	check(probed, "unicode save dialog driven");
-	check(bytes(QString::fromUtf8(u8"копия.область")).contains("<Project"), "correct Unicode extension appended to the bare name");
+	check(bytes(QString::fromUtf8(asUtf8(u8"копия.область"))).contains("<Project"), "correct Unicode extension appended to the bare name");
 	closeWindow(window);
 }
 
@@ -1735,7 +1744,7 @@ void verify()
 	else if (stage == "wshidden-open")
 		verifyRecognizedWorkspace(*window, QStringLiteral(".nppwsp"));
 	else if (stage == "wsunicode-open")
-		verifyRecognizedWorkspace(*window, QString::fromUtf8(u8"запуск.область"));
+		verifyRecognizedWorkspace(*window, QString::fromUtf8(asUtf8(u8"запуск.область")));
 	else if (stage == "wsave-external")
 		exerciseWorkspaceExternal(*window);
 	else if (stage == "wsave-race")

@@ -43,7 +43,7 @@ def kde_theme_available():
 def compile_probe(root, env):
     probe = root / "workspace-save-probe"
     scintilla = preview.parent / "scintilla"
-    subprocess.run(["c++", "-std=c++17", "-fPIC", "-Wall", "-Wextra",
+    subprocess.run(["c++", "-std=c++20", "-fPIC", "-Wall", "-Wextra",
                     "-I" + str(preview), "-I" + str(scintilla / "qt/ScintillaEditBase"),
                     "-I" + str(scintilla / "include"), "-I" + str(scintilla / "src"),
                     "-I" + str(preview.parent / "PowerEditor/src"),

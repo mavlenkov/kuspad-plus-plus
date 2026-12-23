@@ -163,7 +163,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
     plugin="$work/plugins/xmltools/xmltools.so"
     plugin_source="$preview/plugins/xmltools/xmltools-plugin.cpp"
     plugin_engine="$preview/plugins/xmltools/quickxml"
-    if [[ -f "$plugin_source" ]] && { [[ ! -f "$plugin" ]] || [[ "$plugin_source" -nt "$plugin" ]] || [[ -n $(find "$plugin_engine" -newer "$plugin" -print -quit 2>/dev/null) ]]; }; then
+    if [[ -f "$plugin_source" ]] && { [[ ! -f "$plugin" ]] || [[ "$plugin_source" -nt "$plugin" ]] || [[ "$0" -nt "$plugin" ]] || [[ "$scih" -nt "$plugin" ]] || [[ -n $(find "$plugin_engine" -newer "$plugin" -print -quit 2>/dev/null) ]]; }; then
         mkdir -p "$work/plugins/xmltools"
         c++ -std=c++20 -O2 -w -fPIC -shared -include cstring -include cctype -I"$repo/scintilla/include" $(pkg-config --cflags Qt6Core) "$plugin_source" "$plugin_engine/XmlParser.cpp" "$plugin_engine/XmlFormater.cpp" $(pkg-config --libs Qt6Core) -o "$plugin.new"
         mv -- "$plugin.new" "$plugin"
@@ -171,7 +171,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
 
     mime_plugin="$work/plugins/mimetools/mimetools.so"
     mime_source="$preview/plugins/mimetools/mimetools-plugin.cpp"
-    if [[ -f "$mime_source" ]] && { [[ ! -f "$mime_plugin" ]] || [[ "$mime_source" -nt "$mime_plugin" ]] || [[ "$preview/plugin-api.h" -nt "$mime_plugin" ]]; }; then
+    if [[ -f "$mime_source" ]] && { [[ ! -f "$mime_plugin" ]] || [[ "$mime_source" -nt "$mime_plugin" ]] || [[ "$preview/plugin-api.h" -nt "$mime_plugin" ]] || [[ "$0" -nt "$mime_plugin" ]] || [[ "$scih" -nt "$mime_plugin" ]]; }; then
         mkdir -p "$work/plugins/mimetools"
         c++ -std=c++20 -O2 -Wall -Wextra -fPIC -shared -I"$repo/scintilla/include" "$mime_source" -ldl -o "$mime_plugin.new"
         mv -- "$mime_plugin.new" "$mime_plugin"
@@ -179,7 +179,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
 
     conv_plugin="$work/plugins/converter/converter.so"
     conv_source="$preview/plugins/converter/converter-plugin.cpp"
-    if [[ -f "$conv_source" ]] && { [[ ! -f "$conv_plugin" ]] || [[ "$conv_source" -nt "$conv_plugin" ]] || [[ "$preview/plugin-api.h" -nt "$conv_plugin" ]]; }; then
+    if [[ -f "$conv_source" ]] && { [[ ! -f "$conv_plugin" ]] || [[ "$conv_source" -nt "$conv_plugin" ]] || [[ "$preview/plugin-api.h" -nt "$conv_plugin" ]] || [[ "$0" -nt "$conv_plugin" ]] || [[ "$scih" -nt "$conv_plugin" ]]; }; then
         mkdir -p "$work/plugins/converter"
         c++ -std=c++20 -O2 -Wall -Wextra -fPIC -shared -I"$repo/scintilla/include" $(pkg-config --cflags Qt6Widgets) "$conv_source" $(pkg-config --libs Qt6Widgets) -o "$conv_plugin.new"
         mv -- "$conv_plugin.new" "$conv_plugin"
@@ -187,7 +187,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
 
     json_plugin="$work/plugins/jsontools/jsontools.so"
     json_source="$preview/plugins/jsontools/jsontools-plugin.cpp"
-    if [[ -f "$json_source" ]] && { [[ ! -f "$json_plugin" ]] || [[ "$json_source" -nt "$json_plugin" ]] || [[ "$preview/plugin-api.h" -nt "$json_plugin" ]]; }; then
+    if [[ -f "$json_source" ]] && { [[ ! -f "$json_plugin" ]] || [[ "$json_source" -nt "$json_plugin" ]] || [[ "$preview/plugin-api.h" -nt "$json_plugin" ]] || [[ "$0" -nt "$json_plugin" ]] || [[ "$scih" -nt "$json_plugin" ]]; }; then
         mkdir -p "$work/plugins/jsontools"
         c++ -std=c++20 -O2 -Wall -Wextra -fPIC -shared -I"$repo/scintilla/include" $(pkg-config --cflags Qt6Widgets) "$json_source" $(pkg-config --libs Qt6Widgets) -o "$json_plugin.new"
         mv -- "$json_plugin.new" "$json_plugin"
@@ -195,7 +195,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
 
     export_plugin="$work/plugins/nppexport/nppexport.so"
     export_source="$preview/plugins/nppexport/nppexport-plugin.cpp"
-    if [[ -f "$export_source" ]] && { [[ ! -f "$export_plugin" ]] || [[ "$export_source" -nt "$export_plugin" ]] || [[ "$preview/plugin-api.h" -nt "$export_plugin" ]]; }; then
+    if [[ -f "$export_source" ]] && { [[ ! -f "$export_plugin" ]] || [[ "$export_source" -nt "$export_plugin" ]] || [[ "$preview/plugin-api.h" -nt "$export_plugin" ]] || [[ "$0" -nt "$export_plugin" ]] || [[ "$scih" -nt "$export_plugin" ]]; }; then
         mkdir -p "$work/plugins/nppexport"
         c++ -std=c++20 -O2 -Wall -Wextra -fPIC -shared -I"$repo/scintilla/include" $(pkg-config --cflags Qt6Widgets) "$export_source" $(pkg-config --libs Qt6Widgets) -o "$export_plugin.new"
         mv -- "$export_plugin.new" "$export_plugin"
@@ -203,7 +203,7 @@ cp -f -- "$repo/PowerEditor/installer/themes/"*.xml "$work/themes/"
 
     cmp_plugin="$work/plugins/compareplus/compareplus.so"
     cmp_source="$preview/plugins/compareplus/compareplus-plugin.cpp"
-    if [[ -f "$cmp_source" ]] && { [[ ! -f "$cmp_plugin" ]] || [[ "$cmp_source" -nt "$cmp_plugin" ]] || [[ "$preview/plugin-api.h" -nt "$cmp_plugin" ]]; }; then
+    if [[ -f "$cmp_source" ]] && { [[ ! -f "$cmp_plugin" ]] || [[ "$cmp_source" -nt "$cmp_plugin" ]] || [[ "$preview/plugin-api.h" -nt "$cmp_plugin" ]] || [[ "$0" -nt "$cmp_plugin" ]] || [[ "$scih" -nt "$cmp_plugin" ]] || [[ "$engines/libScintillaEditBase.so.5" -nt "$cmp_plugin" ]]; }; then
         mkdir -p "$work/plugins/compareplus"
         c++ -std=c++20 -O2 -Wall -Wextra -fPIC -shared -DSCINTILLA_QT=1 -I"$repo/scintilla/qt/ScintillaEditBase" -I"$repo/scintilla/include" -I"$repo/scintilla/src" $(pkg-config --cflags Qt6Widgets) "$cmp_source" -L"$engines" -lScintillaEditBase $(pkg-config --libs Qt6Widgets) -Wl,--enable-new-dtags,-rpath,'$ORIGIN/../../engines' -o "$cmp_plugin.new"
         mv -- "$cmp_plugin.new" "$cmp_plugin"

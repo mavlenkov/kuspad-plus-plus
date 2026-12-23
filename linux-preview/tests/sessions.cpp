@@ -25,16 +25,25 @@
 #include <initializer_list>
 #include <unistd.h>
 
+// C++20 makes u8 literals char8_t arrays that no longer decay to const char *.
+// Reinterpreting preserves the exact compile-time UTF-8 bytes at the
+// QByteArray/QString boundary; the u8 prefix stays as proof of the encoding.
+inline const char *asUtf8(const char8_t *text)
+{
+	return reinterpret_cast<const char *>(text);
+}
+
+
 namespace {
 const QString cleanName = QStringLiteral("внешний.txt");
 const QString editedName = QStringLiteral("правки.txt");
 const QString draftName = QStringLiteral("новый 1");
-const QByteArray draft = u8"draft 🌍\r\nещё строка\r\n";
+const QByteArray draft = asUtf8(u8"draft 🌍\r\nещё строка\r\n");
 const QByteArray original = "alpha\r\nbeta\r\n";
 const QString bomName = QStringLiteral("бом.txt");
 const QByteArray bomOriginal = "\xef\xbb\xbf" "alpha\r\nbeta\r\n";
-const QByteArray edit = u8"изменено\r\n";
-const QByteArray latest = u8"последняя правка";
+const QByteArray edit = asUtf8(u8"изменено\r\n");
+const QByteArray latest = asUtf8(u8"последняя правка");
 
 void require(bool ok, const char *message)
 {
@@ -241,7 +250,7 @@ void monitoringSession(QMainWindow &window, QTabWidget &main, const QByteArray &
 
 void encodingSession(QMainWindow &window, QTabWidget &tabs, const QByteArray &stage)
 {
-	const auto displayed = QByteArray(u8"Ã©");
+	const auto displayed = QByteArray(asUtf8(u8"Ã©"));
 	auto *charset = window.findChild<QLabel *>("statusCharset");
 	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
 	require(tabs.count() == 1 && sub && sub->count() == 1 && charset, "shared encoded file in both views");
@@ -251,7 +260,7 @@ void encodingSession(QMainWindow &window, QTabWidget &tabs, const QByteArray &st
 	{
 		require(charset->text() == "UTF-8" && window.isWindowModified() && !page.send(SCI_GETMODIFY),
 			"a pending conversion survives restart with a clean text save point");
-		require(text(page) == displayed + u8"€", "backup contains the visible characters");
+		require(text(page) == displayed + asUtf8(u8"€"), "backup contains the visible characters");
 		command(window, IDM_FILE_SAVE);
 		require(bytes("ambiguous.txt") == text(page) && !window.isWindowModified(), "recovered conversion writes actual UTF-8");
 		return;
@@ -274,12 +283,12 @@ void encodingSession(QMainWindow &window, QTabWidget &tabs, const QByteArray &st
 	file.close();
 	QElapsedTimer clock;
 	clock.start();
-	while (text(page) != displayed + u8"€" && clock.elapsed() < 5000)
+	while (text(page) != displayed + asUtf8(u8"€") && clock.elapsed() < 5000)
 	{
 		QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
 		QThread::msleep(5);
 	}
-	require(text(page) == displayed + u8"€" && charset->text() == "Windows-1252", "monitor retains the selected decoder");
+	require(text(page) == displayed + asUtf8(u8"€") && charset->text() == "Windows-1252", "monitor retains the selected decoder");
 	command(window, IDM_VIEW_MONITORING);
 	command(window, IDM_FORMAT_CONV2_AS_UTF_8);
 	require(window.isWindowModified() && !page.send(SCI_GETMODIFY), "only the save encoding changed");
@@ -296,12 +305,12 @@ void existingFileDefaults(QMainWindow &window, QTabWidget &tabs, const QByteArra
 	require(text(page) == before && page.send(SCI_GETEOLMODE) == SC_EOL_CR, "a file without a line ending uses the configured input EOL");
 	page.send(SCI_DOCUMENTEND);
 	page.send(SCI_NEWLINE);
-	append(page, u8"Я");
+	append(page, asUtf8(u8"Я"));
 	command(window, IDM_FILE_SAVE);
-	const auto expected = before + '\r' + (ansi ? QByteArray::fromHex("df") : QByteArray(u8"Я"));
+	const auto expected = before + '\r' + (ansi ? QByteArray::fromHex("df") : QByteArray(asUtf8(u8"Я")));
 	require(bytes("input.txt") == expected, "save uses the actual decoder and configured input EOL, including after an embedded NUL");
 	command(window, IDM_FILE_RELOAD);
-	require(text(page) == before + u8"\rЯ" && !window.isWindowModified(), "reload retains the saved characters");
+	require(text(page) == before + asUtf8(u8"\rЯ") && !window.isWindowModified(), "reload retains the saved characters");
 }
 
 void draftTitles(QMainWindow &window, QTabWidget &main, const QByteArray &stage)
@@ -339,7 +348,7 @@ void draftTitles(QMainWindow &window, QTabWidget &main, const QByteArray &stage)
 	require(main.count() == 2 && main.tabText(0) == cleanName && main.tabText(1) == draftName && main.currentIndex() == 1,
 		"new untitled tab is selected after the named command-line file loaded");
 	auto &first = pageAt(main, 1);
-	append(first, u8"  Пл/ан :& ср*ок|и.rs  \nвторая строка");
+	append(first, asUtf8(u8"  Пл/ан :& ср*ок|и.rs  \nвторая строка"));
 	require(main.tabText(1) == shown + '*' && window.windowTitle().contains(title), "first line supplies a sanitized, literal title");
 	require(first.send(SCI_GETLEXER) == SCLEX_RUST, "extension in the content title selects the Rust lexer");
 	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
@@ -354,19 +363,19 @@ void draftTitles(QMainWindow &window, QTabWidget &main, const QByteArray &stage)
 		second.sends(SCI_REPLACESEL, 0, value.constData());
 	};
 	const QString longName(62, QChar('a'));
-	replace(longName.toUtf8() + u8"🌍x");
+	replace(longName.toUtf8() + asUtf8(u8"🌍x"));
 	require(sub->tabText(1) == longName + '*', "63 UTF-16 units do not leave a split surrogate in a title");
-	replace(QByteArray(255, '/') + u8"т🌍");
+	replace(QByteArray(255, '/') + asUtf8(u8"т🌍"));
 	require(sub->tabText(1) == QStringLiteral("т🌍*"), "stripping invalid characters preserves UTF-8 split across read chunks");
-	replace(u8"Задачи\nвторая");
+	replace(asUtf8(u8"Задачи\nвторая"));
 	require(sub->tabText(1) == QStringLiteral("Задачи*"), "first line supplies the new title");
-	append(second, u8" строка");
+	append(second, asUtf8(u8" строка"));
 	require(sub->tabText(1) == QStringLiteral("Задачи*"), "changes on later lines keep the title");
 	replace("<>/?*");
 	require(sub->tabText(1) == QStringLiteral("Задачи*"), "an empty sanitized first line keeps the previous title");
 	second.send(SCI_UNDO);
-	require(sub->tabText(1) == QStringLiteral("Задачи*") && text(second).startsWith(u8"Задачи"), "Undo recomputes the first line");
-	replace(u8"Убрать");
+	require(sub->tabText(1) == QStringLiteral("Задачи*") && text(second).startsWith(asUtf8(u8"Задачи")), "Undo recomputes the first line");
+	replace(asUtf8(u8"Убрать"));
 	second.send(SCI_UNDO);
 	require(sub->tabText(1) == QStringLiteral("Задачи*"), "Undo restores a different first-line title");
 }
@@ -378,17 +387,17 @@ void ambiguousBytesSession(QMainWindow &window, QTabWidget &tabs, bool restart)
 	if (!restart)
 	{
 		command(window, IDM_FORMAT_SHIFT_JIS);
-		require(text(page) == u8"ⅰ" && !window.isWindowModified(), "display the noncanonical CP932 input");
+		require(text(page) == asUtf8(u8"ⅰ") && !window.isWindowModified(), "display the noncanonical CP932 input");
 		append(page, "!");
 		return;
 	}
-	require(text(page) == u8"ⅰ!" && window.isWindowModified(), "recover the edit and its source encoding");
+	require(text(page) == asUtf8(u8"ⅰ!") && window.isWindowModified(), "recover the edit and its source encoding");
 	command(window, IDM_FILE_SAVE);
 	require(bytes("alias.txt") == QByteArray::fromHex("eeef21") && !window.isWindowModified(),
 		"the recovered document saves the original spelling of the unchanged character");
 	command(window, IDM_FORMAT_CONV2_AS_UTF_8);
 	command(window, IDM_FILE_SAVE);
-	require(bytes("alias.txt") == u8"ⅰ!" && !window.isWindowModified(), "explicit conversion saves the recovered text");
+	require(bytes("alias.txt") == asUtf8(u8"ⅰ!") && !window.isWindowModified(), "explicit conversion saves the recovered text");
 }
 
 
@@ -398,7 +407,7 @@ void legacySingleByteSession(QMainWindow &window, QTabWidget &tabs, bool restart
 	auto &page = pageAt(tabs, 0);
 	auto *charset = window.findChild<QLabel *>("statusCharset");
 	require(charset, "status bar encoding display");
-	const QByteArray expected = u8"Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. ";
+	const QByteArray expected = asUtf8(u8"Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. Сегодня утром мы проверяем сохранение документа без потери данных. ");
 	if (!restart)
 	{
 		require(charset->text() == "Windows-1251", "auto-detection chose Windows-1251");
@@ -424,14 +433,14 @@ void spellingSnapshotSession(QMainWindow &window, QTabWidget &tabs, bool restart
 	if (!restart)
 	{
 		command(window, IDM_FORMAT_SHIFT_JIS);
-		require(text(page) == u8"ⅰⅰⅰ" && !window.isWindowModified(), "three mixed-spelling characters display");
+		require(text(page) == asUtf8(u8"ⅰⅰⅰ") && !window.isWindowModified(), "three mixed-spelling characters display");
 		append(page, "!");
 		require(window.isWindowModified(), "the ASCII edit is dirty");
 		// Mirror the acceptance repro exactly: IntervalSeconds=1 in the profile,
 		// then keep the editor alive until the PERIODIC snapshot captures the
 		// edit. The close afterwards reuses that backup instead of re-capturing.
 		const QString sessionDir = QString::fromLocal8Bit(qgetenv("XDG_CONFIG_HOME")) + "/kuspad-plus-plus/session";
-		const QByteArray wanted = u8"ⅰⅰⅰ!";
+		const QByteArray wanted = asUtf8(u8"ⅰⅰⅰ!");
 		bool captured = false;
 		QElapsedTimer deadline;
 		deadline.start();
@@ -450,7 +459,7 @@ void spellingSnapshotSession(QMainWindow &window, QTabWidget &tabs, bool restart
 		require(captured, "periodic snapshot captured the exact edit bytes before the close");
 		return;
 	}
-	require(text(page) == u8"ⅰⅰⅰ!" && window.isWindowModified(),
+	require(text(page) == asUtf8(u8"ⅰⅰⅰ!") && window.isWindowModified(),
 		"recovery after a periodic snapshot restores the exact dirty text");
 	command(window, IDM_FILE_SAVE);
 	require(!window.isWindowModified() && bytes("snap.txt") == original + "!",
@@ -470,7 +479,7 @@ void sessionExtStage(QMainWindow &window, QTabWidget &tabs, const QByteArray &st
 			auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 			require(dlg, "Preferences is visible");
 			auto *categories = dlg->findChild<QListWidget *>();
-			const auto misc = categories->findItems(QString::fromUtf8(u8"Разное"), Qt::MatchExactly);
+			const auto misc = categories->findItems(QString::fromUtf8(asUtf8(u8"Разное")), Qt::MatchExactly);
 			require(misc.size() == 1, "MISC preferences category");
 			categories->setCurrentItem(misc.first());
 			auto *edit = dlg->findChild<QLineEdit *>("sessionFileExt");
@@ -616,14 +625,14 @@ void sessionExtStage(QMainWindow &window, QTabWidget &tabs, const QByteArray &st
 	{
 		// The session file named on the command line loaded as a session: the
 		// real document is open and no tab shows the session xml itself.
-		require(tabs.count() == 1 && tabs.tabText(0) == QString::fromUtf8(u8"файл.txt"),
+		require(tabs.count() == 1 && tabs.tabText(0) == QString::fromUtf8(asUtf8(u8"файл.txt")),
 			"session file argument loads the referenced document, not itself");
-		require(text(pageAt(tabs, 0)) == QByteArray(u8"строка данных\n"), "referenced document bytes exact");
+		require(text(pageAt(tabs, 0)) == QByteArray(asUtf8(u8"строка данных\n")), "referenced document bytes exact");
 		return;
 	}
 	if (stage == "sext-interactive")
 	{
-		require(tabs.count() == 1 && tabs.tabText(0) == QString::fromUtf8(u8"другой.txt"), "one dirty starter document");
+		require(tabs.count() == 1 && tabs.tabText(0) == QString::fromUtf8(asUtf8(u8"другой.txt")), "one dirty starter document");
 		auto &dirty = pageAt(tabs, 0);
 		append(dirty, "!");
 		require(window.isWindowModified(), "starter document is dirty before the interactive open");
@@ -638,7 +647,7 @@ void sessionExtStage(QMainWindow &window, QTabWidget &tabs, const QByteArray &st
 		{
 			QCoreApplication::processEvents();
 			for (int i = 0; i < tabs.count(); ++i)
-				if (tabs.tabText(i) == QString::fromUtf8(u8"файл.txt"))
+				if (tabs.tabText(i) == QString::fromUtf8(asUtf8(u8"файл.txt")))
 					merged = true;
 			if (!merged)
 				QThread::msleep(30);
@@ -699,7 +708,7 @@ void sessionExtStage(QMainWindow &window, QTabWidget &tabs, const QByteArray &st
 	{
 		require(tabs.count() == 1, "one document for the validation save");
 		const bool unicode = stage == "sext-save-unicode";
-		const QString wanted = unicode ? QString::fromUtf8(u8"keepu.сеанс") : QStringLiteral("existing");
+		const QString wanted = unicode ? QString::fromUtf8(asUtf8(u8"keepu.сеанс")) : QStringLiteral("existing");
 		// The invalid value must not even become a filter or a default
 		// suffix: no redirection, no arbitrary mask — exactly like absent.
 		driveFileDialog({}, false, "validation save picker", [unicode](QFileDialog &dialog, QLineEdit &edit) {
@@ -748,7 +757,7 @@ void spellingSession(QMainWindow &window, QTabWidget &tabs)
 	require(tabs.count() == 1, "one mixed-spelling CP932 file");
 	auto &page = pageAt(tabs, 0);
 	command(window, IDM_FORMAT_SHIFT_JIS);
-	require(text(page) == u8"ⅰⅰa" && !window.isWindowModified(), "mixed spellings display as ordinary Unicode");
+	require(text(page) == asUtf8(u8"ⅰⅰa") && !window.isWindowModified(), "mixed spellings display as ordinary Unicode");
 	const QByteArray original = QByteArray::fromHex("eeeffa4061");
 	require(bytes("mixed.txt") == original, "mixed fixture on disk");
 	auto save = [&] {
@@ -821,7 +830,7 @@ void spellingSession(QMainWindow &window, QTabWidget &tabs)
 	auto *sub = window.findChild<QTabWidget *>("subDocumentTabs");
 	require(sub && sub->count() == 1, "the document is shared with the second view");
 	auto &clone = pageAt(*sub, 0);
-	require(text(clone) == u8"ⅰⅰa", "the clone shows the same text");
+	require(text(clone) == asUtf8(u8"ⅰⅰa"), "the clone shows the same text");
 	clone.send(SCI_SETSEL, 7, 7);
 	clone.sends(SCI_REPLACESEL, 0, "z");
 	save();
@@ -863,7 +872,7 @@ void spellingLifecycle(QMainWindow &window, QTabWidget &tabs)
 	tabs.setCurrentIndex(0);
 	auto &page = pageAt(tabs, 0);
 	command(window, IDM_FORMAT_SHIFT_JIS);
-	require(text(page) == u8"ⅰⅰa", "lifecycle fixture decoded");
+	require(text(page) == asUtf8(u8"ⅰⅰa"), "lifecycle fixture decoded");
 	const QByteArray original = QByteArray::fromHex("eeeffa4061");
 
 	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
@@ -877,7 +886,7 @@ void spellingLifecycle(QMainWindow &window, QTabWidget &tabs)
 	command(window, IDM_FILE_CLOSE);
 	require(sub->count() == 0 && tabs.count() == 2, "closing the clone tab keeps the document in the main view");
 	auto &survivor = pageAt(tabs, 0);
-	require(text(survivor) == u8"ⅰⅰax", "the surviving view keeps the shared edits");
+	require(text(survivor) == asUtf8(u8"ⅰⅰax"), "the surviving view keeps the shared edits");
 
 	click(survivor);
 	// A separate insertion away from the earlier append: contiguous appends would
@@ -885,7 +894,7 @@ void spellingLifecycle(QMainWindow &window, QTabWidget &tabs)
 	survivor.send(SCI_SETSEL, 0, 0);
 	survivor.sends(SCI_REPLACESEL, 0, "y");
 	survivor.send(SCI_UNDO);
-	require(text(survivor) == u8"ⅰⅰax", "undo in the surviving view reverts only the last edit");
+	require(text(survivor) == asUtf8(u8"ⅰⅰax"), "undo in the surviving view reverts only the last edit");
 	command(window, IDM_FILE_SAVE);
 	require(bytes("life.txt") == original + "x", "saving from the surviving view preserves both spellings");
 
@@ -1055,7 +1064,7 @@ void selectionStage(QTabWidget &tabs, bool prepare)
 // the disk bytes, applies them to the live document and reaches the save point
 // before the session snapshot — a crash right after the command must restart
 // into exactly that state, never into the pre-replacement backup.
-const QByteArray scanOriginal = QByteArray(u8"метка первая\r\n") + '\0' + u8"метка вторая\r\n";
+const QByteArray scanOriginal = QByteArray(asUtf8(u8"метка первая\r\n")) + '\0' + asUtf8(u8"метка вторая\r\n");
 const QString scanDirName = QStringLiteral("скан");
 const QString scanTargetName = scanDirName + u'/' + QStringLiteral("замена.txt");
 
@@ -1103,7 +1112,7 @@ void pumpBatch()
 QByteArray replacedScan()
 {
 	auto expected = scanOriginal;
-	expected.replace(u8"метка", u8"итог");
+	expected.replace(asUtf8(u8"метка"), asUtf8(u8"итог"));
 	return expected;
 }
 
@@ -1172,7 +1181,7 @@ void replaceCrashPrepare(QMainWindow &window, QTabWidget &tabs)
 	require(text(*page) == editorExpected, "editor shows the exact replacement synchronously");
 	require(!page->send(SCI_GETMODIFY), "document clean after the successful batch replacement");
 	require(bytes(scanTargetName) == "\xef\xbb\xbf" + editorExpected, "published disk bytes exact");
-	require(bytes(scanDirName + u'/' + QStringLiteral("соседний.txt")).contains(u8"итог"), "neighbor file replaced");
+	require(bytes(scanDirName + u'/' + QStringLiteral("соседний.txt")).contains(asUtf8(u8"итог")), "neighbor file replaced");
 	std::puts("PASS batch-replacement consistent return before the crash");
 	fflush(stdout);
 	::_exit(0);

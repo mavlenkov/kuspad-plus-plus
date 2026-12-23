@@ -6,7 +6,7 @@ preview=$(cd -- "$(dirname -- "$0")" && pwd)
 repo=$(dirname -- "$preview")
 build="$preview/work/engines-build"
 engines="$preview/work/engines"
-mkdir -p -- "$build"/{lexilla/src,lib,tmp} "$engines"
+mkdir -p -- "$build"/{lib,tmp} "$engines"
 export TMPDIR="$build/tmp"
 exec 9>"$build/build.lock"
 flock 9
@@ -38,11 +38,29 @@ if ! qmake=$(command -v qmake6 || command -v qmake-qt6); then
 	exit 1
 fi
 
-# The object directory is versioned by the optimization flag: qmake/make do
-# not rebuild existing objects when only flags change, so a flag edit must
-# meet a fresh directory exactly once — afterwards the unchanged incremental
-# profile stays the fast make no-op of the dependency graph above.
-qtdir="$build/qt-O2"
+# The object directories are versioned by everything that shapes the compile
+# commands: qmake/make do not rebuild existing objects when only flags change,
+# and the C++ standard itself lives in the upstream .pro/makefile (5.7.0/5.6.0
+# moved the build to C++20 without touching any object input), so a flag or
+# input edit must meet a fresh directory exactly once — afterwards the
+# unchanged incremental profile stays the fast make no-op of the dependency
+# graph above. The fingerprint covers the transformed .pro, the lexilla
+# makefile and this script (home of every -after/override flag); a comment-only
+# edit of this script costs one full rebuild, which is the conservative
+# direction. Stale versioned directories are pure regenerated cache inside
+# engines-build — never user data — and are cleaned here so the cache does
+# not grow without bound; a cache being rebuilt is NOT deleted under a
+# concurrent run because the flock above serializes every invocation.
+fingerprint() {
+	sha256sum -- "$@" | sha256sum | cut -c1-12
+}
+qtfp=$(fingerprint "$mirror/qt/ScintillaEditBase/ScintillaEditBase.pro" "$preview/build-engines.sh")
+qtdir="$build/qt-O2-$qtfp"
+for stale in "$build"/qt-O2 "$build"/qt-O2-*; do
+	if [[ -e $stale && $stale != "$qtdir" ]]; then
+		rm -rf -- "$stale"
+	fi
+done
 mkdir -p -- "$qtdir"
 
 qt_args=()
@@ -72,7 +90,15 @@ ln -sfnT -- "$repo/boostregex" boostregex
 	"${qt_args[@]}"
 make -j"${JOBS:-4}"
 
-cd -- "$build/lexilla/src"
+lexfp=$(fingerprint "$repo/lexilla/src/makefile" "$preview/build-engines.sh")
+lexdir="$build/lexilla-$lexfp"
+for stale in "$build"/lexilla "$build"/lexilla-*; do
+	if [[ -e $stale && $stale != "$lexdir" ]]; then
+		rm -rf -- "$stale"
+	fi
+done
+mkdir -p -- "$lexdir/src"
+cd -- "$lexdir/src"
 ln -sfnT -- "$repo/scintilla" ../../scintilla
 for dir in include lexlib lexers; do
 	ln -sfnT -- "$repo/lexilla/$dir" "../$dir"
