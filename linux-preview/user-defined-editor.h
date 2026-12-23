@@ -9,6 +9,7 @@
 #include <QDialogButtonBox>
 #include <QDockWidget>
 #include <QFileDialog>
+#include <QFontComboBox>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -1745,14 +1746,47 @@ private:
 		auto *layout = new QVBoxLayout(&dialog);
 		auto *form = new QFormLayout;
 		layout->addLayout(form);
-		auto *fontName = uncappedLineEdit(&dialog);
-		fontName->setText(itemText(row, 5));
+		// IDC_STYLER_COMBO_FONT_NAME/IDC_STYLER_COMBO_FONT_SIZE of the original
+		// (UserDefineDialog.rc:263-264) are both CBS_DROPDOWNLIST — a choice
+		// from the list only, never free text. The font list of the original
+		// opens with the empty inheritance entry followed by the enumerated
+		// families (Parameters.cpp:2128-2142); the size list is exactly the
+		// stock fontSizeStrs table (NppConstants.h:302). A family or size the
+		// host does not offer — a missing font, an arbitrary XML size — is
+		// inserted as a temporary item exactly like the style configurator
+		// does: visible, selectable and preserved verbatim until the user
+		// deliberately picks another entry. Because activation is the only
+		// user-driven signal, nothing the popup mechanics or Qt autoselection
+		// does can rewrite the loaded value behind the user's back.
+		const QString fontNameText = itemText(row, 5);
+		const QString fontSizeText = itemText(row, 3);
+		auto selectComboValue = [](QComboBox *combo, const QString &text) {
+			int index = combo->findText(text);
+			if (index < 0 && !text.isEmpty())
+			{
+				combo->insertItem(0, text);
+				combo->setItemData(0, true, Qt::UserRole + 1);
+				index = 0;
+			}
+			combo->setCurrentIndex(index >= 0 ? index : 0);
+		};
+		auto *fontName = new QFontComboBox(&dialog);
 		fontName->setObjectName(QStringLiteral("udlStyleFontName"));
+		fontName->setEditable(false);
+		fontName->insertItem(0, QString());
+		selectComboValue(fontName, fontNameText);
 		form->addRow(sectionLabel("StylerDialog", 25031), fontName);
-		auto *fontSize = uncappedLineEdit(&dialog);
-		fontSize->setText(itemText(row, 3));
+		auto *fontSize = new QComboBox(&dialog);
 		fontSize->setObjectName(QStringLiteral("udlStyleFontSize"));
+		fontSize->setEditable(false);
+		fontSize->addItem(QString());
+		for (int size : {5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28})
+			fontSize->addItem(QString::number(size));
+		selectComboValue(fontSize, fontSizeText);
 		form->addRow(sectionLabel("StylerDialog", 25032), fontSize);
+		bool fontNameTouched = false, fontSizeTouched = false;
+		connect(fontName, &QComboBox::activated, &dialog, [&fontNameTouched](int) { fontNameTouched = true; });
+		connect(fontSize, &QComboBox::activated, &dialog, [&fontSizeTouched](int) { fontSizeTouched = true; });
 		auto *fg = uncappedLineEdit(&dialog);
 		fg->setText(itemText(row, 0));
 		fg->setObjectName(QStringLiteral("udlStyleFgColor"));
@@ -1843,9 +1877,11 @@ private:
 		connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 		if (dialog.exec() != QDialog::Accepted)
 			return;
-		// The checkbox set covers only the low 20 nesting bits of the original
-		// mapper; any other bits stored in the value are not represented by the
-		// dialog and must round-trip verbatim — same for the high bits of
+		// The checkbox set covers only the 21 nesting bits of the original
+		// mapper — bits 0-17 contiguous, then operators1/2 and numbers at
+		// 0x1000000-0x4000000 with the folder bits 18-23 between them; any
+		// other bits stored in the value are not represented by the dialog
+		// and must round-trip verbatim — same for the high bits of
 		// fontStyle/colorStyle the three/four checkboxes do not own.
 		const int nestingStored = itemText(row, 4).toInt();
 		int knownBits = 0, checkedBits = 0;
@@ -1866,10 +1902,12 @@ private:
 		const int colorStyleStored = itemText(row, 6).isEmpty() ? 3 : itemText(row, 6).toInt();
 		const int colourBits = (colorStyleStored & ~3) | (fgTransparent->isChecked() ? 0 : 1) | (bgTransparent->isChecked() ? 0 : 2);
 		// The font name is verbatim data — font families with meaningful
-		// spacing must round-trip byte-exact, only the hex colours and the
-		// numeric size are normalized.
-		QStringList values{fg->text().trimmed().toUpper(), bg->text().trimmed().toUpper(), QString::number(styleBits), fontSize->text().trimmed(),
-			QString::number(mask), fontName->text(), QString::number(colourBits)};
+		// spacing must round-trip byte-exact. Both combos keep the loaded
+		// value unless the user deliberately picked an entry: programmatic
+		// selection and popup mechanics never rewrite it.
+		QStringList values{fg->text().trimmed().toUpper(), bg->text().trimmed().toUpper(), QString::number(styleBits),
+			fontSizeTouched ? fontSize->currentText() : fontSizeText,
+			QString::number(mask), fontNameTouched ? fontName->currentText() : fontNameText, QString::number(colourBits)};
 		if (!fontStyleTouched)
 			values[2] = fontStyleText;
 		// OK without changes writes nothing and does not dirty the panel —

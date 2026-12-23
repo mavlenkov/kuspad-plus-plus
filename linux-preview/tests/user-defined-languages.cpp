@@ -576,6 +576,26 @@ void workflowStage()
 		bgTransparent->setChecked(true);
 		bold->setChecked(true);
 		nesting->setChecked(true);
+		// The font name/size dropdowns of stage 107: a fresh language inherits
+		// both (empty leading entries preselected); keyboard navigation is the
+		// user choice that writes — Down once reaches the first installed
+		// family, the size list is walked to the stock 12.
+		auto *nameCombo = styler->findChild<QComboBox *>(QStringLiteral("udlStyleFontName"));
+		auto *sizeCombo = styler->findChild<QComboBox *>(QStringLiteral("udlStyleFontSize"));
+		need(nameCombo && sizeCombo && !nameCombo->isEditable() && !sizeCombo->isEditable(), "styler font dropdowns missing or editable");
+		need(nameCombo->currentText().isEmpty() && sizeCombo->currentText().isEmpty(), "fresh language should inherit font name and size");
+		QTest::keyClick(nameCombo, Qt::Key_Down);
+		need(!nameCombo->currentText().isEmpty(), "keyboard navigation did not reach an installed family");
+		const int target12 = sizeCombo->findText(QStringLiteral("12"));
+		need(target12 > 0, "stock size 12 missing from the dropdown");
+		while (sizeCombo->currentIndex() < target12)
+			QTest::keyClick(sizeCombo, Qt::Key_Down);
+		need(sizeCombo->currentText() == QStringLiteral("12"), "keyboard navigation did not land on the stock 12");
+		{
+			QFile picked(QDir::current().absoluteFilePath(QStringLiteral("workflow-font.txt")));
+			need(picked.open(QIODevice::WriteOnly), "cannot record the picked family");
+			picked.write(nameCombo->currentText().toUtf8());
+		}
 		stylerHandled = true;
 		styler->accept();
 	});
@@ -769,6 +789,14 @@ void workflowRestartStage()
 	need(copy->keywords[SCE_USER_KWLIST_KEYWORDS1].contains(QStringLiteral("livepreview")) && copy->keywords[SCE_USER_KWLIST_KEYWORDS1].contains(QStringLiteral("closepersist")) &&
 		copy->keywords[SCE_USER_KWLIST_COMMENTS].contains(QStringLiteral("00##")),
 		"workflow keywords/comments did not persist through restart");
+	{
+		QFile picked(QDir::current().absoluteFilePath(QStringLiteral("workflow-font.txt")));
+		need(picked.open(QIODevice::ReadOnly), "picked-family record missing for the restart control");
+		const QString family = QString::fromUtf8(picked.readAll());
+		need(!family.isEmpty() && copy->styles[SCE_USER_STYLE_COMMENTLINE].fontName == family,
+			"keyboard-picked font family did not persist into the new process");
+		need(copy->styles[SCE_USER_STYLE_COMMENTLINE].fontSize == 12, "keyboard-picked font size did not persist into the new process");
+	}
 	auto *action = udlAction(*window, QStringLiteral("WorkflowRenamed"));
 	need(action && action->isChecked(), "renamed UDL extension was not selected after restart");
 	std::puts("PASS UDL workflow definitions and properties persist through restart");
@@ -4393,7 +4421,7 @@ void indexedStage()
 			"<KeywordLists><Keywords name=\"Keywords1\">ihkw</Keywords></KeywordLists>"
 			"<Styles>"
 			"<WordsStyle name=\"DEFAULT\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" />"
-			"<WordsStyle name=\"DELIMITERS2\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"-1\" fontName=\" Lead  Trail \" colorStyle=\"5\" nesting=\"262145\" />"
+			"<WordsStyle name=\"DELIMITERS2\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"-1\" fontSize=\"13\" fontName=\" Lead  Trail \" colorStyle=\"5\" nesting=\"262145\" />"
 			"<WordsStyle name=\"DELIMITERS3\" fgColor=\"000000\" bgColor=\"FFFFFF\" nesting=\"0\" />"
 			"</Styles></UserLang></NotepadPlus>\n"));
 		store.reload();
@@ -4440,6 +4468,16 @@ void indexedStage()
 			need(fontBits(styler) == QStringList{"0", "0", "0"}, "STYLE_NOT_USED lit the font checkboxes — neutralization missing");
 			auto *nesting = styler->findChild<QCheckBox *>(QStringLiteral("udlNestingDelimiter1"));
 			need(nesting && nesting->isChecked() && nesting->isEnabled(), "stored nesting bit not shown in the enabled delimiter styler");
+			auto *nameCombo = styler->findChild<QComboBox *>(QStringLiteral("udlStyleFontName"));
+			auto *sizeCombo = styler->findChild<QComboBox *>(QStringLiteral("udlStyleFontSize"));
+			need(nameCombo && sizeCombo, "font name/size selection lists missing from the styler");
+			need(!nameCombo->isEditable() && !sizeCombo->isEditable(), "font name/size lists must be dropdown-only like CBS_DROPDOWNLIST");
+			need(nameCombo->currentText() == QStringLiteral(" Lead  Trail "), "missing family not represented verbatim in the selection list");
+			need(sizeCombo->currentText() == QStringLiteral("13"), "arbitrary XML size not represented in the selection list");
+			need(nameCombo->itemText(1).isEmpty(), "leading empty inheritance entry missing from the family list");
+			need(sizeCombo->findText(QString()) >= 0, "size list lost its inheritance entry");
+			need(sizeCombo->findText(QStringLiteral("5")) == sizeCombo->count() - 16 && sizeCombo->findText(QStringLiteral("28")) == sizeCombo->count() - 1,
+				"stock size list does not match the original fontSizeStrs tail");
 		});
 		settle();
 		clickClose(dialog);
@@ -4458,6 +4496,7 @@ void indexedStage()
 		QString written = QString::fromUtf8(fileBytes(ihPath));
 		need(written.contains(QStringLiteral("fgColor=\"AA00AA\"")), "colour-only edit did not write the colour");
 		need(written.contains(QStringLiteral("fontStyle=\"-1\"")), "colour-only edit collapsed the STYLE_NOT_USED inheritance");
+		need(written.contains(QStringLiteral("fontSize=\"13\"")), "colour-only edit substituted the arbitrary XML size");
 		need(written.contains(QStringLiteral("nesting=\"262145\"")), "colour-only edit lost unrepresented nesting bits");
 		need(written.contains(QStringLiteral("colorStyle=\"5\"")), "colour-only edit lost unrepresented colorStyle bits");
 		need(written.contains(QStringLiteral("fontName=\" Lead  Trail \"")), "font-name spacing corrupted by the colour edit");
@@ -4504,19 +4543,78 @@ void indexedStage()
 		settle();
 		clickClose(dialog);
 
-		// 5) A verbatim font-name edit keeps every space byte-exact.
+		// 5) User-driven selection: keyboard navigation in the dropdown is the
+		// only thing allowed to change the values. Picking the empty entry
+		// restores inheritance deliberately; picking a stock size writes it.
+		QString pickedName, pickedSize;
 		dialog = openUdlPanel(*window);
 		selectUdl(dialog, QStringLiteral("InheritCase"));
 		driveStyler30("udlStylerDelimiter2", true, [&](QDialog *styler) {
-			styler->findChild<QLineEdit *>(QStringLiteral("udlStyleFontName"))->setText(QStringLiteral("Wide  Spaced  Name"));
+			auto *nameCombo = styler->findChild<QComboBox *>(QStringLiteral("udlStyleFontName"));
+			auto *sizeCombo = styler->findChild<QComboBox *>(QStringLiteral("udlStyleFontSize"));
+			need(nameCombo && sizeCombo, "font selection lists missing in step 5");
+			need(nameCombo->currentText() == QStringLiteral(" Lead  Trail ") && sizeCombo->currentText() == QStringLiteral("13"),
+				"foreign values lost their exact representation between openings");
+			// navigate the size list to the stock 12 with key presses only
+			const int target12 = sizeCombo->findText(QStringLiteral("12"));
+			need(target12 > 0, "stock size 12 missing from the list");
+			while (sizeCombo->currentIndex() < target12)
+				QTest::keyClick(sizeCombo, Qt::Key_Down);
+			while (sizeCombo->currentIndex() > target12)
+				QTest::keyClick(sizeCombo, Qt::Key_Up);
+			pickedSize = sizeCombo->currentText();
+			// the family list: one Down from the foreign temporary entry lands
+			// on the empty inheritance entry — a deliberate inheritance choice
+			need(nameCombo->currentIndex() == 0, "foreign family should be the selected first entry");
+			QTest::keyClick(nameCombo, Qt::Key_Down);
+			pickedName = nameCombo->currentText();
+			need(pickedName.isEmpty(), "one Down from the foreign entry did not land on the inheritance entry");
 		});
 		settle();
 		clickClose(dialog);
 		written = QString::fromUtf8(fileBytes(ihPath));
-		need(written.contains(QStringLiteral("fontName=\"Wide  Spaced  Name\"")), "verbatim font-name edit lost its inner spacing");
+		need(written.contains(QStringLiteral("fontSize=\"12\"")), "keyboard-picked stock size not written");
+		need(!written.contains(QStringLiteral("fontName=\" Lead  Trail \"")), "deliberate inheritance choice kept the foreign family");
 		store.reload();
 		ih = store.byName(QStringLiteral("InheritCase"));
-		need(ih && ih->styles[SCE_USER_STYLE_DELIMITER2].fontName == QStringLiteral("Wide  Spaced  Name"), "edited font name did not survive the reload");
+		need(ih && ih->styles[SCE_USER_STYLE_DELIMITER2].fontSize == 12, "picked size did not survive the reload");
+		need(ih->styles[SCE_USER_STYLE_DELIMITER2].fontName.isEmpty(), "deliberate inheritance choice did not survive the reload");
+
+		// 6) A real installed family picked by keyboard is written and shown;
+		// the neighbouring untouched properties stay intact.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("InheritCase"));
+		QString pickedFamily;
+		driveStyler30("udlStylerDelimiter2", true, [&](QDialog *styler) {
+			auto *nameCombo = styler->findChild<QComboBox *>(QStringLiteral("udlStyleFontName"));
+			need(nameCombo && nameCombo->currentText().isEmpty(), "inherited family not shown as the empty entry");
+			need(nameCombo->count() > 2, "no installed families enumerated in the list");
+			// empty entry selected — Down once picks the first installed family
+			QTest::keyClick(nameCombo, Qt::Key_Down);
+			pickedFamily = nameCombo->currentText();
+			need(!pickedFamily.isEmpty(), "Down from the inheritance entry did not reach an installed family");
+		});
+		settle();
+		clickClose(dialog);
+		written = QString::fromUtf8(fileBytes(ihPath));
+		need(written.contains(QStringLiteral("fontName=\"") + pickedFamily + QStringLiteral("\"")), "installed-family pick not written");
+		need(written.contains(QStringLiteral("fontSize=\"12\"")) && written.contains(QStringLiteral("fontStyle=\"3\"")),
+			"family pick clobbered the untouched size or style bits");
+		store.reload();
+		ih = store.byName(QStringLiteral("InheritCase"));
+		need(ih && ih->styles[SCE_USER_STYLE_DELIMITER2].fontName == pickedFamily, "installed-family pick did not survive the reload");
+		// and the picker must not rewrite anything it was not asked to: OK
+		// straight after reopen is byte-exact even with a stock selection.
+		const QByteArray xmlBeforeNoop = fileBytes(ihPath);
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("InheritCase"));
+		driveStyler30("udlStylerDelimiter2", true, [&](QDialog *styler) {
+			auto *nameCombo = styler->findChild<QComboBox *>(QStringLiteral("udlStyleFontName"));
+			need(nameCombo && nameCombo->currentText() == pickedFamily, "persisted family not preselected on reopen");
+		});
+		settle();
+		clickClose(dialog);
+		need(fileBytes(ihPath) == xmlBeforeNoop, "OK without user selection rewrote the XML — autoselection leaked");
 		need(bytes(*editor) == docBefore && !editor->send(SCI_GETMODIFY), "round 30 dirtied the document");
 		QFile::remove(ihPath);
 		store.reload();
