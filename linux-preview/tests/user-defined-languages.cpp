@@ -17,6 +17,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QDir>
+#include <QColorDialog>
 #include <QMessageBox>
 #include <QJsonArray>
 #include <QLabel>
@@ -32,6 +33,7 @@
 #include <QTextCursor>
 #include <QStringList>
 #include <QMainWindow>
+#include <QDialogButtonBox>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QTabWidget>
@@ -4620,6 +4622,241 @@ void indexedStage()
 		store.reload();
 		need(!store.byName(QStringLiteral("InheritCase")), "round 30 restore failed");
 		std::puts("PASS UDL indexed: STYLE_NOT_USED inheritance neutralized and preserved, exact bits explicit, unknown bits verbatim");
+	}
+
+
+	// Round 31 — stage-108: colour swatches and the picker dialog in the shared
+	// styler. The ColourPicker of the original sits beside every colour row and
+	// is enabled exactly when the style is not transparent; the port keeps the
+	// exact hex input synchronized both ways. A cancelled picker changes
+	// nothing, invalid user input refuses the OK instead of silently becoming
+	// another colour, and foreign values — lowercase-valid, absent, unparseable
+	// — round-trip byte-exact through unrelated edits.
+	{
+		const QString ccPath = udlDir + QStringLiteral("/colourcase.xml");
+		writeFileBytesE(ccPath, QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
+			"<NotepadPlus><UserLang name=\"ColourCase\" ext=\"clc\" udlVersion=\"2.1\">"
+			"<Settings><Global caseIgnored=\"no\" /></Settings>"
+			"<KeywordLists><Keywords name=\"Keywords1\">cckw</Keywords></KeywordLists>"
+			"<Styles>"
+			"<WordsStyle name=\"DEFAULT\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" />"
+			"<WordsStyle name=\"DELIMITERS1\" fgColor=\"aa00bb\" bgColor=\"FFFFFF\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
+			"<WordsStyle name=\"DELIMITERS2\" bgColor=\"FFFFFF\" fontStyle=\"0\" colorStyle=\"2\" nesting=\"0\" />"
+			"<WordsStyle name=\"DELIMITERS3\" fgColor=\"ZZZZZZ\" bgColor=\"FFFFFF\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
+			"<WordsStyle name=\"KEYWORDS1\" fgColor=\"112233\" bgColor=\"DDDDDD\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
+			"</Styles></UserLang></NotepadPlus>\n"));
+		store.reload();
+		const auto *cc = store.byName(QStringLiteral("ColourCase"));
+		need(cc, "round 31 fixture not loaded");
+		need(cc->styles[SCE_USER_STYLE_KEYWORD1].foreground == NppUdl::colour(QStringLiteral("112233")), "fixture KEYWORDS1 colour wrong");
+		need(cc->styles[SCE_USER_STYLE_DELIMITER2].foreground < 0 && cc->styles[SCE_USER_STYLE_DELIMITER2].foregroundRaw.isEmpty(),
+			"absent fgColor must load as plain inheritance");
+		need(cc->styles[SCE_USER_STYLE_DELIMITER3].foreground < 0 && cc->styles[SCE_USER_STYLE_DELIMITER3].foregroundRaw == QStringLiteral("ZZZZZZ"),
+			"unparseable foreign colour lost at load");
+		auto *dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("ColourCase"));
+		auto openStyler31 = [&](const char *buttonName, const std::function<void(QDialog *)> &body) {
+			// keywords live on the Keywords tab, delimiters on the last one —
+			// same tab wiring as the round-29 bindings.
+			tabsPanel->setCurrentIndex(QString::fromLatin1(buttonName).contains(QStringLiteral("Keyword")) ? 1 : 3);
+			settle();
+			bool ran = false;
+			QTimer::singleShot(0, [&] {
+				auto *styler = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+				if (styler && styler->objectName() == QStringLiteral("udlStylerDialog"))
+				{
+					ran = true;
+					body(styler);
+				}
+			});
+			udlButton(dialog, buttonName)->click();
+			QApplication::processEvents();
+			need(ran, (QByteArray("round 31 styler did not open for: ") + buttonName).constData());
+		};
+		auto colourControls = [](QDialog *styler, QLineEdit **hex, QPushButton **swatch, const char *hexObject, const char *swatchObject) {
+			*hex = styler->findChild<QLineEdit *>(QString::fromLatin1(hexObject));
+			*swatch = styler->findChild<QPushButton *>(QString::fromLatin1(swatchObject));
+			need(*hex && *swatch, "round 31 colour hex input or swatch button missing");
+		};
+
+		// 1) Representation and synchronization: the swatch paints the loaded
+		// colour, the transparent checkbox greys hex+swatch like the original
+		// greys its picker, typing valid hex repaints the swatch, invalid hex
+		// unpaints it without erasing or replacing the typed text.
+		const QByteArray xmlBefore31 = fileBytes(ccPath);
+		openStyler31("udlStylerKeyword1", [&](QDialog *styler) {
+			QLineEdit *hex; QPushButton *swatch;
+			colourControls(styler, &hex, &swatch, "udlStyleFgColor", "udlStyleFgSwatch");
+			auto *transparent = styler->findChild<QCheckBox *>(QStringLiteral("udlStyleFgTransparent"));
+			need(transparent && !transparent->isChecked(), "colourStyle bit 1 must clear the fg transparent box");
+			need(swatch->styleSheet().contains(QStringLiteral("#112233")), "swatch not painted with the loaded colour");
+			need(hex->isEnabled() && swatch->isEnabled(), "non-transparent colour controls must be enabled");
+			transparent->setChecked(true);
+			need(!hex->isEnabled() && !swatch->isEnabled(), "transparent checkbox did not grey hex+swatch like the original picker");
+			transparent->setChecked(false);
+			need(hex->isEnabled() && swatch->isEnabled(), "untransparent checkbox did not re-enable hex+swatch");
+			QTest::keyClick(hex, Qt::Key_A, Qt::ControlModifier);
+			QTest::keyClicks(hex, QStringLiteral("ZZZ"));
+			need(hex->text() == QStringLiteral("ZZZ"), "typed hex text damaged");
+			need(!swatch->styleSheet().contains(QStringLiteral("background")), "invalid hex must unpaint the swatch, never substitute a colour");
+			QTest::keyClick(hex, Qt::Key_A, Qt::ControlModifier);
+			QTest::keyClicks(hex, QStringLiteral("00FF00"));
+			need(swatch->styleSheet().contains(QStringLiteral("#00ff00")), "valid typed hex did not repaint the swatch");
+			transparent->setChecked(true);
+			transparent->setChecked(false);
+			styler->reject();
+		});
+		settle();
+		need(fileBytes(ccPath) == xmlBefore31, "cancelled styler wrote into the XML");
+
+		// 2) The real picker dialog: clicking the swatch opens a QColorDialog,
+		// accepting writes the uppercase hex, cancelling the picker changes
+		// nothing, cancelling the styler discards the picked colour.
+		openStyler31("udlStylerKeyword1", [&](QDialog *styler) {
+			QLineEdit *hex; QPushButton *swatch;
+			colourControls(styler, &hex, &swatch, "udlStyleFgColor", "udlStyleFgSwatch");
+			bool pickerSeen = false;
+			QTimer::singleShot(0, [&] {
+				auto *picker = qobject_cast<QColorDialog *>(QApplication::activeModalWidget());
+				if (picker)
+				{
+					pickerSeen = true;
+					picker->setCurrentColor(QColor(QStringLiteral("#ABCDEF")));
+					picker->accept();
+				}
+			});
+			swatch->click();
+			QApplication::processEvents();
+			need(pickerSeen, "swatch click did not open the real colour dialog");
+			need(hex->text() == QStringLiteral("ABCDEF"), "picked colour did not land in the hex input as uppercase");
+			need(swatch->styleSheet().contains(QStringLiteral("#abcdef")), "picked colour did not repaint the swatch");
+			bool cancelPickerSeen = false;
+			QTimer::singleShot(0, [&] {
+				auto *picker = qobject_cast<QColorDialog *>(QApplication::activeModalWidget());
+				if (picker)
+				{
+					cancelPickerSeen = true;
+					picker->setCurrentColor(QColor(QStringLiteral("#010203")));
+					picker->reject();
+				}
+			});
+			swatch->click();
+			QApplication::processEvents();
+			need(cancelPickerSeen, "second picker did not open");
+			need(hex->text() == QStringLiteral("ABCDEF"), "cancelled picker rewrote the hex input");
+			styler->reject();
+		});
+		settle();
+		need(fileBytes(ccPath) == xmlBefore31, "styler cancel after a picker accept still wrote the colour");
+
+		// 3) Commit through the picker: the colour lands in the exact node and
+		// survives the reload; absent and unparseable foreign colours of the
+		// other rows are not substituted or erased by the write.
+		openStyler31("udlStylerKeyword1", [&](QDialog *styler) {
+			QLineEdit *hex; QPushButton *swatch;
+			colourControls(styler, &hex, &swatch, "udlStyleFgColor", "udlStyleFgSwatch");
+			bool pickerSeen = false;
+			QTimer::singleShot(0, [&] {
+				auto *picker = qobject_cast<QColorDialog *>(QApplication::activeModalWidget());
+				if (picker)
+				{
+					pickerSeen = true;
+					picker->setCurrentColor(QColor(QStringLiteral("#00AA88")));
+					picker->accept();
+				}
+			});
+			swatch->click();
+			QApplication::processEvents();
+			need(pickerSeen, "commit picker did not open");
+			styler->accept();
+		});
+		settle();
+		clickClose(dialog);
+		QString written31 = QString::fromUtf8(fileBytes(ccPath));
+		need(written31.contains(QStringLiteral("fgColor=\"00AA88\"")), "picker-committed colour missing from the XML");
+		need(written31.contains(QStringLiteral("fgColor=\"ZZZZZZ\"")), "unrelated write erased the unparseable foreign colour");
+		{
+			QDomDocument dom;
+			need(static_cast<bool>(dom.setContent(fileBytes(ccPath))), "round 31 XML unparseable after commit");
+			bool delimiters2HasFg = true;
+			for (auto el = dom.documentElement().firstChildElement(QStringLiteral("UserLang")).firstChildElement(QStringLiteral("Styles")).firstChildElement(QStringLiteral("WordsStyle"));
+				!el.isNull(); el = el.nextSiblingElement(QStringLiteral("WordsStyle")))
+				if (el.attribute(QStringLiteral("name")) == QStringLiteral("DELIMITERS2"))
+					delimiters2HasFg = el.hasAttribute(QStringLiteral("fgColor"));
+			need(!delimiters2HasFg, "absent fgColor substituted with a black default by an unrelated write");
+		}
+		store.reload();
+		cc = store.byName(QStringLiteral("ColourCase"));
+		need(cc && cc->styles[SCE_USER_STYLE_KEYWORD1].foreground == NppUdl::colour(QStringLiteral("00AA88")), "committed colour did not survive the reload truth");
+		need(cc->styles[SCE_USER_STYLE_DELIMITER3].foregroundRaw == QStringLiteral("ZZZZZZ"), "foreign colour did not survive the write+reload");
+
+		// 4) Invalid USER input refuses the OK: the warning shows, the dialog
+		// stays open and nothing is written until the entry is corrected.
+		const QByteArray xmlBeforeRefusal = fileBytes(ccPath);
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("ColourCase"));
+		openStyler31("udlStylerKeyword1", [&](QDialog *styler) {
+			QLineEdit *hex; QPushButton *swatch;
+			colourControls(styler, &hex, &swatch, "udlStyleFgColor", "udlStyleFgSwatch");
+			auto *buttons = styler->findChild<QDialogButtonBox *>();
+			need(buttons, "round 31 button box missing");
+			QTest::keyClick(hex, Qt::Key_A, Qt::ControlModifier);
+			QTest::keyClicks(hex, QStringLiteral("ZZZ"));
+			bool warningSeen = false;
+			QString warningText;
+			QTimer::singleShot(0, [&] {
+				auto *warn = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+				if (warn)
+				{
+					warningSeen = true;
+					warningText = warn->text();
+					warn->accept();
+				}
+			});
+			buttons->button(QDialogButtonBox::Ok)->click();
+			QApplication::processEvents();
+			need(warningSeen, "invalid hex did not refuse the OK with a warning");
+			need(!warningText.isEmpty(), "refusal warning carries no explanation");
+			need(styler->isVisible() || QApplication::activeModalWidget() == styler, "refused OK closed the styler");
+			QTest::keyClick(hex, Qt::Key_A, Qt::ControlModifier);
+			QTest::keyClicks(hex, QStringLiteral("123456"));
+			buttons->button(QDialogButtonBox::Ok)->click();
+		});
+		settle();
+		clickClose(dialog);
+		written31 = QString::fromUtf8(fileBytes(ccPath));
+		need(!written31.contains(QStringLiteral("ZZZ")) || written31.contains(QStringLiteral("fgColor=\"ZZZZZZ\"")),
+			"invalid user input leaked into the XML");
+		need(written31.contains(QStringLiteral("fgColor=\"123456\"")), "corrected hex after the refusal not written");
+		need(fileBytes(ccPath) != xmlBeforeRefusal, "corrected commit did not write at all");
+
+		// 5) Foreign verbatim through the styler itself: the unparseable value
+		// displays as-is with an unpainted swatch, an OK without edits writes
+		// nothing — the whole file stays byte-exact.
+		const QByteArray xmlBeforeForeign = fileBytes(ccPath);
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("ColourCase"));
+		openStyler31("udlStylerDelimiter3", [&](QDialog *styler) {
+			QLineEdit *hex; QPushButton *swatch;
+			colourControls(styler, &hex, &swatch, "udlStyleFgColor", "udlStyleFgSwatch");
+			need(hex->text() == QStringLiteral("ZZZZZZ"), "unparseable foreign colour not displayed verbatim");
+			need(!swatch->styleSheet().contains(QStringLiteral("background")), "unparseable colour must not paint any substitute swatch");
+			styler->accept();
+		});
+		settle();
+		openStyler31("udlStylerDelimiter1", [&](QDialog *styler) {
+			auto *hex = styler->findChild<QLineEdit *>(QStringLiteral("udlStyleFgColor"));
+			need(hex && hex->text() == QStringLiteral("aa00bb"), "lowercase foreign hex not displayed verbatim");
+			styler->accept();
+		});
+		settle();
+		clickClose(dialog);
+		need(fileBytes(ccPath) == xmlBeforeForeign, "OK without colour edits rewrote foreign colours");
+		need(bytes(*editor) == docBefore && !editor->send(SCI_GETMODIFY), "round 31 dirtied the document");
+		QFile::remove(ccPath);
+		store.reload();
+		need(!store.byName(QStringLiteral("ColourCase")), "round 31 restore failed");
+		std::puts("PASS UDL indexed: colour swatches pick/repaint/refuse exactly, transparency greys, foreign colours verbatim");
 	}
 
 	QFile::remove(importSource);

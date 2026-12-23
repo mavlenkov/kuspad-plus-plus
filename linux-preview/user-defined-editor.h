@@ -9,6 +9,7 @@
 #include <QDialogButtonBox>
 #include <QDockWidget>
 #include <QFileDialog>
+#include <QColorDialog>
 #include <QFontComboBox>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -1292,7 +1293,8 @@ private:
 		for (int row = 0; row < 24; ++row)
 		{
 			const auto &style = def.styles[row];
-			const QStringList values{NppUdl::hexColour(style.foreground), NppUdl::hexColour(style.background),
+			const QStringList values{!style.foregroundRaw.isEmpty() ? style.foregroundRaw : NppUdl::hexColour(style.foreground),
+				!style.backgroundRaw.isEmpty() ? style.backgroundRaw : NppUdl::hexColour(style.background),
 				QString::number(style.fontStyle), style.fontSize ? QString::number(style.fontSize) : QString(), QString::number(style.nesting),
 				style.fontName, QString::number(style.colorStyle)};
 			for (int column = 0; column < values.size(); ++column)
@@ -1360,6 +1362,10 @@ private:
 			style.present = true;
 			style.foreground = NppUdl::colour(itemText(row, 0));
 			style.background = NppUdl::colour(itemText(row, 1));
+			const QString fgCanonical = style.foreground >= 0 ? NppUdl::hexColour(style.foreground) : QString();
+			const QString bgCanonical = style.background >= 0 ? NppUdl::hexColour(style.background) : QString();
+			style.foregroundRaw = !itemText(row, 0).isEmpty() && itemText(row, 0) != fgCanonical ? itemText(row, 0) : QString();
+			style.backgroundRaw = !itemText(row, 1).isEmpty() && itemText(row, 1) != bgCanonical ? itemText(row, 1) : QString();
 			style.fontStyle = itemText(row, 2).toInt();
 			style.fontSize = itemText(row, 3).toInt();
 			style.nesting = itemText(row, 4).toInt();
@@ -1787,14 +1793,64 @@ private:
 		bool fontNameTouched = false, fontSizeTouched = false;
 		connect(fontName, &QComboBox::activated, &dialog, [&fontNameTouched](int) { fontNameTouched = true; });
 		connect(fontSize, &QComboBox::activated, &dialog, [&fontSizeTouched](int) { fontSizeTouched = true; });
-		auto *fg = uncappedLineEdit(&dialog);
-		fg->setText(itemText(row, 0));
-		fg->setObjectName(QStringLiteral("udlStyleFgColor"));
-		form->addRow(sectionLabel("StylerDialog", 25006), fg);
-		auto *bg = uncappedLineEdit(&dialog);
-		bg->setText(itemText(row, 1));
-		bg->setObjectName(QStringLiteral("udlStyleBgColor"));
-		form->addRow(sectionLabel("StylerDialog", 25007), bg);
+		// The ColourPicker swatches of the original (UserDefineDialog.cpp:1877-1896):
+		// a colour-filled button beside each colour row opens the colour picker
+		// dialog; a cancelled picker changes nothing. The port keeps the exact
+		// manual hex input as well — both views stay synchronized: typing a
+		// valid hex repaints the swatch, picking a colour writes the uppercase
+		// hex. An unparseable or empty value paints no swatch and is NEVER
+		// silently replaced by another colour.
+		auto colourFromHex = [](const QString &text) {
+			const QString trimmed = text.trimmed();
+			bool ok = false;
+			const unsigned value = trimmed.toUInt(&ok, 16);
+			if (!ok || trimmed.size() != 6)
+				return QColor();
+			return QColor::fromRgb(0xff000000u | value);
+		};
+		auto paintSwatch = [](QPushButton *swatch, const QColor &colour) {
+			if (colour.isValid())
+				swatch->setStyleSheet(QStringLiteral("background:%1").arg(colour.name()));
+			else
+				swatch->setStyleSheet(QString());
+		};
+		bool fgTouched = false, bgTouched = false;
+		auto addColourRow = [&](int column, const QString &hexObject, const QString &swatchObject, int labelId, QLineEdit **hexOut, QPushButton **swatchOut, bool *touched) {
+			auto *hex = uncappedLineEdit(&dialog);
+			hex->setText(itemText(row, column));
+			hex->setObjectName(hexObject);
+			auto *swatch = new QPushButton(&dialog);
+			swatch->setObjectName(swatchObject);
+			swatch->setAccessibleName(sectionLabel("StylerDialog", labelId));
+			swatch->setFixedSize(28, 24);
+			paintSwatch(swatch, colourFromHex(hex->text()));
+			connect(hex, &QLineEdit::textChanged, &dialog, [swatch, colourFromHex, paintSwatch](const QString &text) {
+				paintSwatch(swatch, colourFromHex(text));
+			});
+			// A plain line edit never rewrites itself — unlike the combos there
+			// is no autoselection hazard — so every textChanged IS a real edit
+			// (typed or picker-committed); only a never-changed field keeps
+			// the loaded bytes verbatim.
+			connect(hex, &QLineEdit::textChanged, &dialog, [touched] { *touched = true; });
+			connect(swatch, &QPushButton::clicked, &dialog, [hex, swatch, touched, colourFromHex] {
+				const QColor current = colourFromHex(hex->text());
+				const QColor chosen = QColorDialog::getColor(current.isValid() ? current : QColor(Qt::black), swatch);
+				if (!chosen.isValid())
+					return;
+				*touched = true;
+				hex->setText(QStringLiteral("%1").arg(chosen.rgb() & 0xffffff, 6, 16, QLatin1Char('0')).toUpper());
+			});
+			auto *rowLayout = new QHBoxLayout;
+			rowLayout->addWidget(hex, 1);
+			rowLayout->addWidget(swatch, 0);
+			form->addRow(sectionLabel("StylerDialog", labelId), rowLayout);
+			*hexOut = hex;
+			*swatchOut = swatch;
+		};
+		QLineEdit *fg = nullptr, *bg = nullptr;
+		QPushButton *fgSwatch = nullptr, *bgSwatch = nullptr;
+		addColourRow(0, QStringLiteral("udlStyleFgColor"), QStringLiteral("udlStyleFgSwatch"), 25006, &fg, &fgSwatch, &fgTouched);
+		addColourRow(1, QStringLiteral("udlStyleBgColor"), QStringLiteral("udlStyleBgSwatch"), 25007, &bg, &bgSwatch, &bgTouched);
 		const QString fontStyleText = itemText(row, 2);
 		const int fontStyle = fontStyleText.toInt();
 		// STYLE_NOT_USED neutralization of the original (UserDefineDialog.cpp:1846):
@@ -1831,6 +1887,15 @@ private:
 		bgTransparent->setObjectName(QStringLiteral("udlStyleBgTransparent"));
 		fgTransparent->setChecked(!(colorStyle & 1));
 		bgTransparent->setChecked(!(colorStyle & 2));
+		auto syncColourEnabled = [](QCheckBox *transparent, QLineEdit *hex, QPushButton *swatch) {
+			const bool enabled = !transparent->isChecked();
+			hex->setEnabled(enabled);
+			swatch->setEnabled(enabled);
+		};
+		syncColourEnabled(fgTransparent, fg, fgSwatch);
+		syncColourEnabled(bgTransparent, bg, bgSwatch);
+		connect(fgTransparent, &QCheckBox::toggled, &dialog, [=] { syncColourEnabled(fgTransparent, fg, fgSwatch); });
+		connect(bgTransparent, &QCheckBox::toggled, &dialog, [=] { syncColourEnabled(bgTransparent, bg, bgSwatch); });
 		form->addRow(sectionLabel("StylerDialog", 25006), fgTransparent);
 		form->addRow(sectionLabel("StylerDialog", 25007), bgTransparent);
 
@@ -1873,7 +1938,28 @@ private:
 		buttons->button(QDialogButtonBox::Ok)->setText(sectionLabel("StylerDialog", 1));
 		buttons->button(QDialogButtonBox::Cancel)->setText(sectionLabel("StylerDialog", 2));
 		layout->addWidget(buttons);
-		connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+		connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+			// Invalid hex the USER entered can never commit silently: the OK
+			// is refused with an explanation and the dialog stays open. A
+			// foreign value the user never touched is not theirs — it passes
+			// through verbatim exactly like the font name does.
+			auto invalidUserHex = [](QLineEdit *hex, bool touched) {
+				if (!touched)
+					return false;
+				const QString trimmed = hex->text().trimmed();
+				if (trimmed.isEmpty())
+					return false;
+				bool ok = false;
+				trimmed.toUInt(&ok, 16);
+				return !ok || trimmed.size() != 6;
+			};
+			if (invalidUserHex(fg, fgTouched) || invalidUserHex(bg, bgTouched))
+			{
+				QMessageBox::warning(&dialog, NppUiLanguage::port("udl.invalid-color-title"), NppUiLanguage::port("udl.invalid-color-message"));
+				return;
+			}
+			dialog.accept();
+		});
 		connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 		if (dialog.exec() != QDialog::Accepted)
 			return;
@@ -1905,7 +1991,11 @@ private:
 		// spacing must round-trip byte-exact. Both combos keep the loaded
 		// value unless the user deliberately picked an entry: programmatic
 		// selection and popup mechanics never rewrite it.
-		QStringList values{fg->text().trimmed().toUpper(), bg->text().trimmed().toUpper(), QString::number(styleBits),
+		// Colours keep the loaded bytes unless the user actually edited or
+		// picked: lowercase or whitespace-significant foreign hex round-trips
+		// verbatim through OK-without-changes exactly like the font name.
+		QStringList values{fgTouched ? fg->text().trimmed().toUpper() : itemText(row, 0),
+			bgTouched ? bg->text().trimmed().toUpper() : itemText(row, 1), QString::number(styleBits),
 			fontSizeTouched ? fontSize->currentText() : fontSizeText,
 			QString::number(mask), fontNameTouched ? fontName->currentText() : fontNameText, QString::number(colourBits)};
 		if (!fontStyleTouched)

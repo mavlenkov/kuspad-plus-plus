@@ -197,5 +197,7 @@
   "save-asis.message": "The document contains data that cannot be saved as UTF-8 text. Save it as is? When reopened in a text editor, it may be displayed incorrectly.",
   "save-asis.write": "Save as is",
   "save-asis.cancel": "Cancel",
-  "save-asis.changed": "The document changed while the question was open. Nothing was saved — review the document and try again."
+  "save-asis.changed": "The document changed while the question was open. Nothing was saved — review the document and try again.",
+  "udl.invalid-color-title": "Invalid color",
+  "udl.invalid-color-message": "The color must be exactly six hexadecimal digits (RRGGBB) or empty for inheritance. The dialog stays open — correct the entry or press Cancel to discard your changes."
 }

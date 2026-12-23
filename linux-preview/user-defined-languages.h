@@ -111,6 +111,10 @@ struct Style
 	bool present = false;
 	int foreground = -1, background = -1, fontStyle = -1, fontSize = 0, colorStyle = 3, nesting = 0;
 	QString fontName;
+	// Verbatim carriers for foreign color values that do not parse as hex —
+	// a hand-written fgColor="red" must round-trip byte-exact instead of
+	// being silently substituted or erased by any unrelated edit.
+	QString foregroundRaw, backgroundRaw;
 };
 
 inline QString decodeIndexedPart(const QString &encoded, int part);
@@ -129,7 +133,8 @@ inline bool sameStyle(const Style &a, const Style &b)
 {
 	return a.foreground == b.foreground && a.background == b.background &&
 		a.fontStyle == b.fontStyle && a.fontSize == b.fontSize && a.colorStyle == b.colorStyle &&
-		a.nesting == b.nesting && a.fontName == b.fontName;
+		a.nesting == b.nesting && a.fontName == b.fontName &&
+		a.foregroundRaw == b.foregroundRaw && a.backgroundRaw == b.backgroundRaw;
 }
 
 inline bool sameDefinition(const Definition &a, const Definition &b)
@@ -176,6 +181,23 @@ inline QString hexColour(int color)
 {
 	return color < 0 ? QString() : QStringLiteral("%1").arg((color & 0xff) << 16 | (color & 0xff00) | ((color >> 16) & 0xff), 6, 16, QLatin1Char('0')).toUpper();
 }
+
+inline void writeColourAttributes(QDomElement &item, const Style &input)
+{
+	if (!input.foregroundRaw.isEmpty())
+		item.setAttribute(QStringLiteral("fgColor"), input.foregroundRaw);
+	else if (input.foreground >= 0)
+		item.setAttribute(QStringLiteral("fgColor"), hexColour(input.foreground));
+	else
+		item.removeAttribute(QStringLiteral("fgColor"));
+	if (!input.backgroundRaw.isEmpty())
+		item.setAttribute(QStringLiteral("bgColor"), input.backgroundRaw);
+	else if (input.background >= 0)
+		item.setAttribute(QStringLiteral("bgColor"), hexColour(input.background));
+	else
+		item.removeAttribute(QStringLiteral("bgColor"));
+}
+
 
 inline bool readDefinition(const QDomElement &node, Definition &out, QString *error = nullptr)
 {
@@ -245,8 +267,20 @@ inline bool readDefinition(const QDomElement &node, Definition &out, QString *er
 		if (style.present)
 			continue;
 		style.present = true;
-		style.foreground = colour(child.attribute(QStringLiteral("fgColor")));
-		style.background = colour(child.attribute(QStringLiteral("bgColor")));
+		const QString fgAttr = child.attribute(QStringLiteral("fgColor"));
+		const QString bgAttr = child.attribute(QStringLiteral("bgColor"));
+		style.foreground = colour(fgAttr);
+		style.background = colour(bgAttr);
+		// The raw carrier is not only for unparseable garbage: a valid but
+		// non-canonical source text — lowercase hex, padding — is verbatim
+		// data of the foreign file too and round-trips byte-exact through
+		// unrelated writes exactly like the font name spacing does.
+		const QString fgCanonical = style.foreground >= 0 ? hexColour(style.foreground) : QString();
+		const QString bgCanonical = style.background >= 0 ? hexColour(style.background) : QString();
+		if (!fgAttr.isEmpty() && fgAttr != fgCanonical)
+			style.foregroundRaw = fgAttr;
+		if (!bgAttr.isEmpty() && bgAttr != bgCanonical)
+			style.backgroundRaw = bgAttr;
 		// intAttribute(..., STYLE_NOT_USED) of the original: a missing
 		// fontStyle is -1 and therefore never written into Scintilla at all —
 		// the style inherits the bold/italic/underline of the default instead
@@ -302,8 +336,7 @@ inline QDomDocument documentFor(const Definition &def)
 		auto item = doc.createElement(QStringLiteral("WordsStyle"));
 		styles.appendChild(item);
 		item.setAttribute(QStringLiteral("name"), QString::fromLatin1(styleName(i)));
-		item.setAttribute(QStringLiteral("fgColor"), hexColour(input.foreground >= 0 ? input.foreground : 0));
-		item.setAttribute(QStringLiteral("bgColor"), hexColour(input.background >= 0 ? input.background : 0xffffff));
+		writeColourAttributes(item, input);
 		item.setAttribute(QStringLiteral("colorStyle"), input.colorStyle);
 		item.setAttribute(QStringLiteral("fontName"), input.fontName);
 		item.setAttribute(QStringLiteral("fontStyle"), input.fontStyle);
@@ -1224,8 +1257,7 @@ private:
 				item.setAttribute(QStringLiteral("name"), QString::fromLatin1(styleName(i)));
 				styles.appendChild(item);
 			}
-			item.setAttribute(QStringLiteral("fgColor"), hexColour(input.foreground >= 0 ? input.foreground : 0));
-			item.setAttribute(QStringLiteral("bgColor"), hexColour(input.background >= 0 ? input.background : 0xffffff));
+			writeColourAttributes(item, input);
 			item.setAttribute(QStringLiteral("colorStyle"), input.colorStyle);
 			item.setAttribute(QStringLiteral("fontName"), input.fontName);
 			item.setAttribute(QStringLiteral("fontStyle"), input.fontStyle);
