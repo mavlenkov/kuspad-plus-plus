@@ -167,7 +167,7 @@ inline bool sameDefinition(const Definition &a, const Definition &b)
 
 inline bool yes(const QString &value) { return value.compare(QLatin1String("yes"), Qt::CaseInsensitive) == 0 || value == QLatin1String("true") || value == QLatin1String("1"); }
 
-inline int colour(const QString &hex)
+inline bool parseColour(const QString &hex, int &out)
 {
 	// strVal/hexStrVal of the original (Parameters.cpp:658-673): strtol in
 	// base 16 over the FULL string. strtol skips leading ASCII whitespace
@@ -179,7 +179,10 @@ inline int colour(const QString &hex)
 	// in Win32 COLORREF order with the high byte OR-ed into the alpha region
 	// exactly like RGB()|(result & 0xFF000000) of Parameters.cpp:5496-5506.
 	if (hex.isEmpty())
-		return 0;
+	{
+		out = 0;
+		return true;
+	}
 	int pos = 0;
 	auto asciiSpace = [](QChar c) {
 		return c == QLatin1Char(' ') || c == QLatin1Char('\t') || c == QLatin1Char('\n')
@@ -218,12 +221,23 @@ inline int colour(const QString &hex)
 			++digits;
 	}
 	if (!digits || pos != hex.size())
-		return -1;
+		return false;
 	if (overflow)
 		value = negative ? 0x80000000u : 0x7fffffffu;
 	else if (negative)
 		value = quint32(0) - value;
-	return int(((value >> 16) & 0xff) | (value & 0xff00) | ((value & 0xff) << 16) | (value & 0xff000000));
+	out = int(((value >> 16) & 0xff) | (value & 0xff00) | ((value & 0xff) << 16) | (value & 0xff000000));
+	return true;
+}
+
+inline int colour(const QString &hex)
+{
+	// Compatibility wrapper: -1 is both the invalid sentinel and the valid
+	// parse of "-1" (Win32 strtol cannot tell them apart either — the original
+	// even paints garbage white because of it). Every consumer that must
+	// distinguish a valid negative colour from garbage uses parseColour.
+	int value = 0;
+	return parseColour(hex, value) ? value : -1;
 }
 
 inline QString hexColour(int color)
@@ -326,10 +340,21 @@ inline bool readDefinition(const QDomElement &node, Definition &out, QString *er
 		const bool hasBg = child.hasAttribute(QStringLiteral("bgColor"));
 		const QString fgAttr = child.attribute(QStringLiteral("fgColor"));
 		const QString bgAttr = child.attribute(QStringLiteral("bgColor"));
+		// Valid negative values (-1, -2, -80000001...) are real colours in the
+		// original — white/#FFFFFE/black through the same COLORREF transform —
+		// not inheritance. parseColour carries the validity bit the bare int
+		// cannot, so garbage still means inheritance while a valid negative
+		// reaches Scintilla with its exact bits.
 		if (hasFg)
-			style.foreground = colour(fgAttr);
+		{
+			int parsed = 0;
+			style.foreground = parseColour(fgAttr, parsed) ? parsed : -1;
+		}
 		if (hasBg)
-			style.background = colour(bgAttr);
+		{
+			int parsed = 0;
+			style.background = parseColour(bgAttr, parsed) ? parsed : -1;
+		}
 		const QString fgCanonical = hasFg && style.foreground >= 0 ? hexColour(style.foreground) : QString();
 		const QString bgCanonical = hasBg && style.background >= 0 ? hexColour(style.background) : QString();
 		if (hasFg && fgAttr != fgCanonical)
@@ -1619,10 +1644,33 @@ inline bool applyDefinition(ScintillaEditBase &editor, const Definition &def, bo
 		merged.fontSize = style.fontSize;
 		merged.fontName = style.fontName;
 		NppStyleTheme::mergeGlobalOverride(merged, id, udlOverride);
-		if ((merged.colorStyle & 1) && merged.foreground >= 0)
-			editor.send(SCI_STYLESETFORE, id, merged.foreground);
-		if ((merged.colorStyle & 2) && merged.background >= 0)
-			editor.send(SCI_STYLESETBACK, id, merged.background);
+		// Valid negative XML colours (-1 white, -2 #FFFFFE, saturated black)
+		// carry their exact COLORREF bits in the stored int — the bare >= 0
+		// test cannot tell them from the inheritance sentinel, so validity is
+		// resolved through the verbatim carrier: a present attribute re-parses
+		// (garbage keeps the agreed inheritance), an absent/carrier-less value
+		// applies when non-negative exactly as before. A global-override theme
+		// colour — always positive — wins over the resolution unchanged.
+		bool fgApply = false, bgApply = false;
+		int fgValue = 0, bgValue = 0;
+		if (!style.foregroundRaw.isNull())
+		{
+			int v = 0;
+			if (parseColour(style.foregroundRaw, v)) { fgApply = true; fgValue = v; }
+		}
+		else if (style.foreground >= 0) { fgApply = true; fgValue = style.foreground; }
+		if (!style.backgroundRaw.isNull())
+		{
+			int v = 0;
+			if (parseColour(style.backgroundRaw, v)) { bgApply = true; bgValue = v; }
+		}
+		else if (style.background >= 0) { bgApply = true; bgValue = style.background; }
+		const bool fgOverridden = merged.foreground != style.foreground;
+		const bool bgOverridden = merged.background != style.background;
+		if ((merged.colorStyle & 1) && (fgOverridden ? merged.foreground >= 0 : fgApply))
+			editor.send(SCI_STYLESETFORE, id, fgOverridden ? uptr_t(quint32(merged.foreground)) : uptr_t(quint32(fgValue)));
+		if ((merged.colorStyle & 2) && (bgOverridden ? merged.background >= 0 : bgApply))
+			editor.send(SCI_STYLESETBACK, id, bgOverridden ? uptr_t(quint32(merged.background)) : uptr_t(quint32(bgValue)));
 		if (merged.fontStyle != -1)
 		{
 			editor.send(SCI_STYLESETBOLD, id, merged.fontStyle & 1);

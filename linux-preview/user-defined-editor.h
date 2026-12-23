@@ -1113,7 +1113,22 @@ private:
 				}
 				if (!foreignVerbatim)
 					item->setData(foreignColourRole, QVariant());
-				item->setData(priorColourTextRole, text);
+				// Fresh accepted input is stored normalized exactly like the
+				// styler commit does — trimmed uppercase — so " 12AB34 " does
+				// not reach the XML with its padding and fall out of the
+				// strict parse into inheritance. The foreign verbatim path is
+				// never normalized, and the re-entrant setText is swallowed by
+				// the guard instead of recursing the validation.
+				const QString normalized = text.trimmed().toUpper();
+				if (!foreignVerbatim && !text.isEmpty() && text != normalized)
+				{
+					_colourEditGuard = true;
+					item->setText(normalized);
+					_colourEditGuard = false;
+					item->setData(priorColourTextRole, normalized);
+				}
+				else
+					item->setData(priorColourTextRole, text);
 			}
 			edited();
 		});
@@ -1904,8 +1919,9 @@ private:
 		// Fresh user input stays strict — exactly six ASCII hex digits or a
 		// deliberate clear for inheritance — and never repaints on garbage.
 		auto colourRefToQColor = [](int cr) -> QColor {
-			if (cr < 0)
-				return QColor();
+			// No sign test: the caller gates on parseColour validity, so the
+			// exact bits of a valid negative XML colour (-1 white, -2 #FFFFFE)
+			// reach the swatch and the picker exactly like the lexer.
 			return QColor::fromRgb(0xff000000u | quint32((cr & 0xff) << 16) | quint32(cr & 0xff00) | quint32((cr >> 16) & 0xff));
 		};
 		auto effectiveColour = [strictHexText, colourRefToQColor](const QString &text, const QString &loaded, bool emptyIsBlack) -> QColor {
@@ -1916,7 +1932,12 @@ private:
 				return QColor();
 			}
 			if (text == loaded)
-				return colourRefToQColor(NppUdl::colour(text));
+			{
+				int parsed = 0;
+				if (NppUdl::parseColour(text, parsed))
+					return colourRefToQColor(parsed);
+				return QColor();
+			}
 			if (!strictHexText(text))
 				return QColor();
 			return QColor::fromRgb(0xff000000u | text.trimmed().toUInt(nullptr, 16));

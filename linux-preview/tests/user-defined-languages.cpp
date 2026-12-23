@@ -4918,6 +4918,15 @@ void colourfixStage()
 			"leading ASCII whitespace must be skipped like strtol");
 		need(NppUdl::colour(QString::fromUtf8("\xC2\xA0""10")) == -1, "NBSP is not strtol whitespace — must invalidate like any other garbage");
 		need(NppUdl::colour(QStringLiteral("+10")) == NppUdl::colour(QStringLiteral("10")), "explicit plus must parse like strtol");
+		// stage-108c: valid negative XML colours are real colours in the
+		// original — parseColour carries the validity the bare int cannot.
+		int pcv = 0;
+		need(NppUdl::parseColour(QStringLiteral("-1"), pcv) && pcv == -1, "valid -1 must parse as 0xFFFFFFFF white");
+		need(NppUdl::parseColour(QStringLiteral("-2"), pcv) && quint32(pcv) == 0xFFFEFFFFu, "valid -2 must parse as #FFFFFE");
+		need(NppUdl::parseColour(QStringLiteral("-80000000"), pcv) && quint32(pcv) == 0x80000000u, "-80000000 must parse as saturated black");
+		need(NppUdl::parseColour(QStringLiteral("-80000001"), pcv) && quint32(pcv) == 0x80000000u, "-80000001 must saturate to LONG_MIN black");
+		need(!NppUdl::parseColour(QStringLiteral("-zz"), pcv), "negative garbage must stay invalid");
+		need(!NppUdl::parseColour(QStringLiteral("-"), pcv), "bare sign must stay invalid");
 		const QString cfPath = udlDir + QStringLiteral("/colourfix.xml");
 		writeFileBytesE(cfPath, QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
 			"<NotepadPlus><UserLang name=\"ColourFix\" ext=\"cfx\" udlVersion=\"2.1\">"
@@ -4930,6 +4939,9 @@ void colourfixStage()
 			"<WordsStyle name=\"DELIMITERS3\" fgColor=\"\" bgColor=\"FFFFFF\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
 			"<WordsStyle name=\"DELIMITERS4\" fgColor=\"11223344\" bgColor=\"FFFFFF\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
 			"<WordsStyle name=\"DELIMITERS5\" fgColor=\"01010203\" bgColor=\"FFFFFF\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
+			"<WordsStyle name=\"DELIMITERS6\" fgColor=\"-1\" bgColor=\"-2\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
+			"<WordsStyle name=\"DELIMITERS7\" fgColor=\"-80000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
+			"<WordsStyle name=\"DELIMITERS8\" fgColor=\"-80000001\" bgColor=\"FFFFFF\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
 			"<WordsStyle name=\"KEYWORDS1\" fgColor=\"aa00bb\" bgColor=\"DDDDDD\" fontStyle=\"0\" colorStyle=\"3\" nesting=\"0\" />"
 			"</Styles></UserLang></NotepadPlus>\n"));
 		store.reload();
@@ -4947,6 +4959,12 @@ void colourfixStage()
 			"extended foreign colour did not load its low RGB with the verbatim carrier");
 		need(cf->styles[SCE_USER_STYLE_DELIMITER5].foreground == NppUdl::colour(QStringLiteral("01010203")),
 			"the reported 01010203 example did not parse to its effective colour");
+		need(cf->styles[SCE_USER_STYLE_DELIMITER6].foreground == -1 && cf->styles[SCE_USER_STYLE_DELIMITER6].foregroundRaw == QStringLiteral("-1"),
+			"valid -1 fell into inheritance instead of loading as white with its verbatim carrier");
+		need(quint32(cf->styles[SCE_USER_STYLE_DELIMITER6].background) == 0xFFFEFFFFu && cf->styles[SCE_USER_STYLE_DELIMITER6].backgroundRaw == QStringLiteral("-2"),
+			"valid -2 did not load as #FFFFFE with its verbatim carrier");
+		need(quint32(cf->styles[SCE_USER_STYLE_DELIMITER7].foreground) == 0x80000000u, "-80000000 did not load as saturated black");
+		need(quint32(cf->styles[SCE_USER_STYLE_DELIMITER8].foreground) == 0x80000000u, "-80000001 did not saturate to black");
 		need(cf->styles[SCE_USER_STYLE_KEYWORD1].foreground == NppUdl::colour(QStringLiteral("aa00bb")) && cf->styles[SCE_USER_STYLE_KEYWORD1].foregroundRaw == QStringLiteral("aa00bb"),
 			"lowercase foreign colour lost its verbatim carrier");
 
@@ -5276,6 +5294,101 @@ void colourfixStage()
 		cf = store.byName(QStringLiteral("ColourFix"));
 		need(cf && cf->styles[SCE_USER_STYLE_KEYWORD1].foreground < 0 && cf->styles[SCE_USER_STYLE_KEYWORD1].foregroundRaw.isNull(),
 			"part6 cleared colour did not reload as plain inheritance");
+
+		// 7) stage-108c: fresh table input is normalized trimmed uppercase like
+		// the styler — padding never reaches the XML — while negative valid
+		// XML colours reach the lexer with their exact bits.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("ColourFix"));
+		auto *styleTable7 = dialog->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"));
+		need(styleTable7, "part7 style table missing");
+		auto driveCellEdit7 = [&](int row, int column, const QString &input) {
+			auto *cell = styleTable7->item(row, column);
+			need(cell, "part7 colour cell missing");
+			styleTable7->setCurrentItem(cell);
+			styleTable7->scrollToItem(cell);
+			styleTable7->setFocus();
+			styleTable7->editItem(cell);
+			settle();
+			auto *le = styleTable7->viewport()->findChild<QLineEdit *>();
+			if (!le)
+				le = qobject_cast<QLineEdit *>(QApplication::focusWidget());
+			need(le, "part7 real cell editor did not open");
+			QTest::keyClick(le, Qt::Key_A, Qt::ControlModifier);
+			QTest::keyClicks(le, input);
+			bool warningSeen = false;
+			QTimer guard7;
+			QObject::connect(&guard7, &QTimer::timeout, [&] {
+				if (auto *warn = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+				{
+					warningSeen = true;
+					guard7.stop();
+					warn->accept();
+				}
+			});
+			guard7.start(5);
+			QTest::keyClick(le, Qt::Key_Return);
+			settle(100);
+			guard7.stop();
+			need(!warningSeen, qPrintable(QStringLiteral("part7 padded valid input '%1' must not warn").arg(input)));
+		};
+		need(styleTable7->item(SCE_USER_STYLE_DELIMITER5, 0) && styleTable7->item(SCE_USER_STYLE_DELIMITER5, 0)->text() == QStringLiteral("01010203"),
+			"part7 foreign extended not shown verbatim before the edit");
+		driveCellEdit7(SCE_USER_STYLE_DELIMITER5, 0, QStringLiteral(" 12ab34 "));
+		need(styleTable7->item(SCE_USER_STYLE_DELIMITER5, 0)->text() == QStringLiteral("12AB34"),
+			qPrintable(QStringLiteral("part7 padded input not normalized trimmed uppercase — got '%1'").arg(styleTable7->item(SCE_USER_STYLE_DELIMITER5, 0)->text())));
+		driveCellEdit7(SCE_USER_STYLE_DELIMITER5, 1, QString::fromUtf8("\xC2\xA0""00ff00\xC2\xA0"));
+		need(styleTable7->item(SCE_USER_STYLE_DELIMITER5, 1)->text() == QStringLiteral("00FF00"),
+			"part7 NBSP-padded input not normalized trimmed uppercase");
+		clickClose(dialog);
+		{
+			QDomDocument dom7;
+			need(static_cast<bool>(dom7.setContent(fileBytes(cfPath))), "part7 XML unparseable after normalized edits");
+			bool fgOk = false, bgOk = false;
+			for (auto el = dom7.documentElement().firstChildElement(QStringLiteral("UserLang")).firstChildElement(QStringLiteral("Styles")).firstChildElement(QStringLiteral("WordsStyle"));
+				!el.isNull(); el = el.nextSiblingElement(QStringLiteral("WordsStyle")))
+				if (el.attribute(QStringLiteral("name")) == QStringLiteral("DELIMITERS5"))
+				{
+					fgOk = el.attribute(QStringLiteral("fgColor")) == QStringLiteral("12AB34");
+					bgOk = el.attribute(QStringLiteral("bgColor")) == QStringLiteral("00FF00");
+				}
+			need(fgOk, "part7 XML kept the padding instead of the normalized 12AB34");
+			need(bgOk, "part7 XML kept the NBSP padding instead of the normalized 00FF00");
+		}
+		store.reload();
+		cf = store.byName(QStringLiteral("ColourFix"));
+		need(cf && cf->styles[SCE_USER_STYLE_DELIMITER5].foreground == NppUdl::colour(QStringLiteral("12AB34"))
+			&& cf->styles[SCE_USER_STYLE_DELIMITER5].foregroundRaw.isNull(),
+			"part7 normalized colour did not reload as a clean canonical value");
+
+		// 8) stage-108c: negative valid colours reach the lexer with their
+		// exact bits — the verbatim foreign bytes survive every write path.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("ColourFix"));
+		openStyler32("udlStylerDelimiter6", [&](QDialog *styler) {
+			auto *swatch = styler->findChild<QPushButton *>(QStringLiteral("udlStyleFgSwatch"));
+			auto *bgSwatch = styler->findChild<QPushButton *>(QStringLiteral("udlStyleBgSwatch"));
+			need(swatch && bgSwatch, "part8 swatches missing");
+			need(swatch->styleSheet().contains(QStringLiteral("#ffffff")), qPrintable("part8 valid -1 does not paint white — got: " + swatch->styleSheet()));
+			need(bgSwatch->styleSheet().contains(QStringLiteral("#fffffe")), qPrintable("part8 valid -2 does not paint #FFFFFE — got: " + bgSwatch->styleSheet()));
+			styler->reject();
+		});
+		settle();
+		clickClose(dialog);
+		need(NppUdl::applyDefinition(*editor, *cf), "part8 applyDefinition failed");
+		const auto sentFg6 = uptr_t(0xFFFFFFFFu), sentBg6 = uptr_t(0xFFFEFFFFu);
+		need((editor->send(SCI_STYLEGETFORE, SCE_USER_STYLE_DELIMITER6, 0) & 0xffffff) == (sentFg6 & 0xffffff),
+			"part8 valid -1 did not reach the lexer as white");
+		need((editor->send(SCI_STYLEGETBACK, SCE_USER_STYLE_DELIMITER6, 0) & 0xffffff) == (sentBg6 & 0xffffff),
+			"part8 valid -2 did not reach the lexer as #FFFFFE");
+		need((editor->send(SCI_STYLEGETFORE, SCE_USER_STYLE_DELIMITER7, 0) & 0xffffff) == 0,
+			"part8 -80000000 did not reach the lexer as black");
+		need((editor->send(SCI_STYLEGETFORE, SCE_USER_STYLE_DELIMITER8, 0) & 0xffffff) == 0,
+			"part8 -80000001 did not saturate to black in the lexer");
+		const QString written8 = QString::fromUtf8(fileBytes(cfPath));
+		need(written8.contains(QStringLiteral("fgColor=\"-1\"")) && written8.contains(QStringLiteral("bgColor=\"-2\""))
+			&& written8.contains(QStringLiteral("-80000001")) && written8.contains(QStringLiteral("-80000000")),
+			"part8 negative foreign bytes lost through the unrelated writes");
 
 		need(bytes(*editor) == docBefore && !editor->send(SCI_GETMODIFY), "round 32 dirtied the document");
 		QFile::remove(cfPath);
