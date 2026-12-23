@@ -213,8 +213,19 @@ inline bool readDefinition(const QDomElement &node, Definition &out, QString *er
 		const int id = keywordIds().value(child.attribute(QStringLiteral("name")), -1);
 		if (id < 0)
 			continue;
-		QString text = child.text();
-		out.keywords[id] = text;
+		// feedUserKeywordList of the original (Parameters.cpp:5182-5193): a
+		// Keywords element without any child node — self-closed, empty or
+		// whitespace-only, all equivalent after either parser — is skipped
+		// entirely (if(valueNode)), so it can never shadow an earlier non-empty
+		// duplicate. A node WITH a child assigns unconditionally as the loop
+		// iterates, making the LAST childed occurrence (including aliased
+		// names) the effective one. The value is the first child's own value —
+		// getValue(valueNode) reads exactly that node, text and CDATA give
+		// their content — never the concatenation of mixed siblings.
+		const auto first = child.firstChild();
+		if (first.isNull())
+			continue;
+		out.keywords[id] = first.nodeValue();
 	}
 	const auto styles = node.firstChildElement(QStringLiteral("Styles"));
 	if (styles.isNull())
@@ -228,6 +239,11 @@ inline bool readDefinition(const QDomElement &node, Definition &out, QString *er
 		if (id < 0 || id >= int(out.styles.size()))
 			continue;
 		auto &style = out.styles[id];
+		// StyleArray::addStyler of the original (Parameters.cpp:5467-5475)
+		// refuses a repeated styleID outright (findByID), so the FIRST
+		// WordsStyle occurrence wins and later duplicates are inert.
+		if (style.present)
+			continue;
 		style.present = true;
 		style.foreground = colour(child.attribute(QStringLiteral("fgColor")));
 		style.background = colour(child.attribute(QStringLiteral("bgColor")));
@@ -1082,7 +1098,7 @@ private:
 		return child;
 	}
 
-	static void replaceTextPreserveForeignNodes(QDomDocument &doc, QDomElement &node, const QString &text)
+	static void replaceTextPreserveForeignNodes(QDomDocument &doc, QDomElement &node, const QString &text, bool cdata = false)
 	{
 		for (auto child = node.firstChild(); !child.isNull();)
 		{
@@ -1091,7 +1107,18 @@ private:
 				node.removeChild(child);
 			child = next;
 		}
-		node.appendChild(doc.createTextNode(text));
+		// The value must be the FIRST child: both parsers (pugixml of the
+		// original and QDom here) hand the reader exactly the first child
+		// node, so a preserved foreign comment or element must never precede
+		// it. Empty CDATA is a real child in both parsers (verified against
+		// pugixml of this tree and Qt), which is what lets an explicitly
+		// cleared list stay effective instead of resurrecting a shadowed
+		// duplicate on the next read.
+		const auto content = cdata ? QDomNode(doc.createCDATASection(text)) : QDomNode(doc.createTextNode(text));
+		if (node.firstChild().isNull())
+			node.appendChild(content);
+		else
+			node.insertBefore(content, node.firstChild());
 	}
 
 	static void appendUserLang(QDomDocument &doc, const Definition &def)
@@ -1122,37 +1149,69 @@ private:
 		for (int i = 0; i < 8; ++i)
 			prefix.setAttribute(QStringLiteral("Keywords%1").arg(i + 1), def.prefix[i] ? "yes" : "no");
 		auto lists = ensureChild(doc, node, QStringLiteral("KeywordLists"));
-		// Duplicated Keywords/WordsStyle nodes — including aliased names
-		// mapping to the same list — collapse to the LAST occurrence at read
-		// time (readDefinition overwrites as it iterates, exactly like the
-		// original's feeding loop). The update must therefore patch that same
-		// effective node: touching only the first copy would leave the
-		// effective one unchanged and the edit would silently vanish on the
-		// next load. Inactive duplicates and comments are preserved untouched.
-		QHash<int, QDomElement> keywordNodes;
+		// Duplicated Keywords nodes — including aliased names mapping to the
+		// same list — collapse at read time to the LAST occurrence that has
+		// any child node (feedUserKeywordList of the original assigns as it
+		// iterates but skips childless elements outright). The update must
+		// patch that same effective node; with no childed occurrence the last
+		// duplicate is the safe target, since writing into it makes it the
+		// only childed one. Inactive duplicates and comments are preserved
+		// untouched.
+		QHash<int, QVector<QDomElement>> keywordNodes;
 		for (auto child = lists.firstChildElement(QStringLiteral("Keywords")); !child.isNull(); child = child.nextSiblingElement(QStringLiteral("Keywords")))
 		{
 			const int id = keywordIds().value(child.attribute(QStringLiteral("name")), -1);
 			if (id >= 0)
-				keywordNodes.insert(id, child);
+				keywordNodes[id].append(child);
 		}
 		for (int i = 0; i < SCE_USER_KWLIST_TOTAL; ++i)
 		{
-			auto item = keywordNodes.value(i);
+			const auto copies = keywordNodes.value(i);
+			QDomElement item;
+			for (const auto &copy : copies)
+				if (!copy.firstChild().isNull())
+					item = copy;
+			if (item.isNull() && !copies.isEmpty())
+				item = copies.last();
 			if (item.isNull())
 			{
 				item = doc.createElement(QStringLiteral("Keywords"));
 				item.setAttribute(QStringLiteral("name"), keywordNames().value(i));
 				lists.appendChild(item);
 			}
-			replaceTextPreserveForeignNodes(doc, item, def.keywords[i]);
+			// Clearing a list that has duplicates must survive the next read:
+			// a childless node would be skipped and the shadowed copy would
+			// resurrect, so the explicit empty is written as an empty CDATA
+			// section — a real child in both parsers with an empty value. A
+			// whitespace-only value takes the same path because whitespace-only
+			// text children are dropped by both parsers. Without duplicates a
+			// plain childless element is exact and nothing can resurrect.
+			const QString &value = def.keywords[i];
+			const bool duplicates = copies.size() > 1;
+			if (value.isEmpty() && !duplicates)
+			{
+				for (auto child = item.firstChild(); !child.isNull();)
+				{
+					auto next = child.nextSibling();
+					if (child.isText() || child.isCDATASection())
+						item.removeChild(child);
+					child = next;
+				}
+			}
+			else if (value.isEmpty() || value.trimmed().isEmpty())
+				replaceTextPreserveForeignNodes(doc, item, value, true);
+			else
+				replaceTextPreserveForeignNodes(doc, item, value);
 		}
 		auto styles = ensureChild(doc, node, QStringLiteral("Styles"));
+		// WordsStyle duplicates collapse to the FIRST occurrence — addStyler
+		// of the original refuses a repeated styleID — so the first node is
+		// the one the reader sees and the only one the writer may patch.
 		QHash<int, QDomElement> styleNodes;
 		for (auto child = styles.firstChildElement(QStringLiteral("WordsStyle")); !child.isNull(); child = child.nextSiblingElement(QStringLiteral("WordsStyle")))
 		{
 			const int id = styleIds().value(child.attribute(QStringLiteral("name")), -1);
-			if (id >= 0 && id < 24)
+			if (id >= 0 && id < 24 && !styleNodes.contains(id))
 				styleNodes.insert(id, child);
 		}
 		for (int i = 0; i < 24; ++i)

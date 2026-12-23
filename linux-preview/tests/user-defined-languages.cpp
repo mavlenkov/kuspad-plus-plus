@@ -3998,6 +3998,200 @@ void indexedStage()
 		std::puts("PASS UDL indexed: stale-baseline commit refuses the conflict, discard adopts rev2");
 	}
 
+	// Rounds 26–28 — stage-105a: the corrected duplicate model of the
+	// original. WordsStyle duplicates collapse to the FIRST occurrence
+	// (StyleArray::addStyler refuses a repeated styleID via findByID,
+	// Parameters.cpp:5467-5475); Keywords duplicates collapse to the LAST
+	// occurrence that HAS any child node — feedUserKeywordList skips
+	// childless elements outright (if(valueNode), Parameters.cpp:5188-5193),
+	// so self-closed/empty/whitespace-only copies are transparent and never
+	// shadow an earlier non-empty one.
+	const QString udlDir = QFileInfo(store.byName(QStringLiteral("Orbit QA"))->sourcePath).absolutePath();
+	// Round 26 — styles: first wins. The fixture DEFAULT appears twice with
+	// fgColor 112233 then 445566; the panel must show the first, the write
+	// must patch the first and only it, and the edit must survive a reload.
+	{
+		const QString dupStylePath = udlDir + QStringLiteral("/dupstyle.xml");
+		writeFileBytesE(dupStylePath, QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
+			"<NotepadPlus><UserLang name=\"DupStyle\" ext=\"dupst\" udlVersion=\"2.1\">"
+			"<Settings><Global caseIgnored=\"no\" /></Settings>"
+			"<KeywordLists><Keywords name=\"Keywords1\">dskw</Keywords></KeywordLists>"
+			"<Styles>"
+			"<WordsStyle name=\"DEFAULT\" fgColor=\"112233\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" />"
+			"<WordsStyle name=\"DEFAULT\" fgColor=\"445566\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" />"
+			"</Styles></UserLang></NotepadPlus>\n"));
+		store.reload();
+		const auto *ds = store.byName(QStringLiteral("DupStyle"));
+		need(ds && ds->styles[SCE_USER_STYLE_DEFAULT].foreground == NppUdl::colour(QStringLiteral("112233")),
+			"duplicate WordsStyle did not collapse to the FIRST occurrence");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("DupStyle"));
+		auto *styleTable = dialog->findChild<QTableWidget *>(QStringLiteral("udlStyleTable"));
+		need(styleTable && styleTable->item(SCE_USER_STYLE_DEFAULT, 0), "round 26 style table missing");
+		need(styleTable->item(SCE_USER_STYLE_DEFAULT, 0)->text() == QStringLiteral("112233"), "panel did not load the first duplicate style");
+		styleTable->item(SCE_USER_STYLE_DEFAULT, 0)->setText(QStringLiteral("ABCDEF"));
+		settle();
+		clickClose(dialog);
+		const QString written = QString::fromUtf8(fileBytes(dupStylePath));
+		need(written.contains(QStringLiteral("fgColor=\"445566\"")), "inactive second WordsStyle was rewritten");
+		const int firstPos = written.indexOf(QStringLiteral("fgColor=\"ABCDEF\""));
+		const int secondPos = written.indexOf(QStringLiteral("fgColor=\"445566\""));
+		need(firstPos >= 0 && firstPos < secondPos, "the style edit did not land in the FIRST duplicate node");
+		store.reload();
+		ds = store.byName(QStringLiteral("DupStyle"));
+		need(ds && ds->styles[SCE_USER_STYLE_DEFAULT].foreground == NppUdl::colour(QStringLiteral("ABCDEF")),
+			"style edit did not survive the reload — wrong duplicate node patched");
+		QFile::remove(dupStylePath);
+		store.reload();
+		need(!store.byName(QStringLiteral("DupStyle")), "round 26 restore failed");
+		std::puts("PASS UDL indexed: duplicate WordsStyle reads/writes the first node, second untouched");
+	}
+
+	// Round 27 — keywords: last CHILDED node wins. Case A: trailing
+	// self-closed duplicate is transparent, the earlier non-empty node is the
+	// effective one and the write target. Case B: aliased names (Keywords1 /
+	// Words1) mapping to the same list follow the same rule. Case C: all
+	// copies childless read empty and the write lands in the last copy.
+	{
+		const QString kwAPath = udlDir + QStringLiteral("/dupkwa.xml");
+		writeFileBytesE(kwAPath, QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
+			"<NotepadPlus><UserLang name=\"DupKwA\" ext=\"dupa\" udlVersion=\"2.1\">"
+			"<Settings><Global caseIgnored=\"no\" /></Settings>"
+			"<KeywordLists>"
+			"<Keywords name=\"Keywords1\">firstkw</Keywords>"
+			"<Keywords name=\"Keywords1\"/>"
+			"<Keywords name=\"Keywords2\"/><Keywords name=\"Keywords2\"></Keywords>"
+			"</KeywordLists>"
+			"<Styles><WordsStyle name=\"DEFAULT\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" /></Styles></UserLang></NotepadPlus>\n"));
+		const QString kwBPath = udlDir + QStringLiteral("/dupkwb.xml");
+		writeFileBytesE(kwBPath, QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
+			"<NotepadPlus><UserLang name=\"DupKwB\" ext=\"dupb\" udlVersion=\"2.1\">"
+			"<Settings><Global caseIgnored=\"no\" /></Settings>"
+			"<KeywordLists>"
+			"<Keywords name=\"Keywords1\">alphakw</Keywords>"
+			"<Keywords name=\"Words1\">betakw</Keywords>"
+			"</KeywordLists>"
+			"<Styles><WordsStyle name=\"DEFAULT\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" /></Styles></UserLang></NotepadPlus>\n"));
+		store.reload();
+		const auto *ka = store.byName(QStringLiteral("DupKwA"));
+		need(ka && ka->keywords[SCE_USER_KWLIST_KEYWORDS1] == QLatin1String("firstkw"), "trailing empty duplicate shadowed the non-empty one");
+		need(ka->keywords[SCE_USER_KWLIST_KEYWORDS2].isEmpty(), "all-empty duplicates did not read empty");
+		const auto *kb = store.byName(QStringLiteral("DupKwB"));
+		need(kb && kb->keywords[SCE_USER_KWLIST_KEYWORDS1] == QLatin1String("betakw"), "aliased duplicate did not collapse to the last childed node");
+		dialog = openUdlPanel(*window);
+		auto *keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+		need(keywords, "round 27 keywords field missing");
+		// Case A write: lands in the FIRST (effective) node; the self-closed
+		// copy stays childless.
+		selectUdl(dialog, QStringLiteral("DupKwA"));
+		need(keywords->toPlainText() == QLatin1String("firstkw"), "panel did not load the effective non-empty duplicate");
+		keywords->setPlainText(QStringLiteral("editeda"));
+		settle();
+		clickClose(dialog);
+		QString writtenA = QString::fromUtf8(fileBytes(kwAPath));
+		need(writtenA.count(QStringLiteral("editeda")) == 1, "case A edit missing or duplicated");
+		need(!writtenA.contains(QStringLiteral("firstkw")), "case A effective node kept its old value");
+		const int aEditPos = writtenA.indexOf(QStringLiteral("editeda"));
+		const int aSelfClosed = writtenA.indexOf(QStringLiteral("name=\"Keywords1\"/>"));
+		need(aSelfClosed >= 0 && aEditPos < aSelfClosed, "case A edit did not land in the first effective node");
+		// Case C in the same file: all copies childless — the write lands in
+		// the LAST copy and reads back.
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("DupKwA"));
+		auto *keywords2 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword20"));
+		need(keywords2 && keywords2->toPlainText().isEmpty(), "all-empty duplicates not empty in the panel");
+		keywords2->setPlainText(QStringLiteral("secondgroup"));
+		settle();
+		clickClose(dialog);
+		writtenA = QString::fromUtf8(fileBytes(kwAPath));
+		need(writtenA.contains(QStringLiteral("secondgroup")), "all-empty write missing");
+		store.reload();
+		ka = store.byName(QStringLiteral("DupKwA"));
+		need(ka->keywords[SCE_USER_KWLIST_KEYWORDS1] == QLatin1String("editeda"), "case A edit did not survive the reload");
+		need(ka->keywords[SCE_USER_KWLIST_KEYWORDS2] == QLatin1String("secondgroup"), "all-empty write did not survive the reload");
+		// Case B: aliased — the write patches the last childed node (Words1).
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("DupKwB"));
+		keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+		need(keywords->toPlainText() == QLatin1String("betakw"), "panel did not load the aliased effective node");
+		keywords->setPlainText(QStringLiteral("gammakw"));
+		settle();
+		clickClose(dialog);
+		const QString writtenB = QString::fromUtf8(fileBytes(kwBPath));
+		need(writtenB.contains(QStringLiteral("alphakw")), "inactive aliased duplicate lost its value");
+		const int gammaPos = writtenB.indexOf(QStringLiteral("gammakw"));
+		const int alphaPos = writtenB.indexOf(QStringLiteral("alphakw"));
+		need(gammaPos > alphaPos, "aliased edit did not land in the LAST childed node");
+		store.reload();
+		kb = store.byName(QStringLiteral("DupKwB"));
+		need(kb->keywords[SCE_USER_KWLIST_KEYWORDS1] == QLatin1String("gammakw"), "aliased edit did not survive the reload");
+		QFile::remove(kwAPath);
+		QFile::remove(kwBPath);
+		store.reload();
+		need(!store.byName(QStringLiteral("DupKwA")) && !store.byName(QStringLiteral("DupKwB")), "round 27 restore failed");
+		std::puts("PASS UDL indexed: keywords collapse to the last childed node, aliases and all-empty exact");
+	}
+
+	// Round 28 — clearing with duplicates must not resurrect the shadowed
+	// copy: the explicit empty is written as an empty CDATA section — a real
+	// child in both parsers with an empty value, verified against pugixml of
+	// this tree and Qt QDom. CDATA content round-trips, foreign comments
+	// inside the keyword node are preserved behind the new first child.
+	{
+		const QString kwCPath = udlDir + QStringLiteral("/dupkwc.xml");
+		writeFileBytesE(kwCPath, QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
+			"<NotepadPlus><UserLang name=\"DupKwC\" ext=\"dupc\" udlVersion=\"2.1\">"
+			"<Settings><Global caseIgnored=\"no\" /></Settings>"
+			"<KeywordLists>"
+			"<Keywords name=\"Keywords1\">shadowedkw</Keywords>"
+			"<Keywords name=\"Keywords1\">effectivekw</Keywords>"
+			"<Keywords name=\"Keywords3\"><![CDATA[cdataval]]></Keywords>"
+			"<Keywords name=\"Keywords4\"><!--keepme-->textval</Keywords>"
+			"</KeywordLists>"
+			"<Styles><WordsStyle name=\"DEFAULT\" fgColor=\"000000\" bgColor=\"FFFFFF\" fontStyle=\"0\" nesting=\"0\" /></Styles></UserLang></NotepadPlus>\n"));
+		store.reload();
+		const auto *kc = store.byName(QStringLiteral("DupKwC"));
+		need(kc && kc->keywords[SCE_USER_KWLIST_KEYWORDS1] == QLatin1String("effectivekw"), "round 28 effective read wrong");
+		need(kc->keywords[SCE_USER_KWLIST_KEYWORDS3] == QLatin1String("cdataval"), "CDATA content not read");
+		need(kc->keywords[SCE_USER_KWLIST_KEYWORDS4] == QLatin1String("keepme"), "first-child comment not read as the original reads it");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("DupKwC"));
+		auto *keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+		need(keywords && keywords->toPlainText() == QLatin1String("effectivekw"), "round 28 panel baseline wrong");
+		keywords->setPlainText(QString());
+		settle();
+		clickClose(dialog);
+		const QString written = QString::fromUtf8(fileBytes(kwCPath));
+		need(written.contains(QStringLiteral("shadowedkw")), "shadowed duplicate lost its value on clear");
+		need(written.contains(QStringLiteral("<![CDATA[]]>")), "cleared duplicate list was not written as an explicit empty CDATA");
+		store.reload();
+		kc = store.byName(QStringLiteral("DupKwC"));
+		need(kc && kc->keywords[SCE_USER_KWLIST_KEYWORDS1].isEmpty(), "cleared list resurrected the shadowed duplicate value");
+		// CDATA and comment survive the same rewrite untouched; an edit of the
+		// comment-first node prepends the value ahead of the preserved comment.
+		need(written.contains(QStringLiteral("cdataval")) && written.contains(QStringLiteral("<!--keepme-->")), "foreign CDATA/comment lost in the rewrite");
+		dialog = openUdlPanel(*window);
+		selectUdl(dialog, QStringLiteral("DupKwC"));
+		auto *keywords4 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword22"));
+		need(keywords4, "round 28 keywords4 field missing");
+		keywords4->setPlainText(QStringLiteral("edited4"));
+		settle();
+		clickClose(dialog);
+		const QString written2 = QString::fromUtf8(fileBytes(kwCPath));
+		need(written2.contains(QStringLiteral("<!--keepme-->")), "preserved comment lost on edit");
+		const int edit4Pos = written2.indexOf(QStringLiteral("edited4"));
+		const int commentPos = written2.indexOf(QStringLiteral("<!--keepme-->"));
+		need(edit4Pos >= 0 && edit4Pos < commentPos, "edited value is not the first child ahead of the comment");
+		store.reload();
+		kc = store.byName(QStringLiteral("DupKwC"));
+		need(kc->keywords[SCE_USER_KWLIST_KEYWORDS4] == QLatin1String("edited4"), "comment-first edit did not survive the reload");
+		need(kc->keywords[SCE_USER_KWLIST_KEYWORDS3] == QLatin1String("cdataval"), "CDATA list did not survive the rewrite");
+		QFile::remove(kwCPath);
+		store.reload();
+		need(!store.byName(QStringLiteral("DupKwC")), "round 28 restore failed");
+		std::puts("PASS UDL indexed: clearing never resurrects shadowed duplicates, CDATA/comment preserved");
+	}
+
 	QFile::remove(importSource);
 	finish(editor);
 }
