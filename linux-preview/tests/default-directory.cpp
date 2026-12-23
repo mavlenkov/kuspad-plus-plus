@@ -12,13 +12,16 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QGroupBox>
+#include <QKeyEvent>
 #include <QLineEdit>
+#include <QListView>
 #include <QListWidget>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QSet>
 #include <QSettings>
 #include <QTabWidget>
 #include <QTest>
@@ -87,18 +90,47 @@ void preferences(QMainWindow &window, const std::function<void(QWidget &)> &use)
 	QApplication::processEvents();
 }
 
+// Real key-event input: keyClicks of QTest cannot represent non-ASCII paths
+// (cyrillic home directories), so each character arrives as a key press and
+// release carrying its unicode text exactly like a keyboard or input method
+// delivers it.
+void typeKeys(QWidget *target, const QString &text)
+{
+	for (const QChar ch : text)
+	{
+		QKeyEvent press(QEvent::KeyPress, 0, Qt::NoModifier, QString(ch));
+		QApplication::sendEvent(target, &press);
+		QKeyEvent release(QEvent::KeyRelease, 0, Qt::NoModifier, QString(ch));
+		QApplication::sendEvent(target, &release);
+	}
+}
+
 // Drives the next modal file dialog: verifies the initial directory and
 // either accepts the typed path or cancels. The timer fires inside the
 // modal loop of the dialog.
 // The non-native dialog resolves typed names correctly only once fully
 // constructed; firing the driver on the very first loop turn races its own
-// initialization (the typed text gets overwritten or the accept resolves
-// stale state), so poll until the dialog is visible and settled first.
+// initialization, so poll until the dialog is visible and settled first.
+// Resolution inside the non-native dialog follows the list selection, not
+// the line edit: while any row stays selected the typed path is ignored
+// entirely, and the dialog of the save commands opens with the suggested
+// existing file already selected. Qt clears that stale selection only for
+// input typed into the focused field, and a selection change of an unfocused
+// field rewrites the typed text outright. A programmatic setText therefore
+// races the selection state both ways — it neither reliably clears the rows
+// nor survives their changes — and the overwrite confirmation then targets
+// the pre-existing file the row names, destroying foreign bytes the test
+// never meant to touch. The driver therefore focuses the field, types real
+// key events, and accepts only inside the same synchronous callback that
+// observed both the exact typed text and the wanted resolution — no event
+// processing in between, so no selection change can interpose.
 void fileDialog(const QString &wantDir, const QString &typePath, bool accept, const char *what)
 {
 	auto *ticks = new int(0);
+	auto *verified = new bool(false);
+	auto *typed = new bool(false);
 	auto *timer = new QTimer(qApp);
-	QObject::connect(timer, &QTimer::timeout, qApp, [timer, ticks, wantDir, typePath, accept, what] {
+	QObject::connect(timer, &QTimer::timeout, qApp, [timer, ticks, verified, typed, wantDir, typePath, accept, what] {
 		++*ticks;
 		check(*ticks < 200, what);
 		auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
@@ -107,29 +139,68 @@ void fileDialog(const QString &wantDir, const QString &typePath, bool accept, co
 		auto *edit = dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
 		if (!edit)
 			return;
-		// Accepting too early races the asynchronous suggested-name fill:
-		// the typed target gets overwritten by the existing suggestion.
+		// Accepting before the synchronous first wave races it entirely.
 		if (accept && edit->text().isEmpty())
 			return;
-		timer->stop();
-		timer->deleteLater();
-		delete ticks;
-		const auto initial = dialog->directory();
-		if (!wantDir.isEmpty())
+		if (!*verified)
 		{
-			std::printf("FACT initial='%s' want='%s'\n", qPrintable(initial.path()), qPrintable(wantDir));
-			check(QDir::cleanPath(initial.path()) == QDir::cleanPath(wantDir), what);
+			*verified = true;
+			const auto initial = dialog->directory();
+			if (!wantDir.isEmpty())
+			{
+				std::printf("FACT initial='%s' want='%s'\n", qPrintable(initial.path()), qPrintable(wantDir));
+				check(QDir::cleanPath(initial.path()) == QDir::cleanPath(wantDir), what);
+			}
+			if (!accept)
+			{
+				timer->stop();
+				timer->deleteLater();
+				delete ticks;
+				delete verified;
+				delete typed;
+				QMetaObject::invokeMethod(dialog, "reject", Qt::DirectConnection);
+				return;
+			}
+			// Capture the resolution the product acts on, logged from inside the
+			// acceptance while the dialog object is certainly still alive.
+			QObject::connect(dialog, &QFileDialog::accepted, qApp, [dialog, what, typePath] {
+				std::printf("FACT %s: selected='%s' typed-want='%s'\n", what,
+					qPrintable(dialog->selectedFiles().value(0)), qPrintable(typePath));
+			});
 		}
-		if (accept)
+		// The contract the product acts on is the resolution, not the line edit
+		// text: a stale list selection silently wins over the typed path inside
+		// the dialog, so accept only when both agree in the same synchronous
+		// callback — no event processing in between, no late wave can interpose.
+		const auto resolved = dialog->selectedFiles().value(0);
+		if (edit->text() == typePath && !resolved.isEmpty()
+			&& QDir::cleanPath(resolved) == QDir::cleanPath(typePath))
 		{
-			edit->setText(typePath);
-			QApplication::processEvents();
-			if (edit->text() != typePath)
-				edit->setText(typePath);
+			timer->stop();
+			timer->deleteLater();
+			delete ticks;
+			delete verified;
+			delete typed;
 			QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+			return;
 		}
-		else
-			QMetaObject::invokeMethod(dialog, "reject", Qt::DirectConnection);
+		if (*typed)
+		{
+			auto *list = dialog->findChild<QListView *>(QStringLiteral("listView"));
+			QString rows;
+			if (list)
+				for (const auto &index : list->selectionModel()->selectedRows())
+					rows += index.data().toString() + QLatin1Char(';');
+			std::printf("FACT %s: unresolved edit='%s' resolved='%s' rows='%s' retyped='%s'\n", what,
+				qPrintable(edit->text()), qPrintable(resolved), qPrintable(rows), qPrintable(typePath));
+		}
+		*typed = true;
+		// Real input includes the focus: a user typing into the field holds it,
+		// and the dialog clears its stale list selection only for typed input
+		// while the field is focused.
+		edit->setFocus(Qt::OtherFocusReason);
+		edit->clear();
+		typeKeys(edit, typePath);
 	});
 	timer->start(25);
 }
@@ -170,6 +241,7 @@ struct OverwriteWatch : QObject
 {
 	int count = 0;
 	bool yes = true;
+	QSet<const QMessageBox *> answered;
 	void arm()
 	{
 		auto *timer = new QTimer(this);
@@ -177,12 +249,14 @@ struct OverwriteWatch : QObject
 			for (auto *widget : QApplication::topLevelWidgets())
 			{
 				auto *box = qobject_cast<QMessageBox *>(widget);
-				if (!box || !box->isVisible())
+				if (!box || !box->isVisible() || answered.contains(box))
 					continue;
 				const auto text = box->text() + box->informativeText();
 				if (!text.contains(QStringLiteral("already exists")) && !text.contains(QStringLiteral("уже существует")))
 					continue;
+				answered.insert(box);
 				++count;
+				std::printf("FACT overwrite-confirm #%d: '%s'\n", count, qPrintable(text.left(160)));
 				for (auto *button : box->findChildren<QPushButton *>())
 					if (button->isVisible() && (button->text().contains(QStringLiteral("Yes")) || button->text().contains(QStringLiteral("Да"))))
 					{
@@ -271,6 +345,25 @@ void stageFollow(QMainWindow &window)
 	std::puts("PASS follow-current initial directories and untitled fallback");
 }
 
+QByteArray slurp(const QString &path, bool *opened)
+{
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly))
+	{
+		*opened = false;
+		return {};
+	}
+	*opened = true;
+	return file.readAll();
+}
+
+void logBytes(const char *what, const QString &path)
+{
+	bool opened = false;
+	const auto bytes = slurp(path, &opened);
+	std::printf("FACT %s: path='%s' exists=%d bytes='%s'\n", what, qPrintable(path), int(opened), qPrintable(QString::fromUtf8(bytes.toHex())));
+}
+
 void stageSave(QMainWindow &window)
 {
 	const auto dirB = qEnvironmentVariable("PREVIEW_DD_DIRB");
@@ -290,9 +383,15 @@ void stageSave(QMainWindow &window)
 	fileDialog(dirOut, dirOut + QStringLiteral("/copy-one.txt"), true, "Save a Copy As starts in the custom directory");
 	command(window, IDM_FILE_SAVECOPYAS);
 	settle(400);
-	QFile copy(dirOut + QStringLiteral("/copy-one.txt"));
-	check(copy.open(QIODevice::ReadOnly) && copy.readAll() == QByteArray("beta\n"), "copy bytes exact in the custom directory");
-	copy.close();
+	const auto copyPath = dirOut + QStringLiteral("/copy-one.txt");
+	logBytes("copy-result", copyPath);
+	bool copyOpened = false;
+	check((slurp(copyPath, &copyOpened), copyOpened), "copy file exists in the custom directory");
+	check(slurp(copyPath, &copyOpened) == QByteArray("beta\n"), "copy bytes exact in the custom directory");
+	// The foreign pre-existing file keeps its own bytes until the one explicit
+	// confirmation below: a stray resolution must never touch it.
+	logBytes("foreign-before-overwrite", dirOut + QStringLiteral("/two.txt"));
+	check(slurp(dirOut + QStringLiteral("/two.txt"), &copyOpened) == QByteArray("OTHER\n"), "foreign bytes intact before the confirmed overwrite");
 	// The document itself is untouched: still file-backed at its own path.
 	check(window.windowFilePath() == QString(dirB + QStringLiteral("/two.txt")), "copy never redirects the document");
 	// An existing same-named file in the changed directory: exactly one
@@ -301,11 +400,13 @@ void stageSave(QMainWindow &window)
 	command(window, IDM_FILE_SAVEAS);
 	settle(600);
 	check(watch.count == 1, qPrintable(QStringLiteral("exactly one overwrite confirmation, got %1").arg(watch.count)));
-	QFile overwritten(dirOut + QStringLiteral("/two.txt"));
-	check(overwritten.open(QIODevice::ReadOnly) && overwritten.readAll() == QByteArray("beta\n"), "existing name overwritten once confirmed");
+	logBytes("overwrite-result", dirOut + QStringLiteral("/two.txt"));
+	bool overwriteOpened = false;
+	check(slurp(dirOut + QStringLiteral("/two.txt"), &overwriteOpened) == QByteArray("beta\n"), "existing name overwritten once confirmed");
 	check(window.windowFilePath() == QString(dirOut + QStringLiteral("/two.txt")), "Save As redirects the document to the confirmed path");
-	QFile original(dirB + QStringLiteral("/two.txt"));
-	check(original.open(QIODevice::ReadOnly) && original.readAll() == QByteArray("beta\n"), "the original same-named file untouched");
+	logBytes("original-source", dirB + QStringLiteral("/two.txt"));
+	bool originalOpened = false;
+	check(slurp(dirB + QStringLiteral("/two.txt"), &originalOpened) == QByteArray("beta\n"), "the original same-named file untouched");
 	std::puts("PASS save as / copy initial directories, cancellation, bytes and the single overwrite confirmation");
 }
 
