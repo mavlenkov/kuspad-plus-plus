@@ -715,7 +715,7 @@ void verify(QMainWindow &window, const Labels &labels)
 	// non-trivial encoding with undo history and a selection, cloned into the
 	// second view. Nothing of it may be lost or reset by the retranslation.
 	ScintillaEditBase *editor = nullptr;
-	QString editedContent;
+	QString editedContent, pristineContent;
 	// The dialog state captured across the timers: the dialogs themselves are
 	// created once and only retranslated in place, so the pointers stay valid
 	// for the whole scenario.
@@ -732,6 +732,7 @@ void verify(QMainWindow &window, const Labels &labels)
 		editor = qobject_cast<ScintillaEditBase *>(mainTabs->currentWidget());
 		check(editor, "editor for the integrity setup");
 		editor->setFocus();
+		pristineContent = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
 		editor->send(SCI_REPLACESEL, 0, sptr_t("XYZ"));
 		check(editor->send(SCI_GETMODIFY) && editor->send(SCI_CANUNDO), "dirty document with undo history before the switch");
 		command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
@@ -964,7 +965,7 @@ void verify(QMainWindow &window, const Labels &labels)
 			if (action->data().toInt() > 0)
 				shortcutsBefore.insert(action->data().toInt(), action->shortcut().toString());
 
-	QTimer::singleShot(0, [&window, select, target, targetMenu, targetPreference, integrity, editor, editedContent, shortcutsBefore, labels, findDialog, navigation, findWhat, targetInput, countStatusBefore, stage90, anyEditor, docBefore] {
+	QTimer::singleShot(0, [&window, select, target, targetMenu, targetPreference, integrity, editor, editedContent, pristineContent, shortcutsBefore, labels, findDialog, navigation, findWhat, targetInput, countStatusBefore, stage90, anyEditor, docBefore] {
 		auto *preferences = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 		check(preferences, "Preferences opens from the translated Settings menu");
 		preferences->findChild<QListWidget *>()->setCurrentRow(0);
@@ -1101,7 +1102,7 @@ void verify(QMainWindow &window, const Labels &labels)
 			// history is user work, not just a CANUNDO flag.
 			editor->send(SCI_UNDO);
 			const QString undone = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
-			check(undone != editedContent, "undo really reverts the work edit in RTL chrome");
+			check(undone == pristineContent, "undo really reverts the work edit to the exact pre-edit bytes in RTL chrome");
 			editor->send(SCI_REDO);
 			const QString redone = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
 			check(redone == editedContent, "redo restores the exact work edit in RTL chrome");

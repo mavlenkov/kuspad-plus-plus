@@ -816,6 +816,31 @@ if [[ $probe == data-safety ]]; then
     timeout 30s "${probe_env[@]}" NPP_DS_STAGE=verify NPP_UI_LANGUAGE=english         "$preview/work/kuspad-plus-plus" -multiInst -nosession crlf-out.txt cr-out.txt utf16le-out.txt utf16be-out.txt utf8-select.txt
     exit 0
 fi
+if [[ $probe == session-recovery-display ]]; then
+    # Stage-119b reproduction fixture: the automatic session lives under a
+    # profile path with Latin, Arabic, digit and Hebrew segments. Both session
+    # generations are damaged, so the startup restore shows the real
+    # recovery-failed dialog with the mixed-direction path substituted into
+    # the message. Reseeded before every launch: a defect that writes the
+    # damage away must fail visibly, not feed the next run.
+    mixed="$case_dir/Test ملفات 21 שלום"
+    cfg="$mixed/xdg_config_home"
+    sess="$cfg/kuspad-plus-plus/session"
+    for language in arabic hebrew russian; do
+        rm -rf "$sess"
+        mkdir -p "$sess"
+        printf '<truncated' > "$sess/session.xml"
+        printf 'broken backup' > "$sess/session.xml.bak"
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" NPP_UI_LANGUAGE="$language" \
+            NPP_SRD_STAGE="$language" NPP_SRD_ROOT="$sess" NPP_SRD_SESSDIR="$sess" \
+            "$preview/work/kuspad-plus-plus"
+        # The clean shutdown after the dialog must not write the damaged
+        # generations away either: both stay byte-exact on disk.
+        printf '<truncated' | cmp -s - "$sess/session.xml"
+        printf 'broken backup' | cmp -s - "$sess/session.xml.bak"
+    done
+    exit 0
+fi
 if [[ $probe == ui-language ]]; then
     unset NPP_UI_LANGUAGE LANGUAGE
     # UTF-16LE fixture with exactly two "fn" occurrences: the count check of the

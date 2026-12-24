@@ -185,7 +185,7 @@ public:
 			return Status::Empty;
 		}
 		message = NppSession::diagnostic("session.recovery-failed")
-			.arg(_root, primaryError, secondaryError).trimmed();
+			.arg(NppUiLanguage::isolatedInsertion(_root), primaryError, secondaryError).trimmed();
 		return Status::Error;
 	}
 
@@ -225,7 +225,7 @@ public:
 			return false;
 		if (!validate() || (_recoverySource == checkpointName ? !finishCheckpoint(_xml, error) : !atomicWrite(currentName, _xml, error)))
 		{
-			error += u' ' + NppSession::diagnostic("session.originals-preserved").arg(archivePath);
+			error += u' ' + NppSession::diagnostic("session.originals-preserved").arg(NppUiLanguage::isolatedInsertion(archivePath));
 			return false;
 		}
 		collectUnused(_refs, {});
@@ -295,7 +295,7 @@ public:
 			// not a licence to write the document clean: fail closed.
 			if (!entry->largeFile)
 			{
-				error = NppSession::diagnostic("session.missing-tab-backup").arg(entry->filename);
+				error = NppSession::diagnostic("session.missing-tab-backup").arg(NppUiLanguage::isolatedInsertion(entry->filename));
 				return false;
 			}
 			unprotectable.insert(entry->id);
@@ -406,7 +406,7 @@ public:
 			struct stat st{};
 			if (::fstatat(_dir, name.constData(), &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode))
 			{
-				error = NppSession::diagnostic("session.directory-instead-of-file").arg(QString::fromLatin1(name));
+				error = NppSession::diagnostic("session.directory-instead-of-file").arg(NppUiLanguage::isolatedInsertion(QString::fromLatin1(name)));
 				return false;
 			}
 		}
@@ -441,7 +441,7 @@ private:
 	Status failure(QString &error, const char *key) const
 	{
 		const auto reason = QString::fromLocal8Bit(std::strerror(errno));
-		error = QStringLiteral("%1 (%2): %3").arg(NppSession::diagnostic(key), _root, reason);
+		error = QStringLiteral("%1 (%2): %3").arg(NppSession::diagnostic(key), NppUiLanguage::isolatedInsertion(_root), reason);
 		return Status::Error;
 	}
 	static bool invalid(QString &error)
@@ -527,7 +527,7 @@ private:
 		names.append(resetName);
 		QMap<QByteArray, Fingerprint> copied;
 		auto problem = [&](const QByteArray &name, const QString &reason) {
-			error = NppSession::diagnostic("session.copy-file").arg(QString::fromLatin1(name), reason);
+			error = NppSession::diagnostic("session.copy-file").arg(NppUiLanguage::isolatedInsertion(QString::fromLatin1(name)), reason);
 			return false;
 		};
 		for (const auto &name : names)
@@ -634,7 +634,7 @@ private:
 			errno = saved;
 		}
 		const auto reason = QString::fromLocal8Bit(std::strerror(errno));
-		error = NppSession::diagnostic("session.read-error").arg(QString::fromLatin1(name), reason);
+		error = NppSession::diagnostic("session.read-error").arg(NppUiLanguage::isolatedInsertion(QString::fromLatin1(name)), reason);
 		return false;
 	}
 	bool atomicWrite(const QByteArray &name, const QByteArray &bytes, QString &error)
@@ -645,7 +645,7 @@ private:
 		QSaveFile file(anchored() + '/' + QString::fromLatin1(stage));
 		file.setDirectWriteFallback(false);
 		auto failed = [&](const QString &reason) {
-			error = NppSession::diagnostic("session.write-error").arg(QString::fromLatin1(name), reason);
+			error = NppSession::diagnostic("session.write-error").arg(NppUiLanguage::isolatedInsertion(QString::fromLatin1(name)), reason);
 			return false;
 		};
 		if (!file.open(QIODevice::WriteOnly))
@@ -662,7 +662,7 @@ private:
 		{
 			const auto reason = QString::fromLocal8Bit(std::strerror(errno));
 			::unlinkat(_dir, stage.constData(), 0);
-			error = NppSession::diagnostic("session.commit-error").arg(QString::fromLatin1(name), reason);
+			error = NppSession::diagnostic("session.commit-error").arg(NppUiLanguage::isolatedInsertion(QString::fromLatin1(name)), reason);
 			return false;
 		}
 		return true;
@@ -720,7 +720,7 @@ private:
 			if (::unlinkat(_dir, name.constData(), 0) && errno != ENOENT)
 			{
 				const auto reason = QString::fromLocal8Bit(std::strerror(errno));
-				error = NppSession::diagnostic("session.clear-file").arg(QString::fromLatin1(name), reason);
+				error = NppSession::diagnostic("session.clear-file").arg(NppUiLanguage::isolatedInsertion(QString::fromLatin1(name)), reason);
 				return false;
 			}
 		}
@@ -755,7 +755,7 @@ private:
 			return false;
 		if (!exists || backupName(text) != name || !text.isValidUtf8())
 		{
-			error = NppSession::diagnostic("session.damaged-backup").arg(QString::fromLatin1(name));
+			error = NppSession::diagnostic("session.damaged-backup").arg(NppUiLanguage::isolatedInsertion(QString::fromLatin1(name)));
 			return false;
 		}
 		_verified.insert(name, observed);

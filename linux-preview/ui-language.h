@@ -194,4 +194,18 @@ inline QString port(const char *key)
 {
 	return catalog().lookup(QStringLiteral("port/") + key, {});
 }
+
+// Filesystem paths and file names substituted into a translated sentence are
+// wrapped in Unicode directional isolates (LRI/PDI): inside right-to-left
+// interface text a bare insertion is reordered by the bidi algorithm — Latin
+// segments, slashes and digits scatter across the line — while the isolate
+// pins it as one left-to-right run in logical order. The isolates are
+// zero-width formatting characters of the display string only: the path text
+// itself, file names on disk and stored data stay byte-exact.
+inline QString isolatedInsertion(const QString &path)
+{
+	if (path.isEmpty())
+		return path;
+	return QString(QChar(0x2066)) + path + QString(QChar(0x2069));
+}
 }

@@ -59,6 +59,7 @@ python3 -B "$preview/tests/run-native-lifecycle.py"
 "$preview/tests/documents.sh" column-editor
 "$preview/tests/documents.sh" ui-language
 "$preview/tests/documents.sh" data-safety
+"$preview/tests/documents.sh" session-recovery-display
 "$preview/tests/documents.sh" preferences-language
 "$preview/tests/documents.sh" document-switcher
 "$preview/tests/documents.sh" document-peeker

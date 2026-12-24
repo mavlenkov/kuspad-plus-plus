@@ -3119,7 +3119,7 @@ void PreviewWindow::confirmRecoveredSession(const QString &diagnostic)
 	QString archivePath, error;
 	if (_session->acceptRecovered(archivePath, error))
 		QTimer::singleShot(0, this, [this, archivePath] {
-			statusBar()->showMessage(NppUiLanguage::port("session.archive-location").arg(archivePath));
+			statusBar()->showMessage(NppUiLanguage::port("session.archive-location").arg(NppUiLanguage::isolatedInsertion(archivePath)));
 		});
 	else
 		showFileError(NppUiLanguage::port("session.resume-failed"), error, archivePath);
