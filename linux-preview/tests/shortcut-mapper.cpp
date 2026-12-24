@@ -731,6 +731,88 @@ void copyCutStage(bool cut)
 	qApp->quit();
 }
 
+// IDM_EDIT_PASTE focus routing of NppCommands.cpp:639 — regression of stage
+// 128b. The incremental field owns the focus and a selection, the document
+// carries the query match selection, the clipboard is ABC. Whether the Paste
+// arrives through the bare menu QAction or through a real Ctrl+V fighting a
+// Wrap conflict, WM_PASTE of the original reaches the FOCUSED control: the
+// field becomes "sABCnd" and the document stays byte-exact and clean. The
+// editor paste itself must keep working through the very same paths.
+void pasteStage(bool conflicted)
+{
+	auto *window = mainWindow();
+	check(window, "main window exists for focus paste");
+	resetDocument(*window, "xx second yy second zz\n");
+	auto &page = editor(*window);
+	openIncrementalBar(*window);
+	auto *field = incrementalField(*window);
+	field->setText(QStringLiteral("second"));
+	pump(30);
+	check(page.send(SCI_GETSELECTIONEMPTY) == 0, "paste: incremental match selected in the document");
+	const auto docBytes = [&page]() {
+		const auto len = page.send(SCI_GETLENGTH);
+		return QByteArray(reinterpret_cast<const char *>(page.send(SCI_GETRANGEPOINTER, 0, len)), int(len));
+	};
+	const QByteArray original = docBytes();
+	check(!page.send(SCI_GETMODIFY), "paste: document starts clean");
+	field->setSelection(1, 3);
+	field->setFocus();
+	pump(10);
+	QApplication::clipboard()->setText(QStringLiteral("ABC"));
+	pump(10);
+	const QString tag = conflicted ? QStringLiteral("focus-paste") : QStringLiteral("paste-menu");
+	if (conflicted)
+	{
+		// The conflict must be real BEFORE the press — Paste and Wrap both
+		// carry Ctrl+V, so the winner is decided by the focus, not by an
+		// accidentally unbound opponent.
+		const QKeySequence contested(int(Qt::ControlModifier) + Qt::Key_V);
+		expectActionStroke(*window, IDM_EDIT_PASTE, contested, QStringLiteral("focus-paste Paste"));
+		expectActionStroke(*window, IDM_VIEW_WRAP, contested, QStringLiteral("focus-paste opponent Wrap"));
+	}
+	const sptr_t wrapBefore = page.send(SCI_GETWRAPMODE);
+	if (conflicted)
+		pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	else
+		commandAction(*window, IDM_EDIT_PASTE)->trigger();
+	pump(30);
+	check(field->text() == QStringLiteral("sABCnd"),
+		qPrintable(tag + ": the field selection is replaced by the paste, got '" + field->text() + "'"));
+	check(docBytes() == original, qPrintable(tag + ": document byte-exact after the field paste"));
+	check(!page.send(SCI_GETMODIFY), qPrintable(tag + ": document still clean after the field paste"));
+	check(page.send(SCI_GETWRAPMODE) == wrapBefore, qPrintable(tag + ": the conflicted wrap never fired behind paste"));
+	// Positive control: the very same path with the editor focused still
+	// pastes into the document — the routing protects the field without
+	// breaking the editing surface.
+	page.setFocus();
+	pump(10);
+	page.send(SCI_SETSEL, 0, 0);
+	pump(10);
+	if (conflicted)
+		pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	else
+		commandAction(*window, IDM_EDIT_PASTE)->trigger();
+	pump(30);
+	const QByteArray pasted = docBytes();
+	check(pasted != original && pasted.startsWith("ABC"), qPrintable(tag + ": editor paste still lands in the document"));
+	check(page.send(SCI_GETMODIFY), qPrintable(tag + ": editor paste marks the document modified"));
+	check(field->text() == QStringLiteral("sABCnd"), qPrintable(tag + ": the editor paste never touches the field"));
+	// Leave nothing dirty behind: qApp::quit with a modified document opens
+	// the save prompt of the exit flow and the probe would hang on the modal.
+	page.send(SCI_UNDO);
+	pump(10);
+	check(docBytes() == original, "positive-control paste undone byte-exact");
+	page.send(SCI_EMPTYUNDOBUFFER);
+	page.send(SCI_SETSAVEPOINT);
+	std::printf("PASS %s focus redirection: %s replaces the field selection, document byte-exact and clean; editor paste intact\n",
+		russian() ? "Russian" : "English", conflicted ? "conflicted Ctrl+V paste" : "menu Paste");
+	std::fflush(stdout);
+	qApp->quit();
+}
+
+void focusPasteStage() { pasteStage(true); }
+void pasteMenuStage() { pasteStage(false); }
+
 void focusCopyStage() { copyCutStage(false); }
 void focusCutStage() { copyCutStage(true); }
 
@@ -1356,6 +1438,10 @@ void schedule()
 			focusCopyStage();
 		else if (mode == QStringLiteral("focus-cut"))
 			focusCutStage();
+		else if (mode == QStringLiteral("focus-paste"))
+			focusPasteStage();
+		else if (mode == QStringLiteral("paste-menu"))
+			pasteMenuStage();
 		else if (mode == QStringLiteral("focus-incfind"))
 			focusIncFindConflictStage();
 		else if (mode == QStringLiteral("focus-incfind-default"))

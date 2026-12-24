@@ -67,6 +67,8 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QTextEdit>
 #include <QListWidget>
 #include <QMainWindow>
 #include <QMenuBar>
@@ -2054,6 +2056,7 @@ private:
 	QVector<QAction *> conflictedCandidates(QObject *target, QKeyEvent *event);
 	int incrementalFocusCommand(QObject *target, const QKeySequence &stroke);
 	void editCopyCut(bool cut);
+	void editPaste();
 	void installAcceleratorOrderFilter();
 	int _armedConflictStroke = 0;
 	int _armedFocusCommand = 0;
@@ -11757,6 +11760,40 @@ void PreviewWindow::editCopyCut(bool cut)
 	// other control as well — and does nothing in buttons, labels and lists.
 }
 
+// IDM_EDIT_PASTE of NppCommands.cpp:639: the focus decides exactly like
+// Copy/Cut. In the editing surface the document pastes (multi-selection and
+// all); in a real text control — the incremental search field being the
+// proven case — WM_PASTE reaches THAT control: the field selection is
+// replaced and the document stays untouched. Anything else owns no paste at
+// all — the document must never absorb input that belongs to another widget.
+void PreviewWindow::editPaste()
+{
+	QWidget *focus = QApplication::focusWidget();
+	if (auto *editor = currentDocument())
+		if (focus == editor)
+		{
+			performEditCommand(SCI_PASTE);
+			return;
+		}
+	if (auto *lineEdit = qobject_cast<QLineEdit *>(focus))
+	{
+		lineEdit->paste();
+		return;
+	}
+	if (auto *plainEdit = qobject_cast<QPlainTextEdit *>(focus))
+	{
+		plainEdit->paste();
+		return;
+	}
+	if (auto *textEdit = qobject_cast<QTextEdit *>(focus))
+	{
+		textEdit->paste();
+		return;
+	}
+	// ::SendMessage(focusedHwnd, WM_PASTE) of the original reaches every other
+	// control as well — read-only surfaces, buttons, labels and lists ignore it.
+}
+
 void PreviewWindow::performEditCommand(unsigned command)
 {
 	auto *editor = currentDocument();
@@ -11782,7 +11819,7 @@ void PreviewWindow::addEditMenu()
 	action(IDM_EDIT_REDO, SCI_REDO);
 	onCommand(IDM_EDIT_CUT, [this] { editCopyCut(true); });
 	onCommand(IDM_EDIT_COPY, [this] { editCopyCut(false); });
-	action(IDM_EDIT_PASTE, SCI_PASTE);
+	onCommand(IDM_EDIT_PASTE, [this] { editPaste(); });
 	action(IDM_EDIT_DELETE, SCI_CLEAR);
 	action(IDM_EDIT_SELECTALL, SCI_SELECTALL);
 	_characterPanel = new CharacterPanel(this, [this] { return currentDocument(); });
