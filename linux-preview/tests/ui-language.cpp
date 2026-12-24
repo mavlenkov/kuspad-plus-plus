@@ -99,7 +99,15 @@ constexpr Labels cases[] = {
 	{"farsi", "فایل", "جایگزینی", "Find in Projects", "شمردن", "Count: 2 matches", "درباره‌ی Кусьпад++", "زبان سیستم"},
 	{"urdu", "&فائل", "Replace", "Find in Projects", "شمار", "Count: 2 matches", "Кусьпад++ کے بارے میں", "سسٹم کی زبان"},
 	{"kurdish", "&پەڕگە", "گۆڕین", "Find in Projects", "ژماردن", "Count: 2 matches", "دەربارەی Кусьпад++", "زمانی سیستەم"},
-	{"uyghur", "ھۈججەت", "ئالماشتۇرۇش", "Find in Projects", "ساناش", "Count: 2 matches", "Кусьпад++ ھەققىدە", "سىستېما تىلى"}
+	{"uyghur", "ھۈججەت", "ئالماشتۇرۇش", "Find in Projects", "ساناش", "Count: 2 matches", "Кусьпад++ ھەققىدە", "سىستېما تىلى"},
+	{"turkish", "&Dosya", "Değiştir", "Projelerde Bul", "Sa&y", "Hesapla: 2 eşleşme", "Кусьпад++ Hakkında", "Sistem dili"},
+	{"azerbaijani", "Fayl", "Əvəz Et", "Proyektlərdə Axtar", "Say", "Say: 2 uyğunluq", "Кусьпад++ haqqında", "Sistem dili"},
+	{"uzbek", "&Fayl", "Almashtirmoq", "Find in Projects", "&Hisoblab chiqmoq", "Hisoblab chiqish: 2 ta oʻxshashlik", "Кусьпад++ haqida", "Tizim tili"},
+	{"uzbekCyrillic", "Файл", "Алмаштириш", "Find in Projects", "Санаб чиқиш", "Count: 2 matches", "Кусьпад++ ҳақида", "Тизим тили"},
+	{"kazakh", "Файл", "Ауыстыру", "Find in Projects", "Санақ", "Count: 2 matches", "Кусьпад++ туралы", "Жүйе тілі"},
+	{"kyrgyz", "&Файл", "Алмаштыруу", "Find in Projects", "Эсепте", "Count: 2 matches", "Кусьпад++ жөнүндө", "Системанын тили"},
+	{"tatar", "&Файл", "Алыштырырга", "Find in Projects", "&Санап чыгарырга", "Count: 2 matches", "Кусьпад++ турында", "Система теле"},
+	{"tajikCyrillic", "&Файл", "Ҷойгузинӣ", "Find in Projects", "Шумурдан", "Count: 2 matches", "Дар бораи Кусьпад++", "Забони система"}
 };
 
 struct PreferenceLabels
@@ -159,7 +167,15 @@ constexpr PreferenceLabels preferenceCases[] = {
 	{"farsi", "مزیت ها", "عمومی"},
 	{"urdu", "Preferences", "General"},
 	{"kurdish", "بژاردەكان", "گشتی"},
-	{"uyghur", "تاللاشلار", "ئومونىي"}
+	{"uyghur", "تاللاشلار", "ئومونىي"},
+	{"turkish", "Tercihler", "Genel"},
+	{"azerbaijani", "Nizamlamalar", "Ümumi"},
+	{"uzbek", "Tanlovlar", "Asosiy"},
+	{"uzbekCyrillic", "Танловлар", "Умумий"},
+	{"kazakh", "Теңшеу", "Жалпы"},
+	{"kyrgyz", "Тескөө", "Жалпы"},
+	{"tatar", "Көйләүләр", "Гомуми"},
+	{"tajikCyrillic", "Танзимот", "Умумӣ"}
 };
 
 const Labels *labelsFor(const QByteArray &language)
@@ -176,33 +192,6 @@ const PreferenceLabels *preferenceFor(const QByteArray &language)
 		if (QByteArray(entry.language) == language)
 			return &entry;
 	return nullptr;
-}
-
-// The switch chain of the live-retranslation probe: each run starts in its
-// language and switches to the next entry. The chain wraps at the end — the
-// empty system choice of the final uyghur run resolves to german through the
-// de_DE locale. Mirror of the ui_language_chain array of tests/documents.sh:
-// extend both together when a supplement language joins the probe.
-constexpr const char *switchChain[] = {
-	"german", "russian", "french", "ukrainian", "spanish", "spanish_ar",
-	"portuguese", "brazilian_portuguese", "italian", "polish", "czech",
-	"slovak", "belarusian", "bulgarian", "slovenian", "croatian", "bosnian",
-	"serbian", "serbianCyrillic", "macedonian", "chineseSimplified",
-	"taiwaneseMandarin", "hongKongCantonese", "japanese", "korean", "danish", "swedish",
-	"norwegian", "nynorsk", "finnish", "dutch", "afrikaans", "luxembourgish",
-	"estonian", "latvian", "lithuanian", "samogitian", "hungarian", "romanian", "greek", "albanian",
-	"welsh", "arabic", "hebrew", "farsi", "urdu", "kurdish", "uyghur"
-};
-
-// The language the selection of this run resolves to: the next chain entry,
-// english for the final restore run.
-QByteArray targetLanguage(const QByteArray &expected)
-{
-	constexpr size_t count = sizeof(switchChain) / sizeof(switchChain[0]);
-	for (size_t index = 0; index < count; ++index)
-		if (expected == switchChain[index])
-			return switchChain[(index + 1) % count];
-	return "english";
 }
 
 void check(bool ok, const char *message)
@@ -706,7 +695,13 @@ void verify(QMainWindow &window, const Labels &labels)
 	}
 	const QString select = qEnvironmentVariable("PREVIEW_SELECT_LANGUAGE");
 	const bool integrity = qgetenv("PREVIEW_INTEGRITY") == "1";
-	const QByteArray target = targetLanguage(labels.language);
+	// The driver (tests/documents.sh ui-language) owns the switch chain as its
+	// single source and passes the expectation target of this run explicitly —
+	// no second copy of the chain lives in the probe. For the final
+	// system-language leg the driver passes the language the de_DE locale
+	// resolves to, so the check below verifies real menus either way.
+	const QByteArray target = qgetenv("PREVIEW_TARGET_LANGUAGE");
+	check(!target.isEmpty(), "the driver passes the switch target language");
 	const Labels *targetMenu = labelsFor(target);
 	const PreferenceLabels *targetPreference = preferenceFor(target);
 	check(targetMenu && targetPreference, "expectations exist for the switch target language");

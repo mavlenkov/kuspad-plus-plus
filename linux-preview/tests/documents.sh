@@ -925,21 +925,28 @@ UDLMINI
 </NotepadPlus>
 WSFIXTURE
     sha256sum "$XDG_CONFIG_HOME/kuspad-plus-plus/userDefineLangs/mini.xml" > udl-mini-before.sha
-    # The switch chain of the probe — mirror of switchChain in ui-language.cpp;
-    # extend both together when a supplement language joins. Each run starts in
-    # its language and switches to the next entry.
-    ui_language_chain=(german russian french ukrainian spanish spanish_ar portuguese brazilian_portuguese italian polish czech slovak belarusian bulgarian slovenian croatian bosnian serbian serbianCyrillic macedonian chineseSimplified taiwaneseMandarin hongKongCantonese japanese korean danish swedish norwegian nynorsk finnish dutch afrikaans luxembourgish estonian latvian lithuanian samogitian hungarian romanian greek albanian welsh arabic hebrew farsi urdu kurdish uyghur english)
+    # The switch chain of the probe — the single source of the chain; the probe
+    # itself no longer carries a compiled copy and receives the expectation
+    # target of every run as PREVIEW_TARGET_LANGUAGE. Each run starts in its
+    # language and switches to the next entry.
+    ui_language_chain=(german russian french ukrainian spanish spanish_ar portuguese brazilian_portuguese italian polish czech slovak belarusian bulgarian slovenian croatian bosnian serbian serbianCyrillic macedonian chineseSimplified taiwaneseMandarin hongKongCantonese japanese korean danish swedish norwegian nynorsk finnish dutch afrikaans luxembourgish estonian latvian lithuanian samogitian hungarian romanian greek albanian turkish azerbaijani uzbek uzbekCyrillic kazakh kyrgyz tatar tajikCyrillic welsh arabic hebrew farsi urdu kurdish uyghur english)
     for (( chain_index = 0; chain_index < ${#ui_language_chain[@]}; chain_index++ )); do
         expected=${ui_language_chain[$chain_index]}
         choice=${ui_language_chain[$((chain_index + 1))]:-english}
-        # Restore the system language, then launch with an English locale.
-        [[ $expected != uyghur ]] || choice=""
+        target=$choice
+        # Restore the system language, then launch with an English locale: the
+        # empty choice selects the system-language row, whose menus under the
+        # de_DE locale are the german ones — the expectation target of that leg.
+        if [[ $expected == uyghur ]]; then
+            choice=""
+            target=german
+        fi
         locale_name=de_DE.UTF-8
         [[ $expected != english ]] || locale_name=en_US.UTF-8
         integrity_env=()
         [[ $expected != german ]] || integrity_env=(PREVIEW_INTEGRITY=1)
         timeout 30s "${probe_env[@]}" LC_ALL="$locale_name" PREVIEW_EXPECT_LANGUAGE="$expected" "${integrity_env[@]}" \
-            PREVIEW_SELECT_LANGUAGE="$choice" "$preview/work/kuspad-plus-plus" -nosession livetest.txt
+            PREVIEW_SELECT_LANGUAGE="$choice" PREVIEW_TARGET_LANGUAGE="$target" "$preview/work/kuspad-plus-plus" -nosession livetest.txt
     done
     # Byte-exact proof: neither the live retranslation nor the panel work of
     # the integrity chain ever wrote the seeded definition file.
