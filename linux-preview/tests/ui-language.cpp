@@ -71,6 +71,11 @@ constexpr Labels cases[] = {
 	{"serbian", "D&atoteka", "Zameni", "Pronađi u projektima", "Prebroj", "Prebroj: 2 poklapanja", "O programu Кусьпад++", "Jezik sistema"},
 	{"serbianCyrillic", "Д&атотека", "Замени", "Пронађи у пројектима", "Преброј", "Преброј: 2 поклапања", "О програму Кусьпад++", "Језик система"},
 	{"macedonian", "&Фајл", "Замени", "Find in Projects", "Брои", "Count: 2 matches", "За Кусьпад++", "Јазик на системот"},
+	{"chineseSimplified", "文件(&F)", "替换", "项目中查找", "计数(&T)", "计数: 2 次匹配", "关于 Кусьпад++", "系统语言"},
+	{"taiwaneseMandarin", "檔案(&F)", "取代", "在專案檔案中尋找", "計數", "計數：找到 2 個相符項目。", "關於 Кусьпад++", "系統語言"},
+	{"hongKongCantonese", "檔案(&F)", "取代", "喺 Projects 度搵", "數量(&T)", "數量： 2 個符合結果。", "關於 Кусьпад++", "系統語言"},
+	{"japanese", "ファイル(&F)", "置換", "プロジェクト内検索", "数える(&T)", "数える：2 件の一致", "Кусьпад++ について", "システムの言語"},
+	{"korean", "파일(&F)", "바꾸기", "프로젝트에서 찾기", "일치하는 개수(&t)", "찾아 세기: 2곳이 일치합니다.", "Кусьпад++ 정보", "시스템 언어"},
 	{"welsh", "&Ffeil", "Newid", "Find in Projects", "Cyfrif", "Count: 2 matches", "About Кусьпад++", "System language"},
 	{"arabic", "&ملف", "استبدال", "Find in Projects", "مجمو&ع", "المجموع: 2 تطابق.", "About Кусьпад++", "System language"}
 };
@@ -105,6 +110,11 @@ constexpr PreferenceLabels preferenceCases[] = {
 	{"serbian", "Preference", "Opšte"},
 	{"serbianCyrillic", "Преференце", "Опште"},
 	{"macedonian", "Претпоставки", "Главно"},
+	{"chineseSimplified", "首选项", "常用"},
+	{"taiwaneseMandarin", "偏好設定", "一般"},
+	{"hongKongCantonese", "偏好設定", "一般"},
+	{"japanese", "環境設定", "全般設定"},
+	{"korean", "환경설정", "일반"},
 	{"welsh", "Dewisiadau", "Cyffredin"},
 	{"arabic", "تفضيلات", "عام"}
 };
@@ -134,7 +144,8 @@ constexpr const char *switchChain[] = {
 	"german", "russian", "french", "ukrainian", "spanish", "spanish_ar",
 	"portuguese", "brazilian_portuguese", "italian", "polish", "czech",
 	"slovak", "belarusian", "bulgarian", "slovenian", "croatian", "bosnian",
-	"serbian", "serbianCyrillic", "macedonian", "welsh", "arabic"
+	"serbian", "serbianCyrillic", "macedonian", "chineseSimplified",
+	"taiwaneseMandarin", "hongKongCantonese", "japanese", "korean", "welsh", "arabic"
 };
 
 // The language the selection of this run resolves to: the next chain entry,

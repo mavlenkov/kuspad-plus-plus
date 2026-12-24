@@ -337,7 +337,7 @@ def audit():
     # and the (*.so) glob of the native-plugin picker. They must survive every
     # translation — and every transliteration — in ASCII; a natural dash style
     # of the language (hyphen/en/em dash) is formatting, not a violation.
-    range_ascii = re.compile(r"(?<![\w.])([0-9][-–—][0-9]+|[A-F][-–—][A-F])(?![\w])")
+    range_ascii = re.compile(r"(?<![\w.])([0-9][-–—][0-9]+|[A-F][-–—][A-F])(?![A-Za-z0-9])")
     tech_literals = ("RRGGBB", "*.so")
     for language in sorted(tables):
         if language == "english":
@@ -346,15 +346,27 @@ def audit():
             en_value = en_port_only[key]
             value = port_only[language][key]
             for match in range_ascii.finditer(en_value):
-                # The range notation itself is prose styling (a language may
-                # spell "digits 0 and 1" instead of "0-1"); what must survive
-                # verbatim is every ASCII digit/letter the parser accepts.
-                for char in match.group(0):
-                    if char in "-–—":
-                        continue
-                    if char not in value:
-                        fail(f"technical character {char} of {key} missing in ASCII in {language}: {value[:80]!r} — "
-                             "the hint must name the characters the parser really accepts")
+                # The contract is the whole contiguous range the parser really
+                # accepts — toInt takes lowercase hex digits too, so a-f is as
+                # good as A-F, and spacing/dash style is the language's own.
+                # Scattered stray letters are NOT a range: a cyrillized А-Ф
+                # fails even when unrelated ASCII A and F happen to be around.
+                first, last = match.group(0)[0], match.group(0)[-1]
+                whole = re.compile(r"(?<![A-Za-z0-9])" + re.escape(first) + r"\s*[-–—]\s*" + re.escape(last) + r"(?![A-Za-z0-9])",
+                                   re.IGNORECASE if first.isalpha() else 0)
+                if whole.search(value):
+                    continue
+                # Digit ranges have no homoglyph alphabet to be corrupted
+                # into — digits are ASCII in every script — so any spelling of
+                # the endpoints is fine ("0-9", "digits 0 and 1", "от 0 до 9").
+                # Letter ranges are the transliteration risk and must stay
+                # contiguous ASCII tokens.
+                if first.isdigit() \
+                        and re.search(r"(?<![A-Za-z0-9])" + first + r"(?![A-Za-z0-9])", value) \
+                        and re.search(r"(?<![A-Za-z0-9])" + last + r"(?![A-Za-z0-9])", value):
+                    continue
+                fail(f"technical range {first}-{last} of {key} missing as a whole ASCII range in {language}: "
+                     f"{value[:80]!r} — the hint must name the characters the parser really accepts")
             for literal in tech_literals:
                 if literal in en_value and literal not in value:
                     fail(f"technical designation {literal} of {key} missing in {language}: {value[:80]!r}")

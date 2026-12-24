@@ -119,5 +119,35 @@
     "app.title",
     "document.example",
     "document.example-copy"
+  ],
+  "chineseSimplified": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "taiwaneseMandarin": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "hongKongCantonese": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "japanese": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "korean": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
   ]
 }
