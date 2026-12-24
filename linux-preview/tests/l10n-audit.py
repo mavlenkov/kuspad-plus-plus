@@ -431,6 +431,32 @@ def audit():
                     fail(f"{language} {key} does not name the actual «{section}» menu caption "
                          f"({caption!r}) — a localized reference drifted from the menu bar")
 
+    # The workspace-panel «Save As» of the ProjectManager WorkspaceMenu (3126,
+    # IDM_PROJECT_SAVEASWS) is NOT the file-menu Save As of the menu bar — the
+    # two diverge in real translations (hongKongCantonese «Save 做新...» here
+    # against «另存為» of the file menu), and several languages skip the panel
+    # entry upstream entirely, so the runtime resolves the english caption
+    # (bosnian, macedonian). Both project.save-refused strings send the user to
+    # exactly this workspace-menu entry; the caption is stripped of mnemonics
+    # and the trailing ellipsis the same way the runtime renders it.
+    workspace_references = {
+        "project.save-refused-changed": ["3126"],
+        "project.save-refused-missing": ["3126"],
+    }
+    for language in sorted(port_only):
+        gen = generated.get(language)
+        en_gen_ws = generated.get("english")
+        for key, items in sorted(workspace_references.items()):
+            bare = "port/" + key
+            for item in items:
+                caption = gen.get(f"panel/ProjectManager/WorkspaceMenu/{item}") or en_gen_ws.get(f"panel/ProjectManager/WorkspaceMenu/{item}")
+                if not caption:
+                    fail(f"panel/ProjectManager/WorkspaceMenu/{item} missing even in english — the reference target does not exist")
+                caption = plain_caption(caption)
+                if caption not in port_only[language][bare]:
+                    fail(f"{language} {key} does not name the actual workspace-menu caption of {item} "
+                         f"({caption!r}) — the file-menu lookalike or a paraphrase sends the user to the wrong entry")
+
     refs, unresolved_dialog = referenced_keys()
     missing_port_refs = sorted(k for k in refs["port"] if "port/" + k not in en_port_only)
     if missing_port_refs:
