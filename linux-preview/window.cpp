@@ -608,6 +608,40 @@ QStringList acceptDroppedFiles(QDropEvent *event)
 // would produce a different key — otherwise nothing changes hands.
 QSet<int> assignedScintillaKeyDefs;
 
+// Windows focus restoration for modal dialogs of the original: closing the
+// dialog hands keyboard focus back to the control that owned it before — in
+// practice the editing surface, so Copy/Cut/Paste and typing reach the
+// document again without a click. Qt's own restoration comes back empty when
+// the dialog's own focused control dies with it, which stranded every
+// focus-routed editor command. QPointer guards against the owner disappearing
+// mid-dialog; a control that no longer belongs to this window or cannot take
+// focus is not restored, and a null capture restores nothing at all — no
+// arbitrary fallback invents a target, so the document never receives input
+// that belongs to a search field, a results list or a panel tree.
+static void restoreFocusAfterDialog(const QPointer<QWidget> &focusBefore)
+{
+	if (!focusBefore || !focusBefore->isVisible() || !focusBefore->isEnabled()
+		|| focusBefore->focusPolicy() == Qt::NoFocus)
+		return;
+	// The restoration is deferred past the modal teardown: called synchronously
+	// inside exec() unwinding the dialog's own focus-clearing pass still runs
+	// afterwards and strips the input right back off the control. On the next
+	// event-loop turn the dialog is gone, the owner window is active again and
+	// the focus lands for good. The widget itself is the context object, so its
+	// destruction mid-dialog cancels the restoration outright.
+	QTimer::singleShot(0, focusBefore, [focusBefore] {
+		if (!focusBefore)
+			return;
+		// Activation precedes the focus: a modal dialog owned the active state
+		// and nothing hands it back on its own (a plain Qt reproducer loses
+		// both the active window and the focus widget for good), so the input
+		// would keep going nowhere even with the focus widget stored.
+		if (QWidget *owner = focusBefore->window())
+			owner->activateWindow();
+		focusBefore->setFocus(Qt::OtherFocusReason);
+	});
+}
+
 class DocumentPage final : public ScintillaEditBase
 {
 public:
@@ -6016,10 +6050,12 @@ void PreviewWindow::showStyleConfigurator(const QString &preselectGlobalStyle)
 	// so a parallel instance never adopts a theme the user merely looked at.
 	// The slot binding is written exactly once — when the dialog accepted a
 	// real save; cancel and every refused save leave the profile untouched.
+	const QPointer<QWidget> focusBefore = QApplication::focusWidget();
 	NppStyleConfigurator::Dialog dialog(this, [this] { applyStyleTheme(); }, preselectGlobalStyle);
 	_styleConfiguratorModal = true;
 	const int result = dialog.exec();
 	_styleConfiguratorModal = false;
+	restoreFocusAfterDialog(focusBefore);
 	if (result == QDialog::Accepted)
 		recordActiveThemeForMode();
 	// The desktop mode may have flipped while the dialog owned the theme
@@ -7666,8 +7702,10 @@ void PreviewWindow::addPreferencesMenu()
 			if (hint.width() > available.width() || hint.height() > available.height())
 				dialog.resize(qMin(hint.width(), available.width()), qMin(hint.height(), available.height()));
 		}
+		const QPointer<QWidget> focusBefore = QApplication::focusWidget();
 		dialog.exec();
 		_preferencePage = categories->currentRow();
+		restoreFocusAfterDialog(focusBefore);
 	});
 	onCommand(IDM_SETTING_SHORTCUT_MAPPER, [this] { showShortcutMapper(); });
 	onCommand(IDM_SETTING_OPENPLUGINSDIR, [this] { openPluginsFolder(); });
@@ -10068,8 +10106,10 @@ void PreviewWindow::showShortcutMapper()
 	hooks.remove = [this](const NppShortcutMapper::Item &item, QString *error) {
 		return deleteShortcutMapperItem(item, error);
 	};
+	const QPointer<QWidget> focusBefore = QApplication::focusWidget();
 	NppShortcutMapper::ShortcutMapperDialog dialog(hooks, this);
 	dialog.exec();
+	restoreFocusAfterDialog(focusBefore);
 }
 
 // The user commands live in the Run menu after the Validate entry, exactly
