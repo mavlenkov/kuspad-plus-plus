@@ -83,5 +83,41 @@
     "app.title",
     "document.example",
     "document.example-copy"
+  ],
+  "slovenian": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "croatian": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "bosnian": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "serbian": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "serbianCyrillic": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "macedonian": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
   ]
 }

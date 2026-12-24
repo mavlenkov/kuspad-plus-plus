@@ -842,26 +842,15 @@ UDLMINI
 </NotepadPlus>
 WSFIXTURE
     sha256sum "$XDG_CONFIG_HOME/kuspad-plus-plus/userDefineLangs/mini.xml" > udl-mini-before.sha
-    for expected in german russian french ukrainian spanish spanish_ar portuguese brazilian_portuguese italian polish czech slovak belarusian bulgarian welsh arabic english; do
-        case $expected in
-            german) choice=russian ;;
-            russian) choice=french ;;
-            french) choice=ukrainian ;;
-            ukrainian) choice=spanish ;;
-            spanish) choice=spanish_ar ;;
-            spanish_ar) choice=portuguese ;;
-            portuguese) choice=brazilian_portuguese ;;
-            brazilian_portuguese) choice=italian ;;
-            italian) choice=polish ;;
-            polish) choice=czech ;;
-            czech) choice=slovak ;;
-            slovak) choice=belarusian ;;
-            belarusian) choice=bulgarian ;;
-            bulgarian) choice=welsh ;;
-            welsh) choice=arabic ;;
-            arabic) choice="" ;;  # Restore the system language, then launch with an English locale.
-            english) choice=english ;;
-        esac
+    # The switch chain of the probe — mirror of switchChain in ui-language.cpp;
+    # extend both together when a supplement language joins. Each run starts in
+    # its language and switches to the next entry.
+    ui_language_chain=(german russian french ukrainian spanish spanish_ar portuguese brazilian_portuguese italian polish czech slovak belarusian bulgarian slovenian croatian bosnian serbian serbianCyrillic macedonian welsh arabic english)
+    for (( chain_index = 0; chain_index < ${#ui_language_chain[@]}; chain_index++ )); do
+        expected=${ui_language_chain[$chain_index]}
+        choice=${ui_language_chain[$((chain_index + 1))]:-english}
+        # Restore the system language, then launch with an English locale.
+        [[ $expected != arabic ]] || choice=""
         locale_name=de_DE.UTF-8
         [[ $expected != english ]] || locale_name=en_US.UTF-8
         integrity_env=()

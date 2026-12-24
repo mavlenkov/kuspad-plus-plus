@@ -1,6 +1,6 @@
 # Аудит языковых каталогов интерфейса (96 каталогов)
 
-Генерируется `python3 -B tests/l10n-audit.py --update`, проверяется `--check` в штатном test.sh. Исходные данные — upstream `PowerEditor/installer/nativeLang/*.xml` этого дерева, дополнения порта `translations/*.json` (belarusian, brazilian_portuguese, bulgarian, czech, english, french, german, italian, polish, portuguese, russian, slovak, spanish, spanish_ar, ukrainian; 197 ключей `port/` в каждом). Аудит сравнивает перегенерированные JSON-каталоги с файлами `work/ui-languages/*.json` — промежуточными данными сборки; сам поставляемый бинарный `ui-languages.rcc` напрямую не инспектируется (он упаковывает те же JSON штатным rcc).
+Генерируется `python3 -B tests/l10n-audit.py --update`, проверяется `--check` в штатном test.sh. Исходные данные — upstream `PowerEditor/installer/nativeLang/*.xml` этого дерева, дополнения порта `translations/*.json` (belarusian, bosnian, brazilian_portuguese, bulgarian, croatian, czech, english, french, german, italian, macedonian, polish, portuguese, russian, serbian, serbianCyrillic, slovak, slovenian, spanish, spanish_ar, ukrainian; 197 ключей `port/` в каждом). Аудит сравнивает перегенерированные JSON-каталоги с файлами `work/ui-languages/*.json` — промежуточными данными сборки; сам поставляемый бинарный `ui-languages.rcc` напрямую не инспектируется (он упаковывает те же JSON штатным rcc).
 
 ## Методика
 
@@ -9,7 +9,7 @@
 * **Пустые** — атрибут присутствует в XML языка, но без текста; рантайм трактует как отсутствующий. Незавершённый это перевод или сознательная очистка upstream — аудит не различает.
 * **Фильтр** — ключ отброшен штатным фильтром параметров генератора: множество `$TOKENS$`/`%1` перевода отличается от английского, поэтому вместо него подставляется корректно форматируемый английский (то же правило ui-language-data.py, сравнение множеств, а не кратностей). Судьба такого ключа в Windows-сборке оригинала аудитом не проверялась.
 * **Лишние** — ключи, которых нет в english.xml. Их достижимость из приложения аудит не анализирует: часть может быть устаревшими строками upstream, часть — использоваться ветками, не перенесёнными в порт.
-* **port/** — ключи специфики Linux-переноса из supplements; языки без supplement получают их английской подстановкой (belarusian, brazilian_portuguese, bulgarian, czech, english, french, german, italian, polish, portuguese, russian, slovak, spanish, spanish_ar, ukrainian имеют по 197 — паритет подтверждён инвариантом теста).
+* **port/** — ключи специфики Linux-переноса из supplements; языки без supplement получают их английской подстановкой (belarusian, bosnian, brazilian_portuguese, bulgarian, croatian, czech, english, french, german, italian, macedonian, polish, portuguese, russian, serbian, serbianCyrillic, slovak, slovenian, spanish, spanish_ar, ukrainian имеют по 197 — паритет подтверждён инвариантом теста).
 * Текст, совпадающий с английским, НЕ считается непереведённым: имена, аббревиатуры и числа совпадают законно.
 * Колонка **Ключей** — размер финального сгенерированного каталога после всех слоёв (XML + supplements + бренд + фильтр); включает лишние и port/ ключи, поэтому само по себе не мера качества перевода.
 * **Кандидаты англ. подстановки** — ОЦЕНКА, а не граница: пересечение единого кандидатского множества с ключами, отсутствующими в финальном каталоге языка. Множество собрано один раз из трёх каналов с заведомыми ограничениями: (1) литеральные lookup'ы misc/message/dialog/panel, commandCaption и combo() из исходников — точные, но не видят динамически собираемые ключи; combo() с литеральным индексом даёт точный ключ dialog/Section/id/index, с вычисляемым индексом — ЭВРИСТИЧЕСКИ разворачивается по вариантам Element english.xml: создающий цикл ограничен константой в исходнике (window.cpp перебирает position < 4 безусловно) и не читает XML, поэтому совпадение разворота с реальными lookup'ами — сегодняшнее совпадение двух независимых чисел, а не гарантия; фиктивные ключи при этом не создаются никогда; (2) ВСЕ ключи menu/ базовой линии — допущение полного зеркалирования меню завышает оценку там, где строки обслуживаются динамически или ветка не перенесена; (3) контрольные id caption-фабрик, сопоставленные по числу вне секции, — возможны как ложные срабатывания (совпадение числа в чужой секции), так и пропуски (динамические lookup'ы вне охвата regex-скана). Ноль в колонке не доказывает полноту, ненулевое число не доказывает дефект.
@@ -28,14 +28,14 @@
 | basque | 1367 | 410 | 1 | 0 | 41 | 0 | 207 |
 | belarusian | 1615 | 366 | 0 | 0 | 44 | 197 | 182 |
 | bengali | 764 | 1036 | 0 | 0 | 63 | 0 | 464 |
-| bosnian | 476 | 1350 | 0 | 0 | 89 | 0 | 586 |
+| bosnian | 676 | 1350 | 0 | 0 | 89 | 197 | 586 |
 | brazilian_portuguese | 1933 | 1 | 0 | 0 | 0 | 197 | 1 |
 | breton | 1105 | 693 | 0 | 0 | 61 | 0 | 325 |
 | bulgarian | 1936 | 1 | 0 | 0 | 3 | 197 | 1 |
 | catalan | 1128 | 676 | 0 | 5 | 72 | 0 | 312 |
 | chineseSimplified | 1729 | 10 | 0 | 2 | 4 | 0 | 8 |
 | corsican | 1739 | 0 | 0 | 0 | 2 | 0 | 0 |
-| croatian | 1751 | 0 | 0 | 0 | 14 | 0 | 0 |
+| croatian | 1948 | 0 | 0 | 0 | 14 | 197 | 0 |
 | czech | 1976 | 6 | 0 | 0 | 48 | 197 | 0 |
 | danish | 1504 | 284 | 0 | 0 | 51 | 0 | 131 |
 | dutch | 1732 | 7 | 0 | 0 | 2 | 0 | 4 |
@@ -72,7 +72,7 @@
 | ligurian | 511 | 1322 | 0 | 0 | 96 | 0 | 563 |
 | lithuanian | 1025 | 767 | 0 | 0 | 55 | 0 | 362 |
 | luxembourgish | 411 | 1416 | 0 | 0 | 90 | 0 | 651 |
-| macedonian | 436 | 1388 | 0 | 0 | 87 | 0 | 627 |
+| macedonian | 636 | 1388 | 0 | 0 | 87 | 197 | 627 |
 | malay | 396 | 1422 | 0 | 0 | 81 | 0 | 657 |
 | malayalam | 1689 | 49 | 0 | 1 | 2 | 0 | 15 |
 | marathi | 507 | 1322 | 0 | 0 | 92 | 0 | 562 |
@@ -89,11 +89,11 @@
 | russian | 1969 | 3 | 0 | 0 | 35 | 197 | 0 |
 | samogitian | 137 | 1623 | 0 | 0 | 19 | 0 | 760 |
 | sardinian | 586 | 1256 | 0 | 0 | 105 | 0 | 528 |
-| serbian | 1695 | 44 | 0 | 0 | 2 | 0 | 18 |
-| serbianCyrillic | 1695 | 44 | 0 | 0 | 2 | 0 | 18 |
+| serbian | 1895 | 44 | 0 | 0 | 2 | 197 | 18 |
+| serbianCyrillic | 1895 | 44 | 0 | 0 | 2 | 197 | 18 |
 | sinhala | 582 | 1240 | 0 | 0 | 85 | 0 | 548 |
 | slovak | 1932 | 4 | 0 | 0 | 0 | 197 | 0 |
-| slovenian | 1572 | 190 | 0 | 1 | 26 | 0 | 76 |
+| slovenian | 1772 | 190 | 0 | 1 | 26 | 197 | 76 |
 | spanish | 1928 | 12 | 0 | 0 | 4 | 197 | 9 |
 | spanish_ar | 958 | 1043 | 0 | 0 | 64 | 197 | 470 |
 | swedish | 1737 | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -125,6 +125,12 @@
 
 Заполнение supplement'ом upstream-пробелов (не тени поверх существующего перевода): `dialog/NetworkPathWarning/6`, `misc/networkpathwarning-serverwhitelist-tip`, `misc/replace-and-stop-tip`.
 
+### bosnian
+
+Ключей в финальном каталоге 676, из них port/ 197; нет в upstream XML 1350, пустых 0, отброшено фильтром 0, лишних 89, кандидаты англ. подстановки 586.
+
+Заполнение supplement'ом upstream-пробелов (не тени поверх существующего перевода): `dialog/NetworkPathWarning/6`, `misc/networkpathwarning-serverwhitelist-tip`, `misc/replace-and-stop-tip`.
+
 ### brazilian_portuguese
 
 Ключей в финальном каталоге 1933, из них port/ 197; нет в upstream XML 1, пустых 0, отброшено фильтром 0, лишних 0, кандидаты англ. подстановки 1.
@@ -134,6 +140,12 @@ Passthrough-заполнений нет — upstream XML языка обслуж
 ### bulgarian
 
 Ключей в финальном каталоге 1936, из них port/ 197; нет в upstream XML 1, пустых 0, отброшено фильтром 0, лишних 3, кандидаты англ. подстановки 1.
+
+Passthrough-заполнений нет — upstream XML языка обслуживает все проверенные ключи сам.
+
+### croatian
+
+Ключей в финальном каталоге 1948, из них port/ 197; нет в upstream XML 0, пустых 0, отброшено фильтром 0, лишних 14, кандидаты англ. подстановки 0.
 
 Passthrough-заполнений нет — upstream XML языка обслуживает все проверенные ключи сам.
 
@@ -167,6 +179,12 @@ Passthrough-заполнений нет — upstream XML языка обслуж
 
 Заполнение supplement'ом upstream-пробелов (не тени поверх существующего перевода): `misc/replace-and-stop-tip`.
 
+### macedonian
+
+Ключей в финальном каталоге 636, из них port/ 197; нет в upstream XML 1388, пустых 0, отброшено фильтром 0, лишних 87, кандидаты англ. подстановки 627.
+
+Заполнение supplement'ом upstream-пробелов (не тени поверх существующего перевода): `dialog/NetworkPathWarning/6`, `misc/networkpathwarning-serverwhitelist-tip`, `misc/replace-and-stop-tip`.
+
 ### polish
 
 Ключей в финальном каталоге 1875, из них port/ 197; нет в upstream XML 65, пустых 0, отброшено фильтром 1, лишних 4, кандидаты англ. подстановки 31.
@@ -185,11 +203,29 @@ Passthrough-заполнений нет — upstream XML языка обслуж
 
 Заполнение supplement'ом upstream-пробелов (не тени поверх существующего перевода): `dialog/NetworkPathWarning/6`, `misc/networkpathwarning-serverwhitelist-tip`, `misc/replace-and-stop-tip`.
 
+### serbian
+
+Ключей в финальном каталоге 1895, из них port/ 197; нет в upstream XML 44, пустых 0, отброшено фильтром 0, лишних 2, кандидаты англ. подстановки 18.
+
+Заполнение supplement'ом upstream-пробелов (не тени поверх существующего перевода): `dialog/NetworkPathWarning/6`, `misc/networkpathwarning-serverwhitelist-tip`, `misc/replace-and-stop-tip`.
+
+### serbianCyrillic
+
+Ключей в финальном каталоге 1895, из них port/ 197; нет в upstream XML 44, пустых 0, отброшено фильтром 0, лишних 2, кандидаты англ. подстановки 18.
+
+Заполнение supplement'ом upstream-пробелов (не тени поверх существующего перевода): `dialog/NetworkPathWarning/6`, `misc/networkpathwarning-serverwhitelist-tip`, `misc/replace-and-stop-tip`.
+
 ### slovak
 
 Ключей в финальном каталоге 1932, из них port/ 197; нет в upstream XML 4, пустых 0, отброшено фильтром 0, лишних 0, кандидаты англ. подстановки 0.
 
 Заполнение supplement'ом upstream-пробелов (не тени поверх существующего перевода): `dialog/NetworkPathWarning/6`, `misc/networkpathwarning-serverwhitelist-tip`.
+
+### slovenian
+
+Ключей в финальном каталоге 1772, из них port/ 197; нет в upstream XML 190, пустых 0, отброшено фильтром 1, лишних 26, кандидаты англ. подстановки 76.
+
+Заполнение supplement'ом upstream-пробелов (не тени поверх существующего перевода): `dialog/NetworkPathWarning/6`, `misc/networkpathwarning-serverwhitelist-tip`, `misc/replace-and-stop-tip`.
 
 ### spanish
 
@@ -210,13 +246,13 @@ Passthrough-заполнений нет — upstream XML языка обслуж
 Заполнение supplement'ом upstream-пробелов (не тени поверх существующего перевода): `misc/replace-and-stop-tip`.
 
 
-Замечания по русскому каталогу: `dialog/Preference/Scintillas/6280` — реально используемая строка порта: чекбокс `wordWrapByDefault` страницы Editing настроек читает её через `dialog("Preference/Scintillas", id)` с вычисляемым id; с upstream b8038606a русское значение приходит из самого nativeLang russian.xml, а заполнение supplement'а снято как ставшее тенью. Фактические заполнения supplement'ов этого дерева (belarusian: `dialog/NetworkPathWarning/6`; belarusian: `misc/networkpathwarning-serverwhitelist-tip`; belarusian: `misc/replace-and-stop-tip`; italian: `misc/replace-and-stop-tip`; polish: `dialog/NetworkPathWarning/6`; polish: `misc/networkpathwarning-serverwhitelist-tip`; polish: `misc/replace-and-stop-tip`; portuguese: `dialog/NetworkPathWarning/6`; portuguese: `misc/networkpathwarning-serverwhitelist-tip`; portuguese: `misc/replace-and-stop-tip`; russian: `dialog/NetworkPathWarning/6`; russian: `misc/networkpathwarning-serverwhitelist-tip`; russian: `misc/replace-and-stop-tip`; slovak: `dialog/NetworkPathWarning/6`; slovak: `misc/networkpathwarning-serverwhitelist-tip`; spanish: `misc/networkpathwarning-serverwhitelist-tip`; spanish: `misc/replace-and-stop-tip`; spanish_ar: `dialog/NetworkPathWarning/6`; spanish_ar: `misc/networkpathwarning-serverwhitelist-tip`; spanish_ar: `misc/replace-and-stop-tip`; ukrainian: `misc/replace-and-stop-tip`) — запасные строки неперенесённых upstream-веток: живых читателей в порте у них сегодня нет. Прочие кандидаты требуют поведенческой проверки, оценка сама по себе не доказательство.
+Замечания по русскому каталогу: `dialog/Preference/Scintillas/6280` — реально используемая строка порта: чекбокс `wordWrapByDefault` страницы Editing настроек читает её через `dialog("Preference/Scintillas", id)` с вычисляемым id; с upstream b8038606a русское значение приходит из самого nativeLang russian.xml, а заполнение supplement'а снято как ставшее тенью. Фактические заполнения supplement'ов этого дерева (belarusian: `dialog/NetworkPathWarning/6`; belarusian: `misc/networkpathwarning-serverwhitelist-tip`; belarusian: `misc/replace-and-stop-tip`; bosnian: `dialog/NetworkPathWarning/6`; bosnian: `misc/networkpathwarning-serverwhitelist-tip`; bosnian: `misc/replace-and-stop-tip`; italian: `misc/replace-and-stop-tip`; macedonian: `dialog/NetworkPathWarning/6`; macedonian: `misc/networkpathwarning-serverwhitelist-tip`; macedonian: `misc/replace-and-stop-tip`; polish: `dialog/NetworkPathWarning/6`; polish: `misc/networkpathwarning-serverwhitelist-tip`; polish: `misc/replace-and-stop-tip`; portuguese: `dialog/NetworkPathWarning/6`; portuguese: `misc/networkpathwarning-serverwhitelist-tip`; portuguese: `misc/replace-and-stop-tip`; russian: `dialog/NetworkPathWarning/6`; russian: `misc/networkpathwarning-serverwhitelist-tip`; russian: `misc/replace-and-stop-tip`; serbian: `dialog/NetworkPathWarning/6`; serbian: `misc/networkpathwarning-serverwhitelist-tip`; serbian: `misc/replace-and-stop-tip`; serbianCyrillic: `dialog/NetworkPathWarning/6`; serbianCyrillic: `misc/networkpathwarning-serverwhitelist-tip`; serbianCyrillic: `misc/replace-and-stop-tip`; slovak: `dialog/NetworkPathWarning/6`; slovak: `misc/networkpathwarning-serverwhitelist-tip`; slovenian: `dialog/NetworkPathWarning/6`; slovenian: `misc/networkpathwarning-serverwhitelist-tip`; slovenian: `misc/replace-and-stop-tip`; spanish: `misc/networkpathwarning-serverwhitelist-tip`; spanish: `misc/replace-and-stop-tip`; spanish_ar: `dialog/NetworkPathWarning/6`; spanish_ar: `misc/networkpathwarning-serverwhitelist-tip`; spanish_ar: `misc/replace-and-stop-tip`; ukrainian: `misc/replace-and-stop-tip`) — запасные строки неперенесённых upstream-веток: живых читателей в порте у них сегодня нет. Прочие кандидаты требуют поведенческой проверки, оценка сама по себе не доказательство.
 
 ## Причины расхождений
 
 1. **Неполнота upstream-переводов** — подавляющее большинство расхождений: XML языка не содержит части строк (или содержит пустые оболочки). Перенос эти строки не добавляет и не удаляет.
 2. **Фильтр неверных плейсхолдеров** — штатная защита генератора: отличающееся множество `$TOKENS$`/`%1` в переводе отбрасывается, иначе форматирование счётчиков и подстановок выдало бы мусор.
-3. **Собственные строки Linux** — ключи `port/` (197 на язык в 15 supplement'ах: belarusian, brazilian_portuguese, bulgarian, czech, english, french, german, italian, polish, portuguese, russian, slovak, spanish, spanish_ar, ukrainian). Остальные 81 языков получают их английскими — осознанное решение владельца с обязательным покрытием всех 96 каталогов до стабильного выпуска.
+3. **Собственные строки Linux** — ключи `port/` (197 на язык в 21 supplement'ах: belarusian, bosnian, brazilian_portuguese, bulgarian, croatian, czech, english, french, german, italian, macedonian, polish, portuguese, russian, serbian, serbianCyrillic, slovak, slovenian, spanish, spanish_ar, ukrainian). Остальные 75 языков получают их английскими — осознанное решение владельца с обязательным покрытием всех 96 каталогов до стабильного выпуска.
 4. **Пределы аудита**: проверяемые инварианты `--check` (паритет ключей и параметров всех supplements с английским, отсутствие дублирующихся JSON-ключей в каждом файле, присутствие каждого referenced `port/`-ключа, отсутствие пустых и whitespace-only значений во ВСЕХ записях всех supplements, известность каждой passthrough-записи upstream english.xml и кратность её параметров оригиналу, точное двустороннее равенство фактических совпадений с английским объявленным исключениям english-equivalents.json, обслуживание каждого port/ ключа собственным значением supplement'а в сгенерированном каталоге, целостность фильтра плейсхолдеров по правилу множеств, отсутствие пустых значений в финальных каталогах, байтовая воспроизводимость JSON с work/ui-languages) в текущем дереве выполняются — в пределах этого охвата дефектов не выявлено. Это НЕ доказательство отсутствия дефектов переноса вообще: статический охват частичен — 47 обращений dialog()/combo() с неразрешённой СЕКЦИЕЙ или id контроля (вычисляемая переменная или нестандартный аргумент — напр. file-status-preferences.h передаёт общую section) regex-скан не разрешает числом, их ключи вне кандидатского множества. Это количество СОВПАДЕНИЙ РАСПОЗНАННЫХ ШАБЛОНОВ (квалифицированные NppUiLanguage::-обращения с вычисляемым первым аргументом — включая форму section.constData() из hash-tools.h — плюс литеральные вызовы с неразрешимой константой контроля), а не гарантия охвата всех динамических вызовов: прочие формы обхода сканера возможны, весь C++ не анализируется, динамическая сборка ключей не разрешается, поведенческая проверка UI — за пределами аудита данных.
 
 

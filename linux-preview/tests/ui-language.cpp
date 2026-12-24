@@ -65,6 +65,12 @@ constexpr Labels cases[] = {
 	{"slovak", "&Súbor", "Nahradiť", "Hľadať v projektoch", "&Spočítať", "Spočítať: 2 výskytov", "O programe Кусьпад++", "Jazyk systému"},
 	{"belarusian", "Файл", "Замяніць", "Знайсці ў праектах", "Падлік", "Падлічыць: 2 супадзенняў", "Пра Кусьпад++", "Мова сыстэмы"},
 	{"bulgarian", "&Файл", "Замяна", "Търсене в проекти", "&Брой повторения", "Брой повторения: 2", "Относно Кусьпад++", "Език на системата"},
+	{"slovenian", "&Datoteka", "Zamenjaj", "Najdi v projektih", "Pr&eštej", "Števec: 2 zadetkov", "O programu Кусьпад++", "Jezik sistema"},
+	{"croatian", "&Datoteka", "Zamijeni", "Pronađi u projektima", "Prebroj&i", "Brojanje: 2 podudaranja", "O programu Кусьпад++", "Jezik sustava"},
+	{"bosnian", "&Datoteka", "Zamijeni", "Find in Projects", "Prebroj", "Count: 2 matches", "O programu Кусьпад++", "Jezik sistema"},
+	{"serbian", "D&atoteka", "Zameni", "Pronađi u projektima", "Prebroj", "Prebroj: 2 poklapanja", "O programu Кусьпад++", "Jezik sistema"},
+	{"serbianCyrillic", "Д&атотека", "Замени", "Пронађи у пројектима", "Преброј", "Преброј: 2 поклапања", "О програму Кусьпад++", "Језик система"},
+	{"macedonian", "&Фајл", "Замени", "Find in Projects", "Брои", "Count: 2 matches", "За Кусьпад++", "Јазик на системот"},
 	{"welsh", "&Ffeil", "Newid", "Find in Projects", "Cyfrif", "Count: 2 matches", "About Кусьпад++", "System language"},
 	{"arabic", "&ملف", "استبدال", "Find in Projects", "مجمو&ع", "المجموع: 2 تطابق.", "About Кусьпад++", "System language"}
 };
@@ -93,6 +99,12 @@ constexpr PreferenceLabels preferenceCases[] = {
 	{"slovak", "Predvoľby", "Všeobecné"},
 	{"belarusian", "Параметры", "Агульныя"},
 	{"bulgarian", "Предпочитания", "Основни"},
+	{"slovenian", "Nastavitve", "Splošno"},
+	{"croatian", "Postavke", "Općenito"},
+	{"bosnian", "Postavke", "Općenito"},
+	{"serbian", "Preference", "Opšte"},
+	{"serbianCyrillic", "Преференце", "Опште"},
+	{"macedonian", "Претпоставки", "Главно"},
 	{"welsh", "Dewisiadau", "Cyffredin"},
 	{"arabic", "تفضيلات", "عام"}
 };
@@ -113,26 +125,26 @@ const PreferenceLabels *preferenceFor(const QByteArray &language)
 	return nullptr;
 }
 
-// The language the selection of this run resolves to: explicit names map
-// verbatim, the empty system choice resolves through the de_DE locale.
+// The switch chain of the live-retranslation probe: each run starts in its
+// language and switches to the next entry. The chain wraps at the end — the
+// empty system choice of the final arabic run resolves to german through the
+// de_DE locale. Mirror of the ui_language_chain array of tests/documents.sh:
+// extend both together when a supplement language joins the probe.
+constexpr const char *switchChain[] = {
+	"german", "russian", "french", "ukrainian", "spanish", "spanish_ar",
+	"portuguese", "brazilian_portuguese", "italian", "polish", "czech",
+	"slovak", "belarusian", "bulgarian", "slovenian", "croatian", "bosnian",
+	"serbian", "serbianCyrillic", "macedonian", "welsh", "arabic"
+};
+
+// The language the selection of this run resolves to: the next chain entry,
+// english for the final restore run.
 QByteArray targetLanguage(const QByteArray &expected)
 {
-	if (expected == "german") return "russian";
-	if (expected == "russian") return "french";
-	if (expected == "french") return "ukrainian";
-	if (expected == "ukrainian") return "spanish";
-	if (expected == "spanish") return "spanish_ar";
-	if (expected == "spanish_ar") return "portuguese";
-	if (expected == "portuguese") return "brazilian_portuguese";
-	if (expected == "brazilian_portuguese") return "italian";
-	if (expected == "italian") return "polish";
-	if (expected == "polish") return "czech";
-	if (expected == "czech") return "slovak";
-	if (expected == "slovak") return "belarusian";
-	if (expected == "belarusian") return "bulgarian";
-	if (expected == "bulgarian") return "welsh";
-	if (expected == "welsh") return "arabic";
-	if (expected == "arabic") return "german";
+	constexpr size_t count = sizeof(switchChain) / sizeof(switchChain[0]);
+	for (size_t index = 0; index < count; ++index)
+		if (expected == switchChain[index])
+			return switchChain[(index + 1) % count];
 	return "english";
 }
 
