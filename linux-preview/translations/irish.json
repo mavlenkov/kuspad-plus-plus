@@ -186,7 +186,7 @@
 	"plugin.import-incompatible-title": "Breiseán dúchais neamhchomhoiriúnach",
 	"plugin.import-incompatible-message": "Ní féidir an comhad roghnaithe a allmhairiú mar bhreiseán dúchais de Кусьпад++. Caithfidh sé a bheith ina oibiacht roinnte Linux x86-64 a easpórtálann nppPluginEntry faoin ainm beacht is féidir le hóstach na mbreiseán a luchtú. Baineann breiseáin Windows .dll úsáid as Win32 ABI agus ní thacaítear leo. Níor cóipeáladh ná níor luchtaíodh aon rud.\n\n%1",
 	"plugin.import-copy-title": "Theip ar allmhairiú an bhreiseáin",
-	"plugin.import-copy-message": "Níor allmhairíodh roinnt comhad breiseán. D'fhág na comhaid atá ann agus na breiseáin atá ag rith gan athrú.\n\n%1",
+	"plugin.import-copy-message": "Níor allmhairíodh roinnt comhad breiseán. Fágadh na comhaid atá ann agus na breiseáin atá ag rith gan athrú.\n\n%1",
 	"plugin.import-changed-detail": "D'athraigh nó imigh an comhad roghnaithe roimh an deimhniú; níor allmhairíodh aon rud dó",
 	"plugin.import-root-error-detail": "Níorbh fhéidir fillteán breiseán an úsáideora a oscailt mar fhíorfhillteán gan naisc shiombalacha a leanúint (%1)",
 	"save-asis.title": "Níorbh fhéidir é a thaisciú mar théacs UTF-8",

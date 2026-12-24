@@ -40,7 +40,7 @@
 	"file.trash-needs-gio": "Ukuhambisa amafayela ebhishi lokulahla ledesktop kudinga umyalo we-gio.",
 	"file.viewer-open-failed": "Awukwazi ukuvula ifayela ohlelweni lwalo lokuqala (iphutha %1).\n%2",
 	"io.backup-utf8": "Isipele siqukethe i-UTF-8 engalungile.",
-	"io.buffer-utf8": "Idokhumenti iqukethe ama-byte e-UTF-8 angalungile. Ifayela kudiski alishintshwanga; itab ikhawuleza izinguquko zayo futhi okufakwe kungahle kwenziwe.",
+	"io.buffer-utf8": "Idokhumenti iqukethe ama-byte e-UTF-8 angalungile. Ifayela kudiski alishintshwanga; itab igcina izinguquko zayo futhi okufakwe kukwazi ukuhlehliswa.",
 	"io.create-document": "Awukwazi ukudala idokhumenti kumhleli.",
 	"io.document-size": "Awukwazi ukuthola usayizi wedokhumenti.",
 	"io.file-not-found": "Ifayela alitholakalanga.",

@@ -23,6 +23,19 @@
 		"document.example",
 		"document.example-copy"
 	],
+	"aragonese": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"aranese": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy",
+		"about.link-discussions"
+	],
 	"azerbaijani": [
 		"about.team-anchor",
 		"app.title",
@@ -71,6 +84,13 @@
 		"document.example",
 		"document.example-copy"
 	],
+	"catalan": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy",
+		"about.link-discussions"
+	],
 	"chineseSimplified": [
 		"about.team-anchor",
 		"app.title",
@@ -108,6 +128,12 @@
 		"document.example",
 		"document.example-copy"
 	],
+	"extremaduran": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
 	"farsi": [
 		"about.team-anchor",
 		"app.title",
@@ -123,6 +149,12 @@
 	"french": [
 		"about.link-discussions",
 		"about.link-docs",
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"galician": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
@@ -311,6 +343,13 @@
 		"app.title",
 		"document.example",
 		"document.example-copy"
+	],
+	"occitan": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy",
+		"about.link-discussions"
 	],
 	"polish": [
 		"about.team-anchor",
