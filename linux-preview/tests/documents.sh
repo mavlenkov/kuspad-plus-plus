@@ -845,11 +845,10 @@ if [[ $probe == session-recovery-display ]]; then
         printf 'broken backup' | cmp -s - "$sess/session.xml.bak"
     done
     # The resume-failed error: the previous generation is a valid manifest and
-    # the current name is a directory, so accepting the recovery archives the
-    # evidence and then fails the atomic write over the directory.
+    # the current name is a self-bind mountpoint, so accepting the recovery
+    # archives the evidence and then fails the atomic write over the mountpoint.
     manifest='<NotepadPlus><Session linuxSnapshotVersion="2" activeView="0"><mainView activeIndex="0"></mainView><subView activeIndex="0"></subView></Session></NotepadPlus>'
     for language in arabic russian; do
-        rm -rf "$sess" "$sess"/../recovery-* 2>/dev/null
         rm -rf "$sess"
         mkdir -p "$sess"
         printf 'corrupt current generation' > "$sess/session.xml"
@@ -875,7 +874,6 @@ LAUNCH
     # angle brackets, and references one absent document.
     manual_dir="$case_dir/Test ملفات <b> שלום"
     manual="$manual_dir/сеанс-<1>.mysession"
-    manual_marks='Test|xdg_config_home|kuspad-plus-plus|session'
     mkdir -p "$manual_dir" "$cfg/kuspad-plus-plus"
     cat > "$cfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<'SEXTINI'
 [GUI]

@@ -1052,7 +1052,15 @@ def exercise(root, env):
     present.write_bytes(b"here\n")
     gone = profile.directory / "gone.txt"
     gone.write_bytes(b"gone\n")
-    missing = profile.directory / "missing-disk" / "gone.txt"
+    # The absent document lives under a mixed-direction path — Latin, Arabic,
+    # angle brackets, Hebrew, digits and Cyrillic — so the writeback proves the
+    # stored reference keeps its exact original bytes: the directional isolates
+    # of the question's display string are display-only and must never leak
+    # into the session file on disk.
+    missing = profile.directory / "Test ملفات <b> שלום" / "отсутствует-<1>.txt"
+    # In the XML bytes the angle brackets of the name are entity-escaped
+    # exactly like the format requires; the raw path is the parse result.
+    missing_xml = str(missing).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     instances = []
     try:
         seeder = start(case, profile, present, gone)
@@ -1065,8 +1073,8 @@ def exercise(root, env):
         shutil.copy(profile.session / "session.xml", bundle)
         shutil.rmtree(profile.session)
         gone.unlink()
-        content = bundle.read_bytes().replace(str(gone).encode(), str(missing).encode())
-        assert str(missing).encode() in content
+        content = bundle.read_bytes().replace(str(gone).encode(), missing_xml.encode())
+        assert missing_xml.encode() in content
         bundle.write_bytes(content)
         for stale in case.glob("*.report"):
             stale.unlink()
@@ -1081,12 +1089,23 @@ def exercise(root, env):
         wait_for(lambda: loader.report() is not None and str(missing) in loader.report().paths(),
                  15, "both tabs present — the placeholder for the absent file included")
         time.sleep(1.0)
+        before = (bundle.stat().st_mtime_ns, bundle.read_bytes())
         (case / f"quit-{loader.pid}").write_text("q")
         loader.proc.wait(timeout=25)
         instances.remove(loader)
         written = bundle.read_bytes()
-        check(str(present).encode() in written and str(missing).encode() in written,
+        check(bundle.stat().st_mtime_ns != before[0] or written != before[1],
+              "writeback: the completely read session file is actually rewritten on exit")
+        check(str(present).encode() in written and missing_xml.encode() in written,
               "writeback: a kept absent placeholder survives — both references in the XML")
+        check(b"\xe2\x81\xa6" not in written and b"\xe2\x81\xa9" not in written,
+              "writeback: the mixed-direction reference is byte-exact — no directional isolates leak to disk")
+        import xml.etree.ElementTree as ET
+        entries = ET.fromstring(written).findall("./Session/mainView/File")
+        check(any(entry.get("filename") == str(missing) for entry in entries),
+              "writeback: valid XML with the exact absent path as a plain attribute")
+        check(present.read_bytes() == b"here\n",
+              "writeback: the user files themselves are never touched")
 
         # defect 3: external bytes written DURING the load question are never clobbered
         profile2 = Profile(case / "profileK2", env)

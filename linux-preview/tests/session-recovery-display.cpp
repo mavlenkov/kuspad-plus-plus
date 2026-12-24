@@ -170,7 +170,7 @@ void probe()
 		verifyIsolated(info, root, marks, rtl, true, false);
 		box->close();
 		require(QFileInfo(sessionDir + QStringLiteral("/session.xml")).isFile(), "the mount-blocked manifest survives the failed resume");
-		std::printf("PASS %s resume-failed dialog: archive path isolated LTR in informative text, layout verified, evidence untouched\n", qPrintable(stage));
+		std::printf("PASS %s resume-failed dialog: archive path isolated and monotone in informative text (no negative control — a path-only paragraph is LTR-based by itself), evidence untouched\n", qPrintable(stage));
 		fflush(stdout);
 		finishWindow();
 		return;
