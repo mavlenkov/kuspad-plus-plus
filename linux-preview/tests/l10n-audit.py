@@ -258,6 +258,22 @@ def audit():
             fail(f"{path.name}: {error}")
     if "english" not in supplements:
         fail("translations/english.json missing — it is the fallback end of every lookup")
+    # Coverage is a hard contract, not a report: every upstream nativeLang stem
+    # must carry its own supplement catalog and every rebranded link caption its
+    # own row. A missing file or caption would not crash — it would silently
+    # fall back to English, which is exactly the hidden gap this stage closed;
+    # the audit therefore refuses to pass at 95/96 or with a single caption
+    # inherited from English.
+    missing_catalogs = sorted(set(catalogs) - set(supplements))
+    if missing_catalogs:
+        fail(f"supplement catalog missing for upstream language(s) {missing_catalogs} — "
+             "coverage must be 96/96 with no silent english fallback")
+    for command, captions in sorted(uild.BRAND_MENU_CAPTIONS.items()):
+        # The english catalog is served by the shared "en" row of every caption.
+        missing_captions = sorted(stem for stem in catalogs if stem != "english" and stem not in captions)
+        if missing_captions:
+            fail(f"brand caption {command} missing explicit rows for {missing_captions} — "
+                 "an english-inherited caption is a hidden fallback, not a translation")
     for language in supplements:
         if language not in catalogs:
             fail(f"supplement language {language} is not one of the 96 upstream catalog stems")
@@ -638,8 +654,8 @@ def report(data):
                "сравнение множеств, а не кратностей). Судьба такого ключа в Windows-сборке оригинала аудитом не проверялась.\n"
                "* **Лишние** — ключи, которых нет в english.xml. Их достижимость из приложения аудит не анализирует: часть может быть "
                "устаревшими строками upstream, часть — использоваться ветками, не перенесёнными в порт.\n"
-               "* **port/** — ключи специфики Linux-переноса из supplements; языки без supplement получают их английской подстановкой "
-               f"({', '.join(data['supplements'])} имеют по {data['port_keys']} — паритет подтверждён инвариантом теста).\n"
+               "* **port/** — ключи специфики Linux-переноса из supplements; все 96 upstream-языков имеют собственный supplement "
+               f"({', '.join(data['supplements'])} имеют по {data['port_keys']} — паритет подтверждён инвариантом теста), отсутствие каталога или брендовой подписи — FAIL аудита, а не тихая английская подстановка.\n"
                "* Текст, совпадающий с английским, НЕ считается непереведённым: имена, аббревиатуры и числа совпадают законно.\n"
                "* Колонка **Ключей** — размер финального сгенерированного каталога после всех слоёв (XML + supplements + бренд + фильтр); "
                "включает лишние и port/ ключи, поэтому само по себе не мера качества перевода.\n"
@@ -683,7 +699,7 @@ def report(data):
             out.append("Дремлющие зеркала passthrough (upstream XML уже несёт ключ — запись ждёт своего пробела): "
                        + ", ".join(f"`{k}`" for k in pt["dormant"]) + ".\n")
         if not pt["fills"] and not pt["dormant"]:
-            out.append("Passthrough-заполнений нет — upstream XML языка обслуживает все проверенные ключи сам.\n")
+            out.append("Passthrough-заполнений нет — проверяемые passthrough-ключи upstream XML несёт сам. Это НЕ утверждение о полноте XML: отсутствующие в нём ключи разрешаются английской подстановкой в рантайме (см. оценку кандидатов выше).\n")
     out.append("")
     fill_facts = []
     for name in sorted(data["supplements"]):
