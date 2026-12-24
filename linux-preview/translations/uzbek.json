@@ -58,7 +58,7 @@
 	"large-file.notice": "Bu katta fayl uchun saqlanmagan oʻzgarishlarning avtomatik suratlari va saqlashda zaxira nusxalari butunlay oʻchirilgan. Oʻzgarishlaringizni qoʻlda saqlang.",
 	"large-file.notice-dismiss": "Bu hujjat uchun yopish",
 	"large-file.prefs-note": "Katta fayllar uchun saqlanmagan oʻzgarishlarning avtomatik suratlari va saqlashda zaxira nusxalari oʻchirilgan. Ulardagi oʻzgarishlarni qoʻlda saqlang.",
-	"preferences.language-restart": "Interfeys tili muharrirni keyingi ishga tushirganingizda oʻzgardi.",
+	"preferences.language-restart": "Interfeys tili muharrirni keyingi ishga tushirganingizda oʻzgaradi.",
 	"preferences.system-language": "Tizim tili",
 	"project.all-files-filter": "Barcha fayllar (*)",
 	"project.confirm-overwrite-cancel": "Bekor qilish",

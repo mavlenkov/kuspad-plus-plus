@@ -107,7 +107,13 @@ constexpr Labels cases[] = {
 	{"kazakh", "Файл", "Ауыстыру", "Find in Projects", "Санақ", "Count: 2 matches", "Кусьпад++ туралы", "Жүйе тілі"},
 	{"kyrgyz", "&Файл", "Алмаштыруу", "Find in Projects", "Эсепте", "Count: 2 matches", "Кусьпад++ жөнүндө", "Системанын тили"},
 	{"tatar", "&Файл", "Алыштырырга", "Find in Projects", "&Санап чыгарырга", "Count: 2 matches", "Кусьпад++ турында", "Система теле"},
-	{"tajikCyrillic", "&Файл", "Ҷойгузинӣ", "Find in Projects", "Шумурдан", "Count: 2 matches", "Дар бораи Кусьпад++", "Забони система"}
+	{"tajikCyrillic", "&Файл", "Ҷойгузинӣ", "Find in Projects", "Шумурдан", "Count: 2 matches", "Дар бораи Кусьпад++", "Забони система"},
+	{"hindi", "&फाईल", "बदलें (replace)", "Find in Projects", "गिनती", "गणना: 2 मिलान", "Кусьпад++ के बारे में", "सिस्टम भाषा"},
+	{"marathi", "&फाईल", "बदला (replace)", "Find in Projects", "मोजणा", "Count: 2 matches", "Кусьпад++ बद्दल", "सिस्टम भाषा"},
+	{"nepali", "&फाईल", "बदल्नुहोस्", "Find in Projects", "गणना", "Count: 2 matches", "Кусьпад++ बारे", "प्रणाली भाषा"},
+	{"bengali", "&ফাইল", "Replace", "Find in Projects", "ভাঁজ", "Count: 2 matches", "Кусьпад++ সম্পর্কে", "সিস্টেমের ভাষা"},
+	{"gujarati", "&ફાઈલ", "Replace", "Find in Projects", "ગણો", "Count: 2 matches", "Кусьпад++ વિશે", "સિસ્ટમ ભાષા"},
+	{"punjabi", "&ਫਾਇਲ", "Replace", "Find in Projects", "ਗਿਣਤੀ", "Count: 2 matches", "Кусьпад++ ਬਾਰੇ", "ਸਿਸਟਮ ਭਾਸ਼ਾ"}
 };
 
 struct PreferenceLabels
@@ -175,7 +181,13 @@ constexpr PreferenceLabels preferenceCases[] = {
 	{"kazakh", "Теңшеу", "Жалпы"},
 	{"kyrgyz", "Тескөө", "Жалпы"},
 	{"tatar", "Көйләүләр", "Гомуми"},
-	{"tajikCyrillic", "Танзимот", "Умумӣ"}
+	{"tajikCyrillic", "Танзимот", "Умумӣ"},
+	{"hindi", "पसंदगी (Preferences)", "समान्य"},
+	{"marathi", "प्राधान्ये (Preferences)", "समान्य"},
+	{"nepali", "प्राथमिकताहरू", "सामान्य"},
+	{"bengali", "Preferences", "General"},
+	{"gujarati", "Preferences", "General"},
+	{"punjabi", "Preferences", "General"}
 };
 
 const Labels *labelsFor(const QByteArray &language)

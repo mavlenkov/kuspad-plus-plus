@@ -331,5 +331,41 @@
 		"app.title",
 		"document.example",
 		"document.example-copy"
+	],
+	"hindi": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"marathi": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"nepali": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"bengali": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"gujarati": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"punjabi": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
 	]
 }
