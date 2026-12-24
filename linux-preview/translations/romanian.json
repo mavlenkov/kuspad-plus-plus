@@ -14,7 +14,7 @@
 	"column.binary-digits": "Numerele binare folosesc doar 0-1!",
 	"column.decimal-digits": "Numerele zecimale folosesc doar 0-9!",
 	"column.entered-value": "Șirul introdus “%1”",
-	"column.hex-case": "Dimensiunea literelor hexazecimale",
+	"column.hex-case": "Litere hexazecimale mari sau mici",
 	"column.hex-digits": "Numerele hexazecimale folosesc 0-9, A-F!",
 	"column.invalid-number": "Intrare numerică nevalidă",
 	"column.octal-digits": "Numerele octale folosesc doar 0-7!",

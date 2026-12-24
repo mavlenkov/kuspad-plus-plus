@@ -14,7 +14,7 @@
 	"column.binary-digits": "A bináris számok csak 0-1-et használnak!",
 	"column.decimal-digits": "A decimális számok csak 0-9-et használnak!",
 	"column.entered-value": "Beírt karakterlánc “%1”",
-	"column.hex-case": "Hexadecimális betűk mérete",
+	"column.hex-case": "Hexadecimális betűk kis- vagy nagybetűs formája",
 	"column.hex-digits": "A hexadecimális számok 0-9-et, A-F-et használnak!",
 	"column.invalid-number": "Érvénytelen számbevitel",
 	"column.octal-digits": "Az oktális számok csak 0-7-et használnak!",

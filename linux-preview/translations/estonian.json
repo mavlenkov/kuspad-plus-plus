@@ -14,7 +14,7 @@
 	"column.binary-digits": "Binaararvud kasutavad ainult 0-1!",
 	"column.decimal-digits": "Kümnendarvud kasutavad ainult 0-9!",
 	"column.entered-value": "Sisestatud sõne “%1”",
-	"column.hex-case": "Kuusnendtähtede suurus",
+	"column.hex-case": "Kuusnendtähtede suur- või väiketähed",
 	"column.hex-digits": "Kuusnendarvud kasutavad 0-9, A-F!",
 	"column.invalid-number": "Vigane arvuline sisend",
 	"column.octal-digits": "Oktaalarvud kasutavad ainult 0-7!",

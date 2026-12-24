@@ -64,7 +64,7 @@
 	"project.confirm-overwrite-cancel": "Ofbriechen",
 	"project.confirm-overwrite-message": "%1 existéiert schonn.\nWëllt Dir se ersetzen?",
 	"project.confirm-overwrite-overwrite": "Iwwerschreiwen",
-	"project.confirm-overwrite-title": "Späicheren ënnert bestätegen",
+	"project.confirm-overwrite-title": "Späicheren ënner engem aneren Numm bestätegen",
 	"project.save-refused-changed": "D'Datei vum Aarbechtsberäich gouf ausserhalb vum Editor geännert oder ersat. Se gouf onverännert gelooss. Benotzt Save As fir den Aarbechtsberäich ënner engem aneren Numm ze späicheren.",
 	"project.save-refused-missing": "D'Datei vum Aarbechtsberäich gouf ausserhalb vum Editor ewechgeholl. Se gouf net nei erstallt. Benotzt Save As fir den Aarbechtsberäich ënner engem aneren Numm ze späicheren.",
 	"project.save-refused-title": "Aarbechtsberäich net gespäichert",

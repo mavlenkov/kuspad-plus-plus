@@ -106,7 +106,7 @@
 	"session.invalid-data": "Neteisingi automatinio seanso duomenys.",
 	"session.invalid-directory": "Automatinio seanso katalogas yra neteisingas arba jau atidarytas.",
 	"session.invalid-manifest": "Automatinio seanso failas turi neteisingą struktūrą.",
-	"session.invalid-reset-marker": "Automatinio seanso nustatymo žymeklis yra sugadintas. Failai buvo išsaugoti nepaliesti.",
+	"session.invalid-reset-marker": "Automatinio seanso atstatymo žymeklis yra sugadintas. Failai buvo išsaugoti nepaliesti.",
 	"session.lock-error": "Nepavyko užrakinti automatinio seanso",
 	"session.lock-open": "Nepavyko atidaryti automatinio seanso rakinimo failo",
 	"session.lock-permissions": "Nepavyko apsaugoti automatinio seanso rakinimo failo",

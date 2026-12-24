@@ -14,7 +14,7 @@
 	"column.binary-digits": "Numrat binarë përdorin vetëm 0-1!",
 	"column.decimal-digits": "Numrat dhjetorë përdorin vetëm 0-9!",
 	"column.entered-value": "Vargu i futur “%1”",
-	"column.hex-case": "Madhësia e shkronjave heksadecimale",
+	"column.hex-case": "Shkronja heksadecimale të mëdha ose të vogla",
 	"column.hex-digits": "Numrat heksadecimalë përdorin 0-9, A-F!",
 	"column.invalid-number": "Hyrje numerike e pavlefshme",
 	"column.octal-digits": "Numrat oktalë përdorin vetëm 0-7!",
