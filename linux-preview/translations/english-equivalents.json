@@ -53,5 +53,35 @@
     "app.title",
     "document.example",
     "document.example-copy"
+  ],
+  "polish": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "czech": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "slovak": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "belarusian": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
+  ],
+  "bulgarian": [
+    "about.team-anchor",
+    "app.title",
+    "document.example",
+    "document.example-copy"
   ]
 }

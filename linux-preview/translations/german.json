@@ -53,7 +53,7 @@
   "io.read-permission": "Die Berechtigung zum Lesen der Datei wurde verweigert.",
   "io.regular-file": "Wählen Sie eine reguläre Textdatei.",
   "io.unknown-encoding": "Unbekannte Zeichenkodierung.",
-  "io.unrepresentable": "Einige Zeichen können in dieser Kodierung nicht gespeichert werden. Wählen Sie Kodierung → Konvertiere zu UTF-8, um sie zu erhalten.",
+  "io.unrepresentable": "Einige Zeichen können in dieser Kodierung nicht gespeichert werden. Wählen Sie Codierung → Konvertiere zu UTF-8, um sie zu erhalten.",
   "io.write-document": "Das Dokument konnte nicht geschrieben werden.",
   "large-file.notice": "Automatische Momentaufnahmen ungespeicherter Änderungen und Sicherungskopien beim Speichern sind für diese große Datei deaktiviert. Speichern Sie Ihre Änderungen manuell.",
   "large-file.notice-dismiss": "Für dieses Dokument ausblenden",

@@ -60,6 +60,11 @@ constexpr Labels cases[] = {
 	{"portuguese", "&Ficheiro", "Substituir", "Localizar nos projetos", "Contar", "Total: 2 correspondências", "Acerca do Кусьпад++", "Idioma do sistema"},
 	{"brazilian_portuguese", "&Arquivo", "Substituir", "Localizar nos projetos", "Contar", "Total: 2 correspondências.", "Sobre o Кусьпад++", "Idioma do sistema"},
 	{"italian", "&File", "Sostituisci", "Cerca nei Progetti", "&Conta corrispondenze", "Conta: 2 corrispondenze trovate", "Informazioni su Кусьпад++", "Lingua del sistema"},
+	{"polish", "&Plik", "Zamień", "Szukaj w projektach", "Po&licz wystąpienia", "Liczba trafnych wystąpień: 2", "O programie Кусьпад++", "Język systemu"},
+	{"czech", "&Soubor", "Nahradit", "Najít v projektech", "Počet", "Počet: 2 výskytů", "O programu Кусьпад++", "Jazyk systému"},
+	{"slovak", "&Súbor", "Nahradiť", "Hľadať v projektoch", "&Spočítať", "Spočítať: 2 výskytov", "O programe Кусьпад++", "Jazyk systému"},
+	{"belarusian", "Файл", "Замяніць", "Знайсці ў праектах", "Падлік", "Падлічыць: 2 супадзенняў", "Пра Кусьпад++", "Мова сыстэмы"},
+	{"bulgarian", "&Файл", "Замяна", "Търсене в проекти", "&Брой повторения", "Брой повторения: 2", "Относно Кусьпад++", "Език на системата"},
 	{"welsh", "&Ffeil", "Newid", "Find in Projects", "Cyfrif", "Count: 2 matches", "About Кусьпад++", "System language"},
 	{"arabic", "&ملف", "استبدال", "Find in Projects", "مجمو&ع", "المجموع: 2 تطابق.", "About Кусьпад++", "System language"}
 };
@@ -83,6 +88,11 @@ constexpr PreferenceLabels preferenceCases[] = {
 	{"portuguese", "Preferências", "Geral"},
 	{"brazilian_portuguese", "Preferências", "Geral"},
 	{"italian", "Preferenze", "Generale"},
+	{"polish", "Ustawienia", "Ogólne"},
+	{"czech", "Volby", "Obecné"},
+	{"slovak", "Predvoľby", "Všeobecné"},
+	{"belarusian", "Параметры", "Агульныя"},
+	{"bulgarian", "Предпочитания", "Основни"},
 	{"welsh", "Dewisiadau", "Cyffredin"},
 	{"arabic", "تفضيلات", "عام"}
 };
@@ -115,7 +125,12 @@ QByteArray targetLanguage(const QByteArray &expected)
 	if (expected == "spanish_ar") return "portuguese";
 	if (expected == "portuguese") return "brazilian_portuguese";
 	if (expected == "brazilian_portuguese") return "italian";
-	if (expected == "italian") return "welsh";
+	if (expected == "italian") return "polish";
+	if (expected == "polish") return "czech";
+	if (expected == "czech") return "slovak";
+	if (expected == "slovak") return "belarusian";
+	if (expected == "belarusian") return "bulgarian";
+	if (expected == "bulgarian") return "welsh";
 	if (expected == "welsh") return "arabic";
 	if (expected == "arabic") return "german";
 	return "english";

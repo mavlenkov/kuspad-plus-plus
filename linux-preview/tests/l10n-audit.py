@@ -355,6 +355,16 @@ def audit():
             text = text[:-1]
         return text.strip()
 
+    # The menu-section names in the same path strings (Encoding → …, File → …,
+    # the "Run" menu): equally user-visible navigation, equally prone to drift —
+    # upstream menus are renamed in some languages (Кодировки, Codificación,
+    # Formato, Ficheiro), so a string naming the English or a paraphrased menu
+    # sends the user hunting for an entry that does not exist.
+    menu_references = {
+        "io.unrepresentable": ["encoding"],
+        "run.validate-dirty": ["file"],
+        "run.save-unvalidated": ["run"],
+    }
     for language in sorted(port_only):
         gen = generated.get(language)
         en_gen_local = generated.get("english")
@@ -370,6 +380,16 @@ def audit():
                 if caption not in port_only[language][bare]:
                     fail(f"{language} {key} does not name the actual caption of command {command} "
                          f"({caption!r}) — a localized reference drifted from the menu")
+        for key, sections in sorted(menu_references.items()):
+            bare = "port/" + key
+            for section in sections:
+                caption = gen.get(f"menu/Entries/{section}") or en_gen_local.get(f"menu/Entries/{section}")
+                if not caption:
+                    fail(f"menu/Entries/{section} missing even in english — the reference target does not exist")
+                caption = plain_caption(caption)
+                if caption not in port_only[language][bare]:
+                    fail(f"{language} {key} does not name the actual «{section}» menu caption "
+                         f"({caption!r}) — a localized reference drifted from the menu bar")
 
     refs, unresolved_dialog = referenced_keys()
     missing_port_refs = sorted(k for k in refs["port"] if "port/" + k not in en_port_only)
