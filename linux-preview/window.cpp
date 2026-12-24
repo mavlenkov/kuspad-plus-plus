@@ -11771,19 +11771,14 @@ void PreviewWindow::editCopyCut(bool cut)
 // in the LAST group (5 lines over 2 selections paste as 2+3) — until the
 // owner decides the edge case; and a real last line without a trailing EOL
 // is never lost, only the empty artifact of the final EOL is dropped.
-static QByteArray pasteBytesForDocument(DocumentPage *page, const QString &text)
+static QByteArray pasteBytesForDocument(const QString &text)
 {
-	const unsigned encoding = static_cast<unsigned>(page->doc->info.encoding);
-	if (encoding > 3)
-		for (const auto &entry : NppEncodings::entries)
-			if (entry.page == encoding)
-			{
-				const QByteArray codec = QByteArray(entry.aliases).split(' ').first();
-				QStringEncoder encoder(codec.constData());
-				if (encoder.isValid())
-					return encoder(text);
-				break;
-			}
+	// The memory representation is UTF-8 in every document — finish_install
+	// sets SC_CP_UTF8 unconditionally and legacy bytes exist only on disk,
+	// transcoded by the save path with spelling preservation. Encoding the
+	// clipboard text into the disk codec here would write raw legacy bytes
+	// into a UTF-8 buffer, corrupting the document exactly like the CP1251
+	// blocker of this stage proved (0xff instead of the two-byte я).
 	return text.toUtf8();
 }
 
@@ -11878,7 +11873,7 @@ bool PreviewWindow::pasteToMultiSelection(DocumentPage *page)
 	page->send(SCI_BEGINUNDOACTION);
 	for (const int index : order)
 	{
-		const QByteArray bytes = pasteBytesForDocument(page, assigned[index]);
+		const QByteArray bytes = pasteBytesForDocument(assigned[index]);
 		sptr_t posStart = targets[index].start;
 		page->send(SCI_SETTARGETRANGE, targets[index].start, targets[index].end);
 		page->sends(SCI_REPLACETARGET, bytes.size(), bytes.constData());

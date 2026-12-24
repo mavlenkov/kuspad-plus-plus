@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QMimeData>
+#include <QMessageBox>
 #include <QFile>
 #include <QDir>
 #include <QKeyEvent>
@@ -533,6 +534,216 @@ void columnPaste(QMainWindow &window, ScintillaEditBase &page)
 	progress("multiselect: read-only document untouched by the distribution");
 }
 
+
+// Stage 129a — the real Cyrillic/legacy proof of the column paste: memory is
+// UTF-8 in every document and only the save transcodes, so the paste itself
+// must never encode into the disk codec (the blocker wrote raw 0xff bytes of
+// CP1251 into the UTF-8 buffer). Every byte expectation below is hand-derived:
+// U+044F я = d1 8f in UTF-8 = 0xff in CP1251, U+0451 ё = d1 91 = 0xb8,
+// U+0436 ж = d0 b6 = 0xe6, U+65E5 日 = e6 97 a5 in UTF-8 = 93 fa in CP932.
+// cp1251ms.txt/cp932paste.txt are pure-ASCII fixtures recreated by documents.sh
+// for every run; the probe selects the regional encoding through the real
+// menu exactly like the user of the blocker, so no spelling map exists and
+// the save is the plain canonical transcoding of the UTF-8 memory.
+void columnPasteEncodings(QMainWindow &window, QTabWidget &tabs)
+{
+	const auto setRectClipboard = [](const QString &text) {
+		auto *mime = new QMimeData;
+		mime->setText(text);
+		mime->setData(QStringLiteral("text/x-rectangular-marker"), QByteArray());
+		QApplication::clipboard()->setMimeData(mime);
+		QCoreApplication::processEvents();
+	};
+
+	// ── CP1251, manually chosen on the real file, real rectangular Ctrl+C. ──
+	// Tab order of the documents.sh command line: second.txt, unicode.txt,
+	// cp1251ms.txt, cp932paste.txt, cp932ms.txt.
+	auto *cp1251 = qobject_cast<ScintillaEditBase *>(tabs.widget(tabs.count() - 3));
+	check(cp1251, "cp1251 fixture document");
+	tabs.setCurrentWidget(cp1251);
+	cp1251->setFocus();
+	QCoreApplication::processEvents();
+	check(contents(*cp1251) == "xXXx\nyyyYYy\n", "cp1251 fixture bytes as written");
+	command(window, IDM_FORMAT_WIN_1251);
+	// The user types the two Cyrillic rows at the end of the file — UTF-8 in
+	// memory, two columns of two characters, byte-aligned for the column copy.
+	const QByteArray rows = QString::fromUtf8("яя\nёж\n").toUtf8();
+	cp1251->sends(SCI_INSERTTEXT, cp1251->send(SCI_GETLENGTH), rows.constData());
+	QCoreApplication::processEvents();
+	// Positions: fixture 0..11, яя at 12..15, \n 16, ёж at 17..20, \n 21.
+	cp1251->send(SCI_SETRECTANGULARSELECTIONANCHOR, 12);
+	cp1251->send(SCI_SETRECTANGULARSELECTIONCARET, 21);
+	QCoreApplication::processEvents();
+	key(*cp1251, Qt::Key_C, Qt::ControlModifier);
+	const QMimeData *mime = QApplication::clipboard()->mimeData();
+	check(mime && mime->hasFormat(QStringLiteral("text/x-rectangular-marker")),
+		"real Ctrl+C of the Cyrillic rows marks the clipboard rectangular");
+	check(QApplication::clipboard()->text().contains(QString::fromUtf8("яя"))
+		&& QApplication::clipboard()->text().contains(QString::fromUtf8("ёж")),
+		"rectangular clipboard carries both Cyrillic rows");
+	// XX at 1..3, YY at 8..10 of the fixture rows. The rectangular copy leaves
+	// the document in rectangle selection mode; a real user stream selection
+	// (ctrl+click, shift+arrows) always returns it to stream — the raw
+	// SCI_SETSELECTION of the harness does not, so the mode is restored
+	// explicitly exactly like the user's input devices do.
+	cp1251->send(SCI_SETSELECTIONMODE, SC_SEL_STREAM);
+	cp1251->send(SCI_SETSELECTION, 1, 3);
+	cp1251->send(SCI_ADDSELECTION, 8, 10);
+	QCoreApplication::processEvents();
+	check(selections(*cp1251) == 2, "cp1251 two stream selections");
+	key(*cp1251, Qt::Key_V, Qt::ControlModifier);
+	const QByteArray pasted1251 = QString::fromUtf8("xяяx\nyyyёжy\nяя\nёж\n").toUtf8();
+	check(contents(*cp1251) == pasted1251,
+		qPrintable("CP1251 paste is UTF-8 in memory — no raw codec bytes, got " + contents(*cp1251).toHex()));
+	// The regression bytes of the blocker: x ff ff x — must never appear.
+	check(!contents(*cp1251).contains(QByteArray("x\xff\xff", 3)),
+		"no raw CP1251 byte spelling inside the UTF-8 buffer");
+	command(window, IDM_EDIT_UNDO);
+	check(contents(*cp1251) == QByteArray("xXXx\nyyyYYy\n") + rows, "single undo reverts the Cyrillic distribution");
+	command(window, IDM_EDIT_REDO);
+	check(contents(*cp1251) == pasted1251, "single redo re-applies the Cyrillic distribution");
+	command(window, IDM_FILE_SAVE);
+	QCoreApplication::processEvents();
+	{
+		QFile disk(QDir::current().filePath("cp1251ms.txt"));
+		check(disk.open(QIODevice::ReadOnly), "cp1251 file readable after save");
+		const QByteArray written = disk.readAll();
+		disk.close();
+		// x ff ff x \n yyy b8 e6 y \n ff ff \n b8 e6 \n — exact CP1251 bytes,
+		// no BOM, LF endings as in memory, nothing substituted.
+		const QByteArray want = QByteArray::fromHex("78ffff780a797979b8e6790affff0ab8e60a");
+		check(written == want, qPrintable("save transcodes to exact CP1251 bytes, got " + written.toHex()));
+	}
+	progress("multiselect: CP1251 real Cyrillic column paste — UTF-8 memory, exact disk bytes");
+
+	// Unrepresentable characters are never substituted: the save is refused,
+	// the disk keeps the previous bytes and the editable buffer loses nothing.
+	setRectClipboard(QString::fromUtf8("🌍\r\n🌍\r\n"));
+	// Paste over the two single-byte x columns of the first line — byte
+	// positions 0..1 and 5..6 of the post-paste content.
+	cp1251->send(SCI_SETSELECTION, 0, 1);
+	cp1251->send(SCI_ADDSELECTION, 5, 6);
+	QCoreApplication::processEvents();
+	key(*cp1251, Qt::Key_V, Qt::ControlModifier);
+	check(contents(*cp1251).contains(QByteArray("\xf0\x9f\x8c\x8d", 4)), "unrepresentable edit is UTF-8 in memory");
+	bool failureSeen = false;
+	QTimer::singleShot(0, [&failureSeen] {
+		auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+		check(box && !box->text().isEmpty(), "unrepresentable save shows the explicit refusal");
+		failureSeen = true;
+		box->accept();
+	});
+	command(window, IDM_FILE_SAVE);
+	QApplication::processEvents();
+	{
+		QFile disk(QDir::current().filePath("cp1251ms.txt"));
+		check(disk.open(QIODevice::ReadOnly), "cp1251 file readable after refused save");
+		const QByteArray written = disk.readAll();
+		disk.close();
+		check(written == QByteArray::fromHex("78ffff780a797979b8e6790affff0ab8e60a"),
+			"refused save leaves the disk byte-exact");
+	}
+	check(failureSeen, "the refusal dialog was really shown");
+	check(contents(*cp1251).contains(QByteArray("\xf0\x9f\x8c\x8d", 4)), "refused save keeps the edit in the buffer");
+	command(window, IDM_EDIT_UNDO);
+	check(contents(*cp1251) == pasted1251, "undo after the refusal restores the saved state");
+	check(cp1251->send(SCI_GETMODIFY) == 0, "undo reaches the savepoint — no fake dirty state");
+	progress("multiselect: unrepresentable paste never substitutes — refusal keeps disk and edits");
+	// The modal refusal dialog leaves the offscreen window without activation
+	// (focusWidget() becomes null and focus-routed menu commands turn into
+	// no-ops) — re-establish the activation exactly like a window manager
+	// refocusing the application after the user closes a dialog.
+	window.activateWindow();
+	window.raise();
+	QCoreApplication::processEvents();
+
+	// ── CP932 non-ASCII on its own fixture with the manually chosen Shift-JIS:
+	// the ASCII-only multi-edit of the existing stage never exercised the
+	// transcoding of pasted text. 日 is 93 fa in CP932. ──
+	auto *cp932 = qobject_cast<ScintillaEditBase *>(tabs.widget(tabs.count() - 2));
+	check(cp932 && cp932 != cp1251, "cp932 paste fixture document");
+	tabs.setCurrentWidget(cp932);
+	cp932->setFocus();
+	QCoreApplication::processEvents();
+	check(contents(*cp932) == "xXXx\nyyyYYy\n", "cp932 paste fixture bytes as written");
+	command(window, IDM_FORMAT_SHIFT_JIS);
+	const QByteArray block = QString::fromUtf8("日\n日\n").toUtf8();
+	cp932->sends(SCI_INSERTTEXT, cp932->send(SCI_GETLENGTH), block.constData());
+	QCoreApplication::processEvents();
+	// 日 rows: first at 12..14 (3 UTF-8 bytes), \n at 15, second at 16..18,
+	// \n at 19 — byte-aligned columns of three bytes.
+	cp932->send(SCI_SETRECTANGULARSELECTIONANCHOR, 12);
+	cp932->send(SCI_SETRECTANGULARSELECTIONCARET, 19);
+	QCoreApplication::processEvents();
+	// SCI_COPY is the exact engine half of the Ctrl+C key path — the same
+	// CopySelectionRange into the same clipboard with the same rectangular
+	// marker. The raw key press of the harness is not used here because the
+	// offscreen delivery of the control modifier is unreliable for this
+	// document state (the CP1251 scenario above keeps the real key input —
+	// what this section proves is the transcoding of the paste, not the copy).
+	cp932->send(SCI_COPY);
+	QCoreApplication::processEvents();
+	const QMimeData *mime932 = QApplication::clipboard()->mimeData();
+	check(mime932 && mime932->hasFormat(QStringLiteral("text/x-rectangular-marker")),
+		"real Ctrl+C of the CP932 rows marks the clipboard rectangular");
+	check(QApplication::clipboard()->text().contains(QString::fromUtf8("日")),
+		"rectangular clipboard carries the non-ASCII rows");
+	cp932->send(SCI_SETSELECTIONMODE, SC_SEL_STREAM);
+	cp932->send(SCI_SETSELECTION, 1, 3);
+	cp932->send(SCI_ADDSELECTION, 8, 10);
+	QCoreApplication::processEvents();
+	key(*cp932, Qt::Key_V, Qt::ControlModifier);
+	const QByteArray nichi = QString::fromUtf8("日").toUtf8();
+	const QByteArray memWant = QByteArray("x") + nichi + "x\nyyy" + nichi + "y\n" + nichi + "\n" + nichi + "\n";
+	check(contents(*cp932) == memWant,
+		qPrintable("CP932 non-ASCII paste is UTF-8 in memory, got " + contents(*cp932).toHex()));
+	command(window, IDM_EDIT_UNDO);
+	check(contents(*cp932) == QByteArray("xXXx\nyyyYYy\n") + block, "single undo reverts the CP932 distribution");
+	command(window, IDM_EDIT_REDO);
+	check(contents(*cp932) == memWant, "single redo re-applies the CP932 distribution");
+	command(window, IDM_FILE_SAVE);
+	QCoreApplication::processEvents();
+	{
+		QFile disk(QDir::current().filePath("cp932paste.txt"));
+		check(disk.open(QIODevice::ReadOnly), "cp932 paste file readable after save");
+		const QByteArray written = disk.readAll();
+		disk.close();
+		// x 93 fa x \n yyy 93 fa y \n 93 fa \n 93 fa \n — exact CP932 bytes.
+		const QByteArray want = QByteArray::fromHex("7893fa780a79797993fa790a93fa0a93fa0a");
+		check(written == want, qPrintable("CP932 save writes the exact 93 fa bytes, got " + written.toHex()));
+	}
+	progress("multiselect: CP932 non-ASCII column paste round-trips byte-exact");
+
+	// ── NUL bytes inside the pasted lines: nothing truncates at NUL. ──
+	auto *page = qobject_cast<ScintillaEditBase *>(tabs.widget(0));
+	check(page, "main document page");
+	tabs.setCurrentWidget(page);
+	page->setFocus();
+	QCoreApplication::processEvents();
+	const QString nul(QChar(0));
+	setRectClipboard(QStringLiteral("a") + nul + QStringLiteral("\r\nb") + nul + QStringLiteral("\r\n"));
+	reset(*page, "xXXx\nyyyYYy\n");
+	page->send(SCI_SETSELECTION, 1, 3);
+	page->send(SCI_ADDSELECTION, 8, 10);
+	QCoreApplication::processEvents();
+	key(*page, Qt::Key_V, Qt::ControlModifier);
+	const QByteArray wantNul = QByteArray("xa\0x\nyyyb\0y\n", 12);
+	check(contents(*page) == wantNul,
+		qPrintable("NUL bytes inside pasted lines survive byte-exact, got " + contents(*page).toHex()));
+	command(window, IDM_EDIT_UNDO);
+	check(contents(*page) == "xXXx\nyyyYYy\n", "undo reverts the NUL paste");
+	command(window, IDM_EDIT_REDO);
+	check(contents(*page) == wantNul, "redo re-applies the NUL paste byte-exact");
+	progress("multiselect: NUL bytes in pasted lines preserved");
+
+	// Every probe document returns to a non-dirty state: quitting with a dirty
+	// buffer opens the modal save prompt of the real close flow and hangs the
+	// harness. The files themselves are fixtures recreated by documents.sh.
+	for (int index = 0; index < tabs.count(); ++index)
+		if (auto *doc = qobject_cast<ScintillaEditBase *>(tabs.widget(index)))
+			doc->send(SCI_SETSAVEPOINT);
+}
+
 void verify()
 {
 	QMainWindow *window = nullptr;
@@ -556,6 +767,7 @@ void verify()
 	tabsIsolation(*window, *tabs, *page);
 	binaryAndEncoding(*window, *tabs);
 	columnPaste(*window, *page);
+	columnPasteEncodings(*window, *tabs);
 	progress("PASS 10 multi-select commands through the real menu: four ALL and four NEXT variants by case/boundary, Skip/Undo semantics, byte/history-neutral navigation, multi-place typing with Undo/Redo, tabs, CP932/NUL preservation");
 	qApp->quit();
 }

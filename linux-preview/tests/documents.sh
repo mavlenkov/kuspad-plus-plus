@@ -1333,7 +1333,13 @@ fi
 if [[ $probe == multiselect ]]; then
     printf '\x09\xee\xef\x09\xfa\x40\x0d\x0a' > cp932ms.txt
     for run in "${NPP_UI_LANGUAGE:-russian}" english; do
-        timeout 60s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/kuspad-plus-plus" -nosession second.txt unicode.txt cp932ms.txt
+        # cp1251ms.txt is re-created inside the loop: the probe saves it, so a
+        # shared fixture would leak the mutations of the russian run into the
+        # english one. Pure ASCII content — the probe selects Windows-1251
+        # manually through the real menu, exactly like the user of the blocker.
+        printf 'xXXx\nyyyYYy\n' > cp1251ms.txt
+        printf 'xXXx\nyyyYYy\n' > cp932paste.txt
+        timeout 60s "${probe_env[@]}" NPP_UI_LANGUAGE="$run" "$preview/work/kuspad-plus-plus" -nosession second.txt unicode.txt cp1251ms.txt cp932paste.txt cp932ms.txt
     done
     exit 0
 fi
