@@ -529,5 +529,36 @@
 		"document.example-copy",
 		"run.button-run",
 		"run.command-gone-title"
+	],
+	"corsican": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"friulian": [
+		"about.link-discussions",
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"ligurian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"sardinian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"venetian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
 	]
 }
