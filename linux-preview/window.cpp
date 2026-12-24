@@ -2057,6 +2057,7 @@ private:
 	int incrementalFocusCommand(QObject *target, const QKeySequence &stroke);
 	void editCopyCut(bool cut);
 	void editPaste();
+	bool pasteToMultiSelection(DocumentPage *page);
 	void installAcceleratorOrderFilter();
 	int _armedConflictStroke = 0;
 	int _armedFocusCommand = 0;
@@ -11760,6 +11761,135 @@ void PreviewWindow::editCopyCut(bool cut)
 	// other control as well — and does nothing in buttons, labels and lists.
 }
 
+// pasteToMultiSelection of ScintillaEditView.cpp:4907 — the ordinary Paste
+// into several stream selections distributes the lines of a rectangular
+// clipboard copy across the selections by index. The distribution rules of
+// the original: enough selections means one line per selection, extras left
+// completely untouched; fewer selections means equal groups joined with the
+// document EOL. Where the original integer division loses the indivisible
+// tail, the port applies its temporary safe rule — every remaining line lands
+// in the LAST group (5 lines over 2 selections paste as 2+3) — until the
+// owner decides the edge case; and a real last line without a trailing EOL
+// is never lost, only the empty artifact of the final EOL is dropped.
+static QByteArray pasteBytesForDocument(DocumentPage *page, const QString &text)
+{
+	const unsigned encoding = static_cast<unsigned>(page->doc->info.encoding);
+	if (encoding > 3)
+		for (const auto &entry : NppEncodings::entries)
+			if (entry.page == encoding)
+			{
+				const QByteArray codec = QByteArray(entry.aliases).split(' ').first();
+				QStringEncoder encoder(codec.constData());
+				if (encoder.isValid())
+					return encoder(text);
+				break;
+			}
+	return text.toUtf8();
+}
+
+bool PreviewWindow::pasteToMultiSelection(DocumentPage *page)
+{
+	const sptr_t nbSelections = page->send(SCI_GETSELECTIONS);
+	if (nbSelections <= 1)
+		return false;
+	// MSDEVColumnSelect of the original: the Linux clipboard of the Qt engine
+	// marks rectangular copies with this mime type (ScintillaQt.cpp).
+	const QMimeData *mime = QApplication::clipboard()->mimeData();
+	if (!mime || !mime->hasFormat(QStringLiteral("text/x-rectangular-marker")))
+		return false;
+	const QString clipboardStr = QApplication::clipboard()->text();
+	if (clipboardStr.isEmpty())
+		return false;
+	QString docEol;
+	switch (page->send(SCI_GETEOLMODE))
+	{
+		case SC_EOL_CRLF: docEol = QStringLiteral("\r\n"); break;
+		case SC_EOL_CR: docEol = QStringLiteral("\r"); break;
+		default: docEol = QStringLiteral("\n"); break;
+	}
+	// The EOL detection order of the original: CRLF first, then LF, then CR,
+	// and the document EOL when the copy carries no line breaks at all.
+	QString eol;
+	if (clipboardStr.contains(QStringLiteral("\r\n")))
+		eol = QStringLiteral("\r\n");
+	else if (clipboardStr.contains(QLatin1Char('\n')))
+		eol = QStringLiteral("\n");
+	else if (clipboardStr.contains(QLatin1Char('\r')))
+		eol = QStringLiteral("\r");
+	else
+		eol = docEol;
+	QStringList lines = clipboardStr.split(eol, Qt::KeepEmptyParts);
+	if (!lines.isEmpty() && lines.last().isEmpty())
+		lines.removeLast(); // the artifact of the final EOL — never a real last line
+	const int nbStr = int(lines.size());
+	if (!nbStr)
+		return false;
+	// The content assignment of the original is by selection index — line i of
+	// the clipboard goes to selection i. The application order is the reverse:
+	// positions are snapshot first and the replacements run descending, so no
+	// edit can invalidate the positions of a selection not yet processed —
+	// immune to any engine position-adjustment quirk around CRLF insertions.
+	struct Target
+	{
+		sptr_t start = 0, end = 0;
+		QString text;
+	};
+	QVector<Target> targets;
+	targets.resize(int(nbSelections));
+	for (sptr_t i = 0; i < nbSelections; ++i)
+	{
+		targets[int(i)].start = page->send(SCI_GETSELECTIONNSTART, i);
+		targets[int(i)].end = page->send(SCI_GETSELECTIONNEND, i);
+	}
+	QStringList assigned;
+	assigned.resize(int(nbSelections));
+	if (nbSelections >= nbStr)
+	{
+		// One line per selection; the selections beyond the count keep both
+		// their content and their selection exactly like the original.
+		for (int i = 0; i < nbStr; ++i)
+			assigned[i] = lines[i];
+	}
+	else
+	{
+		const int per = nbStr / int(nbSelections);
+		const int remainder = nbStr % int(nbSelections);
+		int j = 0;
+		for (int i = 0; i < int(nbSelections); ++i)
+		{
+			// Temporary safe rule of the port: the indivisible remainder joins
+			// the LAST group instead of being lost like the original's tail.
+			const int take = per + (i == int(nbSelections) - 1 ? remainder : 0);
+			QString group;
+			for (int k = 0; k < take && j < nbStr; ++k, ++j)
+			{
+				if (k)
+					group += docEol;
+				group += lines[j];
+			}
+			assigned[i] = group;
+		}
+	}
+	const int used = nbSelections >= nbStr ? nbStr : int(nbSelections);
+	QVector<int> order;
+	for (int i = 0; i < used; ++i)
+		order.append(i);
+	std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return targets[a].start > targets[b].start; });
+	page->send(SCI_BEGINUNDOACTION);
+	for (const int index : order)
+	{
+		const QByteArray bytes = pasteBytesForDocument(page, assigned[index]);
+		sptr_t posStart = targets[index].start;
+		page->send(SCI_SETTARGETRANGE, targets[index].start, targets[index].end);
+		page->sends(SCI_REPLACETARGET, bytes.size(), bytes.constData());
+		posStart += bytes.size();
+		page->send(SCI_SETSELECTIONNSTART, index, posStart);
+		page->send(SCI_SETSELECTIONNEND, index, posStart);
+	}
+	page->send(SCI_ENDUNDOACTION);
+	return true;
+}
+
 // IDM_EDIT_PASTE of NppCommands.cpp:639: the focus decides exactly like
 // Copy/Cut. In the editing surface the document pastes (multi-selection and
 // all); in a real text control — the incremental search field being the
@@ -11772,6 +11902,13 @@ void PreviewWindow::editPaste()
 	if (auto *editor = currentDocument())
 		if (focus == editor)
 		{
+			// IDM_EDIT_PASTE of NppCommands.cpp:642: several stream selections
+			// in a writable document try the distribution first; a non-column
+			// clipboard or a rectangular target falls through to SCI_PASTE.
+			if (editor->send(SCI_GETSELECTIONS) > 1 && !editor->send(SCI_GETREADONLY)
+				&& editor->send(SCI_GETSELECTIONMODE) == SC_SEL_STREAM
+				&& pasteToMultiSelection(editor))
+				return;
 			performEditCommand(SCI_PASTE);
 			return;
 		}

@@ -3,6 +3,8 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QClipboard>
+#include <QMimeData>
 #include <QFile>
 #include <QDir>
 #include <QKeyEvent>
@@ -357,6 +359,180 @@ void binaryAndEncoding(QMainWindow &window, QTabWidget &tabs)
 	progress("multiselect: legacy encoding spellings and NUL tail survive the edit and save");
 }
 
+// pasteToMultiSelection of ScintillaEditView.cpp:4907 — regression coverage of
+// stage 129. A REAL rectangular copy through real key input seeds the clipboard
+// (text/x-rectangular-marker), then ordinary paste distributes the lines across
+// stream selections by index: enough holes one-per-line with extras untouched,
+// fewer holes equal groups with the document EOL and the indivisible remainder
+// in the LAST group (the temporary safe rule of the port), no trailing-EOL last
+// line lost, empty lines and Unicode preserved — one undo action for all of it.
+void columnPaste(QMainWindow &window, ScintillaEditBase &page)
+{
+	const auto clipboardIsRectangular = [](const char *what) {
+		const QMimeData *mime = QApplication::clipboard()->mimeData();
+		check(mime && mime->hasFormat(QStringLiteral("text/x-rectangular-marker")), what);
+	};
+	const auto setRectClipboard = [](const QString &text) {
+		auto *mime = new QMimeData;
+		mime->setText(text);
+		mime->setData(QStringLiteral("text/x-rectangular-marker"), QByteArray());
+		QApplication::clipboard()->setMimeData(mime);
+		QCoreApplication::processEvents();
+	};
+	const auto twoSelections = [&](qint64 s1, qint64 e1, qint64 s2, qint64 e2) {
+		page.send(SCI_SETSELECTION, s1, e1);
+		page.send(SCI_ADDSELECTION, s2, e2);
+		QCoreApplication::processEvents();
+		check(selections(page) == 2, "two stream selections established");
+	};
+
+	// Real rectangular copy of aa/bb through real Ctrl+C key input: CRLF source
+	// exactly like the reproduction — the engine clipboard carries the marker.
+	reset(page, "aa\r\nbb\r\n");
+	page.send(SCI_SETEOLMODE, SC_EOL_CRLF);
+	page.send(SCI_SETRECTANGULARSELECTIONANCHOR, 0);
+	page.send(SCI_SETRECTANGULARSELECTIONCARET, 6); // line 1 column 2
+	QCoreApplication::processEvents();
+	key(page, Qt::Key_C, Qt::ControlModifier);
+	clipboardIsRectangular("real column copy marks the clipboard rectangular");
+	check(QApplication::clipboard()->text() == QStringLiteral("aa\r\nbb\r\n"),
+		qPrintable("real column copy text is aa CRLF bb CRLF, got '" + QApplication::clipboard()->text() + "'"));
+
+	// The exact reproduction: XX and YY in non-adjacent lines, real Ctrl+V.
+	reset(page, "xXXx\nzzz\nyyyYYy\n");
+	twoSelections(1, 3, 12, 14);
+	key(page, Qt::Key_V, Qt::ControlModifier);
+	check(contents(page) == "xaax\nzzz\nyyybby\n", qPrintable("Ctrl+V distributes aa/bb by selection index, got " + contents(page)));
+	check(page.send(SCI_GETSELECTIONS) == 2, "both selections survive the distribution");
+	// One undo action for the whole distribution, one redo restores it.
+	command(window, IDM_EDIT_UNDO);
+	check(contents(page) == "xXXx\nzzz\nyyyYYy\n", "single undo reverts the entire distribution byte-exact");
+	command(window, IDM_EDIT_REDO);
+	check(contents(page) == "xaax\nzzz\nyyybby\n", "single redo re-applies the entire distribution");
+	progress("multiselect: column paste distributes by index — real Ctrl+V, single undo/redo");
+
+	// The same through the bare menu action: identical outcome.
+	reset(page, "xXXx\nzzz\nyyyYYy\n");
+	twoSelections(1, 3, 12, 14);
+	command(window, IDM_EDIT_PASTE);
+	check(contents(page) == "xaax\nzzz\nyyybby\n", "menu Paste distributes exactly like the key input");
+	progress("multiselect: menu Paste takes the same distribution path");
+
+	// More selections than lines: the extra selection keeps both content and
+	// selection — it is NOT deleted or collapsed.
+	reset(page, "xXXx\nzzz\nyyyYYy\nttTTtt\n");
+	page.send(SCI_SETSELECTION, 1, 3);
+	page.send(SCI_ADDSELECTION, 12, 14);
+	page.send(SCI_ADDSELECTION, 20, 22); // TT of the fourth line
+	QCoreApplication::processEvents();
+	check(selections(page) == 3, "three selections established");
+	key(page, Qt::Key_V, Qt::ControlModifier);
+	check(contents(page) == "xaax\nzzz\nyyybby\nttTTtt\n", qPrintable("extra selection content untouched, got " + contents(page)));
+	check(selections(page) == 3, "the extra selection itself is not deleted");
+	check(page.send(SCI_GETSELECTIONNSTART, 2) == 20 && page.send(SCI_GETSELECTIONNEND, 2) == 22,
+		"the extra selection keeps its exact range");
+	progress("multiselect: more selections than lines — extras fully preserved");
+
+	// Five lines over two selections: the indivisible remainder joins the LAST
+	// group — 2+3 of the temporary safe rule, groups joined with the document EOL.
+	reset(page, "a1\r\na2\r\na3\r\na4\r\na5\r\n");
+	page.send(SCI_SETEOLMODE, SC_EOL_CRLF);
+	page.send(SCI_SETRECTANGULARSELECTIONANCHOR, 0);
+	page.send(SCI_SETRECTANGULARSELECTIONCARET, 4 * 4 + 2); // line 4 column 2
+	QCoreApplication::processEvents();
+	key(page, Qt::Key_C, Qt::ControlModifier);
+	clipboardIsRectangular("five-line column copy marked");
+	reset(page, "xXXx\nyyyYYy\n");
+	twoSelections(1, 3, 8, 10);
+	key(page, Qt::Key_V, Qt::ControlModifier);
+	check(contents(page) == "xa1\na2x\nyyya3\na4\na5y\n",
+		qPrintable("5 lines over 2 selections group as 2+3 with LF joins, got " + contents(page)));
+	progress("multiselect: indivisible remainder lands in the last group (2+3)");
+
+	// The same grouping in a CRLF document joins with CRLF.
+	reset(page, "xXXx\r\nyyyYYy\r\n");
+	page.send(SCI_SETEOLMODE, SC_EOL_CRLF);
+	twoSelections(1, 3, 9, 11);
+	key(page, Qt::Key_V, Qt::ControlModifier);
+	check(contents(page) == "xa1\r\na2x\r\nyyya3\r\na4\r\na5y\r\n",
+		qPrintable("CRLF document groups join with CRLF, got " + contents(page)));
+	progress("multiselect: document EOL honored in grouped distribution");
+
+	// Unicode lines survive byte-exact; an empty middle line is preserved.
+	setRectClipboard(QStringLiteral("αβ\r\n\r\nγδ\r\n"));
+	reset(page, "xXXx\nyyyYYy\n");
+	twoSelections(1, 3, 8, 10);
+	key(page, Qt::Key_V, Qt::ControlModifier);
+	const QByteArray unicodeExpected = QByteArray("x") + QStringLiteral("αβ").toUtf8() + "x\nyyy\n" + QStringLiteral("γδ").toUtf8() + "y\n";
+	check(contents(page) == unicodeExpected, qPrintable("unicode and empty lines preserved, got " + contents(page)));
+	progress("multiselect: unicode lines and the empty middle line preserved");
+
+	// No trailing EOL in the clipboard: the real last line is never lost.
+	setRectClipboard(QStringLiteral("aa\r\nbb"));
+	reset(page, "xXXx\nyyyYYy\n");
+	twoSelections(1, 3, 8, 10);
+	key(page, Qt::Key_V, Qt::ControlModifier);
+	check(contents(page) == "xaax\nyyybby\n",
+		qPrintable("last line without trailing EOL survives, got " + contents(page)));
+	progress("multiselect: no final EOL — the real last line is preserved");
+
+	// Negative control: the same text WITHOUT the rectangular marker takes the
+	// ordinary engine paste path — no distribution by lines, exactly as before.
+	{
+		auto *mime = new QMimeData;
+		mime->setText(QStringLiteral("aa\r\nbb\r\n"));
+		QApplication::clipboard()->setMimeData(mime);
+		QCoreApplication::processEvents();
+	}
+	reset(page, "xXXx\nyyyYYy\n");
+	twoSelections(1, 3, 8, 10);
+	key(page, Qt::Key_V, Qt::ControlModifier);
+	check(contents(page) != "xaax\nyyybby\n", "unmarked clipboard never distributes by line");
+	check(contents(page).contains("aa"), "unmarked paste still inserts the clipboard text");
+	progress("multiselect: negative control — unmarked clipboard keeps the ordinary paste");
+
+	// Selections created in reverse document order: the distribution follows
+	// the selection INDEX order of the original, never the document positions.
+	// The expectation is derived from the live indexes so the check survives
+	// any engine reordering of the selection list.
+	setRectClipboard(QStringLiteral("aa\r\nbb\r\n"));
+	reset(page, "xXXx\nyyyYYy\n");
+	page.send(SCI_SETSELECTION, 8, 10); // YY first — the later line
+	page.send(SCI_ADDSELECTION, 1, 3);  // XX second — the earlier line
+	QCoreApplication::processEvents();
+	check(selections(page) == 2, "reverse-order selections established");
+	const qint64 indexZeroStart = page.send(SCI_GETSELECTIONNSTART, 0);
+	key(page, Qt::Key_V, Qt::ControlModifier);
+	{
+		const QByteArray wanted = indexZeroStart == 1 ? "xaax\nyyybby\n" : "xbbx\nyyyaay\n";
+		check(contents(page) == wanted,
+			qPrintable("distribution follows selection indexes, not document order, got " + contents(page)));
+	}
+	progress("multiselect: reverse creation order follows indexes");
+
+	// Backward carets (anchor after caret) distribute exactly like forward ones.
+	setRectClipboard(QStringLiteral("aa\r\nbb\r\n"));
+	reset(page, "xXXx\nyyyYYy\n");
+	page.send(SCI_SETSELECTION, 1, 3);
+	page.send(SCI_ADDSELECTION, 10, 8); // backward YY: caret before anchor
+	QCoreApplication::processEvents();
+	key(page, Qt::Key_V, Qt::ControlModifier);
+	check(contents(page) == "xaax\nyyybby\n",
+		qPrintable("backward carets distribute like forward ones, got " + contents(page)));
+	progress("multiselect: backward carets distribute identically");
+
+	// Read-only protection: the distribution never writes a read-only document.
+	setRectClipboard(QStringLiteral("aa\r\nbb\r\n"));
+	reset(page, "xXXx\nyyyYYy\n");
+	twoSelections(1, 3, 8, 10);
+	page.send(SCI_SETREADONLY, 1);
+	const QByteArray frozen = contents(page);
+	key(page, Qt::Key_V, Qt::ControlModifier);
+	check(contents(page) == frozen, "read-only document byte-exact after paste attempt");
+	page.send(SCI_SETREADONLY, 0);
+	progress("multiselect: read-only document untouched by the distribution");
+}
+
 void verify()
 {
 	QMainWindow *window = nullptr;
@@ -379,6 +555,7 @@ void verify()
 	realEditing(*window, *page);
 	tabsIsolation(*window, *tabs, *page);
 	binaryAndEncoding(*window, *tabs);
+	columnPaste(*window, *page);
 	progress("PASS 10 multi-select commands through the real menu: four ALL and four NEXT variants by case/boundary, Skip/Undo semantics, byte/history-neutral navigation, multi-place typing with Undo/Redo, tabs, CP932/NUL preservation");
 	qApp->quit();
 }
