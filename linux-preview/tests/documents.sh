@@ -817,27 +817,87 @@ if [[ $probe == data-safety ]]; then
     exit 0
 fi
 if [[ $probe == session-recovery-display ]]; then
-    # Stage-119b reproduction fixture: the automatic session lives under a
-    # profile path with Latin, Arabic, digit and Hebrew segments. Both session
-    # generations are damaged, so the startup restore shows the real
-    # recovery-failed dialog with the mixed-direction path substituted into
-    # the message. Reseeded before every launch: a defect that writes the
-    # damage away must fail visibly, not feed the next run.
+    # Stage-119b/119c reproduction fixtures: sessions live under profile paths
+    # with Latin, Arabic, digit, Hebrew and angle-bracket segments. Reseeded
+    # before every launch: a defect that writes the damage away must fail
+    # visibly, not feed the next run.
     mixed="$case_dir/Test ملفات 21 שלום"
     cfg="$mixed/xdg_config_home"
     sess="$cfg/kuspad-plus-plus/session"
+    marks='Test|xdg_config_home|kuspad-plus-plus|session'
+    run_display() { # language stage [args...]
+        local language="$1" stage="$2"
+        shift 2
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" NPP_UI_LANGUAGE="$language" \
+            NPP_SRD_STAGE="$stage" NPP_SRD_ROOT="$sess" NPP_SRD_SESSDIR="$sess" NPP_SRD_MARKS="$marks" \
+            "$preview/work/kuspad-plus-plus" "$@"
+    }
+    # The recovery-failed error: both automatic generations damaged.
     for language in arabic hebrew russian; do
         rm -rf "$sess"
         mkdir -p "$sess"
         printf '<truncated' > "$sess/session.xml"
         printf 'broken backup' > "$sess/session.xml.bak"
-        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" NPP_UI_LANGUAGE="$language" \
-            NPP_SRD_STAGE="$language" NPP_SRD_ROOT="$sess" NPP_SRD_SESSDIR="$sess" \
-            "$preview/work/kuspad-plus-plus"
+        run_display "$language" "$language"
         # The clean shutdown after the dialog must not write the damaged
         # generations away either: both stay byte-exact on disk.
         printf '<truncated' | cmp -s - "$sess/session.xml"
         printf 'broken backup' | cmp -s - "$sess/session.xml.bak"
+    done
+    # The resume-failed error: the previous generation is a valid manifest and
+    # the current name is a directory, so accepting the recovery archives the
+    # evidence and then fails the atomic write over the directory.
+    manifest='<NotepadPlus><Session linuxSnapshotVersion="2" activeView="0"><mainView activeIndex="0"></mainView><subView activeIndex="0"></subView></Session></NotepadPlus>'
+    for language in arabic russian; do
+        rm -rf "$sess" "$sess"/../recovery-* 2>/dev/null
+        rm -rf "$sess"
+        mkdir -p "$sess"
+        printf 'corrupt current generation' > "$sess/session.xml"
+        printf '%s' "$manifest" > "$sess/session.xml.bak"
+        # A self-bind mount reads as a perfectly ordinary file, so the recovery
+        # decision and the evidence archive both succeed — but renameat() cannot
+        # replace a mountpoint, so the final atomic write of the resumed session
+        # fails with the archive already preserved: the exact resume-failed case.
+        cat > "$case_dir/resume-launcher.sh" <<LAUNCH
+#!/bin/bash
+mount --bind "$sess/session.xml" "$sess/session.xml" || exit 99
+exec "$preview/work/kuspad-plus-plus"
+LAUNCH
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" NPP_UI_LANGUAGE="$language" \
+            NPP_SRD_STAGE="resume-$language" NPP_SRD_ROOT="$sess" NPP_SRD_SESSDIR="$sess" NPP_SRD_MARKS="$marks" \
+            unshare -rm bash "$case_dir/resume-launcher.sh"
+        printf 'corrupt current generation' | cmp -s - "$sess/session.xml"
+        printf '%s' "$manifest" | cmp -s - "$sess/session.xml.bak"
+        ls -d "$sess"/recovery-* >/dev/null
+    done
+    # The inaccessible-files question of a manually-saved session: the session
+    # file itself lives in a directory whose name carries RTL segments and
+    # angle brackets, and references one absent document.
+    manual_dir="$case_dir/Test ملفات <b> שלום"
+    manual="$manual_dir/сеанс-<1>.mysession"
+    manual_marks='Test|xdg_config_home|kuspad-plus-plus|session'
+    mkdir -p "$manual_dir" "$cfg/kuspad-plus-plus"
+    cat > "$cfg/kuspad-plus-plus/kuspad-plus-plus.ini" <<'SEXTINI'
+[GUI]
+sessionExt=mysession
+[Backup]
+KeepSessionAbsentFileEntries=true
+SEXTINI
+    python3 - "$manual" "$case_dir" <<'SESXML'
+import sys
+manual, case = sys.argv[1], sys.argv[2]
+xml = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+    '<NotepadPlus><Session activeView="0"><mainView activeIndex="0">'
+    f'<File filename="{case}/отсутствует.txt" />'
+    '</mainView><subView activeIndex="-1"></subView></Session></NotepadPlus>\n')
+open(manual, 'w', encoding='utf-8').write(xml)
+SESXML
+    cp "$manual" "$case_dir/manual-expected.mysession"
+    for language in arabic russian; do
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$cfg" NPP_UI_LANGUAGE="$language" \
+            NPP_SRD_STAGE="manual-$language" NPP_SRD_ROOT="$manual" NPP_SRD_SESSDIR="$sess" NPP_SRD_MARKS='Test|mysession' \
+            "$preview/work/kuspad-plus-plus" -nosession "$manual"
+        cmp -s "$case_dir/manual-expected.mysession" "$manual"
     done
     exit 0
 fi

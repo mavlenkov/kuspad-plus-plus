@@ -3122,7 +3122,7 @@ void PreviewWindow::confirmRecoveredSession(const QString &diagnostic)
 			statusBar()->showMessage(NppUiLanguage::port("session.archive-location").arg(NppUiLanguage::isolatedInsertion(archivePath)));
 		});
 	else
-		showFileError(NppUiLanguage::port("session.resume-failed"), error, archivePath);
+		showFileError(NppUiLanguage::port("session.resume-failed"), error, NppUiLanguage::isolatedInsertion(archivePath));
 }
 
 enum class SessionFileAction { Open, Placeholder, Skip };
@@ -3147,7 +3147,7 @@ SessionFileAction sessionFileAction(QWidget *owner, const QString &path, std::op
 		const auto key = manualSession.isEmpty() ? "FileInaccessibleDefaultSessionXml" : "FileInaccessibleUserSession";
 		auto message = NppUiLanguage::message(key, "message");
 		if (!manualSession.isEmpty())
-			message.replace("$STR_REPLACE$", QFileInfo(manualSession).absoluteFilePath());
+			message.replace("$STR_REPLACE$", NppUiLanguage::isolatedInsertion(QFileInfo(manualSession).absoluteFilePath()));
 		QMessageBox dialog(QMessageBox::NoIcon, NppUiLanguage::message(key, "title"), message,
 			QMessageBox::Yes | QMessageBox::No, owner);
 		dialog.setObjectName("sessionAbsentFilesQuestion");
