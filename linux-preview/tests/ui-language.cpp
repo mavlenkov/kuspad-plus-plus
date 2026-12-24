@@ -76,6 +76,14 @@ constexpr Labels cases[] = {
 	{"hongKongCantonese", "檔案(&F)", "取代", "喺 Projects 度搵", "數量(&T)", "數量： 2 個符合結果。", "關於 Кусьпад++", "系統語言"},
 	{"japanese", "ファイル(&F)", "置換", "プロジェクト内検索", "数える(&T)", "数える：2 件の一致", "Кусьпад++ について", "システムの言語"},
 	{"korean", "파일(&F)", "바꾸기", "프로젝트에서 찾기", "일치하는 개수(&t)", "찾아 세기: 2곳이 일치합니다.", "Кусьпад++ 정보", "시스템 언어"},
+	{"danish", "&Filer", "Erstat", "Søg i projekter", "Tæl", "2 forekomster", "Om Кусьпад++", "Systemets sprog"},
+	{"swedish", "&Arkiv", "Ersätt", "Sök i projekt", "Anta&l sökträffar", "Antal sökträffar: 2 matchningar", "Om Кусьпад++", "Systemets språk"},
+	{"norwegian", "&Fil", "Erstatt", "Finn i prosjekter", "Antall", "Antall: 2 treff", "Om Кусьпад++", "Systemets språk"},
+	{"nynorsk", "&Fil", "Bytt ut med", "Find in Projects", "Ordtelling", "Count: 2 matches", "Om Кусьпад++", "Språket til systemet"},
+	{"finnish", "&Tiedosto", "Korvaa", "Etsi projekteista", "La&ske", "Määrä: 2 osumaa", "Tietoja — Кусьпад++", "Järjestelmän kieli"},
+	{"dutch", "&Bestand", "Vervangen", "Zoeken in projecten", "Gevonden woorden &tellen", "Tellen: 2 overeenkomsten", "Over Кусьпад++", "Systeemtaal"},
+	{"afrikaans", "&Leêr", "Vervang", "Find in Projects", "Tel", "Count: 2 matches", "Oor Кусьпад++", "Stelseltaal"},
+	{"luxembourgish", "&Datei", "Remplacéieren", "Find in Projects", "&Zielen", "Count: 2 matches", "Iwwer Кусьпад++", "Systemsprooch"},
 	{"welsh", "&Ffeil", "Newid", "Find in Projects", "Cyfrif", "Count: 2 matches", "About Кусьпад++", "System language"},
 	{"arabic", "&ملف", "استبدال", "Find in Projects", "مجمو&ع", "المجموع: 2 تطابق.", "About Кусьпад++", "System language"}
 };
@@ -115,6 +123,14 @@ constexpr PreferenceLabels preferenceCases[] = {
 	{"hongKongCantonese", "偏好設定", "一般"},
 	{"japanese", "環境設定", "全般設定"},
 	{"korean", "환경설정", "일반"},
+	{"danish", "Programindstillinger", "Generelt"},
+	{"swedish", "Inställningar", "Allmänt"},
+	{"norwegian", "Innstillinger", "Generelt"},
+	{"nynorsk", "Innstillingar", "Allment"},
+	{"finnish", "Asetukset", "Yleiset"},
+	{"dutch", "Voorkeuren", "Algemeen"},
+	{"afrikaans", "Voorkeure", "Globaal"},
+	{"luxembourgish", "Astellungen", "Allgemein"},
 	{"welsh", "Dewisiadau", "Cyffredin"},
 	{"arabic", "تفضيلات", "عام"}
 };
@@ -145,7 +161,8 @@ constexpr const char *switchChain[] = {
 	"portuguese", "brazilian_portuguese", "italian", "polish", "czech",
 	"slovak", "belarusian", "bulgarian", "slovenian", "croatian", "bosnian",
 	"serbian", "serbianCyrillic", "macedonian", "chineseSimplified",
-	"taiwaneseMandarin", "hongKongCantonese", "japanese", "korean", "welsh", "arabic"
+	"taiwaneseMandarin", "hongKongCantonese", "japanese", "korean", "danish", "swedish",
+	"norwegian", "nynorsk", "finnish", "dutch", "afrikaans", "luxembourgish", "welsh", "arabic"
 };
 
 // The language the selection of this run resolves to: the next chain entry,
