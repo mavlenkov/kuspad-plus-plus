@@ -153,6 +153,12 @@
 		"document.example",
 		"document.example-copy"
 	],
+	"indonesian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
 	"italian": [
 		"about.link-repo",
 		"about.team-anchor",
@@ -196,6 +202,12 @@
 		"document.example",
 		"document.example-copy"
 	],
+	"lao": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
 	"latvian": [
 		"about.team-anchor",
 		"app.title",
@@ -220,6 +232,13 @@
 		"app.title",
 		"document.example",
 		"document.example-copy"
+	],
+	"malay": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy",
+		"plugin.import-yes"
 	],
 	"malayalam": [
 		"about.team-anchor",
@@ -332,6 +351,12 @@
 		"document.example",
 		"document.example-copy"
 	],
+	"tagalog": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
 	"taiwaneseMandarin": [
 		"about.team-anchor",
 		"app.title",
@@ -357,6 +382,12 @@
 		"document.example-copy"
 	],
 	"telugu": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"thai": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
@@ -393,6 +424,12 @@
 		"document.example-copy"
 	],
 	"uzbekCyrillic": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"vietnamese": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",

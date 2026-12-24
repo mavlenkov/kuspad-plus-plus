@@ -1,6 +1,6 @@
 # Аудит языковых каталогов интерфейса (96 каталогов)
 
-Генерируется `python3 -B tests/l10n-audit.py --update`, проверяется `--check` в штатном test.sh. Исходные данные — upstream `PowerEditor/installer/nativeLang/*.xml` этого дерева, дополнения порта `translations/*.json` (afrikaans, albanian, arabic, azerbaijani, belarusian, bengali, bosnian, brazilian_portuguese, bulgarian, chineseSimplified, croatian, czech, danish, dutch, english, estonian, farsi, finnish, french, german, greek, gujarati, hebrew, hindi, hongKongCantonese, hungarian, italian, japanese, kannada, kazakh, korean, kurdish, kyrgyz, latvian, lithuanian, luxembourgish, macedonian, malayalam, marathi, nepali, norwegian, nynorsk, polish, portuguese, punjabi, romanian, russian, samogitian, serbian, serbianCyrillic, sinhala, slovak, slovenian, spanish, spanish_ar, swedish, taiwaneseMandarin, tajikCyrillic, tamil, tatar, telugu, turkish, ukrainian, urdu, uyghur, uzbek, uzbekCyrillic; 197 ключей `port/` в каждом). Аудит сравнивает перегенерированные JSON-каталоги с файлами `work/ui-languages/*.json` — промежуточными данными сборки; сам поставляемый бинарный `ui-languages.rcc` напрямую не инспектируется (он упаковывает те же JSON штатным rcc).
+Генерируется `python3 -B tests/l10n-audit.py --update`, проверяется `--check` в штатном test.sh. Исходные данные — upstream `PowerEditor/installer/nativeLang/*.xml` этого дерева, дополнения порта `translations/*.json` (afrikaans, albanian, arabic, azerbaijani, belarusian, bengali, bosnian, brazilian_portuguese, bulgarian, chineseSimplified, croatian, czech, danish, dutch, english, estonian, farsi, finnish, french, german, greek, gujarati, hebrew, hindi, hongKongCantonese, hungarian, indonesian, italian, japanese, kannada, kazakh, korean, kurdish, kyrgyz, lao, latvian, lithuanian, luxembourgish, macedonian, malay, malayalam, marathi, nepali, norwegian, nynorsk, polish, portuguese, punjabi, romanian, russian, samogitian, serbian, serbianCyrillic, sinhala, slovak, slovenian, spanish, spanish_ar, swedish, tagalog, taiwaneseMandarin, tajikCyrillic, tamil, tatar, telugu, thai, turkish, ukrainian, urdu, uyghur, uzbek, uzbekCyrillic, vietnamese; 197 ключей `port/` в каждом). Аудит сравнивает перегенерированные JSON-каталоги с файлами `work/ui-languages/*.json` — промежуточными данными сборки; сам поставляемый бинарный `ui-languages.rcc` напрямую не инспектируется (он упаковывает те же JSON штатным rcc).
 
 ## Методика
 
@@ -9,7 +9,7 @@
 * **Пустые** — атрибут присутствует в XML языка, но без текста; рантайм трактует как отсутствующий. Незавершённый это перевод или сознательная очистка upstream — аудит не различает.
 * **Фильтр** — ключ отброшен штатным фильтром параметров генератора: множество `$TOKENS$`/`%1` перевода отличается от английского, поэтому вместо него подставляется корректно форматируемый английский (то же правило ui-language-data.py, сравнение множеств, а не кратностей). Судьба такого ключа в Windows-сборке оригинала аудитом не проверялась.
 * **Лишние** — ключи, которых нет в english.xml. Их достижимость из приложения аудит не анализирует: часть может быть устаревшими строками upstream, часть — использоваться ветками, не перенесёнными в порт.
-* **port/** — ключи специфики Linux-переноса из supplements; языки без supplement получают их английской подстановкой (afrikaans, albanian, arabic, azerbaijani, belarusian, bengali, bosnian, brazilian_portuguese, bulgarian, chineseSimplified, croatian, czech, danish, dutch, english, estonian, farsi, finnish, french, german, greek, gujarati, hebrew, hindi, hongKongCantonese, hungarian, italian, japanese, kannada, kazakh, korean, kurdish, kyrgyz, latvian, lithuanian, luxembourgish, macedonian, malayalam, marathi, nepali, norwegian, nynorsk, polish, portuguese, punjabi, romanian, russian, samogitian, serbian, serbianCyrillic, sinhala, slovak, slovenian, spanish, spanish_ar, swedish, taiwaneseMandarin, tajikCyrillic, tamil, tatar, telugu, turkish, ukrainian, urdu, uyghur, uzbek, uzbekCyrillic имеют по 197 — паритет подтверждён инвариантом теста).
+* **port/** — ключи специфики Linux-переноса из supplements; языки без supplement получают их английской подстановкой (afrikaans, albanian, arabic, azerbaijani, belarusian, bengali, bosnian, brazilian_portuguese, bulgarian, chineseSimplified, croatian, czech, danish, dutch, english, estonian, farsi, finnish, french, german, greek, gujarati, hebrew, hindi, hongKongCantonese, hungarian, indonesian, italian, japanese, kannada, kazakh, korean, kurdish, kyrgyz, lao, latvian, lithuanian, luxembourgish, macedonian, malay, malayalam, marathi, nepali, norwegian, nynorsk, polish, portuguese, punjabi, romanian, russian, samogitian, serbian, serbianCyrillic, sinhala, slovak, slovenian, spanish, spanish_ar, swedish, tagalog, taiwaneseMandarin, tajikCyrillic, tamil, tatar, telugu, thai, turkish, ukrainian, urdu, uyghur, uzbek, uzbekCyrillic, vietnamese имеют по 197 — паритет подтверждён инвариантом теста).
 * Текст, совпадающий с английским, НЕ считается непереведённым: имена, аббревиатуры и числа совпадают законно.
 * Колонка **Ключей** — размер финального сгенерированного каталога после всех слоёв (XML + supplements + бренд + фильтр); включает лишние и port/ ключи, поэтому само по себе не мера качества перевода.
 * **Кандидаты англ. подстановки** — ОЦЕНКА, а не граница: пересечение единого кандидатского множества с ключами, отсутствующими в финальном каталоге языка. Множество собрано один раз из трёх каналов с заведомыми ограничениями: (1) литеральные lookup'ы misc/message/dialog/panel, commandCaption и combo() из исходников — точные, но не видят динамически собираемые ключи; combo() с литеральным индексом даёт точный ключ dialog/Section/id/index, с вычисляемым индексом — ЭВРИСТИЧЕСКИ разворачивается по вариантам Element english.xml: создающий цикл ограничен константой в исходнике (window.cpp перебирает position < 4 безусловно) и не читает XML, поэтому совпадение разворота с реальными lookup'ами — сегодняшнее совпадение двух независимых чисел, а не гарантия; фиктивные ключи при этом не создаются никогда; (2) ВСЕ ключи menu/ базовой линии — допущение полного зеркалирования меню завышает оценку там, где строки обслуживаются динамически или ветка не перенесена; (3) контрольные id caption-фабрик, сопоставленные по числу вне секции, — возможны как ложные срабатывания (совпадение числа в чужой секции), так и пропуски (динамические lookup'ы вне охвата regex-скана). Ноль в колонке не доказывает полноту, ненулевое число не доказывает дефект.
@@ -57,7 +57,7 @@
 | hindi | 1297 | 697 | 0 | 0 | 60 | 197 | 328 |
 | hongKongCantonese | 1931 | 54 | 0 | 1 | 49 | 197 | 24 |
 | hungarian | 1935 | 0 | 0 | 0 | 1 | 197 | 0 |
-| indonesian | 1496 | 297 | 0 | 0 | 56 | 0 | 141 |
+| indonesian | 1693 | 297 | 0 | 0 | 56 | 197 | 141 |
 | irish | 1187 | 609 | 0 | 0 | 59 | 0 | 308 |
 | italian | 1924 | 9 | 0 | 2 | 0 | 197 | 6 |
 | japanese | 1938 | 0 | 0 | 0 | 4 | 197 | 0 |
@@ -67,13 +67,13 @@
 | korean | 1909 | 30 | 0 | 0 | 2 | 197 | 12 |
 | kurdish | 1058 | 922 | 0 | 0 | 46 | 197 | 401 |
 | kyrgyz | 688 | 1342 | 0 | 0 | 96 | 197 | 583 |
-| lao | 1715 | 26 | 0 | 0 | 4 | 0 | 9 |
+| lao | 1912 | 26 | 0 | 0 | 4 | 197 | 9 |
 | latvian | 988 | 1015 | 0 | 0 | 69 | 197 | 451 |
 | ligurian | 511 | 1322 | 0 | 0 | 96 | 0 | 563 |
 | lithuanian | 1222 | 767 | 0 | 0 | 55 | 197 | 362 |
 | luxembourgish | 608 | 1416 | 0 | 0 | 90 | 197 | 651 |
 | macedonian | 636 | 1388 | 0 | 0 | 87 | 197 | 627 |
-| malay | 396 | 1422 | 0 | 0 | 81 | 0 | 657 |
+| malay | 593 | 1422 | 0 | 0 | 81 | 197 | 657 |
 | malayalam | 1886 | 49 | 0 | 1 | 2 | 197 | 15 |
 | marathi | 704 | 1322 | 0 | 0 | 92 | 197 | 562 |
 | mongolian | 778 | 1033 | 0 | 0 | 74 | 0 | 468 |
@@ -97,13 +97,13 @@
 | spanish | 1928 | 12 | 0 | 0 | 4 | 197 | 9 |
 | spanish_ar | 958 | 1043 | 0 | 0 | 64 | 197 | 470 |
 | swedish | 1934 | 0 | 0 | 0 | 0 | 197 | 0 |
-| tagalog | 436 | 1388 | 0 | 0 | 87 | 0 | 627 |
+| tagalog | 633 | 1388 | 0 | 0 | 87 | 197 | 627 |
 | taiwaneseMandarin | 1934 | 1 | 0 | 0 | 1 | 197 | 1 |
 | tajikCyrillic | 991 | 1011 | 0 | 0 | 68 | 197 | 447 |
 | tamil | 1908 | 27 | 0 | 1 | 2 | 197 | 11 |
 | tatar | 1055 | 946 | 0 | 0 | 67 | 197 | 412 |
 | telugu | 701 | 1325 | 0 | 0 | 92 | 197 | 565 |
-| thai | 504 | 1325 | 0 | 0 | 92 | 0 | 565 |
+| thai | 701 | 1325 | 0 | 0 | 92 | 197 | 565 |
 | turkish | 1925 | 6 | 0 | 5 | 2 | 197 | 6 |
 | ukrainian | 1931 | 6 | 0 | 0 | 2 | 197 | 4 |
 | urdu | 390 | 1578 | 0 | 0 | 30 | 197 | 723 |
@@ -111,7 +111,7 @@
 | uzbek | 1332 | 679 | 0 | 0 | 77 | 197 | 321 |
 | uzbekCyrillic | 643 | 1384 | 0 | 0 | 93 | 197 | 624 |
 | venetian | 1589 | 168 | 0 | 2 | 22 | 0 | 71 |
-| vietnamese | 1692 | 48 | 0 | 1 | 4 | 0 | 22 |
+| vietnamese | 1889 | 48 | 0 | 1 | 4 | 197 | 22 |
 | welsh | 778 | 1026 | 0 | 0 | 67 | 0 | 462 |
 | zulu | 1032 | 754 | 0 | 6 | 55 | 0 | 362 |
 
@@ -275,6 +275,12 @@ Passthrough-заполнений нет — upstream XML языка обслуж
 
 Passthrough-заполнений нет — upstream XML языка обслуживает все проверенные ключи сам.
 
+### indonesian
+
+Ключей в финальном каталоге 1693, из них port/ 197; нет в upstream XML 297, пустых 0, отброшено фильтром 0, лишних 56, кандидаты англ. подстановки 141.
+
+Passthrough-заполнений нет — upstream XML языка обслуживает все проверенные ключи сам.
+
 ### italian
 
 Ключей в финальном каталоге 1924, из них port/ 197; нет в upstream XML 9, пустых 0, отброшено фильтром 2, лишних 0, кандидаты англ. подстановки 6.
@@ -317,6 +323,12 @@ Passthrough-заполнений нет — upstream XML языка обслуж
 
 Passthrough-заполнений нет — upstream XML языка обслуживает все проверенные ключи сам.
 
+### lao
+
+Ключей в финальном каталоге 1912, из них port/ 197; нет в upstream XML 26, пустых 0, отброшено фильтром 0, лишних 4, кандидаты англ. подстановки 9.
+
+Passthrough-заполнений нет — upstream XML языка обслуживает все проверенные ключи сам.
+
 ### latvian
 
 Ключей в финальном каталоге 988, из них port/ 197; нет в upstream XML 1015, пустых 0, отброшено фильтром 0, лишних 69, кандидаты англ. подстановки 451.
@@ -340,6 +352,12 @@ Passthrough-заполнений нет — upstream XML языка обслуж
 Ключей в финальном каталоге 636, из них port/ 197; нет в upstream XML 1388, пустых 0, отброшено фильтром 0, лишних 87, кандидаты англ. подстановки 627.
 
 Заполнение supplement'ом upstream-пробелов (не тени поверх существующего перевода): `dialog/NetworkPathWarning/6`, `misc/networkpathwarning-serverwhitelist-tip`, `misc/replace-and-stop-tip`.
+
+### malay
+
+Ключей в финальном каталоге 593, из них port/ 197; нет в upstream XML 1422, пустых 0, отброшено фильтром 0, лишних 81, кандидаты англ. подстановки 657.
+
+Passthrough-заполнений нет — upstream XML языка обслуживает все проверенные ключи сам.
 
 ### malayalam
 
@@ -455,6 +473,12 @@ Passthrough-заполнений нет — upstream XML языка обслуж
 
 Passthrough-заполнений нет — upstream XML языка обслуживает все проверенные ключи сам.
 
+### tagalog
+
+Ключей в финальном каталоге 633, из них port/ 197; нет в upstream XML 1388, пустых 0, отброшено фильтром 0, лишних 87, кандидаты англ. подстановки 627.
+
+Passthrough-заполнений нет — upstream XML языка обслуживает все проверенные ключи сам.
+
 ### taiwaneseMandarin
 
 Ключей в финальном каталоге 1934, из них port/ 197; нет в upstream XML 1, пустых 0, отброшено фильтром 0, лишних 1, кандидаты англ. подстановки 1.
@@ -480,6 +504,12 @@ Passthrough-заполнений нет — upstream XML языка обслуж
 Passthrough-заполнений нет — upstream XML языка обслуживает все проверенные ключи сам.
 
 ### telugu
+
+Ключей в финальном каталоге 701, из них port/ 197; нет в upstream XML 1325, пустых 0, отброшено фильтром 0, лишних 92, кандидаты англ. подстановки 565.
+
+Passthrough-заполнений нет — upstream XML языка обслуживает все проверенные ключи сам.
+
+### thai
 
 Ключей в финальном каталоге 701, из них port/ 197; нет в upstream XML 1325, пустых 0, отброшено фильтром 0, лишних 92, кандидаты англ. подстановки 565.
 
@@ -521,6 +551,12 @@ Passthrough-заполнений нет — upstream XML языка обслуж
 
 Passthrough-заполнений нет — upstream XML языка обслуживает все проверенные ключи сам.
 
+### vietnamese
+
+Ключей в финальном каталоге 1889, из них port/ 197; нет в upstream XML 48, пустых 0, отброшено фильтром 1, лишних 4, кандидаты англ. подстановки 22.
+
+Passthrough-заполнений нет — upstream XML языка обслуживает все проверенные ключи сам.
+
 
 Замечания по русскому каталогу: `dialog/Preference/Scintillas/6280` — реально используемая строка порта: чекбокс `wordWrapByDefault` страницы Editing настроек читает её через `dialog("Preference/Scintillas", id)` с вычисляемым id; с upstream b8038606a русское значение приходит из самого nativeLang russian.xml, а заполнение supplement'а снято как ставшее тенью. Фактические заполнения supplement'ов этого дерева (belarusian: `dialog/NetworkPathWarning/6`; belarusian: `misc/networkpathwarning-serverwhitelist-tip`; belarusian: `misc/replace-and-stop-tip`; bosnian: `dialog/NetworkPathWarning/6`; bosnian: `misc/networkpathwarning-serverwhitelist-tip`; bosnian: `misc/replace-and-stop-tip`; chineseSimplified: `misc/replace-and-stop-tip`; hongKongCantonese: `dialog/NetworkPathWarning/6`; hongKongCantonese: `misc/networkpathwarning-serverwhitelist-tip`; hongKongCantonese: `misc/replace-and-stop-tip`; italian: `misc/replace-and-stop-tip`; korean: `dialog/NetworkPathWarning/6`; korean: `misc/networkpathwarning-serverwhitelist-tip`; korean: `misc/replace-and-stop-tip`; macedonian: `dialog/NetworkPathWarning/6`; macedonian: `misc/networkpathwarning-serverwhitelist-tip`; macedonian: `misc/replace-and-stop-tip`; polish: `dialog/NetworkPathWarning/6`; polish: `misc/networkpathwarning-serverwhitelist-tip`; polish: `misc/replace-and-stop-tip`; portuguese: `dialog/NetworkPathWarning/6`; portuguese: `misc/networkpathwarning-serverwhitelist-tip`; portuguese: `misc/replace-and-stop-tip`; russian: `dialog/NetworkPathWarning/6`; russian: `misc/networkpathwarning-serverwhitelist-tip`; russian: `misc/replace-and-stop-tip`; serbian: `dialog/NetworkPathWarning/6`; serbian: `misc/networkpathwarning-serverwhitelist-tip`; serbian: `misc/replace-and-stop-tip`; serbianCyrillic: `dialog/NetworkPathWarning/6`; serbianCyrillic: `misc/networkpathwarning-serverwhitelist-tip`; serbianCyrillic: `misc/replace-and-stop-tip`; slovak: `dialog/NetworkPathWarning/6`; slovak: `misc/networkpathwarning-serverwhitelist-tip`; slovenian: `dialog/NetworkPathWarning/6`; slovenian: `misc/networkpathwarning-serverwhitelist-tip`; slovenian: `misc/replace-and-stop-tip`; spanish: `misc/networkpathwarning-serverwhitelist-tip`; spanish: `misc/replace-and-stop-tip`; spanish_ar: `dialog/NetworkPathWarning/6`; spanish_ar: `misc/networkpathwarning-serverwhitelist-tip`; spanish_ar: `misc/replace-and-stop-tip`; ukrainian: `misc/replace-and-stop-tip`) — запасные строки неперенесённых upstream-веток: живых читателей в порте у них сегодня нет. Прочие кандидаты требуют поведенческой проверки, оценка сама по себе не доказательство.
 
@@ -528,7 +564,7 @@ Passthrough-заполнений нет — upstream XML языка обслуж
 
 1. **Неполнота upstream-переводов** — подавляющее большинство расхождений: XML языка не содержит части строк (или содержит пустые оболочки). Перенос эти строки не добавляет и не удаляет.
 2. **Фильтр неверных плейсхолдеров** — штатная защита генератора: отличающееся множество `$TOKENS$`/`%1` в переводе отбрасывается, иначе форматирование счётчиков и подстановок выдало бы мусор.
-3. **Собственные строки Linux** — ключи `port/` (197 на язык в 67 supplement'ах: afrikaans, albanian, arabic, azerbaijani, belarusian, bengali, bosnian, brazilian_portuguese, bulgarian, chineseSimplified, croatian, czech, danish, dutch, english, estonian, farsi, finnish, french, german, greek, gujarati, hebrew, hindi, hongKongCantonese, hungarian, italian, japanese, kannada, kazakh, korean, kurdish, kyrgyz, latvian, lithuanian, luxembourgish, macedonian, malayalam, marathi, nepali, norwegian, nynorsk, polish, portuguese, punjabi, romanian, russian, samogitian, serbian, serbianCyrillic, sinhala, slovak, slovenian, spanish, spanish_ar, swedish, taiwaneseMandarin, tajikCyrillic, tamil, tatar, telugu, turkish, ukrainian, urdu, uyghur, uzbek, uzbekCyrillic). Остальные 29 языков получают их английскими — осознанное решение владельца с обязательным покрытием всех 96 каталогов до стабильного выпуска.
+3. **Собственные строки Linux** — ключи `port/` (197 на язык в 73 supplement'ах: afrikaans, albanian, arabic, azerbaijani, belarusian, bengali, bosnian, brazilian_portuguese, bulgarian, chineseSimplified, croatian, czech, danish, dutch, english, estonian, farsi, finnish, french, german, greek, gujarati, hebrew, hindi, hongKongCantonese, hungarian, indonesian, italian, japanese, kannada, kazakh, korean, kurdish, kyrgyz, lao, latvian, lithuanian, luxembourgish, macedonian, malay, malayalam, marathi, nepali, norwegian, nynorsk, polish, portuguese, punjabi, romanian, russian, samogitian, serbian, serbianCyrillic, sinhala, slovak, slovenian, spanish, spanish_ar, swedish, tagalog, taiwaneseMandarin, tajikCyrillic, tamil, tatar, telugu, thai, turkish, ukrainian, urdu, uyghur, uzbek, uzbekCyrillic, vietnamese). Остальные 23 языков получают их английскими — осознанное решение владельца с обязательным покрытием всех 96 каталогов до стабильного выпуска.
 4. **Пределы аудита**: проверяемые инварианты `--check` (паритет ключей и параметров всех supplements с английским, отсутствие дублирующихся JSON-ключей в каждом файле, присутствие каждого referenced `port/`-ключа, отсутствие пустых и whitespace-only значений во ВСЕХ записях всех supplements, известность каждой passthrough-записи upstream english.xml и кратность её параметров оригиналу, точное двустороннее равенство фактических совпадений с английским объявленным исключениям english-equivalents.json, обслуживание каждого port/ ключа собственным значением supplement'а в сгенерированном каталоге, целостность фильтра плейсхолдеров по правилу множеств, отсутствие пустых значений в финальных каталогах, байтовая воспроизводимость JSON с work/ui-languages) в текущем дереве выполняются — в пределах этого охвата дефектов не выявлено. Это НЕ доказательство отсутствия дефектов переноса вообще: статический охват частичен — 47 обращений dialog()/combo() с неразрешённой СЕКЦИЕЙ или id контроля (вычисляемая переменная или нестандартный аргумент — напр. file-status-preferences.h передаёт общую section) regex-скан не разрешает числом, их ключи вне кандидатского множества. Это количество СОВПАДЕНИЙ РАСПОЗНАННЫХ ШАБЛОНОВ (квалифицированные NppUiLanguage::-обращения с вычисляемым первым аргументом — включая форму section.constData() из hash-tools.h — плюс литеральные вызовы с неразрешимой константой контроля), а не гарантия охвата всех динамических вызовов: прочие формы обхода сканера возможны, весь C++ не анализируется, динамическая сборка ключей не разрешается, поведенческая проверка UI — за пределами аудита данных.
 
 

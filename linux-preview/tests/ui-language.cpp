@@ -118,7 +118,13 @@ constexpr Labels cases[] = {
 	{"telugu", "ఫైల్ (&F)", "రీప్లేస్", "Find in Projects", "కౌంట్", "Count: 2 matches", "Кусьпад++ గురించి", "సిస్టమ్ భాష"},
 	{"kannada", "ಫೈಲ್", "ರೀಪ್ಲೇಸ್", "Find in Projects", "ಕೌಂಟ್", "Count: 2 matches", "Кусьпад++ ಬಗ್ಗೆ", "ಸಿಸ್ಟಮ್ ಭಾಷೆ"},
 	{"malayalam", "&ഫയൽ", "മാറ്റിസ്ഥാപിക്കുക", "പ്രോജക്റ്റുകളിൽ കണ്ടെത്തുക", "എണ്ണുക", "എണ്ണുക: 2 പൊരുത്തങ്ങൾ", "Кусьпад++-നെക്കുറിച്ച്", "സിസ്റ്റം ഭാഷ"},
-	{"sinhala", "ගොනුව", "Replace", "Find in Projects", "ගනින්න", "Count: 2 matches", "Кусьпад++ ගැන", "පද්ධති භාෂාව"}
+	{"sinhala", "ගොනුව", "Replace", "Find in Projects", "ගනින්න", "Count: 2 matches", "Кусьпад++ ගැන", "පද්ධති භාෂාව"},
+	{"indonesian", "&Berkas", "Ganti", "Temukan dalam Proyek", "&Hitung", "Jumlah: 2 kecocokan", "Tentang Кусьпад++", "Bahasa sistem"},
+	{"malay", "&Fail", "Ganti", "Find in Projects", "Kira", "Count: 2 matches", "Perihal Кусьпад++", "Bahasa sistem"},
+	{"tagalog", "&Pila", "Palitan", "Find in Projects", "Bilang", "Count: 2 matches", "Tungkol sa Кусьпад++", "Wika ng sistema"},
+	{"vietnamese", "&Tệp", "Thay thế", "Tìm trong các dự án", "Đếm", "Đếm: có 2 kết quả là khớp", "Giới thiệu Кусьпад++", "Ngôn ngữ hệ thống"},
+	{"thai", "ไฟล์ (&F)", "แทนที่", "Find in Projects", "นับ", "Count: 2 matches", "เกี่ยวกับ Кусьпад++", "ภาษาของระบบ"},
+	{"lao", "&ແຟ້ມ", "ແທັນທີ່", "ຄົ້ນຫາໃນໂປຣເຈັກ", "&ນັບ", "ນັບ: ພົບ 2 ແຫ່ງ", "ກ່ຽວກັບ Кусьпад++", "ພາສາຂອງລະບົບ"},
 };
 
 struct PreferenceLabels
@@ -197,7 +203,13 @@ constexpr PreferenceLabels preferenceCases[] = {
 	{"telugu", "ప్రిఫరెన్సస్", "జనరల్"},
 	{"kannada", "ಪ್ರಿಫರೆನ್ಸಸ್", "ಜನರಲ್"},
 	{"malayalam", "മുൻഗണനകൾ", "പൊതുവായത്"},
-	{"sinhala", "Preferences", "General"}
+	{"sinhala", "Preferences", "General"},
+	{"indonesian", "Preferensi", "Umum"},
+	{"malay", "Kehendak", "Sejagat"},
+	{"tagalog", "Kanaisan", "Global"},
+	{"vietnamese", "Sở thích", "Tổng quát"},
+	{"thai", "ตั้งค่ากำหนด", "ทั่วไป"},
+	{"lao", "ການຕັ້ງຄ່າ", "ທົ່ວໄປ (General)"},
 };
 
 const Labels *labelsFor(const QByteArray &language)
