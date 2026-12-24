@@ -170,7 +170,7 @@
 	"run.command-gone": "Kommandoen \"%1\" findes ikke længere i den bekræftede shortcuts.xml. Menuen opdateres.",
 	"run.command-gone-title": "Kør",
 	"run.validate-dirty": "Den åbne shortcuts.xml-buffer har ikke-gemte ændringer, men \"Validate shortcuts.xml\" bekræfter filens indhold på disken — en anden version ville blive bekræftet uden advarsel. Gem bufferen eller vend den tilbage med Filer → Genindlæs fra disk først, og validér derefter igen.",
-	"run.review-dirty": "Den viste editorbuffer har også sine egne ikke-gemte ændringer: det du ser, er ikke diskens indhold. Gem eller tilbivend bufferen før validering, så den gennemsete og den bekræftede version stemmer overens.",
+	"run.review-dirty": "Den viste editorbuffer har også sine egne ikke-gemte ændringer: det du ser, er ikke diskens indhold. Gem bufferen eller gendan dens indhold fra disken før validering, så den gennemsete og den bekræftede version stemmer overens.",
 	"style.write-refusal-message": "Stiltemaets XML \"%1\" ændredes på disken, blev fjernet eller blev erstattet af et link, efter at den blev indlæst her. De eksisterende data på disken blev efterladt urørt, og dine redigeringer blev ikke gemt. Du kan trykke Annullér for at kassere forhåndsvisningen i hukommelsen.",
 	"style.write-locked-message": "Stiltemaets XML \"%1\" skrives af en anden editorinstans. De eksisterende data på disken blev efterladt urørt, og dine redigeringer blev ikke gemt. Du kan trykke Annullér for at kassere forhåndsvisningen i hukommelsen.",
 	"style.write-error-message": "Stiltemaets XML \"%1\" kunne ikke skrives eller verificeres sikkert (%2). Dine redigeringer blev ikke gemt som temaet. Du kan trykke Annullér for at kassere forhåndsvisningen i hukommelsen.",

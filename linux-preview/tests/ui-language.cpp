@@ -84,6 +84,14 @@ constexpr Labels cases[] = {
 	{"dutch", "&Bestand", "Vervangen", "Zoeken in projecten", "Gevonden woorden &tellen", "Tellen: 2 overeenkomsten", "Over Кусьпад++", "Systeemtaal"},
 	{"afrikaans", "&Leêr", "Vervang", "Find in Projects", "Tel", "Count: 2 matches", "Oor Кусьпад++", "Stelseltaal"},
 	{"luxembourgish", "&Datei", "Remplacéieren", "Find in Projects", "&Zielen", "Count: 2 matches", "Iwwer Кусьпад++", "Systemsprooch"},
+	{"estonian", "&Fail", "Asenda", "Find in Projects", "Loe kokku", "Count: 2 matches", "Teave Кусьпад++ kohta", "Süsteemi keel"},
+	{"latvian", "&Fails", "Aizstāt", "Find in Projects", "Skaits", "Count: 2 matches", "Par Кусьпад++", "Sistēmas valoda"},
+	{"lithuanian", "&Failas", "Keisti", "Find in Projects", "Skaičiuoti", "Skaičiavimas: 2 atitikmenys(ų)", "Apie Кусьпад++", "Sistemos kalba"},
+	{"samogitian", "&Failaa", "Replace", "Find in Projects", "Skaichiuotea", "Count: 2 matches", "Aple Кусьпад++", "Sėstemas ruoda"},
+	{"hungarian", "&Fájl", "Csere", "Keresés projektekben", "&Számlálás", "Számlálás: 2 találat", "Кусьпад++ névjegye", "Rendszer nyelve"},
+	{"romanian", "&Fișier", "Înlocuire", "Găsire în proiecte", "&Numărare", "Contorizare: 2 (de) potriviri.", "Despre Кусьпад++", "Limba sistemului"},
+	{"greek", "&Αρχείο", "Αντικατάσταση", "Find in Projects", "Αρίθμηση", "Count: 2 matches", "Σχετικά με το Кусьпад++", "Γλώσσα συστήματος"},
+	{"albanian", "&Filet", "Zëvendëso", "Find in Projects", "Numrin", "Count: 2 matches", "Rreth Кусьпад++", "Gjuha e sistemit"},
 	{"welsh", "&Ffeil", "Newid", "Find in Projects", "Cyfrif", "Count: 2 matches", "About Кусьпад++", "System language"},
 	{"arabic", "&ملف", "استبدال", "Find in Projects", "مجمو&ع", "المجموع: 2 تطابق.", "About Кусьпад++", "System language"}
 };
@@ -131,6 +139,14 @@ constexpr PreferenceLabels preferenceCases[] = {
 	{"dutch", "Voorkeuren", "Algemeen"},
 	{"afrikaans", "Voorkeure", "Globaal"},
 	{"luxembourgish", "Astellungen", "Allgemein"},
+	{"estonian", "Eelistused", "Üldine"},
+	{"latvian", "Iestatījumi", "Galvenie"},
+	{"lithuanian", "Nustatymai", "Pagrindiniai"},
+	{"samogitian", "Preferences", "General"},
+	{"hungarian", "Gépház", "Általános"},
+	{"romanian", "Preferințe", "General"},
+	{"greek", "Προτιμήσεις", "Γενικά"},
+	{"albanian", "Preferencat", "E përgjithshme"},
 	{"welsh", "Dewisiadau", "Cyffredin"},
 	{"arabic", "تفضيلات", "عام"}
 };
@@ -162,7 +178,9 @@ constexpr const char *switchChain[] = {
 	"slovak", "belarusian", "bulgarian", "slovenian", "croatian", "bosnian",
 	"serbian", "serbianCyrillic", "macedonian", "chineseSimplified",
 	"taiwaneseMandarin", "hongKongCantonese", "japanese", "korean", "danish", "swedish",
-	"norwegian", "nynorsk", "finnish", "dutch", "afrikaans", "luxembourgish", "welsh", "arabic"
+	"norwegian", "nynorsk", "finnish", "dutch", "afrikaans", "luxembourgish",
+	"estonian", "latvian", "lithuanian", "samogitian", "hungarian", "romanian", "greek", "albanian",
+	"welsh", "arabic"
 };
 
 // The language the selection of this run resolves to: the next chain entry,
