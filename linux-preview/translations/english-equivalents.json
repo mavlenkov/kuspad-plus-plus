@@ -247,5 +247,41 @@
 		"app.title",
 		"document.example",
 		"document.example-copy"
+	],
+	"arabic": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"hebrew": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"farsi": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"urdu": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"kurdish": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"uyghur": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
 	]
 }

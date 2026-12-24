@@ -3,6 +3,7 @@
 #include "navigation.h"
 #include "find-chars-in-range.h"
 #include "../project-panel.h"
+#include "../view-modes.h"
 #include "ScintillaEditBase.h"
 
 #include <memory>
@@ -93,7 +94,12 @@ constexpr Labels cases[] = {
 	{"greek", "&Αρχείο", "Αντικατάσταση", "Find in Projects", "Αρίθμηση", "Count: 2 matches", "Σχετικά με το Кусьпад++", "Γλώσσα συστήματος"},
 	{"albanian", "&Filet", "Zëvendëso", "Find in Projects", "Numrin", "Count: 2 matches", "Rreth Кусьпад++", "Gjuha e sistemit"},
 	{"welsh", "&Ffeil", "Newid", "Find in Projects", "Cyfrif", "Count: 2 matches", "About Кусьпад++", "System language"},
-	{"arabic", "&ملف", "استبدال", "Find in Projects", "مجمو&ع", "المجموع: 2 تطابق.", "About Кусьпад++", "System language"}
+	{"arabic", "&ملف", "استبدال", "Find in Projects", "مجمو&ع", "المجموع: 2 تطابق.", "حول Кусьпад++", "لغة النظام"},
+	{"hebrew", "&קובץ", "Replace", "Find in Projects", "ספירה", "Count: 2 matches", "אודות Кусьпад++", "שפת המערכת"},
+	{"farsi", "فایل", "جایگزینی", "Find in Projects", "شمردن", "Count: 2 matches", "درباره‌ی Кусьпад++", "زبان سیستم"},
+	{"urdu", "&فائل", "Replace", "Find in Projects", "شمار", "Count: 2 matches", "Кусьпад++ کے بارے میں", "سسٹم کی زبان"},
+	{"kurdish", "&پەڕگە", "گۆڕین", "Find in Projects", "ژماردن", "Count: 2 matches", "دەربارەی Кусьпад++", "زمانی سیستەم"},
+	{"uyghur", "ھۈججەت", "ئالماشتۇرۇش", "Find in Projects", "ساناش", "Count: 2 matches", "Кусьпад++ ھەققىدە", "سىستېما تىلى"}
 };
 
 struct PreferenceLabels
@@ -148,7 +154,12 @@ constexpr PreferenceLabels preferenceCases[] = {
 	{"greek", "Προτιμήσεις", "Γενικά"},
 	{"albanian", "Preferencat", "E përgjithshme"},
 	{"welsh", "Dewisiadau", "Cyffredin"},
-	{"arabic", "تفضيلات", "عام"}
+	{"arabic", "تفضيلات", "عام"},
+	{"hebrew", "Preferences", "General"},
+	{"farsi", "مزیت ها", "عمومی"},
+	{"urdu", "Preferences", "General"},
+	{"kurdish", "بژاردەكان", "گشتی"},
+	{"uyghur", "تاللاشلار", "ئومونىي"}
 };
 
 const Labels *labelsFor(const QByteArray &language)
@@ -180,7 +191,7 @@ constexpr const char *switchChain[] = {
 	"taiwaneseMandarin", "hongKongCantonese", "japanese", "korean", "danish", "swedish",
 	"norwegian", "nynorsk", "finnish", "dutch", "afrikaans", "luxembourgish",
 	"estonian", "latvian", "lithuanian", "samogitian", "hungarian", "romanian", "greek", "albanian",
-	"welsh", "arabic"
+	"welsh", "arabic", "hebrew", "farsi", "urdu", "kurdish", "uyghur"
 };
 
 // The language the selection of this run resolves to: the next chain entry,
@@ -619,6 +630,19 @@ void panelsCheck(QMainWindow &window, const PanelExpect &expect, const char *whe
 		fail("typed project node name survives as data");
 }
 
+// The six right-to-left languages of the upstream catalogs: the interface
+// layout direction follows them exactly — in both directions of a switch,
+// including the return to LTR when the chain leaves the group.
+constexpr const char *rtlLanguages[] = {"arabic", "hebrew", "farsi", "urdu", "kurdish", "uyghur"};
+
+bool rtlLanguage(const QByteArray &language)
+{
+	for (const auto *rtl : rtlLanguages)
+		if (language == rtl)
+			return true;
+	return false;
+}
+
 struct Stage90
 {
 	QWidget *bar = nullptr;
@@ -645,7 +669,7 @@ void command(QMainWindow &window, int id)
 void verify(QMainWindow &window, const Labels &labels)
 {
 	check(window.menuBar()->actions().first()->text() == labels.file, "main menu follows selected language");
-	check(qApp->isRightToLeft() == (QByteArray(labels.language) == "arabic"), "interface layout direction");
+	check(qApp->isRightToLeft() == rtlLanguage(labels.language), "interface layout direction");
 	// The port brand layer in the running editor: the About link caption of the
 	// ? menu speaks the supplement language natively, everything else falls
 	// back to English — never silently, the audit pins the exact set.
@@ -714,6 +738,12 @@ void verify(QMainWindow &window, const Labels &labels)
 		check(window.findChild<QTabWidget *>(QStringLiteral("subDocumentTabs")), "cloned into the second view before the switch");
 		editor->send(SCI_SETSEL, 0, 3);
 		editedContent = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
+
+		// Stage 119: the per-document text direction is user work as well — the
+		// document is switched to RTL before the chain and must keep its
+		// direction through every interface retranslation, RTL or LTR.
+		command(window, IDM_EDIT_RTL);
+		check(NppTextDirection::isRTL(*editor), "document switched to RTL direction before the chain");
 
 		// Baseline in the startup (German) language, before any switch and before
 		// the modal Preferences grabs the input: the toolbar's copy of the Save
@@ -914,6 +944,18 @@ void verify(QMainWindow &window, const Labels &labels)
 		panelsCheck(window, *panelExpect("german"), "startup baseline");
 	}
 
+	// Every run — integrity or not: the open document bytes before the switch,
+	// captured after all the setup edits. The retranslation is interface
+	// chrome; user content never moves, in either interface direction.
+	ScintillaEditBase *anyEditor = nullptr;
+	QByteArray docBefore;
+	if (auto *seedTabs = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")))
+		if (auto *seedPage = qobject_cast<ScintillaEditBase *>(seedTabs->currentWidget()))
+		{
+			anyEditor = seedPage;
+			docBefore = QByteArray(reinterpret_cast<const char *>(seedPage->send(SCI_GETCHARACTERPOINTER)), int(seedPage->send(SCI_GETLENGTH)));
+		}
+
 	// Snapshot of every shortcut before the switch: the retranslation must not
 	// gain, lose or alter a single binding.
 	QHash<int, QString> shortcutsBefore;
@@ -922,7 +964,7 @@ void verify(QMainWindow &window, const Labels &labels)
 			if (action->data().toInt() > 0)
 				shortcutsBefore.insert(action->data().toInt(), action->shortcut().toString());
 
-	QTimer::singleShot(0, [&window, select, target, targetMenu, targetPreference, integrity, editor, editedContent, shortcutsBefore, labels, findDialog, navigation, findWhat, targetInput, countStatusBefore, stage90] {
+	QTimer::singleShot(0, [&window, select, target, targetMenu, targetPreference, integrity, editor, editedContent, shortcutsBefore, labels, findDialog, navigation, findWhat, targetInput, countStatusBefore, stage90, anyEditor, docBefore] {
 		auto *preferences = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 		check(preferences, "Preferences opens from the translated Settings menu");
 		preferences->findChild<QListWidget *>()->setCurrentRow(0);
@@ -1083,7 +1125,7 @@ void verify(QMainWindow &window, const Labels &labels)
 		check(preferences->findChild<QComboBox *>("uiLanguage"), "the rebuilt General page still has the selector");
 		preferences->accept();
 
-		QTimer::singleShot(150, [&window, target, targetMenu, integrity, editor, editedContent, shortcutsBefore, labels, findDialog, navigation, findWhat, targetInput, countStatusBefore, stage90] {
+		QTimer::singleShot(150, [&window, target, targetMenu, integrity, editor, editedContent, shortcutsBefore, labels, findDialog, navigation, findWhat, targetInput, countStatusBefore, stage90, anyEditor, docBefore] {
 			// Menus keep every command and binding: same action count, same ids,
 			// same shortcuts — and triggering one command fires exactly one slot.
 			if (integrity)
@@ -1134,6 +1176,7 @@ void verify(QMainWindow &window, const Labels &labels)
 				check(editor->send(SCI_CANUNDO), "undo history survives the switch");
 				const QString now = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
 				check(now == editedContent, "document bytes unchanged by the switch");
+				check(NppTextDirection::isRTL(*editor), "per-document RTL direction survives the interface switches");
 				check(editor->send(SCI_GETSELECTIONSTART) == 0 && editor->send(SCI_GETSELECTIONEND) == 3, "selection survives the switch");
 				check(window.findChild<QTabWidget *>(QStringLiteral("subDocumentTabs")), "the second view survives the switch");
 
@@ -1621,6 +1664,23 @@ void verify(QMainWindow &window, const Labels &labels)
 					return;
 				}
 			}
+			// The interface direction follows the switch target exactly — the
+			// RTL group in both directions, LTR restored when the chain leaves it.
+			check(qApp->isRightToLeft() == rtlLanguage(target), "interface layout direction follows the switch target");
+			// The open document is user content, not chrome: byte-identical
+			// across the switch, and the tab keeps the exact file name — the
+			// mixed-direction display of the document identity in RTL chrome.
+			if (anyEditor)
+			{
+				const QByteArray docNow(reinterpret_cast<const char *>(anyEditor->send(SCI_GETCHARACTERPOINTER)), int(anyEditor->send(SCI_GETLENGTH)));
+				check(docNow == docBefore, "document bytes unchanged by the language switch");
+				auto *tabsNow = window.findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"));
+				bool nameKept = false;
+				for (int tab = 0; tabsNow && tab < tabsNow->count(); ++tab)
+					nameKept |= tabsNow->tabText(tab).contains(QStringLiteral("livetest.txt"));
+				check(nameKept, "document file name byte-exact in the tab after the switch");
+			}
+
 			// The port brand layer follows the switch live: the About link
 			// caption of the ? menu in the target language.
 			QString aboutAfter;

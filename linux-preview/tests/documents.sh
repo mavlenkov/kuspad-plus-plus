@@ -845,12 +845,12 @@ WSFIXTURE
     # The switch chain of the probe — mirror of switchChain in ui-language.cpp;
     # extend both together when a supplement language joins. Each run starts in
     # its language and switches to the next entry.
-    ui_language_chain=(german russian french ukrainian spanish spanish_ar portuguese brazilian_portuguese italian polish czech slovak belarusian bulgarian slovenian croatian bosnian serbian serbianCyrillic macedonian chineseSimplified taiwaneseMandarin hongKongCantonese japanese korean danish swedish norwegian nynorsk finnish dutch afrikaans luxembourgish estonian latvian lithuanian samogitian hungarian romanian greek albanian welsh arabic english)
+    ui_language_chain=(german russian french ukrainian spanish spanish_ar portuguese brazilian_portuguese italian polish czech slovak belarusian bulgarian slovenian croatian bosnian serbian serbianCyrillic macedonian chineseSimplified taiwaneseMandarin hongKongCantonese japanese korean danish swedish norwegian nynorsk finnish dutch afrikaans luxembourgish estonian latvian lithuanian samogitian hungarian romanian greek albanian welsh arabic hebrew farsi urdu kurdish uyghur english)
     for (( chain_index = 0; chain_index < ${#ui_language_chain[@]}; chain_index++ )); do
         expected=${ui_language_chain[$chain_index]}
         choice=${ui_language_chain[$((chain_index + 1))]:-english}
         # Restore the system language, then launch with an English locale.
-        [[ $expected != arabic ]] || choice=""
+        [[ $expected != uyghur ]] || choice=""
         locale_name=de_DE.UTF-8
         [[ $expected != english ]] || locale_name=en_US.UTF-8
         integrity_env=()

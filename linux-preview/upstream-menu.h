@@ -244,8 +244,15 @@ inline void UpstreamMenu::applyShortcut(int id)
 	{
 		// Qt displays its primary binding automatically. Preserve the upstream
 		// legend when it spells the key differently or lists multiple bindings.
+		// RTL Qt translations may wrap the key name in invisible bidirectional
+		// control characters (qtbase_fa wraps F1 in LRE/PDF): formatting marks
+		// do not change the legend, so the redundancy comparison strips them.
 		const QString legend = _defaultLegends.value(id);
-		if (!legend.isEmpty() && legend != action->shortcut().toString(QKeySequence::NativeText))
+		QString nativeShortcut;
+		for (const QChar ch : action->shortcut().toString(QKeySequence::NativeText))
+			if (ch.category() != QChar::Other_Format)
+				nativeShortcut += ch;
+		if (!legend.isEmpty() && legend != nativeShortcut)
 			label += '\t' + legend;
 	}
 	action->setText(label);
