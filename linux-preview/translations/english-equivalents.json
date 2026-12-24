@@ -1,4 +1,10 @@
 {
+	"abkhazian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
 	"afrikaans": [
 		"about.team-anchor",
 		"app.title",
@@ -23,6 +29,12 @@
 		"document.example",
 		"document.example-copy"
 	],
+	"basque": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
 	"belarusian": [
 		"about.team-anchor",
 		"app.title",
@@ -42,6 +54,12 @@
 		"document.example-copy"
 	],
 	"brazilian_portuguese": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"breton": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
@@ -110,6 +128,12 @@
 		"document.example",
 		"document.example-copy"
 	],
+	"georgian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
 	"german": [
 		"about.team-anchor",
 		"app.title",
@@ -159,6 +183,12 @@
 		"document.example",
 		"document.example-copy"
 	],
+	"irish": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
 	"italian": [
 		"about.link-repo",
 		"about.team-anchor",
@@ -167,6 +197,12 @@
 		"document.example-copy"
 	],
 	"japanese": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"kabyle": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
@@ -247,6 +283,12 @@
 		"document.example-copy"
 	],
 	"marathi": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"mongolian": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
@@ -434,5 +476,19 @@
 		"app.title",
 		"document.example",
 		"document.example-copy"
+	],
+	"welsh": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"zulu": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy",
+		"run.button-run",
+		"run.command-gone-title"
 	]
 }
