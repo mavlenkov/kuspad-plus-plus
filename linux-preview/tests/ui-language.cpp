@@ -180,7 +180,7 @@ const PreferenceLabels *preferenceFor(const QByteArray &language)
 
 // The switch chain of the live-retranslation probe: each run starts in its
 // language and switches to the next entry. The chain wraps at the end — the
-// empty system choice of the final arabic run resolves to german through the
+// empty system choice of the final uyghur run resolves to german through the
 // de_DE locale. Mirror of the ui_language_chain array of tests/documents.sh:
 // extend both together when a supplement language joins the probe.
 constexpr const char *switchChain[] = {
@@ -1081,6 +1081,45 @@ void verify(QMainWindow &window, const Labels &labels)
 			qApp->processEvents();
 			list = preferences->findChild<QComboBox *>("uiLanguage");
 			check(list, "selector re-created by the rebuild");
+
+			// Stage 119a: the same unsaved work through an RTL swing — german
+			// to arabic and back. The dirty document, its undo history and the
+			// per-document direction must survive both flips of the interface
+			// direction, and the application direction must flip and return.
+			const int arabicIndex = list->findData(QStringLiteral("arabic"));
+			check(arabicIndex >= 0, "arabic selectable for the RTL swing");
+			list->setCurrentIndex(arabicIndex);
+			check(qApp->isRightToLeft(), "interface direction flips to RTL at the arabic swing");
+			check(window.menuBar()->actions().first()->text() == QString::fromUtf8("&ملف"), "menu bar in arabic at the RTL swing");
+			check(editor->send(SCI_GETMODIFY), "document still dirty through the RTL swing");
+			check(editor->send(SCI_CANUNDO), "undo history survives the RTL swing");
+			const QString swingContent = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
+			check(swingContent == editedContent, "document bytes unchanged through the RTL swing");
+			check(NppTextDirection::isRTL(*editor), "per-document RTL direction survives the interface RTL swing");
+			// A real undo round trip in RTL chrome: undoing the work edit must
+			// really revert it, redoing must restore the exact bytes — the
+			// history is user work, not just a CANUNDO flag.
+			editor->send(SCI_UNDO);
+			const QString undone = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
+			check(undone != editedContent, "undo really reverts the work edit in RTL chrome");
+			editor->send(SCI_REDO);
+			const QString redone = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
+			check(redone == editedContent, "redo restores the exact work edit in RTL chrome");
+			qApp->processEvents();
+			list = preferences->findChild<QComboBox *>("uiLanguage");
+			check(list, "selector re-created after the arabic swing");
+			const int germanBack = list->findData(QStringLiteral("german"));
+			check(germanBack >= 0, "german selectable for the return from RTL");
+			list->setCurrentIndex(germanBack);
+			check(!qApp->isRightToLeft(), "interface direction returns to LTR after the RTL swing");
+			check(window.menuBar()->actions().first()->text() == QStringLiteral("&Datei"), "menu bar back in german after the RTL swing");
+			check(editor->send(SCI_GETMODIFY) && editor->send(SCI_CANUNDO), "dirty document with undo survives the return to LTR");
+			const QString backContent = QString::fromUtf8(reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), int(editor->send(SCI_GETLENGTH)));
+			check(backContent == editedContent, "document bytes unchanged through the return to LTR");
+			check(NppTextDirection::isRTL(*editor), "per-document RTL direction survives the return to LTR");
+			qApp->processEvents();
+			list = preferences->findChild<QComboBox *>("uiLanguage");
+			check(list, "selector re-created after the return to german");
 		}
 		if (integrity)
 		{
