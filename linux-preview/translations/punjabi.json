@@ -64,7 +64,7 @@
 	"project.confirm-overwrite-cancel": "ਰੱਦ ਕਰੋ",
 	"project.confirm-overwrite-message": "%1 ਪਹਿਲਾਂ ਤੋਂ ਮੌਜੂਦ ਹੈ।\nਕੀ ਤੁਸੀਂ ਇਸਨੂੰ ਬਦਲਣਾ ਚਾਹੁੰਦੇ ਹੋ?",
 	"project.confirm-overwrite-overwrite": "ਉੱਪਰ ਲਿਖੋ",
-	"project.confirm-overwrite-title": "ਸਵੈ ਆਸ ਦੀ ਪੁਸ਼ਟੀ",
+	"project.confirm-overwrite-title": "ਨਵੇਂ ਨਾਮ ਨਾਲ ਸੰਭਾਲਣ ਦੀ ਪੁਸ਼ਟੀ",
 	"project.save-refused-changed": "ਵਰਕਸਪੇਸ ਫਾਇਲ ਐਡੀਟਰ ਤੋਂ ਬਾਹਰ ਬਦਲੀ ਜਾਂ ਬਦਲਾਈ ਗਈ। ਇਸਨੂੰ ਅਬਦਲਾ ਛੱਡਿਆ ਗਿਆ। ਵਰਕਸਪੇਸ ਨੂੰ ਵੱਖਰੇ ਨਾਮ ਨਾਲ ਸੰਭਾਲਣ ਲਈ ਸਵੈ ਆਸ ਵਰਤੋ।",
 	"project.save-refused-missing": "ਵਰਕਸਪੇਸ ਫਾਇਲ ਐਡੀਟਰ ਤੋਂ ਬਾਹਰ ਹਟਾ ਦਿੱਤੀ ਗਈ। ਇਸਨੂੰ ਮੁੜ ਨਹੀਂ ਬਣਾਇਆ ਗਿਆ। ਵਰਕਸਪੇਸ ਨੂੰ ਵੱਖਰੇ ਨਾਮ ਨਾਲ ਸੰਭਾਲਣ ਲਈ ਸਵੈ ਆਸ ਵਰਤੋ।",
 	"project.save-refused-title": "ਵਰਕਸਪੇਸ ਸੰਭਾਲੀ ਨਹੀਂ ਗਈ",

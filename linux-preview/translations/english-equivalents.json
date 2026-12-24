@@ -1,242 +1,5 @@
 {
-	"german": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy",
-		"run.save-name"
-	],
-	"french": [
-		"about.link-discussions",
-		"about.link-docs",
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"ukrainian": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"russian": [
-		"app.title"
-	],
-	"spanish": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"spanish_ar": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"portuguese": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"brazilian_portuguese": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"italian": [
-		"about.link-repo",
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"polish": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"czech": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"slovak": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"belarusian": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"bulgarian": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"slovenian": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"croatian": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"bosnian": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"serbian": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"serbianCyrillic": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"macedonian": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"chineseSimplified": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"taiwaneseMandarin": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"hongKongCantonese": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"japanese": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"korean": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"danish": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"swedish": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"norwegian": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"nynorsk": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"finnish": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"dutch": [
-		"about.link-home",
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
 	"afrikaans": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"luxembourgish": [
-		"about.link-original",
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"estonian": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"latvian": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"lithuanian": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"samogitian": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"hungarian": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"romanian": [
-		"about.team-anchor",
-		"app.title",
-		"document.example",
-		"document.example-copy"
-	],
-	"greek": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
@@ -254,7 +17,74 @@
 		"document.example",
 		"document.example-copy"
 	],
-	"hebrew": [
+	"azerbaijani": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"belarusian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"bengali": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"bosnian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"brazilian_portuguese": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"bulgarian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"chineseSimplified": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"croatian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"czech": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"danish": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"dutch": [
+		"about.link-home",
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"estonian": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
@@ -266,43 +96,77 @@
 		"document.example",
 		"document.example-copy"
 	],
-	"urdu": [
+	"finnish": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
 		"document.example-copy"
 	],
-	"kurdish": [
+	"french": [
+		"about.link-discussions",
+		"about.link-docs",
 		"about.team-anchor",
 		"app.title",
 		"document.example",
 		"document.example-copy"
 	],
-	"uyghur": [
+	"german": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy",
+		"run.save-name"
+	],
+	"greek": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
 		"document.example-copy"
 	],
-	"turkish": [
+	"gujarati": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
 		"document.example-copy"
 	],
-	"azerbaijani": [
+	"hebrew": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
 		"document.example-copy"
 	],
-	"uzbek": [
+	"hindi": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
 		"document.example-copy"
 	],
-	"uzbekCyrillic": [
+	"hongKongCantonese": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"hungarian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"italian": [
+		"about.link-repo",
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"japanese": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"kannada": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
@@ -314,25 +178,50 @@
 		"document.example",
 		"document.example-copy"
 	],
+	"korean": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"kurdish": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
 	"kyrgyz": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
 		"document.example-copy"
 	],
-	"tatar": [
+	"latvian": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
 		"document.example-copy"
 	],
-	"tajikCyrillic": [
+	"lithuanian": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
 		"document.example-copy"
 	],
-	"hindi": [
+	"luxembourgish": [
+		"about.link-original",
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"macedonian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"malayalam": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
@@ -350,19 +239,160 @@
 		"document.example",
 		"document.example-copy"
 	],
-	"bengali": [
+	"norwegian": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
 		"document.example-copy"
 	],
-	"gujarati": [
+	"nynorsk": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"polish": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"portuguese": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",
 		"document.example-copy"
 	],
 	"punjabi": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"romanian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"russian": [
+		"app.title"
+	],
+	"samogitian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"serbian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"serbianCyrillic": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"sinhala": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"slovak": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"slovenian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"spanish": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"spanish_ar": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"swedish": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"taiwaneseMandarin": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"tajikCyrillic": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"tamil": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"tatar": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"telugu": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"turkish": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"ukrainian": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"urdu": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"uyghur": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"uzbek": [
+		"about.team-anchor",
+		"app.title",
+		"document.example",
+		"document.example-copy"
+	],
+	"uzbekCyrillic": [
 		"about.team-anchor",
 		"app.title",
 		"document.example",

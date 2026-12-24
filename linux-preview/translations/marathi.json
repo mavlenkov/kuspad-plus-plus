@@ -64,7 +64,7 @@
 	"project.confirm-overwrite-cancel": "रद्द करा",
 	"project.confirm-overwrite-message": "%1 आधीच अस्तित्वात आहे.\nतुम्हाला ती बदलायची आहे का?",
 	"project.confirm-overwrite-overwrite": "ओव्हरराइट करा",
-	"project.confirm-overwrite-title": "Save As ची पुष्टी",
+	"project.confirm-overwrite-title": "नवीन नावाने सेव्ह करण्याची पुष्टी",
 	"project.save-refused-changed": "वर्कस्पेस फाईल संपादकाच्या बाहेर बदलली किंवा प्रतिस्थापित झाली. ती अबदलित ठेवली. वर्कस्पेस वेगळ्या नावाने सेव्ह करण्यासाठी Save As वापरा.",
 	"project.save-refused-missing": "वर्कस्पेस फाईल संपादकाच्या बाहेर हटवली गेली. ती पुन्हा तयार केली नाही. वर्कस्पेस वेगळ्या नावाने सेव्ह करण्यासाठी Save As वापरा.",
 	"project.save-refused-title": "वर्कस्पेस सेव्ह झाली नाही",
