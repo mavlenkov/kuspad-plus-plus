@@ -354,7 +354,13 @@ def audit():
     # translation — and every transliteration — in ASCII; a natural dash style
     # of the language (hyphen/en/em dash) is formatting, not a violation.
     range_ascii = re.compile(r"(?<![\w.])([0-9][-–—][0-9]+|[A-F][-–—][A-F])(?![A-Za-z0-9])")
-    tech_literals = ("RRGGBB", "*.so")
+    # Exact technical literals — command names, ABI symbols, XML tag/entity names,
+    # file and licence names the user must type or match byte-exactly. There is no
+    # legitimate translation of "gio" or "nppPluginEntry": a translated command
+    # would not run, a translated symbol would not link. Word boundaries keep the
+    # check honest (no false hit inside longer words or transliterations).
+    tech_literals = ("RRGGBB", "*.so", "nppPluginEntry", "NotepadPlus", "gio",
+                     "README", "GNU GPL", "shortcuts.xml", "session.xml")
     for language in sorted(tables):
         if language == "english":
             continue
@@ -384,8 +390,17 @@ def audit():
                 fail(f"technical range {first}-{last} of {key} missing as a whole ASCII range in {language}: "
                      f"{value[:80]!r} — the hint must name the characters the parser really accepts")
             for literal in tech_literals:
-                if literal in en_value and literal not in value:
-                    fail(f"technical designation {literal} of {key} missing in {language}: {value[:80]!r}")
+                # The contract is the contiguous exact name. The left boundary
+                # forbids merging into a longer latin token ("mysession.xml",
+                # "regione" must not satisfy "gio"); the right side stays open on
+                # purpose: agglutinative scripts legitimately attach case endings
+                # and particles to the intact name ("shortcuts.xmlni", "README와",
+                # "README-ის") — the user can still read and type it byte-exactly,
+                # while transliteration or rewording destroys the substring.
+                boundary = re.compile(r"(?<![A-Za-z0-9_.])" + re.escape(literal))
+                if boundary.search(en_value) and not boundary.search(value):
+                    fail(f"technical literal {literal} of {key} missing in {language}: {value[:80]!r} — "
+                         "command/symbol/file names are not translatable")
 
     # Localized references to live menu commands inside port strings: the
     # mnemonic-stripped caption the user actually sees in this language — or
