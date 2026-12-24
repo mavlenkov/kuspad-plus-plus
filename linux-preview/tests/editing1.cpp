@@ -18,6 +18,7 @@
 #include <QDialog>
 #include <QGroupBox>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMainWindow>
 #include <QMenu>
@@ -546,6 +547,86 @@ void stageCutRace(QMainWindow &window)
 	std::puts("PASS immediate Ctrl+X/Ctrl+C after mouse selection, empty-selection no-op intact");
 }
 
+// Regression of stage 128a: the deferred focus restoration of modal dialogs
+// must never override a newer deliberate focus move. The incremental search
+// field keeps a query with a match selected in the document, the editor owns
+// the focus before Settings opens; right after the dialog closes the user
+// clicks into the field — synchronously, before any event turn. 550 ms later
+// the queued restoration has long fired: the focus claim must still belong to
+// the field, and a real focus-routed Ctrl+X must cut the FIELD selection —
+// the document stays byte-exact and clean.
+void stageFocusGuard(QMainWindow &window)
+{
+	auto &page = pageAt(window, 0);
+	page.send(SCI_SETTEXT, 0, reinterpret_cast<sptr_t>("xx second yy second zz\n"));
+	page.send(SCI_EMPTYUNDOBUFFER);
+	page.send(SCI_SETSAVEPOINT);
+	QApplication::processEvents();
+	command(window, IDM_SEARCH_FINDINCREMENT);
+	settle(200);
+	auto *field = window.findChild<QLineEdit *>(QStringLiteral("incrementalField"));
+	check(field && field->isVisible(), "incremental field visible for the focus guard");
+	field->setText(QStringLiteral("second"));
+	settle(200);
+	check(page.send(SCI_GETSELECTIONEMPTY) == 0, "incremental match selected in the document");
+	const auto bytesOf = [&page]() {
+		const auto len = page.send(SCI_GETLENGTH);
+		return QByteArray(reinterpret_cast<const char *>(page.send(SCI_GETRANGEPOINTER, 0, len)), int(len));
+	};
+	const QByteArray original = bytesOf();
+	check(!page.send(SCI_GETMODIFY), "document starts clean for the focus guard");
+	// Focus in the Scintilla editor — the state a user is in before Settings.
+	page.setFocus();
+	QApplication::processEvents();
+	settle(100);
+	// Drive the dialog like the preferences() helper but keep the post-return
+	// sequence strictly synchronous: no event turn between trigger() returning
+	// and the deliberate focus move — the race the regression lives in.
+	QTimer::singleShot(0, [] {
+		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		check(dialog, "Preferences opened for the focus guard");
+		dialog->accept();
+	});
+	bool triggered = false;
+	for (auto *entry : window.findChildren<QAction *>())
+		if (entry->data().toInt() == IDM_SETTING_PREFERENCE && qobject_cast<QMenu *>(entry->parent()))
+		{
+			entry->trigger();
+			triggered = true;
+			break;
+		}
+	check(triggered, "preferences action triggered");
+	// Synchronously after the return of QAction::trigger(): the user clicks
+	// into the incremental field and selects part of the query.
+	field->setFocus();
+	field->setSelection(1, 3);
+	QApplication::processEvents();
+	// The focus claim of the window belongs to the field now — the decisive
+	// state the restoration must respect. (focusWidget() itself can read null
+	// on a windowing system that has not reactivated the window yet.)
+	auto *handle = window.windowHandle();
+	check(handle, "window handle exists");
+	check(handle->focusObject() == field, "field owns the focus claim right after the deliberate move");
+	// 550 ms later the deferred restoration has long fired.
+	settle(550);
+	check(handle->focusObject() == field, "focus claim still belongs to the field — no steal by the restoration");
+	check(field->text() == QStringLiteral("second") && field->selectionStart() == 1, "field text and selection intact before the cut");
+	// A real focus-routed Ctrl+X: delivered to the window like physical input,
+	// it reaches whoever owns the focus. It must cut the FIELD selection
+	// ("eco" of "second" -> "snd"); the document stays byte-exact and clean.
+	const auto lengthBefore = page.send(SCI_GETLENGTH);
+	window.activateWindow();
+	QApplication::processEvents();
+	QTest::keyClick(handle, Qt::Key_X, Qt::KeyboardModifiers(Qt::ControlModifier));
+	QApplication::processEvents();
+	settle(100);
+	check(field->text() == QStringLiteral("snd"), qPrintable("Ctrl+X cut the field selection, got '" + field->text() + "'"));
+	check(page.send(SCI_GETLENGTH) == lengthBefore, "document length untouched by the field cut");
+	check(bytesOf() == original, "document byte-exact after the field cut");
+	check(!page.send(SCI_GETMODIFY), "document still clean after the field cut");
+	std::puts("PASS focus restoration respects a newer deliberate focus: Ctrl+X cuts the field, document untouched");
+}
+
 void stageWrapDefault(QMainWindow &window)
 {
 	// The fixture profile enables wrap-by-default: the freshly opened file starts wrapped.
@@ -609,6 +690,7 @@ void verify(QMainWindow &window)
 	else if (stage == "language-none") stageLanguageNone(window);
 	else if (stage == "language-frame") stageLanguageFrame(window);
 	else if (stage == "cutrace") stageCutRace(window);
+	else if (stage == "focusguard") stageFocusGuard(window);
 	else if (stage == "wrapdefault") stageWrapDefault(window);
 	else if (stage == "wrap-large") stageWrapLarge(window);
 	else if (stage == "nowrap-default") stageNoWrapDefault(window);

@@ -630,13 +630,44 @@ static void restoreFocusAfterDialog(const QPointer<QWidget> &focusBefore)
 	// the focus lands for good. The widget itself is the context object, so its
 	// destruction mid-dialog cancels the restoration outright.
 	QTimer::singleShot(0, focusBefore, [focusBefore] {
-		if (!focusBefore)
+		if (!focusBefore || !focusBefore->isVisible() || !focusBefore->isEnabled()
+			|| focusBefore->focusPolicy() == Qt::NoFocus)
+			return;
+		// The restoration is conditional — decided at execution time, not at
+		// capture time. It is allowed only when the input is genuinely lost:
+		// any focus owner existing now is a newer deliberate choice — the user
+		// clicked into the incremental search field, another modal dialog took
+		// over, code moved the input — and it always wins; Windows behaves the
+		// same because it has no queued restoration at all.
+		if (QApplication::focusWidget())
+			return;
+		// The decisive check for an inactive window, where focusWidget() is
+		// null even with a valid focus claim: the window remembers its focus
+		// object. The genuine loss keeps the capture itself remembered — the
+		// dialog stole nothing but the activation — while any newer claim
+		// replaces it, and that claim always wins.
+		QWidget *owner = focusBefore->window();
+		if (!owner)
+			return;
+		if (QWindow *handle = owner->windowHandle())
+			if (QObject *claimed = handle->focusObject())
+				if (claimed != focusBefore)
+					return;
+		// A newer window of this application holding the activation — another
+		// dialog opened meanwhile — owns the input flow as well.
+		if (QWidget *active = QApplication::activeWindow())
+			if (active != owner)
+				return;
+		// Activating the window of an application that meanwhile went to the
+		// background would steal the desktop input blindly; a foreground-only
+		// restoration is the honest equivalent of the Windows behavior.
+		if (QGuiApplication::applicationState() != Qt::ApplicationActive)
 			return;
 		// Activation precedes the focus: a modal dialog owned the active state
 		// and nothing hands it back on its own (a plain Qt reproducer loses
 		// both the active window and the focus widget for good), so the input
 		// would keep going nowhere even with the focus widget stored.
-		if (QWidget *owner = focusBefore->window())
+		if (owner)
 			owner->activateWindow();
 		focusBefore->setFocus(Qt::OtherFocusReason);
 	});

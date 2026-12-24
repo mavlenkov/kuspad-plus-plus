@@ -4202,6 +4202,9 @@ FIXGEN
     printf '[Editing]\ncurrentLineHiliteMode=2\ncurrentLineFrameWidth=5\n' > "$framecfg/kuspad-plus-plus/kuspad-plus-plus.ini"
     run_probe "$framecfg" language-frame english "$fixdir/copy.txt"
     run_probe "$basecfg" cutrace english "$fixdir/copy.txt"
+    # Regression of stage 128a: the deferred focus restoration must respect a
+    # newer deliberate focus move — Ctrl+X stays in the incremental field.
+    run_probe "$basecfg" focusguard english "$fixdir/copy.txt"
     echo "PASS driver: editing1 scenarios complete"
     exit 0
 fi
