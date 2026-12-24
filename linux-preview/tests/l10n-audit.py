@@ -331,6 +331,34 @@ def audit():
             fail(f"english-identity mismatch in {language}: actual {actual} vs declared {sorted(declared)} — "
                  "a silent english fallback or a stale exception")
 
+    # Technical designations are a contract with the user, not prose: the
+    # digit/letter ranges of the column-editor hints (the parser accepts ASCII
+    # digits and ASCII A-F only, column-dialog.h), the RRGGBB colour placeholder
+    # and the (*.so) glob of the native-plugin picker. They must survive every
+    # translation — and every transliteration — in ASCII; a natural dash style
+    # of the language (hyphen/en/em dash) is formatting, not a violation.
+    range_ascii = re.compile(r"(?<![\w.])([0-9][-–—][0-9]+|[A-F][-–—][A-F])(?![\w])")
+    tech_literals = ("RRGGBB", "*.so")
+    for language in sorted(tables):
+        if language == "english":
+            continue
+        for key in en_port_only:
+            en_value = en_port_only[key]
+            value = port_only[language][key]
+            for match in range_ascii.finditer(en_value):
+                # The range notation itself is prose styling (a language may
+                # spell "digits 0 and 1" instead of "0-1"); what must survive
+                # verbatim is every ASCII digit/letter the parser accepts.
+                for char in match.group(0):
+                    if char in "-–—":
+                        continue
+                    if char not in value:
+                        fail(f"technical character {char} of {key} missing in ASCII in {language}: {value[:80]!r} — "
+                             "the hint must name the characters the parser really accepts")
+            for literal in tech_literals:
+                if literal in en_value and literal not in value:
+                    fail(f"technical designation {literal} of {key} missing in {language}: {value[:80]!r}")
+
     # Localized references to live menu commands inside port strings: the
     # mnemonic-stripped caption the user actually sees in this language — or
     # the real English command when the upstream XML of the language skips it,
