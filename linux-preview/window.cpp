@@ -11897,6 +11897,14 @@ void PreviewWindow::editPaste()
 	if (auto *editor = currentDocument())
 		if (focus == editor)
 		{
+			// An empty clipboard pastes nothing — the CF_UNICODETEXT-less
+			// OpenClipboard of the original is a no-op. Qt reports the
+			// never-populated clipboard as a null mimeData (proven on the
+			// offscreen platform), and the Qt engine dereferences that
+			// pointer unconditionally in PasteFromMode — the guard is what
+			// keeps an empty paste the harmless no-op it is upstream.
+			if (!QApplication::clipboard()->mimeData())
+				return;
 			// IDM_EDIT_PASTE of NppCommands.cpp:642: several stream selections
 			// in a writable document try the distribution first; a non-column
 			// clipboard or a rectangular target falls through to SCI_PASTE.
