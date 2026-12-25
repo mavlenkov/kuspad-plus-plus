@@ -2555,12 +2555,12 @@ PYRETAIN
         cp "$case_dir/retainxml/fuseCaseC.xml" "$scfg/kuspad-plus-plus/userDefineLangs/fuseCaseC.xml"
         cp "$case_dir/retainxml/staleCase.xml" "$scfg/kuspad-plus-plus/userDefineLangs/staleCase.xml"
         cp "$case_dir/retainxml/zetaCase.xml" "$scfg/kuspad-plus-plus/userDefineLangs/zetaCase.xml"
-        # Stage-131: every accepted settings mutation now syncs the ini to the
-        # disk (upstream 75008a8cb durability), so the cumulative write cost of
-        # the hundred-plus panel operations in this probe no longer fits the
-        # historical 45s — measured deterministic stop inside the colour round
-        # at 45s, full pass well inside 120s.
-        timeout 120s "${probe_env[@]}" XDG_CONFIG_HOME="$scfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=indexed \
+        # Stage-131 measurement: stripped of the rejected per-write syncs the
+        # probe still needs 46s in both languages (the colour round of 24
+        # styler dialogs alone outlives the historical 45s — the stop inside
+        # it was reproduced deterministically three times), so the cap is 60s:
+        # enough for the fixed test pacing, still tight enough to catch hangs.
+        timeout 60s "${probe_env[@]}" XDG_CONFIG_HOME="$scfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=indexed \
             "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
         # Stage-108a colour probe: a standalone process with minimal state —
         # the indexed rounds accumulate enough panel instances that sharing
@@ -4293,6 +4293,19 @@ FIXGEN
     # Regression of stage 128a: the deferred focus restoration must respect a
     # newer deliberate focus move — Ctrl+X stays in the incremental field.
     run_probe "$basecfg" focusguard english "$fixdir/copy.txt"
+    # Stage-131 close-boundary persistence, the exact owner reproducer: real
+    # click, accept in the same stack, byte check with zero queue pumping —
+    # then a fresh process on the same profile must read the persisted false.
+    for language in english russian; do
+        cpcfg="$case_dir/edit1-cpcfg-$language"
+        ini_env "$cpcfg"
+        run_probe "$cpcfg" closepersist "$language" "$fixdir/copy.txt"
+        grep -q 'lineCopyCutWithoutSelection=false' "$cpcfg/kuspad-plus-plus/kuspad-plus-plus.ini" || { echo "FAIL closepersist bytes missing after exit ($language)"; exit 1; }
+        run_probe "$cpcfg" closepersist-verify "$language" "$fixdir/copy.txt"
+        escfg="$case_dir/edit1-escfg-$language"
+        ini_env "$escfg"
+        run_probe "$escfg" closepersist-esc "$language" "$fixdir/copy.txt"
+    done
     echo "PASS driver: editing1 scenarios complete"
     exit 0
 fi

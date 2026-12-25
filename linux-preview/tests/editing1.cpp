@@ -18,6 +18,7 @@
 #include <QDialog>
 #include <QGroupBox>
 #include <QLabel>
+#include <QFile>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMainWindow>
@@ -289,6 +290,104 @@ void stageCloneLive(QMainWindow &window)
 		"live caret style reaches the clone in the second view");
 	check(clone.send(SCI_GETCARETPERIOD) == page.send(SCI_GETCARETPERIOD), "clone shares the blink rate");
 	std::puts("PASS clone views share the live editing state");
+}
+
+
+// Stage-131 — the exact owner reproducer of the lost setting. A real click
+// on the lineCopyCutWithoutSelection checkbox, accept() in the very same
+// stack, and the byte check of the ini the instant the Preferences trigger
+// returns — no event processing anywhere between the change, the close and
+// the check. Upstream writes config.xml when the dialog closes (75008a8cb,
+// both the Close button and IDCANCEL); the port applies live, so the single
+// sync at the exec boundary must already have flushed the mutation. Anything
+// less means a process dying right here — the owner's std::_Exit(0) — loses
+// the accepted edit.
+void stageClosePersist(QMainWindow &window)
+{
+	const QString title = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian" ? QStringLiteral("Правка 1") : QStringLiteral("Editing 1");
+	QTimer::singleShot(0, [title] {
+		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		check(dialog, "Preferences opened");
+		auto *list = dialog->findChild<QListWidget *>();
+		const auto matches = list->findItems(title, Qt::MatchExactly);
+		check(matches.size() == 1, "Editing 1 category present once");
+		list->setCurrentItem(matches.first());
+		QApplication::processEvents();
+		auto &box = control<QCheckBox>(*dialog, "lineCopyCutWithoutSelection");
+		check(box.isChecked(), "factory line copy/cut without selection is enabled");
+		box.click();
+		check(!box.isChecked(), "real click did not toggle the checkbox");
+		dialog->accept();
+	});
+	// Trigger the command directly: the helper's trailing processEvents would
+	// already be one queue pumping too many for this proof.
+	QAction *action = nullptr;
+	for (auto *entry : window.findChildren<QAction *>())
+		if (entry->data().toInt() == IDM_SETTING_PREFERENCE && qobject_cast<QMenu *>(entry->parent()))
+		{
+			action = entry;
+			break;
+		}
+	check(action, "preferences action missing");
+	action->trigger();
+	// No processEvents, no settle: the bytes must be on the disk NOW. The raw
+	// XDG path is read directly because merely constructing a QSettings
+	// instance for the same ini flushes the shared pending writes and would
+	// mask the very defect under test.
+	QFile ini(QString::fromUtf8(qgetenv("XDG_CONFIG_HOME")) + QStringLiteral("/kuspad-plus-plus/kuspad-plus-plus.ini"));
+	check(ini.open(QIODevice::ReadOnly), "ini unreadable at close");
+	const QByteArray bytes = ini.readAll();
+	check(bytes.contains("lineCopyCutWithoutSelection=false"),
+		qPrintable(QStringLiteral("accepted edit not on the disk at dialog close: ") + QString::fromUtf8(bytes.left(400))));
+	std::puts("PASS close-persist: accepted checkbox on the disk the instant Preferences returns, zero queue pumping");
+}
+
+// The Escape path of the same boundary: the original saves the settings on
+// IDCANCEL exactly like on the Close button because the edits already applied
+// live — nothing is rolled back, so the flush must happen just the same.
+void stageClosePersistEsc(QMainWindow &window)
+{
+	const QString title = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian" ? QStringLiteral("Правка 1") : QStringLiteral("Editing 1");
+	QTimer::singleShot(0, [title] {
+		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		check(dialog, "Preferences opened");
+		auto *list = dialog->findChild<QListWidget *>();
+		const auto matches = list->findItems(title, Qt::MatchExactly);
+		check(matches.size() == 1, "Editing 1 category present once");
+		list->setCurrentItem(matches.first());
+		QApplication::processEvents();
+		auto &box = control<QCheckBox>(*dialog, "lineCopyCutWithoutSelection");
+		check(box.isChecked(), "factory line copy/cut without selection is enabled");
+		box.click();
+		check(!box.isChecked(), "real click did not toggle the checkbox");
+		QTest::keyClick(dialog, Qt::Key_Escape);
+	});
+	QAction *action = nullptr;
+	for (auto *entry : window.findChildren<QAction *>())
+		if (entry->data().toInt() == IDM_SETTING_PREFERENCE && qobject_cast<QMenu *>(entry->parent()))
+		{
+			action = entry;
+			break;
+		}
+	check(action, "preferences action missing");
+	action->trigger();
+	QFile ini(QString::fromUtf8(qgetenv("XDG_CONFIG_HOME")) + QStringLiteral("/kuspad-plus-plus/kuspad-plus-plus.ini"));
+	check(ini.open(QIODevice::ReadOnly), "ini unreadable at close");
+	const QByteArray bytes = ini.readAll();
+	check(bytes.contains("lineCopyCutWithoutSelection=false"), "Escape-close lost the accepted edit");
+	std::puts("PASS close-persist-esc: Escape close flushes the live-applied edit like IDCANCEL of the original");
+}
+
+// The restart half of the owner reproducer: a fresh process on the same
+// profile must read the persisted false — the reopened dialog shows the
+// checkbox cleared, not the factory true.
+void stageClosePersistVerify(QMainWindow &window)
+{
+	preferences(window, [&](QWidget &dialog) {
+		check(!control<QCheckBox>(dialog, "lineCopyCutWithoutSelection").isChecked(),
+			"restart read back true instead of the persisted false");
+	});
+	std::puts("PASS close-persist-verify: restart reads the persisted false");
 }
 
 void stageCopyCut(QMainWindow &window)
@@ -684,6 +783,9 @@ void verify(QMainWindow &window)
 	else if (stage == "live") stageLive(window);
 	else if (stage == "clone-live") stageCloneLive(window);
 	else if (stage == "copycut") stageCopyCut(window);
+	else if (stage == "closepersist") stageClosePersist(window);
+	else if (stage == "closepersist-verify") stageClosePersistVerify(window);
+	else if (stage == "closepersist-esc") stageClosePersistEsc(window);
 	else if (stage == "fold") stageFoldToggle(window);
 	else if (stage == "rightclick") stageRightClick(window);
 	else if (stage == "clone-none") stageCloneNone(window);
