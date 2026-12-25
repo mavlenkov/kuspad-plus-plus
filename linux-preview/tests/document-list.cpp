@@ -34,6 +34,23 @@ void settle()
 	QApplication::processEvents();
 }
 
+QByteArray bytesOf(QWidget *page)
+{
+	auto *editor = static_cast<ScintillaEditBase *>(page);
+	return {reinterpret_cast<const char *>(editor->send(SCI_GETCHARACTERPOINTER)), editor->send(SCI_GETLENGTH)};
+}
+
+void typeText(QWidget &target, const QByteArray &text)
+{
+	for (const char ch : text)
+	{
+		QKeyEvent down(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QString(QChar::fromLatin1(ch)));
+		QApplication::sendEvent(&target, &down);
+	}
+	settle();
+}
+
+
 QAction &action(QObject &owner, int id)
 {
 	for (auto *a : owner.findChildren<QAction *>())
@@ -290,6 +307,210 @@ void verifyClones(QMainWindow &w, QTreeWidget &list, QTabWidget &main, QTabWidge
 	check(pages(list) == QList<QWidget *>{other} && !sub.isVisible(), "discarding the last clone removes the second group");
 }
 
+
+// Middle click on the tab itself in the given view's tab bar — the upstream
+// 907276dab gesture.
+void middleClickTab(QTabWidget &view, QWidget *page)
+{
+	auto *bar = view.tabBar();
+	const int index = view.indexOf(page);
+	check(index >= 0, "the tab to middle-click exists");
+	click(*bar, bar->tabRect(index).center(), Qt::MiddleButton);
+}
+
+void verifySortedOperations(QMainWindow &w, QTreeWidget &list, QTabWidget &main, bool ru)
+{
+	// Regression of upstream 4cd56911a: with the list sorted, row positions no
+	// longer match insertion order — every operation must still target the
+	// document of its own row. Ground truth here is the visual order itself.
+	run(action(w, IDM_FILE_NEW));
+	auto *na = main.currentWidget();
+	typeText(*static_cast<ScintillaEditBase *>(na), "alpha");
+	static_cast<ScintillaEditBase *>(na)->send(SCI_SETSAVEPOINT);
+	run(action(w, IDM_FILE_NEW));
+	auto *nb = main.currentWidget();
+	typeText(*static_cast<ScintillaEditBase *>(nb), "beta");
+	static_cast<ScintillaEditBase *>(nb)->send(SCI_SETSAVEPOINT);
+	auto *base = main.widget(0);
+	check(main.count() == 3, "three documents for the sorted operations");
+
+	auto *header = list.header();
+	const QPoint at(header->sectionViewportPosition(0) + 22, header->height() / 2);
+	click(*header->viewport(), at);
+	click(*header->viewport(), at);
+	check(header->isSortIndicatorShown() && header->sortIndicatorOrder() == Qt::DescendingOrder, "sorted descending for the operations");
+	const auto visual = pages(list);
+	const QList<QWidget *> physical{base, na, nb};
+	// The two drafts are created in ascending name order, so the descending
+	// sort always inverts them: the visual rows never coincide with physical.
+	check(visual.size() == 3 && visual != physical, "the sorted order differs from the physical tab order");
+
+	// Activation by click hits the document of the clicked row, not the row index.
+	select(list, visual[2]);
+	check(main.currentWidget() == visual[2], "click under sort activates the row's own document");
+	select(list, visual[0]);
+	check(main.currentWidget() == visual[0], "second click under sort activates its own document");
+
+	// Arrow keys move only the selection; Enter activates the selected row's document.
+	key(list, Qt::Key_Down);
+	auto *expected = visual[(visual.indexOf(static_cast<QWidget *>(main.currentWidget())) + 1) % 3];
+	// the selection moved one row down from the current row of the active document
+	key(list, Qt::Key_Return);
+	check(main.currentWidget() == expected, "Enter under sort activates the document of the selected row");
+
+	// Copy names under sort: the clipboard order follows the visual rows.
+	select(list, visual[0]);
+	select(list, visual[2], Qt::ControlModifier);
+	auto &popup = context(*list.viewport(), position(list, visual[2]), "documentListSelectionMenu");
+	choose(popup, action(popup, IDM_DOCLIST_COPYNAMES));
+	QString expectedNames;
+	for (auto *page : visual)
+		if (page == visual[0] || page == visual[2])
+			expectedNames += main.tabText(main.indexOf(page)) + "\r\n";
+	check(QApplication::clipboard()->text() == expectedNames, "copy names under sort follows the visual rows and hits the right documents");
+	// middle-click close under sort removes exactly the row's own document.
+	const QByteArray before = bytesOf(nb);
+	click(*list.viewport(), position(list, na), Qt::MiddleButton);
+	check(main.indexOf(na) < 0 && main.count() == 2 && main.indexOf(nb) >= 0,
+		"middle click under sort closes the row's own document");
+	check(bytesOf(nb) == before, "the surviving document keeps its bytes under sort");
+
+	// Refusal under sort: a dirty document asks, Cancel keeps it open and intact.
+	typeText(*static_cast<ScintillaEditBase *>(nb), "!");
+	bool prompted = false;
+	QTimer timer;
+	timer.setSingleShot(true);
+	QObject::connect(&timer, &QTimer::timeout, [&] {
+		auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+		check(dialog, "dirty close under sort asks for confirmation");
+		prompted = true;
+		for (auto *button : dialog->buttons())
+			if (dialog->buttonRole(button) == QMessageBox::RejectRole)
+			{
+				button->click();
+				return;
+			}
+		qFatal("Document List: missing Cancel in the sorted dirty close");
+	});
+	timer.start(0);
+	click(*list.viewport(), position(list, nb), Qt::MiddleButton);
+	check(prompted && main.indexOf(nb) >= 0 && bytesOf(nb) == before + "!", "Cancel under sort keeps the dirty document byte-identical");
+	static_cast<ScintillaEditBase *>(nb)->send(SCI_UNDO);
+	static_cast<ScintillaEditBase *>(nb)->send(SCI_SETSAVEPOINT);
+	click(*list.viewport(), position(list, nb), Qt::MiddleButton);
+	check(main.count() == 1, "the confirmed close under sort removes the draft");
+
+	// Restore the physical tab order for the following stages.
+	click(*header->viewport(), at);
+	check(!header->isSortIndicatorShown(), "sorting switched off after the operations");
+	(void)ru;
+}
+
+void verifyMiddleCloseFocus(QMainWindow &w, QTabWidget &main, QTabWidget &sub)
+{
+	// Regression of upstream 907276dab: closing a tab with the middle button
+	// must leave the keyboard focus in the editor — typing right after the
+	// close lands in the document, not nowhere.
+	run(action(w, IDM_FILE_NEW));
+	auto *d1 = main.currentWidget();
+	run(action(w, IDM_FILE_NEW));
+	auto *d2 = main.currentWidget();
+	run(action(w, IDM_FILE_NEW));
+	main.currentWidget(); // d3 — a third tab, tracked only through the current chain
+	main.setCurrentWidget(d2);
+	w.activateWindow();
+	d2->setFocus();
+	settle();
+	if (QApplication::focusWidget() != d2)
+		qFatal("Document List: editor focused before the middle close — focus is in %s",
+			QApplication::focusWidget() ? QApplication::focusWidget()->metaObject()->className() : "nothing");
+	typeText(*static_cast<ScintillaEditBase *>(d2), "ab");
+	check(bytesOf(d2) == "ab", "typed bytes land in the focused editor");
+	static_cast<ScintillaEditBase *>(d2)->send(SCI_SETSAVEPOINT);
+
+	// 1. Closing a BACKGROUND tab: the focused editor is untouched and keeps typing.
+	middleClickTab(main, d1);
+	check(main.indexOf(d1) < 0 && main.currentWidget() == d2, "middle click closes the background tab without activating it");
+	check(QApplication::focusWidget() == d2, "focus stays in the current editor after the background close");
+	typeText(*static_cast<ScintillaEditBase *>(d2), "x");
+	check(bytesOf(d2) == "abx", "typing right after the background close lands in the document");
+	static_cast<ScintillaEditBase *>(d2)->send(SCI_SETSAVEPOINT);
+
+	// 2. Closing the CURRENT tab itself: the focused editor dies — the newly
+	//    current document must receive the keyboard focus instead.
+	middleClickTab(main, d2);
+	check(main.indexOf(d2) < 0, "middle click closes the current tab");
+	auto *now = static_cast<ScintillaEditBase *>(main.currentWidget());
+	check(now && now != d2, "a surviving document becomes current");
+	check(QApplication::focusWidget() == now, "focus lands in the new current editor after closing the current tab");
+	typeText(*now, "y");
+	check(bytesOf(now) == "y", "typing right after closing the current tab lands in the new document");
+	static_cast<ScintillaEditBase *>(now)->send(SCI_SETSAVEPOINT);
+
+	// 3. Refusal: dirty document, Cancel — focus still returns to the editor.
+	typeText(*now, "!");
+	bool prompted = false;
+	QTimer timer;
+	timer.setSingleShot(true);
+	QObject::connect(&timer, &QTimer::timeout, [&] {
+		auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+		check(dialog, "dirty middle close asks for confirmation");
+		prompted = true;
+		for (auto *button : dialog->buttons())
+			if (dialog->buttonRole(button) == QMessageBox::RejectRole)
+			{
+				button->click();
+				return;
+			}
+		qFatal("Document List: missing Cancel in the middle close");
+	});
+	timer.start(0);
+	middleClickTab(main, now);
+	check(prompted && main.indexOf(now) >= 0 && bytesOf(now) == "y!", "Cancel keeps the dirty tab byte-identical");
+	// Offscreen the dismissed modal leaves no active platform window; the
+	// desktop window manager reactivates the main window here — then the focus
+	// inside it must be the editor, and typing must land in the document.
+	w.activateWindow();
+	settle();
+	check(QApplication::focusWidget() == now, "focus returns to the editor after the refused close");
+	typeText(*now, "r");
+	check(bytesOf(now) == "y!r", "typing right after the refused close lands in the document");
+	static_cast<ScintillaEditBase *>(now)->send(SCI_UNDO);
+	static_cast<ScintillaEditBase *>(now)->send(SCI_UNDO);
+	static_cast<ScintillaEditBase *>(now)->send(SCI_SETSAVEPOINT);
+
+	// 4. Two views: a middle close in the sub view focuses its own editor.
+	main.setCurrentWidget(now);
+	run(action(w, IDM_VIEW_CLONE_TO_ANOTHER_VIEW));
+	check(sub.isVisible() && sub.count() == 1, "the clone opened the second view");
+	auto *subClone = sub.currentWidget();
+	subClone->setFocus();
+	settle();
+	check(QApplication::focusWidget() == subClone, "the second view editor really focused");
+	run(action(w, IDM_FILE_NEW));
+	auto *subExtra = sub.currentWidget();
+	check(subExtra != subClone && sub.count() == 2, "the new document targeted the focused second view");
+	subExtra->setFocus();
+	settle();
+	typeText(*static_cast<ScintillaEditBase *>(subExtra), "q");
+	static_cast<ScintillaEditBase *>(subExtra)->send(SCI_SETSAVEPOINT);
+	middleClickTab(sub, subClone);
+	check(sub.indexOf(subClone) < 0 && sub.currentWidget() == subExtra, "middle close in the second view closes its own tab");
+	check(QApplication::focusWidget() == subExtra, "focus stays in the second view editor after the close");
+	typeText(*static_cast<ScintillaEditBase *>(subExtra), "z");
+	check(bytesOf(subExtra) == "qz", "typing lands in the second view editor");
+
+	// Cleanup: close every remaining draft silently; the startup document stays.
+	for (auto *view : {&main, &sub})
+		while (view->count() > (view == &main ? 1 : 0))
+		{
+			auto *page = static_cast<ScintillaEditBase *>(view->widget(view->count() - 1));
+			page->send(SCI_SETSAVEPOINT);
+			middleClickTab(*view, page);
+		}
+	check(main.count() == 1, "only the startup document remains");
+}
+
 void verify(QMainWindow &w)
 {
 	const bool ru = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian";
@@ -336,6 +557,8 @@ void verify(QMainWindow &w)
 	option(*list, "documentListExtension");
 	option(*list, "documentListPath");
 	verifyClones(w, *list, *main, *sub, first, second);
+	verifySortedOperations(w, *list, *main, ru);
+	verifyMiddleCloseFocus(w, *main, *sub);
 	run(toggle);
 	check(!dock->isVisible() && !tool->isChecked(), "View hides the panel and resets the toolbar button");
 	std::printf("PASS %s Document List: localized toolbar and dock, columns and three-way sorting, selection, clipboard, split clones and dirty close\n",
