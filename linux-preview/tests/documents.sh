@@ -1073,6 +1073,30 @@ if [[ $probe == delimiter ]]; then
     misccfg="$case_dir/delim-misccfg"
     ini_env "$misccfg"
     run_probe "$misccfg" misc english sample.txt
+    # Stage-131 durability: accepted edits reach the ini before any exit and
+    # external keys survive in-app writes; then the forced-kill proof — the
+    # probe parks after the mutations, the shell SIGKILLs it, and the bytes
+    # already on the disk must carry every accepted setting.
+    durcfg="$case_dir/delim-durability"
+    ini_env "$durcfg"
+    run_probe "$durcfg" durability english sample.txt
+    killcfg="$case_dir/delim-killcfg"
+    ini_env "$killcfg"
+    killini="$killcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
+    PREVIEW_DELIM_PARK=1 timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$killcfg" PREVIEW_DELIM_STAGE=durability NPP_UI_LANGUAGE=english \
+        "$preview/work/kuspad-plus-plus" -multiInst -nosession sample.txt > park.log 2>&1 &
+    park_pid=$!
+    for wait_pass in $(seq 1 80); do
+        grep -q 'PASS preferences durability' park.log 2>/dev/null && break
+        sleep 0.25
+    done
+    grep -q 'PASS preferences durability' park.log || { echo "FAIL park probe never reached the parked state"; cat park.log; kill -9 "$park_pid" 2>/dev/null; wait "$park_pid" 2>/dev/null || true; exit 1; }
+    kill -9 "$park_pid" 2>/dev/null
+    wait "$park_pid" 2>/dev/null || true
+    grep -q 'charsAdded=zq9' "$killini" || { echo "FAIL forced kill lost the accepted word characters"; exit 1; }
+    grep -q 'onEntireDocument=false' "$killini" || { echo "FAIL forced kill lost the second accepted edit"; exit 1; }
+    grep -q 'foreignProbe=keepme' "$killini" || { echo "FAIL forced kill lost the external merge"; exit 1; }
+    echo "PASS forced kill after the preferences close loses no accepted setting"
     exit 0
 fi
 if [[ $probe == default-directory ]]; then
@@ -2229,6 +2253,41 @@ PYNPPUDL
         "$preview/work/kuspad-plus-plus" -nosession second.txt
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/editudlcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=restart \
         "$preview/work/kuspad-plus-plus" -nosession sample.rgt
+    # Stage-131 durability: the accepted edit of the dock-close commit is on
+    # the disk before any exit, the scratch draft is never silently written,
+    # an untouched open + close writes nothing — and the forced-kill proof:
+    # the probe parks after the mutations, the shell SIGKILLs it, and the
+    # bytes already on the disk must carry the accepted edit.
+    durudl="$case_dir/durudlcfg"
+    mkdir -p "$durudl/kuspad-plus-plus/userDefineLangs"
+    cat > "$durudl/kuspad-plus-plus/userDefineLangs/mini.xml" <<'MINISEED'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><UserLang name="mini" ext="mini" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">alpha</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /><WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" colorStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+MINISEED
+    printf 'plain\n' > dursample.txt
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$durudl" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=durability \
+        "$preview/work/kuspad-plus-plus" -nosession dursample.txt
+    # The park profile needs the pristine seed, not the already-committed copy.
+    durpark="$case_dir/durudlparkcfg"
+    mkdir -p "$durpark/kuspad-plus-plus/userDefineLangs"
+    cat > "$durpark/kuspad-plus-plus/userDefineLangs/mini.xml" <<'MINISEED2'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><UserLang name="mini" ext="mini" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">alpha</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /><WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" colorStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+MINISEED2
+    durxml="$durpark/kuspad-plus-plus/userDefineLangs/mini.xml"
+    PREVIEW_UDL_PARK=1 timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$durpark" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=durability \
+        "$preview/work/kuspad-plus-plus" -nosession dursample.txt > udlpark.log 2>&1 &
+    udlpark_pid=$!
+    for wait_pass in $(seq 1 80); do
+        grep -q 'PASS UDL durability' udlpark.log 2>/dev/null && break
+        sleep 0.25
+    done
+    grep -q 'PASS UDL durability' udlpark.log || { echo "FAIL UDL park probe never reached the parked state"; cat udlpark.log; kill -9 "$udlpark_pid" 2>/dev/null; wait "$udlpark_pid" 2>/dev/null || true; exit 1; }
+    kill -9 "$udlpark_pid" 2>/dev/null
+    wait "$udlpark_pid" 2>/dev/null || true
+    grep -q 'durabilitee' "$durxml" || { echo "FAIL forced kill lost the accepted UDL edit"; exit 1; }
+    ! grep -q 'scratchtoken' "$durxml" || { echo "FAIL scratch draft reached the disk"; exit 1; }
+    echo "PASS forced kill after the UDL close loses no accepted edit"
     export RETAIN_CFG_DIR="$case_dir/retainxml"
     # Stage-100 retention fixture: a UDL 2.1 whose Keywords1 is exactly
     # 42005 UTF-16 units ("token0000 .. token4199 Финал") — far past the
@@ -2496,7 +2555,12 @@ PYRETAIN
         cp "$case_dir/retainxml/fuseCaseC.xml" "$scfg/kuspad-plus-plus/userDefineLangs/fuseCaseC.xml"
         cp "$case_dir/retainxml/staleCase.xml" "$scfg/kuspad-plus-plus/userDefineLangs/staleCase.xml"
         cp "$case_dir/retainxml/zetaCase.xml" "$scfg/kuspad-plus-plus/userDefineLangs/zetaCase.xml"
-        timeout 45s "${probe_env[@]}" XDG_CONFIG_HOME="$scfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=indexed \
+        # Stage-131: every accepted settings mutation now syncs the ini to the
+        # disk (upstream 75008a8cb durability), so the cumulative write cost of
+        # the hundred-plus panel operations in this probe no longer fits the
+        # historical 45s — measured deterministic stop inside the colour round
+        # at 45s, full pass well inside 120s.
+        timeout 120s "${probe_env[@]}" XDG_CONFIG_HOME="$scfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=indexed \
             "$preview/work/kuspad-plus-plus" -nosession multiline-doc.txt
         # Stage-108a colour probe: a standalone process with minimal state —
         # the indexed rounds accumulate enough panel instances that sharing

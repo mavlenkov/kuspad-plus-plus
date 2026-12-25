@@ -1754,6 +1754,18 @@ private:
 	QAction *_saveAction;
 	QAction *_saveAllAction;
 	QSettings _preferences{QSettings::IniFormat, QSettings::UserScope, "kuspad-plus-plus", "kuspad-plus-plus"};
+	// Upstream 75008a8cb writes config.xml when the Preferences dialog closes
+	// because the original applies most GUI parameters at exit; this port
+	// applies them live, so the equivalent durability point is the mutation
+	// itself: QSettings buffers ini writes until destruction or sync(), and a
+	// forced kill would otherwise lose every change the user already accepted.
+	// The file is small and edits are user-paced, so flush after each write.
+	template <typename K, typename V>
+	void setPreference(K &&key, V &&value)
+	{
+		_preferences.setValue(std::forward<K>(key), std::forward<V>(value));
+		_preferences.sync();
+	}
 	std::unique_ptr<SessionStore> _session;
 	QTimer _backupTimer;
 	bool _monitorOnOpen = false;
@@ -4934,7 +4946,7 @@ void PreviewWindow::rememberUsedDir(const QString &path)
 		return;
 	const QString dir = QFileInfo(path).isDir() ? path : QFileInfo(path).absolutePath();
 	if (QDir(dir).exists())
-		_preferences.setValue(QLatin1String(NppDefaultDir::lastUsedDirKey), dir);
+		setPreference(QLatin1String(NppDefaultDir::lastUsedDirKey), dir);
 }
 
 void PreviewWindow::openFiles()
@@ -5588,8 +5600,8 @@ QWidget *PreviewWindow::multiEditingPage(QWidget *parent)
 			const QSignalBlocker blocker(column);
 			column->setChecked(false);
 		}
-		_preferences.setValue(multiSelectionKey, enabled);
-		_preferences.setValue(columnToMultiEditKey, column->isChecked());
+		setPreference(multiSelectionKey, enabled);
+		setPreference(columnToMultiEditKey, column->isChecked());
 		for (auto *editor : allPages())
 			editor->setMultiEditing(enabled, column->isChecked());
 	};
@@ -5602,7 +5614,7 @@ QWidget *PreviewWindow::multiEditingPage(QWidget *parent)
 		int mode = eolDefault->isChecked() ? 1 : 0;
 		if (eolColour->isChecked())
 			mode = eolDefault->isChecked() ? 3 : 2;
-		_preferences.setValue(ViewOptions::eolModeKey, mode);
+		setPreference(ViewOptions::eolModeKey, mode);
 		_viewOptions->refreshRepresentations();
 	};
 	connect(eolDefault, &QRadioButton::toggled, page, [updateEol](bool on) { if (on) updateEol(); });
@@ -5613,29 +5625,29 @@ QWidget *PreviewWindow::multiEditingPage(QWidget *parent)
 	connect(npcAbbreviation, &QRadioButton::toggled, page, [this](bool on) {
 		if (!on)
 			return;
-		_preferences.setValue(ViewOptions::npcModeKey, 1);
+		setPreference(ViewOptions::npcModeKey, 1);
 		_viewOptions->refreshRepresentations();
 	});
 	connect(npcCodepoint, &QRadioButton::toggled, page, [this](bool on) {
 		if (!on)
 			return;
-		_preferences.setValue(ViewOptions::npcModeKey, 2);
+		setPreference(ViewOptions::npcModeKey, 2);
 		_viewOptions->refreshRepresentations();
 	});
 	connect(npcNote, &QPushButton::clicked, page, [] {
 		NppAbout::openUrl(QStringLiteral("https://npp-user-manual.org/docs/views/#show-symbol"));
 	});
 	connect(npcColour, &QCheckBox::toggled, page, [this](bool on) {
-		_preferences.setValue(ViewOptions::npcCustomColorKey, on);
+		setPreference(ViewOptions::npcCustomColorKey, on);
 		_viewOptions->refreshRepresentations();
 	});
 	connect(npcLaunch, &QPushButton::clicked, page, [this] { showStyleConfigurator(QStringLiteral("Non-printing characters custom color")); });
 	connect(npcInclude, &QCheckBox::toggled, page, [this](bool on) {
-		_preferences.setValue(ViewOptions::npcIncludeCcUniEolKey, on);
+		setPreference(ViewOptions::npcIncludeCcUniEolKey, on);
 		_viewOptions->refreshRepresentations();
 	});
 	connect(npcNoInput, &QCheckBox::toggled, page, [this](bool on) {
-		_preferences.setValue(ViewOptions::npcNoInputC0Key, on);
+		setPreference(ViewOptions::npcNoInputC0Key, on);
 		for (auto *editor : allPages())
 			editor->blockInputC0 = on;
 	});
@@ -5719,7 +5731,7 @@ void PreviewWindow::recordActiveThemeForMode(bool force)
 	else
 		name = QFileInfo(path).fileName();
 	if (name.isEmpty() || name.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive))
-		_preferences.setValue(effectiveDarkMode() ? QLatin1String(NppDarkMode::darkThemeKey) : QLatin1String(NppDarkMode::lightThemeKey), name);
+		setPreference(effectiveDarkMode() ? QLatin1String(NppDarkMode::darkThemeKey) : QLatin1String(NppDarkMode::lightThemeKey), name);
 }
 
 void PreviewWindow::applyDarkModeTheme(bool dark)
@@ -6585,19 +6597,19 @@ QWidget *PreviewWindow::buildDarkModePreferencesPage(QWidget *parent)
 	connect(lightRadio, &QRadioButton::toggled, page, [this, applyAndRefresh](bool checked) {
 		if (!checked)
 			return;
-		_preferences.setValue(QLatin1String(NppDarkMode::modeKey), NppDarkMode::lightMode);
+		setPreference(QLatin1String(NppDarkMode::modeKey), NppDarkMode::lightMode);
 		applyAndRefresh();
 	});
 	connect(darkRadio, &QRadioButton::toggled, page, [this, applyAndRefresh](bool checked) {
 		if (!checked)
 			return;
-		_preferences.setValue(QLatin1String(NppDarkMode::modeKey), NppDarkMode::darkMode);
+		setPreference(QLatin1String(NppDarkMode::modeKey), NppDarkMode::darkMode);
 		applyAndRefresh();
 	});
 	connect(followRadio, &QRadioButton::toggled, page, [this, applyAndRefresh](bool checked) {
 		if (!checked)
 			return;
-		_preferences.setValue(QLatin1String(NppDarkMode::modeKey), NppDarkMode::followSystem);
+		setPreference(QLatin1String(NppDarkMode::modeKey), NppDarkMode::followSystem);
 		applyAndRefresh();
 	});
 	for (auto *radio : toneRadios)
@@ -6611,7 +6623,7 @@ QWidget *PreviewWindow::buildDarkModePreferencesPage(QWidget *parent)
 			// mode enum needs no such write: the mode selection — follow
 			// included — survives the tone change, which is applied live in
 			// the same event turn.
-			_preferences.setValue(QLatin1String(NppDarkMode::toneKey), radio->property("tone").toInt());
+			setPreference(QLatin1String(NppDarkMode::toneKey), radio->property("tone").toInt());
 			applyAndRefresh();
 		});
 	for (auto *picker : pickers)
@@ -6758,11 +6770,11 @@ void PreviewWindow::addPreferencesMenu()
 		menuColumn->addWidget(hideRight);
 		generalLayout->addWidget(menuGroup);
 		connect(hideMenu, &QCheckBox::toggled, general, [this](bool checked) {
-			_preferences.setValue(hideMenuBarKey, checked);
+			setPreference(hideMenuBarKey, checked);
 			applyMenuVisibility();
 		});
 		connect(hideRight, &QCheckBox::toggled, general, [this](bool checked) {
-			_preferences.setValue(hideRightShortcutsKey, checked);
+			setPreference(hideRightShortcutsKey, checked);
 			applyRightShortcutsVisibility();
 		});
 		auto *statusGroup = new QGroupBox(NppUiLanguage::dialog("Preference/Global", IDC_STATUSBAR_GB_STATIC), general);
@@ -6773,7 +6785,7 @@ void PreviewWindow::addPreferencesMenu()
 		statusColumn->addWidget(hideStatus);
 		generalLayout->addWidget(statusGroup);
 		connect(hideStatus, &QCheckBox::toggled, general, [this](bool checked) {
-			_preferences.setValue(hideStatusBarKey, checked);
+			setPreference(hideStatusBarKey, checked);
 			applyStatusBarVisibility();
 		});
 		// Dialog Font: applied after a restart like the original — the pair is
@@ -6820,10 +6832,10 @@ void PreviewWindow::addPreferencesMenu()
 		fontForm->addRow(new QLabel(NppUiLanguage::dialog("Preference/Global", IDC_STATIC_DIALOG_FONT_NAME), fontGroup), fontName);
 		generalLayout->addWidget(fontGroup);
 		connect(fontSize, &QComboBox::currentIndexChanged, general, [this, fontSize] {
-			_preferences.setValue(dialogFontSizeKey, fontSize->currentData().toInt());
+			setPreference(dialogFontSizeKey, fontSize->currentData().toInt());
 		});
 		connect(fontName, &QComboBox::currentIndexChanged, general, [this, fontName] {
-			_preferences.setValue(dialogFontNameKey, fontName->currentText());
+			setPreference(dialogFontNameKey, fontName->currentText());
 		});
 		generalLayout->addStretch();
 		// IDC_COMBO_LOCALIZATION/CBN_SELCHANGE of the original: English stays the
@@ -6833,7 +6845,7 @@ void PreviewWindow::addPreferencesMenu()
 		// the open page and every edited value survive because the widgets are
 		// recreated around the persistent QSettings they write to.
 		connect(languages, &QComboBox::currentIndexChanged, general, [this, languages, &rebuild] {
-			_preferences.setValue(NppUiLanguage::setting, languages->currentData().toString());
+			setPreference(NppUiLanguage::setting, languages->currentData().toString());
 			if (NppUiLanguage::switchTo(languages->currentData().toString()))
 			{
 				retranslateUi();
@@ -6880,7 +6892,7 @@ void PreviewWindow::addPreferencesMenu()
 				if (!checked)
 					return;
 				const bool darkNow = toolbarDarkMode();
-				_preferences.setValue(darkNow ? darkToolBarIconSetKey : lightToolBarIconSetKey, row.set);
+				setPreference(darkNow ? darkToolBarIconSetKey : lightToolBarIconSetKey, row.set);
 				applyToolBarVisuals();
 				// NPPM_INTERNAL_CHANGETOOLBARCOLORABLESTATE of the original:
 				// the Standard set has no recolorable icons at all, so the
@@ -6921,7 +6933,7 @@ void PreviewWindow::addPreferencesMenu()
 				if (!checked)
 					return;
 				const bool darkNow = toolbarDarkMode();
-				_preferences.setValue(darkNow ? darkToolBarColorKey : lightToolBarColorKey, row.color);
+				setPreference(darkNow ? darkToolBarColorKey : lightToolBarColorKey, row.color);
 				applyToolBarVisuals();
 				updateToolbarColorableState(toolbarPage);
 			});
@@ -6942,7 +6954,7 @@ void PreviewWindow::addPreferencesMenu()
 				if (!checked)
 					return;
 				const bool darkNow = toolbarDarkMode();
-				_preferences.setValue(darkNow ? darkToolBarColorKey : lightToolBarColorKey, row.color);
+				setPreference(darkNow ? darkToolBarColorKey : lightToolBarColorKey, row.color);
 				applyToolBarVisuals();
 				updateToolbarColorableState(toolbarPage);
 			});
@@ -6989,7 +7001,7 @@ void PreviewWindow::addPreferencesMenu()
 			// The write belongs to the slot the picker was OPENED for — the
 			// user edited THAT theme's color; a theme flip inside the modal
 			// dialog must not redirect it into the other slot.
-			_preferences.setValue(darkAtOpen ? darkToolBarCustomColorKey : lightToolBarCustomColorKey, static_cast<long long>(rgb));
+			setPreference(darkAtOpen ? darkToolBarCustomColorKey : lightToolBarCustomColorKey, static_cast<long long>(rgb));
 			applyToolBarVisuals();
 			refreshPickerSwatch();
 		});
@@ -6997,18 +7009,18 @@ void PreviewWindow::addPreferencesMenu()
 			if (!checked)
 				return;
 			const bool darkNow = toolbarDarkMode();
-			_preferences.setValue(darkNow ? darkToolBarMonoKey : lightToolBarMonoKey, true);
+			setPreference(darkNow ? darkToolBarMonoKey : lightToolBarMonoKey, true);
 			applyToolBarVisuals();
 		});
 		connect(partial, &QRadioButton::toggled, toolbarPage, [this](bool checked) {
 			if (!checked)
 				return;
 			const bool darkNow = toolbarDarkMode();
-			_preferences.setValue(darkNow ? darkToolBarMonoKey : lightToolBarMonoKey, false);
+			setPreference(darkNow ? darkToolBarMonoKey : lightToolBarMonoKey, false);
 			applyToolBarVisuals();
 		});
 		connect(hideToolbar, &QCheckBox::toggled, toolbarPage, [this](bool checked) {
-			_preferences.setValue(hideToolBarKey, checked);
+			setPreference(hideToolBarKey, checked);
 			applyToolBarVisibility();
 		});
 		// Re-read the ACTIVE mode slot into the page: checked states, the
@@ -7179,15 +7191,15 @@ void PreviewWindow::addPreferencesMenu()
 			if (row < 1)
 				return;
 			const int command = indentLangs->currentItem()->data(Qt::UserRole).toInt();
-			_preferences.setValue(NppIndentation::langLeaf(command, NppIndentation::leafUseDefault), checked);
+			setPreference(NppIndentation::langLeaf(command, NppIndentation::leafUseDefault), checked);
 			if (!checked)
 			{
 				// The original copies the global values into the freshly
 				// customized language row.
 				const auto base = NppIndentation::global(_preferences);
-				_preferences.setValue(NppIndentation::langLeaf(command, NppIndentation::leafSize), base.tabSize);
-				_preferences.setValue(NppIndentation::langLeaf(command, NppIndentation::leafReplaceBySpace), !base.useTabs);
-				_preferences.setValue(NppIndentation::langLeaf(command, NppIndentation::leafBackspaceUnindent), base.backspaceUnindent);
+				setPreference(NppIndentation::langLeaf(command, NppIndentation::leafSize), base.tabSize);
+				setPreference(NppIndentation::langLeaf(command, NppIndentation::leafReplaceBySpace), !base.useTabs);
+				setPreference(NppIndentation::langLeaf(command, NppIndentation::leafBackspaceUnindent), base.backspaceUnindent);
 			}
 			refreshIndentControls();
 			applyCurrentTabSettings();
@@ -7197,9 +7209,9 @@ void PreviewWindow::addPreferencesMenu()
 				return;
 			const int row = indentLangs->currentRow();
 			if (row > 0 && !useDefault->isChecked())
-				_preferences.setValue(NppIndentation::langLeaf(indentLangs->currentItem()->data(Qt::UserRole).toInt(), NppIndentation::leafSize), value);
+				setPreference(NppIndentation::langLeaf(indentLangs->currentItem()->data(Qt::UserRole).toInt(), NppIndentation::leafSize), value);
 			else if (row == 0)
-				_preferences.setValue(QLatin1String(NppIndentation::tabSizeKey), value);
+				setPreference(QLatin1String(NppIndentation::tabSizeKey), value);
 			else
 				return;
 			applyCurrentTabSettings();
@@ -7209,9 +7221,9 @@ void PreviewWindow::addPreferencesMenu()
 				return; // the paired radio handles the Tab side, one write per change
 			const int row = indentLangs->currentRow();
 			if (row > 0 && !useDefault->isChecked())
-				_preferences.setValue(NppIndentation::langLeaf(indentLangs->currentItem()->data(Qt::UserRole).toInt(), NppIndentation::leafReplaceBySpace), true);
+				setPreference(NppIndentation::langLeaf(indentLangs->currentItem()->data(Qt::UserRole).toInt(), NppIndentation::leafReplaceBySpace), true);
 			else if (row == 0)
-				_preferences.setValue(QLatin1String(NppIndentation::replaceBySpaceKey), true);
+				setPreference(QLatin1String(NppIndentation::replaceBySpaceKey), true);
 			else
 				return;
 			applyCurrentTabSettings();
@@ -7221,9 +7233,9 @@ void PreviewWindow::addPreferencesMenu()
 				return;
 			const int row = indentLangs->currentRow();
 			if (row > 0 && !useDefault->isChecked())
-				_preferences.setValue(NppIndentation::langLeaf(indentLangs->currentItem()->data(Qt::UserRole).toInt(), NppIndentation::leafReplaceBySpace), false);
+				setPreference(NppIndentation::langLeaf(indentLangs->currentItem()->data(Qt::UserRole).toInt(), NppIndentation::leafReplaceBySpace), false);
 			else if (row == 0)
-				_preferences.setValue(QLatin1String(NppIndentation::replaceBySpaceKey), false);
+				setPreference(QLatin1String(NppIndentation::replaceBySpaceKey), false);
 			else
 				return;
 			applyCurrentTabSettings();
@@ -7231,9 +7243,9 @@ void PreviewWindow::addPreferencesMenu()
 		connect(backspaceUnindent, &QCheckBox::toggled, &dialog, [this, indentLangs, useDefault, applyCurrentTabSettings](bool checked) {
 			const int row = indentLangs->currentRow();
 			if (row > 0 && !useDefault->isChecked())
-				_preferences.setValue(NppIndentation::langLeaf(indentLangs->currentItem()->data(Qt::UserRole).toInt(), NppIndentation::leafBackspaceUnindent), checked);
+				setPreference(NppIndentation::langLeaf(indentLangs->currentItem()->data(Qt::UserRole).toInt(), NppIndentation::leafBackspaceUnindent), checked);
 			else if (row == 0)
-				_preferences.setValue(QLatin1String(NppIndentation::backspaceUnindentKey), checked);
+				setPreference(QLatin1String(NppIndentation::backspaceUnindentKey), checked);
 			else
 				return;
 			applyCurrentTabSettings();
@@ -7242,7 +7254,7 @@ void PreviewWindow::addPreferencesMenu()
 		(savedAutoIndent == NppIndentation::AutoIndent::None ? autoNone : savedAutoIndent == NppIndentation::AutoIndent::Basic ? autoBasic : autoAdvanced)->setChecked(true);
 		const auto storeAutoIndent = [this](NppIndentation::AutoIndent mode, bool checked) {
 			if (checked)
-				_preferences.setValue(QLatin1String(NppIndentation::autoIndentKey), static_cast<int>(mode));
+				setPreference(QLatin1String(NppIndentation::autoIndentKey), static_cast<int>(mode));
 		};
 		connect(autoNone, &QRadioButton::toggled, &dialog, [this, storeAutoIndent](bool c) { storeAutoIndent(NppIndentation::AutoIndent::None, c); });
 		connect(autoBasic, &QRadioButton::toggled, &dialog, [this, storeAutoIndent](bool c) { storeAutoIndent(NppIndentation::AutoIndent::Basic, c); });
@@ -7349,25 +7361,25 @@ void PreviewWindow::addPreferencesMenu()
 		updateBackupOnSave();
 		connect(radioNone, &QRadioButton::toggled, &dialog, [this, updateBackupOnSave](bool checked) {
 			if (checked)
-				_preferences.setValue(QLatin1String(NppBackupOnSave::modeKey), 0);
+				setPreference(QLatin1String(NppBackupOnSave::modeKey), 0);
 			updateBackupOnSave();
 		});
 		connect(radioSimple, &QRadioButton::toggled, &dialog, [this, updateBackupOnSave](bool checked) {
 			if (checked)
-				_preferences.setValue(QLatin1String(NppBackupOnSave::modeKey), 1);
+				setPreference(QLatin1String(NppBackupOnSave::modeKey), 1);
 			updateBackupOnSave();
 		});
 		connect(radioVerbose, &QRadioButton::toggled, &dialog, [this, updateBackupOnSave](bool checked) {
 			if (checked)
-				_preferences.setValue(QLatin1String(NppBackupOnSave::modeKey), 2);
+				setPreference(QLatin1String(NppBackupOnSave::modeKey), 2);
 			updateBackupOnSave();
 		});
 		connect(customCheck, &QCheckBox::toggled, &dialog, [this, updateBackupOnSave](bool checked) {
-			_preferences.setValue(QLatin1String(NppBackupOnSave::useCustomDirKey), checked);
+			setPreference(QLatin1String(NppBackupOnSave::useCustomDirKey), checked);
 			updateBackupOnSave();
 		});
 		connect(backupCustomEdit, &QLineEdit::textChanged, &dialog, [this](const QString &text) {
-			_preferences.setValue(QLatin1String(NppBackupOnSave::customDirKey), text);
+			setPreference(QLatin1String(NppBackupOnSave::customDirKey), text);
 		});
 		connect(browse, &QPushButton::clicked, &dialog, [this, backupCustomEdit] {
 			const QString chosen = QFileDialog::getExistingDirectory(this,
@@ -7376,20 +7388,20 @@ void PreviewWindow::addPreferencesMenu()
 				backupCustomEdit->setText(chosen);
 		});
 		connect(remember, &QCheckBox::toggled, &dialog, [this, periodic](bool checked) {
-			_preferences.setValue(rememberSession, checked);
+			setPreference(rememberSession, checked);
 			periodic->setEnabled(checked);
 			if (!checked)
 				periodic->setChecked(false);
 			configureBackupTimer();
 		});
 		connect(periodic, &QCheckBox::toggled, &dialog, [this, seconds, path](bool checked) {
-			_preferences.setValue(periodicBackup, checked);
+			setPreference(periodicBackup, checked);
 			seconds->setEnabled(checked);
 			path->setEnabled(checked);
 			configureBackupTimer();
 		});
 		connect(seconds, &QSpinBox::valueChanged, &dialog, [this](int value) {
-			_preferences.setValue(backupInterval, value);
+			setPreference(backupInterval, value);
 			configureBackupTimer();
 		});
 		pages->addWidget(backupPage);
@@ -7415,11 +7427,10 @@ void PreviewWindow::addPreferencesMenu()
 		multiRadio->setChecked(currentMode == NppInstance::Multi);
 		sessionRadio->setChecked(currentMode == NppInstance::SessionInInstance);
 		const auto storeMode = [this](int value) {
-			_preferences.setValue(QLatin1String(NppInstance::preferenceKey), value);
 			// The original's registry write is immediate — the very next launch
-			// already behaves accordingly. QSettings buffers ini writes, so
-			// flush explicitly: other processes read the file, not this memory.
-			_preferences.sync();
+			// already behaves accordingly; setPreference flushes to the disk so
+			// other processes read the file, not this memory.
+			setPreference(QLatin1String(NppInstance::preferenceKey), value);
 		};
 		connect(monoRadio, &QRadioButton::toggled, &dialog, [storeMode](bool on) { if (on) storeMode(NppInstance::Mono); });
 		connect(multiRadio, &QRadioButton::toggled, &dialog, [storeMode](bool on) { if (on) storeMode(NppInstance::Multi); });
@@ -7444,7 +7455,7 @@ void PreviewWindow::addPreferencesMenu()
 		{
 			auto *box = new QCheckBox(panelLabel(id), panels);
 			box->setChecked(_preferences.value(key, false).toBool());
-			connect(box, &QCheckBox::toggled, &dialog, [this, key](bool checked) { _preferences.setValue(key, checked); });
+			connect(box, &QCheckBox::toggled, &dialog, [this, key](bool checked) { setPreference(key, checked); });
 			panelLayout->addWidget(box);
 		}
 		instanceLayout->addWidget(panels);
@@ -7453,7 +7464,7 @@ void PreviewWindow::addPreferencesMenu()
 		auto *reverseOrder = new QCheckBox(panelLabel(IDD_DATETIMEFORMAT_REVERSEORDER_CHECK), dateBox);
 		reverseOrder->setObjectName(QStringLiteral("dateTimeReverse"));
 		reverseOrder->setChecked(_preferences.value(NppEditExtras::reverseOrderKey(), false).toBool());
-		connect(reverseOrder, &QCheckBox::toggled, &dialog, [this](bool on) { _preferences.setValue(NppEditExtras::reverseOrderKey(), on); });
+		connect(reverseOrder, &QCheckBox::toggled, &dialog, [this](bool on) { setPreference(NppEditExtras::reverseOrderKey(), on); });
 		dateLayout->addWidget(reverseOrder);
 		// Format examples pair fixed patterns with sample outputs exactly as the
 		// original dialog resource shows them; upstream ships these unlocalized
@@ -7479,7 +7490,7 @@ void PreviewWindow::addPreferencesMenu()
 		};
 		refreshPreview();
 		connect(formatEdit, &QLineEdit::textChanged, &dialog, [this, refreshPreview](const QString &text) {
-			_preferences.setValue(NppEditExtras::customFormatKey(), text);
+			setPreference(NppEditExtras::customFormatKey(), text);
 			refreshPreview();
 		});
 		formatRow->addWidget(formatEdit);
@@ -7564,7 +7575,7 @@ void PreviewWindow::addPreferencesMenu()
 			engineButtons << radio;
 			connect(radio, &QRadioButton::toggled, &dialog, [this, value](bool on) {
 				if (on)
-					_preferences.setValue(NppEditExtras::searchChoiceKey(), value);
+					setPreference(NppEditExtras::searchChoiceKey(), value);
 			});
 		}
 		auto *customRow = new QHBoxLayout;
@@ -7583,10 +7594,10 @@ void PreviewWindow::addPreferencesMenu()
 		connect(customRadio, &QRadioButton::toggled, &dialog, [this, customEdit](bool on) {
 			customEdit->setEnabled(on);
 			if (on)
-				_preferences.setValue(NppEditExtras::searchChoiceKey(), 0);
+				setPreference(NppEditExtras::searchChoiceKey(), 0);
 		});
 		connect(customEdit, &QLineEdit::textChanged, &dialog, [this](const QString &text) {
-			_preferences.setValue(NppEditExtras::searchCustomKey(), text);
+			setPreference(NppEditExtras::searchCustomKey(), text);
 		});
 		engineLayout->addWidget(engineBox);
 		engineLayout->addStretch();
@@ -7608,13 +7619,13 @@ void PreviewWindow::addPreferencesMenu()
 		switcherMRU->setChecked(_preferences.value(docSwitcherMRUKey, true).toBool());
 		switcherMRU->setEnabled(enableSwitcher->isChecked());
 		connect(enableSwitcher, &QCheckBox::toggled, &dialog, [this, switcherMRU](bool checked) {
-			_preferences.setValue(docSwitcherKey, checked);
+			setPreference(docSwitcherKey, checked);
 			if (!checked)
 				switcherMRU->setChecked(false);
 			switcherMRU->setEnabled(checked);
 		});
 		connect(switcherMRU, &QCheckBox::toggled, &dialog, [this](bool checked) {
-			_preferences.setValue(docSwitcherMRUKey, checked);
+			setPreference(docSwitcherMRUKey, checked);
 		});
 		switcherColumn->addWidget(enableSwitcher);
 		switcherColumn->addWidget(switcherMRU);
@@ -7633,10 +7644,10 @@ void PreviewWindow::addPreferencesMenu()
 		peekOnTab->setChecked(_preferences.value(docPeekOnTabKey, false).toBool());
 		peekOnMap->setChecked(_preferences.value(docPeekOnMapKey, false).toBool());
 		connect(peekOnTab, &QCheckBox::toggled, &dialog, [this](bool checked) {
-			_preferences.setValue(docPeekOnTabKey, checked);
+			setPreference(docPeekOnTabKey, checked);
 		});
 		connect(peekOnMap, &QCheckBox::toggled, &dialog, [this](bool checked) {
-			_preferences.setValue(docPeekOnMapKey, checked);
+			setPreference(docPeekOnMapKey, checked);
 		});
 		peekerColumn->addWidget(peekOnTab);
 		peekerColumn->addWidget(peekOnMap);
@@ -7662,7 +7673,7 @@ void PreviewWindow::addPreferencesMenu()
 		trayRow->addStretch();
 		miscLayout->addLayout(trayRow);
 		connect(trayChoice, &QComboBox::currentIndexChanged, &dialog, [this, trayChoice](int index) {
-			_preferences.setValue(NppSystemTray::key, trayChoice->itemData(index).toInt());
+			setPreference(NppSystemTray::key, trayChoice->itemData(index).toInt());
 		});
 		// preference.rc order of the original: "Mute all sounds" sits between
 		// the auto-updater row and the encoding autodetection box. The flag is
@@ -7672,7 +7683,7 @@ void PreviewWindow::addPreferencesMenu()
 		mute->setObjectName(QStringLiteral("muteSounds"));
 		mute->setChecked(NppMuteSounds::muted(_preferences));
 		connect(mute, &QCheckBox::toggled, &dialog, [this](bool checked) {
-			_preferences.setValue(NppMuteSounds::key, checked);
+			setPreference(NppMuteSounds::key, checked);
 		});
 		miscLayout->addWidget(mute);
 		// preference.rc order of the original: the encoding autodetection box
@@ -7682,7 +7693,7 @@ void PreviewWindow::addPreferencesMenu()
 		detect->setObjectName(QStringLiteral("detectEncoding"));
 		detect->setChecked(_preferences.value(detectEncodingKey, true).toBool());
 		connect(detect, &QCheckBox::toggled, &dialog, [this](bool checked) {
-			_preferences.setValue(detectEncodingKey, checked);
+			setPreference(detectEncodingKey, checked);
 		});
 		miscLayout->addWidget(detect);
 		// preference.rc order of the original: "Show only filename in title
@@ -7695,7 +7706,7 @@ void PreviewWindow::addPreferencesMenu()
 		shortTitle->setObjectName(QStringLiteral("shortTitleBar"));
 		shortTitle->setChecked(NppShortTitle::enabled(_preferences));
 		connect(shortTitle, &QCheckBox::toggled, &dialog, [this](bool checked) {
-			_preferences.setValue(NppShortTitle::key, checked);
+			setPreference(NppShortTitle::key, checked);
 			if (auto *page = currentDocument())
 				updateWindowTitle(page);
 		});
@@ -7703,13 +7714,13 @@ void PreviewWindow::addPreferencesMenu()
 		auto *confirm = new QCheckBox(NppUiLanguage::dialog("Preference/MISC", IDC_CHECK_SAVEALLCONFIRM), misc);
 		confirm->setChecked(_preferences.value(saveAllConfirmation, true).toBool());
 		connect(confirm, &QCheckBox::toggled, &dialog, [this](bool checked) {
-			_preferences.setValue(saveAllConfirmation, checked);
+			setPreference(saveAllConfirmation, checked);
 		});
 		miscLayout->addWidget(confirm);
 		auto *symlinks = new QCheckBox(NppUiLanguage::dialog("Preference/MISC", IDC_CHECK_ALOOWSIMLINKFAW), misc);
 		symlinks->setChecked(_preferences.value(workspaceSymlinks, false).toBool());
 		connect(symlinks, &QCheckBox::toggled, &dialog, [this](bool checked) {
-			_preferences.setValue(workspaceSymlinks, checked);
+			setPreference(workspaceSymlinks, checked);
 			_workspace->tree()->setAllowSymlinks(checked);
 		});
 		miscLayout->addWidget(symlinks);
@@ -7723,7 +7734,7 @@ void PreviewWindow::addPreferencesMenu()
 		sessionRow->addStretch();
 		miscLayout->addLayout(sessionRow);
 		connect(sessionEdit, &QLineEdit::textChanged, &dialog, [this](const QString &text) {
-			_preferences.setValue(sessionFileExtension, text);
+			setPreference(sessionFileExtension, text);
 		});
 		auto *workspaceRow = new QHBoxLayout;
 		auto *workspaceLabel = new QLabel(NppUiLanguage::dialog("Preference/MISC", IDC_WORKSPACEFILEEXT_STATIC), misc);
@@ -7735,7 +7746,7 @@ void PreviewWindow::addPreferencesMenu()
 		workspaceRow->addStretch();
 		miscLayout->addLayout(workspaceRow);
 		connect(workspaceEdit, &QLineEdit::textChanged, &dialog, [this](const QString &text) {
-			_preferences.setValue(workspaceFileExtension, text);
+			setPreference(workspaceFileExtension, text);
 		});
 		miscLayout->addStretch();
 		pages->addWidget(misc);
@@ -7780,7 +7791,7 @@ bool PreviewWindow::confirmSaveAll()
 	dialog.setEscapeButton(no);
 	dialog.exec();
 	if (dialog.clickedButton() == always)
-		_preferences.setValue(saveAllConfirmation, false);
+		setPreference(saveAllConfirmation, false);
 	return dialog.clickedButton() == yes || dialog.clickedButton() == always;
 }
 
@@ -8373,8 +8384,7 @@ bool PreviewWindow::updateShortcutsXml(Edit &&edit, QString *errorOut)
 		return refuse(QStringLiteral("run.save-write"));
 	_shortcutsBaseline = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
 	_shortcutsLoadExisted = true;
-	_preferences.setValue(QStringLiteral("run/shortcutsTrustedHash"), _shortcutsBaseline);
-	_preferences.sync();
+	setPreference(QStringLiteral("run/shortcutsTrustedHash"), _shortcutsBaseline);
 	return true;
 }
 
@@ -13175,7 +13185,7 @@ void PreviewWindow::setViewZoom(DocumentTabs *view, int zoom)
 	if (_zoom[index] == zoom)
 		return;
 	_zoom[index] = zoom;
-	_preferences.setValue(index ? "View/Zoom2" : "View/Zoom", zoom);
+	setPreference(index ? "View/Zoom2" : "View/Zoom", zoom);
 	for (int i = 0; i < view->count(); ++i)
 	{
 		auto *page = static_cast<DocumentPage *>(view->widget(i));
@@ -13484,7 +13494,7 @@ void PreviewWindow::saveProjectPanelSettings()
 {
 	for (int i = 0; i < 3; ++i)
 		if (_projects[i])
-			_preferences.setValue(QStringLiteral("Panels/Project%1/Workspace").arg(i + 1), _projects[i]->workspaceFilePath());
+			setPreference(QStringLiteral("Panels/Project%1/Workspace").arg(i + 1), _projects[i]->workspaceFilePath());
 }
 
 bool PreviewWindow::checkProjectPanels()
@@ -13505,14 +13515,14 @@ void PreviewWindow::saveDockLayout()
 	// why a fresh portable that first runs -nosession with the map open shows
 	// it at the first ordinary start as well.
 	if (!(_temporaryWindow && _preferences.contains(QString::fromLatin1(dockLayout))))
-		_preferences.setValue(dockLayout, saveState());
+		setPreference(dockLayout, saveState());
 	if (_workspaceLoaded)
 	{
 		QByteArray data;
 		QXmlStreamWriter xml(&data);
 		NppSession::writeBrowser(xml, _workspace->tree()->state());
 		if (!xml.hasError())
-			_preferences.setValue(workspaceState, data);
+			setPreference(workspaceState, data);
 	}
 }
 
@@ -13571,7 +13581,7 @@ void PreviewWindow::addViewMenu()
 	_syncZoom = _preferences.value("View/SyncZoom", false).toBool();
 	auto *syncZoom = onCommand(IDM_VIEW_ZOOM_SYNC, [this](bool enabled) {
 		_syncZoom = enabled;
-		_preferences.setValue("View/SyncZoom", enabled);
+		setPreference("View/SyncZoom", enabled);
 		if (enabled && otherView(_tabs)->count())
 		{
 			// syncZoom() of the original applies the active zoom under the same
@@ -15375,8 +15385,7 @@ void PreviewWindow::addTabMenu()
 			return;
 		}
 		_shortcutsBaseline = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
-		_preferences.setValue(QStringLiteral("run/shortcutsTrustedHash"), _shortcutsBaseline);
-		_preferences.sync();
+		setPreference(QStringLiteral("run/shortcutsTrustedHash"), _shortcutsBaseline);
 		loadUserCommands();
 		rebuildRunMenu();
 	});

@@ -3174,7 +3174,7 @@ void indexedStage()
 		tabsPanel->setCurrentIndex(3);
 		settle();
 		auto *part23 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter8Close"));
-		part23->setFocus();
+		focusReally(part23, "destructive edit focus of part23");
 		QTest::keyClick(part23, Qt::Key_A, Qt::ControlModifier);
 		QTest::keyClicks(part23, QStringLiteral("z"));
 		settle();
@@ -3203,7 +3203,7 @@ void indexedStage()
 		auto *part1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Escape"));
 		need(keywordInternalProbe(part1) == QStringLiteral("01b))"),
 			qPrintable(QStringLiteral("fuseB part 01 display wrong: [") + keywordInternalProbe(part1) + QStringLiteral("]")));
-		part1->setFocus();
+		focusReally(part1, "destructive edit focus of part1");
 		QTest::keyClick(part1, Qt::Key_A, Qt::ControlModifier);
 		QTest::keyClicks(part1, QStringLiteral("X"));
 		settle();
@@ -3236,7 +3236,7 @@ void indexedStage()
 		tabsPanel->setCurrentIndex(3);
 		settle();
 		auto *part23 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter8Close"));
-		part23->setFocus();
+		focusReally(part23, "destructive edit focus of part23");
 		QTest::keyClick(part23, Qt::Key_A, Qt::ControlModifier);
 		QTest::keyClicks(part23, QStringLiteral("z"));
 		settle();
@@ -3250,7 +3250,7 @@ void indexedStage()
 		tabsPanel->setCurrentIndex(3);
 		settle();
 		part23 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter8Close"));
-		part23->setFocus();
+		focusReally(part23, "destructive edit focus of part23");
 		QTest::keyClick(part23, Qt::Key_A, Qt::ControlModifier);
 		QTest::keyClicks(part23, QStringLiteral("z"));
 		settle();
@@ -3285,7 +3285,7 @@ void indexedStage()
 		tabsPanel->setCurrentIndex(3);
 		settle();
 		auto *part1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Escape"));
-		part1->setFocus();
+		focusReally(part1, "destructive edit focus of part1");
 		QTest::keyClick(part1, Qt::Key_A, Qt::ControlModifier);
 		QTest::keyClicks(part1, QStringLiteral("X"));
 		settle();
@@ -3427,7 +3427,7 @@ void indexedStage()
 		// creation then proceeds through the ordinary name dialog and the new
 		// definition carries the corrected, representable state only.
 		part23 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter8Close"));
-		part23->setFocus();
+		focusReally(part23, "destructive edit focus of part23");
 		QTest::keyClick(part23, Qt::Key_A, Qt::ControlModifier);
 		QTest::keyClick(part23, Qt::Key_Delete);
 		settle();
@@ -5689,6 +5689,67 @@ void priorityImportStage()
 }
 
 
+
+// Stage-131 durability proof of the close-commit persistence. Upstream
+// 75008a8cb saves the UDL files when the dialog closes; this port commits
+// at dock close through writeMerged, so the accepted edit must be on the
+// disk of the XDG profile before the application exits — a forced kill
+// after the close then loses nothing. The scratch draft of the unnamed row
+// is dialog state of the original and must never be silently written, and
+// an untouched open + close writes nothing at all.
+void durabilityStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto &store = NppUdl::Store::instance();
+	const auto *mini = store.byName(QStringLiteral("mini"));
+	need(mini, "mini fixture missing");
+	const QString xmlPath = mini->sourcePath;
+	need(xmlPath.contains(QStringLiteral("kuspad-plus-plus/userDefineLangs/mini.xml")), "mini fixture is not the XDG profile copy");
+	const QByteArray before = fileBytes(xmlPath);
+	need(before.contains("alpha") && !before.contains("durabilitee"), "mini fixture seed unexpected");
+
+	// Open + close untouched: byte-for-byte no write at all.
+	auto *dialog = openUdlPanel(*window);
+	selectUdl(dialog, QStringLiteral("mini"));
+	clickClose(dialog);
+	need(fileBytes(xmlPath) == before, "untouched open + close rewrote the XML");
+
+	// The accepted edit committed by the real dock-close path is on the disk
+	// immediately — long before any application exit.
+	dialog = openUdlPanel(*window);
+	selectUdl(dialog, QStringLiteral("mini"));
+	auto *keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+	need(keywords, "keywords field missing");
+	keywords->setPlainText(QStringLiteral("alpha durabilitee"));
+	clickClose(dialog);
+	const QByteArray committed = fileBytes(xmlPath);
+	need(committed != before && committed.contains("durabilitee"), "accepted UDL edit not on the disk before exit");
+
+	// The scratch draft writes neither the named XML nor a new file.
+	const QDir udlDir = QFileInfo(xmlPath).absoluteDir();
+	const QStringList entriesBefore = udlDir.entryList(QDir::Files);
+	dialog = openUdlPanel(*window);
+	auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("udlLanguageCombo"));
+	need(combo, "language combo missing");
+	combo->setCurrentIndex(0);
+	settle();
+	keywords = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
+	need(keywords, "keywords field missing for scratch");
+	keywords->setPlainText(QStringLiteral("scratchtoken"));
+	clickClose(dialog);
+	need(fileBytes(xmlPath) == committed, "scratch draft wrote into the named XML");
+	need(udlDir.entryList(QDir::Files) == entriesBefore, "scratch draft created an XML file");
+	bool scratchAnywhere = false;
+	for (const QString &name : udlDir.entryList(QDir::Files))
+		scratchAnywhere = scratchAnywhere || fileBytes(udlDir.absoluteFilePath(name)).contains("scratchtoken");
+	need(!scratchAnywhere, "scratch draft silently accepted into a profile XML");
+	std::puts("PASS UDL durability: accepted edit on disk before exit, untouched close writes nothing, scratch never silently written");
+	if (qgetenv("PREVIEW_UDL_PARK") == "1")
+		for (;;)
+			settle(500);
+	finish(nullptr);
+}
+
 void stage()
 {
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
@@ -5729,6 +5790,7 @@ void stage()
 	else if (mode == "merge") mergeStage();
 	else if (mode == "direct") directStage();
 	else if (mode == "indexed") indexedStage();
+	else if (mode == "durability") durabilityStage();
 	else if (mode == "colourfix") colourfixStage();
 	else lexerStage();
 }

@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QDialog>
+#include <QFile>
 #include <QGroupBox>
 #include <QLabel>
 #include <QLineEdit>
@@ -566,6 +567,61 @@ void stageCollapseDisabled(QMainWindow &window)
 	std::puts("PASS disabled delimiter characters collapse");
 }
 
+
+// Stage-131 durability proof of the preferences persistence. Upstream
+// 75008a8cb writes config.xml when the Preferences dialog closes; this port
+// applies the settings live, so every accepted mutation must reach the ini
+// of the XDG profile immediately — a forced kill after the dialog close then
+// loses nothing. The bytes are read directly from the disk: a second
+// QSettings instance would only see the shared in-process cache and prove
+// nothing. External edits of unrelated keys must survive in-app writes.
+void stageDurability(QMainWindow &window)
+{
+	preferences(window, [&](QWidget &dialog) {
+		auto &radioCustom = control<QRadioButton>(dialog, "wordCharsCustom");
+		auto &customEdit = control<QLineEdit>(dialog, "wordCharsEdit");
+		auto &several = control<QCheckBox>(dialog, "delimiterSeveralLines");
+		radioCustom.click();
+		QApplication::processEvents();
+		customEdit.setText(QStringLiteral("zq9"));
+		QApplication::processEvents();
+		if (!several.isChecked())
+			several.click();
+		QApplication::processEvents();
+	});
+	QSettings store(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("kuspad-plus-plus"), QStringLiteral("kuspad-plus-plus"));
+	const QString iniPath = store.fileName();
+	check(iniPath.contains(QStringLiteral("kuspad-plus-plus")), "ini outside the XDG profile");
+	const auto rawBytes = [&iniPath]() -> QByteArray {
+		QFile file(iniPath);
+		if (!file.open(QIODevice::ReadOnly))
+			return {};
+		return file.readAll();
+	};
+	const QByteArray onDisk = rawBytes();
+	check(onDisk.contains("charsAdded=zq9"), "accepted word characters not on the disk before exit");
+	check(onDisk.contains("onEntireDocument=true"), "accepted several-lines setting not on the disk before exit");
+	// An external edit of an unrelated key must survive the next in-app write.
+	QFile foreign(iniPath);
+	check(foreign.open(QIODevice::Append), "ini not appendable for the external edit");
+	foreign.write("[External]\nforeignProbe=keepme\n");
+	foreign.close();
+	preferences(window, [&](QWidget &dialog) {
+		auto &several = control<QCheckBox>(dialog, "delimiterSeveralLines");
+		if (several.isChecked())
+			several.click();
+		QApplication::processEvents();
+	});
+	const QByteArray afterExternal = rawBytes();
+	check(afterExternal.contains("foreignProbe=keepme"), "in-app write clobbered the external edit");
+	check(afterExternal.contains("onEntireDocument=false"), "second accepted edit not on the disk before exit");
+	std::puts("PASS preferences durability: accepted edits on disk before exit, external keys survive in-app writes");
+	std::fflush(stdout);
+	if (qEnvironmentVariable("PREVIEW_DELIM_PARK") == QStringLiteral("1"))
+		for (;;)
+			QTest::qWait(500);
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -580,6 +636,7 @@ void verify(QMainWindow &window)
 	else if (stage == "misc") stageMisc(window);
 	else if (stage == "collapse") stageCollapse(window);
 	else if (stage == "collapse-disabled") stageCollapseDisabled(window);
+	else if (stage == "durability") stageDurability(window);
 	else qFatal("Delimiter: unknown stage");
 	std::fflush(stdout);
 	std::exit(0);
