@@ -1280,9 +1280,21 @@ private:
 
 	static QDomElement findUserLang(QDomDocument &doc, const QString &name)
 	{
+		// Targeting must agree with loadFile exactly: loading picks the first
+		// node that both carries the name AND parses as a valid definition —
+		// an invalid same-name node (missing Styles, KeywordLists or a name)
+		// never reaches memory, so it must never receive the write or the
+		// removal meant for its valid namesake either. Without the validity
+		// filter an edit or delete lands in the foreign invalid node while
+		// the real target keeps the stale value — and the next read still
+		// skips the invalid one, so the user's change silently never applies.
 		for (auto node = doc.documentElement().firstChildElement(QStringLiteral("UserLang")); !node.isNull(); node = node.nextSiblingElement(QStringLiteral("UserLang")))
 			if (node.attribute(QStringLiteral("name")).compare(name, Qt::CaseInsensitive) == 0)
-				return node;
+			{
+				Definition probe;
+				if (readDefinition(node, probe))
+					return node;
+			}
 		return {};
 	}
 
@@ -1422,6 +1434,17 @@ private:
 						item.removeChild(child);
 					child = next;
 				}
+				// Preserved foreign children must never become the list value:
+				// both parsers hand the reader exactly the first child node,
+				// so a surviving comment or processing instruction would be
+				// read back as keyword text («word<!--keep-->» cleared without
+				// this guard resurrects «keep» as a keyword). Pin explicit
+				// emptiness — an empty CDATA section, a real child in both
+				// parsers with an empty value — before every foreign child.
+				// A truly childless element needs nothing: without duplicates
+				// there is no shadowed copy that could resurrect.
+				if (!item.firstChild().isNull())
+					item.insertBefore(doc.createCDATASection(QString()), item.firstChild());
 			}
 			else if (value.isEmpty() || value.trimmed().isEmpty())
 				replaceTextPreserveForeignNodes(doc, item, value, true);

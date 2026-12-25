@@ -3240,6 +3240,63 @@ assert akws.get('Keywords1') == 'multiword', f"separate edit wrong: {akws.get('K
 print("PASS neighbors write leaves legacy neighbours structurally untouched in both files")
 PYNEIGH
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$nbcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=neighbors-restart         "$preview/work/kuspad-plus-plus" -nosession neighsample.txt
+    # Exact targeting: an invalid same-name node (no KeywordLists/Styles) is
+    # skipped at load, so writes/removals must hit the valid namesake — never
+    # the foreign one. Plus the cleared-row foreign comment must not become
+    # a keyword on re-read.
+    tgcfg="$case_dir/tgcfg"
+    mkdir -m 700 -p "$tgcfg/kuspad-plus-plus/userDefineLangs"
+    cat > "$tgcfg/kuspad-plus-plus/userDefineLang.xml" <<'TARGETX'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><ForeignRoot keep="yes" /><UserLang name="Dupe" ext="d1"><Settings><Global caseIgnored="no" /></Settings></UserLang><UserLang name="Dupe" ext="d2" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">origvalid</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang><UserLang name="Commented" ext="cm" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">word<!--keep--></Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+TARGETX
+    cp "$tgcfg/kuspad-plus-plus/userDefineLang.xml" target-original.xml
+    cat > "$tgcfg/kuspad-plus-plus/userDefineLangs/dupsep.xml" <<'DUPSEPX'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><UserLang name="SepDupe" ext="s1"><Settings><Global caseIgnored="no" /></Settings></UserLang><UserLang name="SepDupe" ext="s2" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">sepvalid</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+DUPSEPX
+    cp "$tgcfg/kuspad-plus-plus/userDefineLangs/dupsep.xml" dupsep-original.xml
+    printf 'plain\n' > tgsample.txt
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$tgcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=targeting         "$preview/work/kuspad-plus-plus" -nosession tgsample.txt
+    python3 - target-original.xml "$tgcfg/kuspad-plus-plus/userDefineLang.xml" dupsep-original.xml "$tgcfg/kuspad-plus-plus/userDefineLangs/dupsep.xml" <<'PYTGT'
+import sys, xml.etree.ElementTree as ET
+
+def langs(path, name):
+    root = ET.parse(path).getroot()
+    return [n for n in root.iter('UserLang') if (n.get('name') or '').lower() == name.lower()]
+
+def canon(elem):
+    return (elem.tag, dict(sorted(elem.attrib.items())), (elem.text or '').strip(),
+            [canon(c) for c in elem])
+
+# Shared file: the invalid foreign namesake survived removal structurally
+# untouched — still present, still invalid, never edited.
+data = open(sys.argv[2], encoding='utf-8').read()
+ET.fromstring(data)
+dupes_after = langs(sys.argv[2], 'Dupe')
+assert len(dupes_after) == 1, f"expected exactly the invalid Dupe left, got {len(dupes_after)}"
+survivor = dupes_after[0]
+assert survivor.get('ext') == 'd1', f"wrong Dupe survivor ext: {survivor.get('ext')}"
+assert survivor.find('Styles') is None and survivor.find('KeywordLists') is None, "invalid node gained content"
+dupes_before = langs(sys.argv[1], 'Dupe')
+assert canon(survivor) == canon(dupes_before[0]), "invalid foreign node altered by edit/removal"
+assert '<ForeignRoot keep="yes"' in data, "foreign root lost"
+# The cleared row keeps its comment AND pins explicit emptiness.
+assert '<!--keep-->' in data, "foreign comment lost in the clearing write"
+assert '<![CDATA[' in data, "explicit emptiness missing from the cleared row"
+# Separate file: invalid first intact, valid second carries the first edit only.
+sep_data = open(sys.argv[4], encoding='utf-8').read()
+seps = langs(sys.argv[4], 'SepDupe')
+assert len(seps) == 2, f"separate pair broken: {len(seps)}"
+seps_before = langs(sys.argv[3], 'SepDupe')
+assert canon(seps[0]) == canon(seps_before[0]), "invalid separate namesake altered"
+assert seps[0].get('ext') == 's1' and seps[1].get('ext') == 's2', "separate order/names wrong"
+kws = {k.get('name'): (k.text or '') for k in seps[1].find('KeywordLists')}
+assert kws.get('Keywords1') == 'sephit', f"separate edit wrong node or lost: {kws.get('Keywords1')!r}"
+assert 'never' not in sep_data, "refused write landed anyway"
+print("PASS targeting write/remove spare invalid namesakes in both files, comment pinned empty")
+PYTGT
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$tgcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=targeting-restart         "$preview/work/kuspad-plus-plus" -nosession tgsample.txt
     exit 0
 fi
 if [[ $probe == shortcut-mapper ]]; then

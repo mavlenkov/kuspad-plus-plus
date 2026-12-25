@@ -6027,6 +6027,110 @@ void neighborsRestartStage()
 	finish(editor);
 }
 
+
+// Exact targeting when same-name nodes coexist: loading picks the first
+// VALID node, so writes and removals must land there too — never in an
+// invalid foreign namesake. And clearing a list whose foreign comment
+// survives must pin explicit emptiness, or the comment text becomes a
+// keyword on the next read.
+void targetingStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto &store = NppUdl::Store::instance();
+	const auto *dupe = store.byName(QStringLiteral("Dupe"));
+	need(dupe, "valid Dupe loaded");
+	need(dupe->extensions == QStringLiteral("d2"), qPrintable(QStringLiteral("the VALID second Dupe must load, got ext <%1>").arg(dupe->extensions)));
+	int dupeCount = 0;
+	for (const auto &def : store.definitions())
+		if (def.name.compare(QStringLiteral("Dupe"), Qt::CaseInsensitive) == 0)
+			++dupeCount;
+	need(dupeCount == 1, qPrintable(QStringLiteral("exactly one Dupe in memory, got %1").arg(dupeCount)));
+	QString error;
+	// Edit the valid Dupe — the write must land in the valid node only.
+	const int dindex = store.indexOfName(QStringLiteral("Dupe"));
+	need(dindex >= 0, "Dupe index");
+	auto dedited = *store.byName(QStringLiteral("Dupe"));
+	dedited.keywords[SCE_USER_KWLIST_KEYWORDS1] = QStringLiteral("targethit");
+	need(store.replace(dindex, dedited, &error), qPrintable(QStringLiteral("Dupe edit failed: %1").arg(error)));
+	std::puts("PASS targeting edit of the valid namesake succeeds");
+	// Clearing with a surviving foreign comment: explicit emptiness required.
+	const int cmindex = store.indexOfName(QStringLiteral("Commented"));
+	need(cmindex >= 0, "Commented index");
+	auto cedited = *store.byName(QStringLiteral("Commented"));
+	need(cedited.keywords[SCE_USER_KWLIST_KEYWORDS1] == QStringLiteral("word"), "commented row loads its text value");
+	cedited.keywords[SCE_USER_KWLIST_KEYWORDS1].clear();
+	need(store.replace(cmindex, cedited, &error), qPrintable(QStringLiteral("clearing write failed: %1").arg(error)));
+	// Real re-parse of the written file from disk — the cleared row must read
+	// back EMPTY, the comment must not become a keyword.
+	QFile file(store.profileDir() + QStringLiteral("/userDefineLang.xml"));
+	need(file.open(QIODevice::ReadOnly), "written file opens");
+	QDomDocument doc;
+	need(doc.setContent(&file, false), "written file parses");
+	bool sawDupe = false, sawCommented = false;
+	for (auto node = doc.documentElement().firstChildElement(QStringLiteral("UserLang")); !node.isNull(); node = node.nextSiblingElement(QStringLiteral("UserLang")))
+	{
+		NppUdl::Definition def;
+		if (!NppUdl::readDefinition(node, def))
+			continue;
+		if (def.name == QStringLiteral("Dupe") && !sawDupe)
+		{
+			need(def.keywords[SCE_USER_KWLIST_KEYWORDS1] == QStringLiteral("targethit"),
+				qPrintable(QStringLiteral("disk re-read of edited Dupe, got <%1>").arg(def.keywords[SCE_USER_KWLIST_KEYWORDS1])));
+			sawDupe = true;
+		}
+		if (def.name == QStringLiteral("Commented") && !sawCommented)
+		{
+			need(def.keywords[SCE_USER_KWLIST_KEYWORDS1].isEmpty(),
+				qPrintable(QStringLiteral("cleared row must re-read empty, got <%1> — foreign comment became a keyword").arg(def.keywords[SCE_USER_KWLIST_KEYWORDS1])));
+			sawCommented = true;
+		}
+	}
+	need(sawDupe && sawCommented, "edited languages re-parsed from disk");
+	std::puts("PASS targeting disk re-parse: edit in valid node, cleared row empty, comment not a keyword");
+	// Removal must drop the valid node and spare the invalid foreign namesake.
+	need(store.remove(store.indexOfName(QStringLiteral("Dupe")), &error), qPrintable(QStringLiteral("Dupe removal failed: %1").arg(error)));
+	need(!store.byName(QStringLiteral("Dupe")), "Dupe removed from memory");
+	std::puts("PASS targeting removal of the valid namesake succeeds");
+	// Separate file: edit the valid SepDupe, then prove the freshness refusal
+	// still guards it — an external byte change refuses the next write.
+	const int sindex = store.indexOfName(QStringLiteral("SepDupe"));
+	need(sindex >= 0, "SepDupe index");
+	auto sedited = *store.byName(QStringLiteral("SepDupe"));
+	sedited.keywords[SCE_USER_KWLIST_KEYWORDS1] = QStringLiteral("sephit");
+	need(store.replace(sindex, sedited, &error), qPrintable(QStringLiteral("SepDupe edit failed: %1").arg(error)));
+	QFile sep(store.folderPath() + QStringLiteral("/dupsep.xml"));
+	need(sep.open(QIODevice::Append), "separate file opens for external touch");
+	sep.write("\n");
+	sep.close();
+	auto again = *store.byName(QStringLiteral("SepDupe"));
+	again.keywords[SCE_USER_KWLIST_KEYWORDS1] = QStringLiteral("never");
+	need(!store.replace(store.indexOfName(QStringLiteral("SepDupe")), again, &error), "externally changed separate file accepted a write");
+	need(error.contains(QStringLiteral("externally")), qPrintable(QStringLiteral("refusal reason wrong: %1").arg(error)));
+	std::puts("PASS targeting separate edit lands, external-change refusal intact");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	finish(editor);
+}
+
+void targetingRestartStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto &store = NppUdl::Store::instance();
+	need(!store.byName(QStringLiteral("Dupe")), "removed Dupe stays gone after restart");
+	const auto *commented = store.byName(QStringLiteral("Commented"));
+	need(commented, "Commented reloaded");
+	need(commented->keywords[SCE_USER_KWLIST_KEYWORDS1].isEmpty(),
+		qPrintable(QStringLiteral("cleared row still empty after restart, got <%1>").arg(commented->keywords[SCE_USER_KWLIST_KEYWORDS1])));
+	const auto *sep = store.byName(QStringLiteral("SepDupe"));
+	need(sep, "SepDupe reloaded");
+	need(sep->keywords[SCE_USER_KWLIST_KEYWORDS1] == QStringLiteral("sephit"),
+		qPrintable(QStringLiteral("first separate edit survived restart, got <%1>").arg(sep->keywords[SCE_USER_KWLIST_KEYWORDS1])));
+	std::puts("PASS targeting restart re-reads removal, emptiness and the surviving edit");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	finish(editor);
+}
+
 void stage()
 {
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
@@ -6036,6 +6140,8 @@ void stage()
 	else if (mode == "legacy-restart") legacyRestartStage();
 	else if (mode == "neighbors") neighborsStage();
 	else if (mode == "neighbors-restart") neighborsRestartStage();
+	else if (mode == "targeting") targetingStage();
+	else if (mode == "targeting-restart") targetingRestartStage();
 	else if (mode == "editor") editorStage();
 	else if (mode == "workflow") workflowStage();
 	else if (mode == "workflow-restart") workflowRestartStage();
