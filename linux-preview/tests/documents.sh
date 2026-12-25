@@ -3140,6 +3140,46 @@ assert '<ForeignRoot keep="yes"' in data, "foreign root bytes lost in the remova
 assert '<Keywords name="Delimiters">abcABC</Keywords>' in data, "survivor original bytes not preserved in the removal rewrite"
 print("PASS robust removal rewrite keeps survivors, foreign bytes and original payloads")
 PYROB
+    # Stage 134 continuation: legacy pre-2.0 prefix attributes (words1..4 vs
+    # Keywords1..8 by udlVersion), element-name aliases, the whitespace-only
+    # duplicate that both parsers skip, astral packed delimiters, then an
+    # edit of a different field — the write migrates the node to 2.1 and the
+    # restart probe re-reads it in a fresh process.
+    legcfg="$case_dir/legcfg"
+    mkdir -m 700 -p "$legcfg/kuspad-plus-plus/userDefineLangs"
+    cat > "$legcfg/kuspad-plus-plus/userDefineLangs/pre20legacy.xml" <<'LEGACYX'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><ForeignRoot keep="yes" /><UserLang name="pre20prefix" ext="p2x"><Settings><Global caseIgnored="no" /><Prefix words1="yes" words2="yes" words3="no" words4="yes" Keywords1="no" Keywords5="yes" /></Settings><KeywordLists><Keywords name="Words1">alpha beta</Keywords><Keywords name="Delimiters">abcABC</Keywords><Keywords name="Comment">0// 1/* 2*/</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang><UserLang name="ver21prefix" ext="v2p" udlVersion="2.1"><Settings><Global caseIgnored="no" /><Prefix words1="yes" Keywords2="yes" /></Settings><KeywordLists><Keywords name="Keywords1">gamma</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang><UserLang name="bothcomments" ext="bc1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Comments">00zz 01 02</Keywords><Keywords name="Comment">0// 1/* 2*/</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang><UserLang name="bothcomments2" ext="bc2"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Comment">0// 1/* 2*/</Keywords><Keywords name="Comments">00zz 01 02</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang><UserLang name="dupwhite" ext="dw1" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">alpha</Keywords><Keywords name="Keywords1"> </Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang><UserLang name="astradelim" ext="ad1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Delimiters">😀</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+LEGACYX
+    printf 'plain\n' > legsample.txt
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$legcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=legacy         "$preview/work/kuspad-plus-plus" -nosession legsample.txt
+    python3 - "$legcfg/kuspad-plus-plus/userDefineLangs/pre20legacy.xml" <<'PYLEG'
+import sys, xml.etree.ElementTree as ET
+data = open(sys.argv[1], encoding="utf-8").read()
+ET.fromstring(data)  # the migrated file must stay valid XML — no lone surrogates
+assert '<ForeignRoot keep="yes"' in data, "foreign root bytes lost in the migration rewrite"
+assert 'name="bothcomments"' in data and '00zz 01 02' in data, "untouched language harmed by the rewrite"
+assert 'name="dupwhite"' in data, "untouched duplicate-fixture language harmed"
+root = ET.fromstring(data)
+langs = {n.get('name'): n for n in root.iter('UserLang')}
+pre = langs['pre20prefix']
+assert pre.get('udlVersion') == '2.1', f"migrated node not 2.1: {pre.get('udlVersion')}"
+prefix = pre.find('Settings/Prefix')
+assert prefix is not None, "Prefix node lost in migration"
+vals = {k: v for k, v in prefix.attrib.items()}
+assert vals.get('Keywords1') == 'yes' and vals.get('Keywords2') == 'yes', f"prefix migration lost bits: {vals}"
+assert vals.get('Keywords3') == 'no' and vals.get('Keywords4') == 'yes', f"prefix migration lost bits: {vals}"
+assert 'words1' not in vals and 'words4' not in vals, f"legacy attribute names leaked into 2.1 write: {vals}"
+kws = {k.get('name'): (k.text or '') for k in pre.find('KeywordLists')}
+assert kws.get('Keywords1') == 'alpha beta', f"keyword row lost: {kws.get('Keywords1')!r}"
+assert kws.get('Delimiters', '').startswith('00a 01 02A'), "converted delimiters not in migrated form"
+assert kws.get('Comments') == '00// 03/* 04*/ 01 02', f"converted comments wrong: {kws.get('Comments')!r}"
+astral = langs['astradelim']
+akws = {k.get('name'): (k.text or '') for k in astral.find('KeywordLists')}
+assert akws.get('Delimiters', '').startswith('00\U0001F600 '), "astral delimiter corrupted in the write"
+print("PASS legacy migration write keeps valid XML, foreign bytes, prefixes and converted rows")
+PYLEG
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$legcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=legacy-restart         "$preview/work/kuspad-plus-plus" -nosession legsample.txt
     exit 0
 fi
 if [[ $probe == shortcut-mapper ]]; then

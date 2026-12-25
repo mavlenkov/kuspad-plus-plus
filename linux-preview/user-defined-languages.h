@@ -285,8 +285,19 @@ inline bool readDefinition(const QDomElement &node, Definition &out, QString *er
 	out.forcePureLC = global.attribute(QStringLiteral("forcePureLC")).toInt();
 	out.decimalSeparator = global.attribute(QStringLiteral("decimalSeparator")).toInt();
 	const auto prefix = settings.firstChildElement(QStringLiteral("Prefix"));
-	for (int i = 0; i < 8; ++i)
-		out.prefix[i] = yes(prefix.attribute(QStringLiteral("Keywords%1").arg(i + 1)));
+	// feedUserSettings of the original (Parameters.cpp:5165-5183): the Prefix
+	// attribute names depend on the version — 2.0/2.1 files use Keywords1..8
+	// for all eight groups, everything else (versionless pre-2.0 files and
+	// any unrecognized version alike, the upstream strcmp accepts nothing
+	// else) falls into the legacy branch reading words1..words4 for the
+	// first four groups only, leaving the rest false.
+	const QString udlVersion = node.attribute(QStringLiteral("udlVersion"));
+	if (udlVersion == QStringLiteral("2.1") || udlVersion == QStringLiteral("2.0"))
+		for (int i = 0; i < 8; ++i)
+			out.prefix[i] = yes(prefix.attribute(QStringLiteral("Keywords%1").arg(i + 1)));
+	else
+		for (int i = 0; i < 4; ++i)
+			out.prefix[i] = yes(prefix.attribute(QStringLiteral("words%1").arg(i + 1)));
 	const auto lists = node.firstChildElement(QStringLiteral("KeywordLists"));
 	if (lists.isNull())
 	{
@@ -318,13 +329,21 @@ inline bool readDefinition(const QDomElement &node, Definition &out, QString *er
 		// bounds-safe regardless. The Comment conversion is NOT version-gated
 		// upstream — it keys on the pre-2.0 singular element name, which no
 		// 2.x writer ever emits.
-		if (node.attribute(QStringLiteral("udlVersion")).isEmpty() && keywordsName == QStringLiteral("Delimiters"))
+		if (udlVersion.isEmpty() && keywordsName == QStringLiteral("Delimiters"))
 		{
-			QString padded = first.nodeValue();
+			// Positions are single characters of the packed layout. Upstream
+			// indexes bytes of the UTF-8 value, slicing any multibyte
+			// character into meaningless fragments; the port cannot hold
+			// invalid bytes in a QString at all, and naive UTF-16 indexing
+			// would slice an astral character into lone surrogates — which
+			// cannot be written back as valid XML and would corrupt the
+			// user's file on the first edit. Positions are therefore Unicode
+			// code points: identical for the BMP input the format carries in
+			// practice, never corrupting astral input.
+			auto padded = first.nodeValue().toUcs4();
 			while (padded.size() < 6)
 				padded += u'0';
-			const auto at = [&padded](int i) { return padded[i]; };
-			const auto part = [&at](int i) { return at(i) == u'0' ? QString() : QString(at(i)); };
+			const auto part = [&padded](int i) { return padded[i] == uint(u'0') ? QString() : QString::fromUcs4(reinterpret_cast<const char32_t *>(&padded[i]), 1); };
 			out.keywords[SCE_USER_KWLIST_DELIMITERS] =
 				QStringLiteral("00") + part(0) + QStringLiteral(" 01")
 				+ QStringLiteral(" 02") + part(3)
@@ -1307,6 +1326,14 @@ private:
 		auto prefix = ensureChild(doc, settings, QStringLiteral("Prefix"));
 		for (int i = 0; i < 8; ++i)
 			prefix.setAttribute(QStringLiteral("Keywords%1").arg(i + 1), def.prefix[i] ? "yes" : "no");
+		// The write migrates the node to udlVersion 2.1, whose reader looks at
+		// Keywords1..8 only. The legacy words1..words4 attributes of a pre-2.0
+		// source are the same semantic data now carried under the new names —
+		// leaving them behind would emit a contradictory hybrid no writer of
+		// the original produces. Any other unrecognized attribute stays
+		// untouched.
+		for (int i = 0; i < 4; ++i)
+			prefix.removeAttribute(QStringLiteral("words%1").arg(i + 1));
 		auto lists = ensureChild(doc, node, QStringLiteral("KeywordLists"));
 		// Duplicated Keywords nodes — including aliased names mapping to the
 		// same list — collapse at read time to the LAST occurrence that has
@@ -1319,7 +1346,17 @@ private:
 		QHash<int, QVector<QDomElement>> keywordNodes;
 		for (auto child = lists.firstChildElement(QStringLiteral("Keywords")); !child.isNull(); child = child.nextSiblingElement(QStringLiteral("Keywords")))
 		{
-			const int id = keywordIds().value(child.attribute(QStringLiteral("name")), -1);
+			const QString childName = child.attribute(QStringLiteral("name"));
+			// The singular pre-2.0 Comment belongs to the COMMENTS slot as
+			// much as its 2.x plural alias: it is absent from the read-time
+			// id map only because reading routes it through the legacy
+			// conversion instead. Patching must find it — a versioned write
+			// carrying user-edited comments next to an untouched legacy
+			// Comment row would let the re-read conversion shadow the edit
+			// whenever the legacy row sits later in document order.
+			int id = keywordIds().value(childName, -1);
+			if (childName == QStringLiteral("Comment"))
+				id = SCE_USER_KWLIST_COMMENTS;
 			if (id >= 0)
 				keywordNodes[id].append(child);
 		}
@@ -1335,9 +1372,17 @@ private:
 			if (item.isNull())
 			{
 				item = doc.createElement(QStringLiteral("Keywords"));
-				item.setAttribute(QStringLiteral("name"), keywordNames().value(i));
 				lists.appendChild(item);
 			}
+			// The write is always a 2.1 document, so the patched row takes the
+			// canonical 2.x name: a legacy alias left in place would be a
+			// hybrid no writer of the original produces — and for the singular
+			// Comment it is worse than cosmetic, since the versionless-only
+			// read conversion keys on that very name and would re-convert the
+			// already-converted value. Inactive duplicates keep their original
+			// names; reading still resolves them through the same alias map in
+			// document order, where the patched node is the last childed one.
+			item.setAttribute(QStringLiteral("name"), keywordNames().value(i));
 			// Clearing a list that has duplicates must survive the next read:
 			// a childless node would be skipped and the shadowed copy would
 			// resurrect, so the explicit empty is written as an empty CDATA

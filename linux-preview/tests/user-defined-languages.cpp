@@ -5816,11 +5816,148 @@ void robustStage()
 	finish(editor);
 }
 
+
+// Stage 134 continuation — legacy pre-2.0 prefix attributes, element aliases
+// and the surrogate-safe packed conversion. Parameters.cpp:5165-5183 of the
+// original: the Prefix attribute names depend on udlVersion — 2.0/2.1 read
+// Keywords1..8, everything else reads words1..words4 for the first four
+// groups only.
+void checkLegacyPrefix(const NppUdl::Definition &pre, bool afterEdit, const char *origin)
+{
+	need(pre.prefix[0] && pre.prefix[1] && !pre.prefix[2] && pre.prefix[3],
+		qPrintable(QStringLiteral("%1: words1..4 prefixes wrong").arg(origin)));
+	// The versionless file carries misleading Keywords1/Keywords5 attributes:
+	// upstream never looks at them without a 2.x version.
+	need(!pre.prefix[4] && !pre.prefix[5] && !pre.prefix[6] && !pre.prefix[7],
+		qPrintable(QStringLiteral("%1: Keywords5 attribute of a versionless file must stay unread").arg(origin)));
+	need(pre.keywords[SCE_USER_KWLIST_KEYWORDS1] == QStringLiteral("alpha beta"),
+		qPrintable(QStringLiteral("%1: pre-2.0 Words1 element alias, got <%2>").arg(origin, pre.keywords[SCE_USER_KWLIST_KEYWORDS1])));
+	need(pre.keywords[SCE_USER_KWLIST_DELIMITERS] == QStringLiteral("00a 01 02A 03b 04 05B 06c 07 08C 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23"),
+		qPrintable(QStringLiteral("%1: delimiters not the converted form").arg(origin)));
+	need(pre.keywords[SCE_USER_KWLIST_COMMENTS] == QStringLiteral("00// 03/* 04*/ 01 02"),
+		qPrintable(QStringLiteral("%1: comment not the converted form").arg(origin)));
+	need(pre.caseIgnored == afterEdit, qPrintable(QStringLiteral("%1: caseIgnored mismatch: %2").arg(origin).arg(pre.caseIgnored)));
+}
+
+void checkAstral(const NppUdl::Definition &astral, const char *origin)
+{
+	const QString expectedAstral = QStringLiteral("00") + QString::fromUtf8("\xF0\x9F\x98\x80") + QStringLiteral(" 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23");
+	need(astral.keywords[SCE_USER_KWLIST_DELIMITERS] == expectedAstral,
+		qPrintable(QStringLiteral("%1: astral conversion exact, got <%2>").arg(origin, astral.keywords[SCE_USER_KWLIST_DELIMITERS])));
+	// Lone-surrogate scan: every high surrogate must be followed by its low
+	// half — a lone surrogate could never be written back as valid XML.
+	const QString &delims = astral.keywords[SCE_USER_KWLIST_DELIMITERS];
+	for (qsizetype i = 0; i < delims.size(); ++i)
+	{
+		if (delims[i].isHighSurrogate())
+			need(i + 1 < delims.size() && delims[i + 1].isLowSurrogate(), qPrintable(QStringLiteral("%1: unpaired high surrogate").arg(origin)));
+		else if (delims[i].isLowSurrogate())
+			need(i > 0 && delims[i - 1].isHighSurrogate(), qPrintable(QStringLiteral("%1: unpaired low surrogate").arg(origin)));
+	}
+}
+
+void legacyVerifyStore(NppUdl::Store &store, bool afterEdit)
+{
+	const auto *pre = store.byName(QStringLiteral("pre20prefix"));
+	need(pre, "pre20prefix fixture loaded");
+	checkLegacyPrefix(*pre, afterEdit, "store");
+	// 2.1 negative control: words1..4 attributes are NOT read in a versioned file.
+	const auto *ver = store.byName(QStringLiteral("ver21prefix"));
+	need(ver, "ver21prefix fixture loaded");
+	need(!ver->prefix[0] && ver->prefix[1], "2.1 file reads only Keywords1..8 prefix attributes");
+	// Both aliases in one file, document order decides: the last childed wins.
+	const auto *bc1 = store.byName(QStringLiteral("bothcomments"));
+	need(bc1, "bothcomments fixture loaded");
+	need(bc1->keywords[SCE_USER_KWLIST_COMMENTS] == QStringLiteral("00// 03/* 04*/ 01 02"),
+		qPrintable(QStringLiteral("Comment after Comments wins converted, got <%1>").arg(bc1->keywords[SCE_USER_KWLIST_COMMENTS])));
+	const auto *bc2 = store.byName(QStringLiteral("bothcomments2"));
+	need(bc2, "bothcomments2 fixture loaded");
+	need(bc2->keywords[SCE_USER_KWLIST_COMMENTS] == QStringLiteral("00zz 01 02"),
+		qPrintable(QStringLiteral("Comments after Comment wins verbatim, got <%1>").arg(bc2->keywords[SCE_USER_KWLIST_COMMENTS])));
+	// Whitespace-only duplicate: BOTH parsers skip it — upstream pugixml
+	// parse_default never creates whitespace-only pcdata nodes, Qt QDom
+	// discards them likewise (verified empirically) — so alpha survives.
+	const auto *dup = store.byName(QStringLiteral("dupwhite"));
+	need(dup, "dupwhite fixture loaded");
+	need(dup->keywords[SCE_USER_KWLIST_KEYWORDS1] == QStringLiteral("alpha"),
+		qPrintable(QStringLiteral("whitespace-only duplicate must not shadow, got <%1>").arg(dup->keywords[SCE_USER_KWLIST_KEYWORDS1])));
+	const auto *astral = store.byName(QStringLiteral("astradelim"));
+	need(astral, "astradelim fixture loaded");
+	checkAstral(*astral, "store");
+}
+
+// Re-parse one written file straight from disk, bypassing the store digest
+// cache — in-memory mutations update the digests, so store.reload() would
+// skip the rebuild and prove nothing about the written XML.
+void checkReparsed(NppUdl::Store &store, bool afterEdit)
+{
+	QFile file(store.folderPath() + QStringLiteral("/pre20legacy.xml"));
+	need(file.open(QIODevice::ReadOnly), "written file opens");
+	QDomDocument doc;
+	need(doc.setContent(&file, false), "written file still parses as XML");
+	bool sawPre = false, sawAstral = false;
+	for (auto node = doc.documentElement().firstChildElement(QStringLiteral("UserLang")); !node.isNull(); node = node.nextSiblingElement(QStringLiteral("UserLang")))
+	{
+		NppUdl::Definition def;
+		QString error;
+		need(NppUdl::readDefinition(node, def, &error), qPrintable(QStringLiteral("written node unreadable: %1").arg(error)));
+		if (def.name == QStringLiteral("pre20prefix")) { checkLegacyPrefix(def, afterEdit, "disk"); sawPre = true; }
+		if (def.name == QStringLiteral("astradelim")) { checkAstral(def, "disk"); sawAstral = true; }
+	}
+	need(sawPre && sawAstral, "edited languages present in the written file");
+}
+
+void legacyStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto &store = NppUdl::Store::instance();
+	legacyVerifyStore(store, false);
+	std::puts("PASS legacy pre-2.0 prefixes, aliases, whitespace duplicate and astral conversion");
+	// Edit a DIFFERENT field (caseIgnored) of the versionless language: the
+	// write canonicalizes the node to udlVersion 2.1 with Keywords1..8 prefix
+	// attributes — the migration must preserve every prefix bit.
+	const int index = store.indexOfName(QStringLiteral("pre20prefix"));
+	need(index >= 0, "pre20prefix index");
+	auto edited = *store.byName(QStringLiteral("pre20prefix"));
+	edited.caseIgnored = true;
+	QString error;
+	need(store.replace(index, edited, &error), qPrintable(QStringLiteral("edit write failed: %1").arg(error)));
+	// The astral language is edited too: its write must round-trip the whole
+	// code points without corruption.
+	const int aindex = store.indexOfName(QStringLiteral("astradelim"));
+	need(aindex >= 0, "astradelim index");
+	auto aedited = *store.byName(QStringLiteral("astradelim"));
+	aedited.caseIgnored = true;
+	need(store.replace(aindex, aedited, &error), qPrintable(QStringLiteral("astral edit write failed: %1").arg(error)));
+	checkReparsed(store, true);
+	std::puts("PASS legacy edit migration preserves prefixes, delimiters and comments on disk re-parse");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	finish(editor);
+}
+
+void legacyRestartStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto &store = NppUdl::Store::instance();
+	// A fresh process over the edited profile: the file is now in 2.1 form
+	// and every value must read back as the edit left it.
+	legacyVerifyStore(store, true);
+	const auto *astral = store.byName(QStringLiteral("astradelim"));
+	need(astral && astral->caseIgnored, "astral edit persisted across restart");
+	std::puts("PASS legacy restart re-reads the migrated 2.1 file with every value intact");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	finish(editor);
+}
+
 void stage()
 {
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
 	if (mode == "function") functionStage();
 	else if (mode == "robust") robustStage();
+	else if (mode == "legacy") legacyStage();
+	else if (mode == "legacy-restart") legacyRestartStage();
 	else if (mode == "editor") editorStage();
 	else if (mode == "workflow") workflowStage();
 	else if (mode == "workflow-restart") workflowRestartStage();
