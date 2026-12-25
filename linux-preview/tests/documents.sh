@@ -3302,6 +3302,21 @@ assert 'never' not in sep_data, "refused write landed anyway"
 print("PASS targeting write/remove spare invalid namesakes in both files, comment pinned empty")
 PYTGT
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$tgcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=targeting-restart         "$preview/work/kuspad-plus-plus" -nosession tgsample.txt
+    # Stage 139 shell extras: the floating-panel transparency pair lifecycle
+    # and the Documentation online-help link — the probe captures the desktop
+    # request in-process through the registered-URL-handler interceptor, no
+    # browser or network anywhere. The
+    # language XML checksums bracket the whole run: the probe closes the
+    # panel at the end, so any control that wrongly marked the draft edited
+    # would surface as a commit write here.
+    (cd "$cfg" && find userDefineLangs functionList -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum; sha256sum userDefineLang.xml 2>/dev/null) > "$case_dir/udl-shell-before.sha"
+    for run in english russian; do
+        timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$case_dir/udlcfg" NPP_UI_LANGUAGE="$run" PREVIEW_UDL_MODE=shell \
+            "$preview/work/kuspad-plus-plus" -nosession sample.rgt
+    done
+    (cd "$cfg" && find userDefineLangs functionList -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum; sha256sum userDefineLang.xml 2>/dev/null) > "$case_dir/udl-shell-after.sha"
+    diff "$case_dir/udl-shell-before.sha" "$case_dir/udl-shell-after.sha" >/dev/null || { echo "FAIL udl shell run altered the language XML on disk" >&2; diff "$case_dir/udl-shell-before.sha" "$case_dir/udl-shell-after.sha" >&2; exit 1; }
+    echo "PASS driver: udl shell extras — transparency lifecycle, draft neutrality, online-help URL in both locales"
     exit 0
 fi
 if [[ $probe == shortcut-mapper ]]; then

@@ -25,6 +25,10 @@
 #include <QDomDocument>
 #include <QJsonObject>
 #include <QCheckBox>
+#include <QSlider>
+#include <QGraphicsOpacityEffect>
+#include <QTextBrowser>
+#include <QDesktopServices>
 #include <QClipboard>
 #include <QComboBox>
 #include <QLineEdit>
@@ -6131,6 +6135,8 @@ void targetingRestartStage()
 	finish(editor);
 }
 
+void shellStage();
+
 void stage()
 {
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
@@ -6143,6 +6149,7 @@ void stage()
 	else if (mode == "targeting") targetingStage();
 	else if (mode == "targeting-restart") targetingRestartStage();
 	else if (mode == "editor") editorStage();
+	else if (mode == "shell") shellStage();
 	else if (mode == "workflow") workflowStage();
 	else if (mode == "workflow-restart") workflowRestartStage();
 	else if (mode == "workflow-transfer") workflowTransferStage();
@@ -6182,6 +6189,109 @@ void stage()
 	else if (mode == "colourfix") colourfixStage();
 	else lexerStage();
 }
+// Stage 139 shell extras: the floating-panel transparency pair and the
+// Documentation online-help link of the original dialog, driven through the
+// real panel — object names, ranges, dock/float lifecycle, opacity effect
+// wiring, draft neutrality and the exact upstream URL activation.
+void shellStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto *dialog = openUdlPanel(*window);
+	auto *check = dialog->findChild<QCheckBox *>(QStringLiteral("udlTransparency"));
+	auto *slider = dialog->findChild<QSlider *>(QStringLiteral("udlTransparencyPercent"));
+	need(check && slider, "transparency pair missing");
+	// TBM_SETRANGE(20, 200)/TBM_SETPOS 150 of the original create().
+	need(slider->minimum() == 20 && slider->maximum() == 200, "slider range is not 20..200");
+	need(slider->value() == 150, "slider default is not 150");
+	need(!check->isChecked(), "transparency checkbox must start unchecked");
+	need(!slider->isEnabled(), "slider must start disabled");
+	auto *dock = qobject_cast<QDockWidget *>(dialog->parentWidget());
+	need(dock, "panel is not inside its dock shell");
+	need(!dock->isFloating(), "panel must start docked");
+	// Docked: the pair is hidden exactly like the original dock transition.
+	need(check->isHidden() && slider->isHidden(), "transparency pair must be hidden while docked");
+	// The Documentation group and the online-help link of the Folder tab.
+	auto *group = dialog->findChild<QGroupBox *>(QStringLiteral("udlDocumentation"));
+	auto *link = dialog->findChild<QLabel *>(QStringLiteral("udlOnlineHelp"));
+	need(group && link, "documentation group or online-help link missing");
+	need(link->text().contains(QStringLiteral("npp-user-manual.org/docs/user-defined-language-system/")),
+		"online-help link does not carry the upstream URL");
+	const bool russian = qgetenv("NPP_UI_LANGUAGE") == "russian";
+	need(link->text().contains(russian ? QStringLiteral("Онлайн-помощь") : QStringLiteral("online help")),
+		"online-help caption is not the localized catalog text");
+	// The panel starts undamaged: transparency toggling must never edit the draft.
+	// (dirty() is the commit-driving flag of the editor itself.)
+	auto initialOpacity = window->windowOpacity();
+
+	// Undock: the pair appears and the fade applies to the floating shell only.
+	dock->setFloating(true);
+	settle(120);
+	need(!check->isHidden() && !slider->isHidden(), "transparency pair must appear when floating");
+	check->setChecked(true);
+	settle(60);
+	need(slider->isEnabled(), "slider must enable with the checkbox");
+	if (QGuiApplication::platformName() == QStringLiteral("xcb"))
+		need(qAbs(dock->windowOpacity() - 150.0 / 255.0) < 0.01, "xcb floating opacity is not the slider byte");
+	else
+		need(dialog->graphicsEffect() != nullptr, "non-xcb floating fade must use the content opacity effect");
+	need(qAbs(window->windowOpacity() - initialOpacity) < 0.001, "main window opacity must never move");
+	slider->setValue(100);
+	settle(60);
+	if (QGuiApplication::platformName() == QStringLiteral("xcb"))
+		need(qAbs(dock->windowOpacity() - 100.0 / 255.0) < 0.01, "xcb opacity must follow the slider");
+	else if (auto *effect = qobject_cast<QGraphicsOpacityEffect *>(dialog->graphicsEffect()))
+		need(qAbs(effect->opacity() - 100.0 / 255.0) < 0.01, "effect opacity must follow the slider");
+	else
+		need(false, "content opacity effect missing after slider move");
+	check->setChecked(false);
+	settle(60);
+	need(!slider->isEnabled(), "slider must grey out with the unchecked box");
+	if (QGuiApplication::platformName() == QStringLiteral("xcb"))
+		need(qAbs(dock->windowOpacity() - 1.0) < 0.001, "unchecking must restore the opaque floating window");
+	else
+		need(dialog->graphicsEffect() == nullptr, "unchecking must remove the content opacity effect");
+
+	// Re-dock: the pair hides again and no transparency state survives.
+	check->setChecked(true);
+	settle(40);
+	dock->setFloating(false);
+	settle(120);
+	need(check->isHidden() && slider->isHidden(), "re-docked panel must hide the transparency pair");
+	need(dialog->graphicsEffect() == nullptr, "re-docked panel must not carry the opacity effect");
+	need(qAbs(window->windowOpacity() - initialOpacity) < 0.001, "main window opacity moved across the dock cycle");
+
+	// The online-help activation is a real mouse click on the anchor: the
+	// shell harness intercepts the desktop opener and verifies the exact URL.
+	auto *tabs = dialog->findChild<QTabWidget *>(QStringLiteral("udlTabs"));
+	need(tabs, "udl tabs missing");
+	tabs->setCurrentIndex(0);
+	settle(60);
+	// The substitute interceptor of the port's own url-command probe: a
+	// registered QTextBrowser captures the desktop request in-process — no
+	// browser, no network, no interceptor executable anywhere.
+	QTextBrowser receiver;
+	QStringList opened;
+	QObject::connect(&receiver, &QTextBrowser::anchorClicked, [&](const QUrl &url) { opened.append(url.toString()); });
+	QDesktopServices::setUrlHandler(QStringLiteral("https"), &receiver, "anchorClicked");
+	// The click must land on the glyphs themselves: the label is far wider
+	// than the caption inside its group box, and a rect-centre click hits
+	// dead air — measured behaviour of QLabel anchor hit-testing.
+	QTest::mouseClick(link, Qt::LeftButton, Qt::NoModifier, QPoint(6, link->height() / 2));
+	for (int spin = 0; spin < 100 && opened.isEmpty(); ++spin)
+		QTest::qWait(20);
+	QDesktopServices::unsetUrlHandler(QStringLiteral("https"));
+	need(opened.size() == 1, "online-help click must invoke the desktop service exactly once");
+	need(opened.first() == QStringLiteral("https://npp-user-manual.org/docs/user-defined-language-system/"),
+		"online-help must open the exact upstream URL");
+	settle(200);
+	// Closing now is the draft-neutrality proof: had any transparency or link
+	// interaction marked the definition edited, this Close would commit-write
+	// the language XML — the harness checksums every byte across the run.
+	clickClose(dialog);
+	std::printf("PASS udl shell: transparency pair lifecycle, floating-only fade, draft neutrality, online-help link\n");
+	qApp->quit();
+}
+
 void schedule()
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);

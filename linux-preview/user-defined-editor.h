@@ -27,6 +27,9 @@
 #include <QRadioButton>
 #include <QScrollArea>
 #include <QSet>
+#include <QSlider>
+#include <QGraphicsOpacityEffect>
+#include <QGuiApplication>
 #include <QStandardPaths>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -38,6 +41,7 @@
 #include <QVBoxLayout>
 
 #include "ui-language.h"
+#include "about-tools.h"
 #include "user-defined-languages.h"
 
 
@@ -381,6 +385,36 @@ public:
 		track(_caseIgnored, "UserDefine", 20012);
 		top->addWidget(_caseIgnored, 1, 2, 1, 2);
 
+		// IDC_UD_TRANSPARENT_CHECK/IDC_UD_PERCENTAGE_SLIDER of the original
+		// (UserDefineDialog.rc:239-240): the floating language-panel window
+		// fades like the Windows layered window — never the main window,
+		// never a docked panel. Same verified two-platform mechanism as the
+		// Style Configurator transparency: xcb honours setWindowOpacity on
+		// the top-level dock window, wayland needs the per-pixel alpha of a
+		// single QGraphicsOpacityEffect on the content with explicit damage
+		// of every descendant. Session-only like the original dialog object:
+		// nothing is persisted, nothing marks the definition edited.
+		_transparency = new QCheckBox(label(20011), this);
+		_transparency->setObjectName(QStringLiteral("udlTransparency"));
+		track(_transparency, "UserDefine", 20011);
+		top->addWidget(_transparency, 0, 4);
+		_opacity = new QSlider(Qt::Horizontal, this);
+		_opacity->setObjectName(QStringLiteral("udlTransparencyPercent"));
+		// TBM_SETRANGE(20, 200)/TBM_SETPOS 150 of the original create(): the
+		// value is passed verbatim as the layered-window alpha byte.
+		_opacity->setRange(20, 200);
+		_opacity->setValue(150);
+		_opacity->setEnabled(false);
+		_opacity->setAccessibleName(NppUiLanguage::plainCaption(_transparency->text()));
+		_opacity->setToolTip(_transparency->text());
+		top->addWidget(_opacity, 1, 4);
+		// The original shows the pair whenever transparency is available, but
+		// the dock/undock toggle then hides it in the docked state and shows
+		// it undocked — the floating panel is the only place the control can
+		// mean anything, so the pair simply follows the floating state.
+		_transparency->hide();
+		_opacity->hide();
+
 		_tabs = new QTabWidget(this);
 		_tabs->setObjectName(QStringLiteral("udlTabs"));
 		layout->addWidget(_tabs, 1);
@@ -430,6 +464,10 @@ public:
 				updateDockText();
 			}
 		});
+		if (auto *dock = qobject_cast<QDockWidget *>(parentWidget()))
+			connect(dock, &QDockWidget::topLevelChanged, this, [this](bool floating) { floatingChanged(floating); });
+		connect(_transparency, &QCheckBox::toggled, this, [this] { updateTransparency(); });
+		connect(_opacity, &QSlider::valueChanged, this, [this] { updateTransparency(); });
 		connect(_close, &QPushButton::clicked, this, [this] {
 			if (commit())
 				closeShell();
@@ -612,6 +650,9 @@ public:
 		_styles->setHorizontalHeaderLabels({
 			sectionLabel("StylerDialog", 25006), sectionLabel("StylerDialog", 25007), sectionLabel("StylerDialog", 25030),
 			sectionLabel("StylerDialog", 25032), sectionLabel("StylerDialog", 25029), sectionLabel("StylerDialog", 25031), NppUiLanguage::port("udl.color-style")});
+		// The generic walk rewrites the link caption as plain catalog text;
+		// wrap it back into its anchor whatever language it now carries.
+		relinkOnlineHelp();
 		updateDockText();
 	}
 
@@ -643,6 +684,10 @@ private:
 	QTabWidget *_tabs = nullptr;
 	QPushButton *_create = nullptr, *_saveAs = nullptr, *_rename = nullptr, *_remove = nullptr;
 	QPushButton *_import = nullptr, *_export = nullptr, *_dock = nullptr, *_close = nullptr;
+	QCheckBox *_transparency = nullptr;
+	QSlider *_opacity = nullptr;
+	QGraphicsOpacityEffect *_opacityEffect = nullptr;
+	QLabel *_onlineHelp = nullptr;
 	QHash<int, UdlKeywordEdit *> _keywordEdits;
 	QHash<int, QString> _loadedKeywordText;
 	QSet<int> _keywordDirty;
@@ -833,26 +878,153 @@ private:
 		return button;
 	}
 
+	// The tracked catalog text of the link is plain; the anchor markup wraps
+	// whatever language the last retranslation left in the label. The URL
+	// itself never enters the caption — it is fixed by the activation.
+	void relinkOnlineHelp()
+	{
+		if (!_onlineHelp)
+			return;
+		QString caption = _onlineHelp->text();
+		if (caption.startsWith(QLatin1String("<a ")))
+			return;
+		_onlineHelp->setText(QString::fromUtf8("<a href='https://npp-user-manual.org/docs/user-defined-language-system/'>%1</a>")
+			.arg(caption.toHtmlEscaped()));
+	}
+
+	// The dock/undock lifecycle of the original dialog: docking removes the
+	// layered style and hides the pair BEFORE the panel reattaches, undocking
+	// shows the pair and reapplies the fade when the checkbox is on. The Qt
+	// mirror must be exact about one extra hazard the original never had:
+	// a docked panel shares the MAIN window, so nothing may ever touch the
+	// window opacity unless the dock genuinely is its own top-level window.
+	void floatingChanged(bool floating)
+	{
+		if (!_transparency || !_opacity)
+			return;
+		if (!floating)
+		{
+			clearTransparency();
+			_transparency->hide();
+			_opacity->hide();
+		}
+		else
+		{
+			_transparency->show();
+			_opacity->show();
+			updateTransparency();
+		}
+	}
+
+	void clearTransparency()
+	{
+		if (auto *dock = qobject_cast<QDockWidget *>(parentWidget()))
+			if (dock->isFloating())
+				dock->setWindowOpacity(1.0);
+		if (_opacityEffect)
+		{
+			delete _opacityEffect;
+			_opacityEffect = nullptr;
+			damageTree();
+		}
+	}
+
+	void damageTree()
+	{
+		update();
+		for (auto *child : findChildren<QWidget *>())
+			child->update();
+	}
+
+	// setTransparent/removeTransparent of the original for the floating panel
+	// window — the verbatim port of the proven Style Configurator mechanism:
+	// the slider byte is the alpha, xcb uses the window opacity property,
+	// wayland the uniform per-pixel alpha of one effect on the content with
+	// explicit recursive damage after every transition. Never the main
+	// window: every window-level step is gated on the dock being floating.
+	void updateTransparency()
+	{
+		if (!_transparency || !_opacity)
+			return;
+		_opacity->setEnabled(_transparency->isChecked());
+		auto *dock = qobject_cast<QDockWidget *>(parentWidget());
+		if (!dock || !dock->isFloating())
+			return;
+		const bool on = _transparency->isChecked();
+		const double alpha = _opacity->value() / 255.0;
+		if (QGuiApplication::platformName() == QStringLiteral("xcb"))
+		{
+			dock->setWindowOpacity(on ? alpha : 1.0);
+			if (_opacityEffect)
+			{
+				delete _opacityEffect;
+				_opacityEffect = nullptr;
+			}
+		}
+		else
+		{
+			dock->setWindowOpacity(1.0);
+			if (on)
+			{
+				if (!_opacityEffect)
+				{
+					_opacityEffect = new QGraphicsOpacityEffect(this);
+					setGraphicsEffect(_opacityEffect);
+				}
+				_opacityEffect->setOpacity(alpha);
+			}
+			else if (_opacityEffect)
+			{
+				delete _opacityEffect;
+				_opacityEffect = nullptr;
+			}
+		}
+		// The recursive damage matters on both paths — the mid-life effect
+		// attachment otherwise leaves stale opaque child pixels, the measured
+		// hazard documented at the Style Configurator original of this code.
+		damageTree();
+	}
+
 	void buildFolderTab()
 	{
 		auto *page = new QWidget(this);
 		auto *grid = new QGridLayout(page);
 		// The Default-style group of the original (UserDefineDialog.rc
 		// IDC_DEFAULT_DESCGROUP_STATIC) owns nothing but its Styler button.
+		// IDC_WEB_HELP_DESCGROUP_STATIC/IDC_WEB_HELP_LINK of the original
+		// (UserDefineDialog.rc:26-27): the Documentation group sits at the top
+		// of the Folder tab and carries the one clickable static text — the
+		// exact upstream URL, opened through the desktop services of the port.
+		auto *documentation = new QGroupBox(sectionLabel("Folder", 21105), page);
+		documentation->setObjectName(QStringLiteral("udlDocumentation"));
+		track(documentation, "UserDefine/Folder", 21105);
+		auto *docLayout = new QVBoxLayout(documentation);
+		_onlineHelp = new QLabel(page);
+		_onlineHelp->setObjectName(QStringLiteral("udlOnlineHelp"));
+		_onlineHelp->setTextFormat(Qt::RichText);
+		_onlineHelp->setTextInteractionFlags(Qt::TextBrowserInteraction);
+		_onlineHelp->setText(sectionLabel("Folder", 21103));
+		track(_onlineHelp, "UserDefine/Folder", 21103);
+		relinkOnlineHelp();
+		connect(_onlineHelp, &QLabel::linkActivated, page, [](const QString &) {
+			NppAbout::openUrl(QStringLiteral("https://npp-user-manual.org/docs/user-defined-language-system/"));
+		});
+		docLayout->addWidget(_onlineHelp);
+		grid->addWidget(documentation, 0, 0, 1, 3);
 		auto *defaults = new QGroupBox(sectionLabel("Folder", 21101), page);
 		track(defaults, "UserDefine/Folder", 21101);
 		auto *defaultForm = new QFormLayout(defaults);
 		defaultForm->addRow(stylerButton(defaults, "Folder", 21102, SCE_USER_STYLE_DEFAULT, QStringLiteral("udlStylerDefault")));
-		grid->addWidget(defaults, 0, 0, 1, 3);
+		grid->addWidget(defaults, 1, 0, 1, 3);
 		_foldCompact = new QCheckBox(sectionLabel("Folder", 21106), page);
 		_foldCompact->setObjectName(QStringLiteral("udlFoldCompact"));
 		track(_foldCompact, "UserDefine/Folder", 21106);
-		grid->addWidget(_foldCompact, 1, 0, 1, 3);
+		grid->addWidget(_foldCompact, 2, 0, 1, 3);
 		connect(_foldCompact, &QCheckBox::toggled, this, [this] { edited(); });
 		const struct { const char *section; int group; int keyword; int row; int styleId; const char *object; } specs[] = {
-			{"Folder", 21220, SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN, 2, SCE_USER_STYLE_FOLDER_IN_CODE1, "udlStylerFolderCode1"},
-			{"Folder", 21320, SCE_USER_KWLIST_FOLDERS_IN_CODE2_OPEN, 3, SCE_USER_STYLE_FOLDER_IN_CODE2, "udlStylerFolderCode2"},
-			{"Folder", 21420, SCE_USER_KWLIST_FOLDERS_IN_COMMENT_OPEN, 4, SCE_USER_STYLE_FOLDER_IN_COMMENT, "udlStylerFolderComment"}
+			{"Folder", 21220, SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN, 3, SCE_USER_STYLE_FOLDER_IN_CODE1, "udlStylerFolderCode1"},
+			{"Folder", 21320, SCE_USER_KWLIST_FOLDERS_IN_CODE2_OPEN, 4, SCE_USER_STYLE_FOLDER_IN_CODE2, "udlStylerFolderCode2"},
+			{"Folder", 21420, SCE_USER_KWLIST_FOLDERS_IN_COMMENT_OPEN, 5, SCE_USER_STYLE_FOLDER_IN_COMMENT, "udlStylerFolderComment"}
 		};
 		for (const auto &spec : specs)
 		{
