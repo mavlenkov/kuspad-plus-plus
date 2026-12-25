@@ -295,9 +295,8 @@ inline bool readDefinition(const QDomElement &node, Definition &out, QString *er
 	}
 	for (auto child = lists.firstChildElement(QStringLiteral("Keywords")); !child.isNull(); child = child.nextSiblingElement(QStringLiteral("Keywords")))
 	{
-		const int id = keywordIds().value(child.attribute(QStringLiteral("name")), -1);
-		if (id < 0)
-			continue;
+		const QString keywordsName = child.attribute(QStringLiteral("name"));
+		const auto first = child.firstChild();
 		// feedUserKeywordList of the original (Parameters.cpp:5182-5193): a
 		// Keywords element without any child node — self-closed, empty or
 		// whitespace-only, all equivalent after either parser — is skipped
@@ -307,8 +306,55 @@ inline bool readDefinition(const QDomElement &node, Definition &out, QString *er
 		// names) the effective one. The value is the first child's own value —
 		// getValue(valueNode) reads exactly that node, text and CDATA give
 		// their content — never the concatenation of mixed siblings.
-		const auto first = child.firstChild();
 		if (first.isNull())
+			continue;
+		// Parameters.cpp:5197-5230 of the original, both legacy conversions.
+		// The packed pre-2.0 Delimiters layout applies whenever the UserLang
+		// carries NO udlVersion attribute: six single characters in the order
+		// open1 open2 open3 close1 close2 close3, indexed into the part
+		// positions 0/3/1/4/2/5, a '0' byte meaning "no character". Upstream
+		// once read past the end of a short value (59deaaefd); the padded copy
+		// below is the upstream fix itself, and QString indexing stays
+		// bounds-safe regardless. The Comment conversion is NOT version-gated
+		// upstream — it keys on the pre-2.0 singular element name, which no
+		// 2.x writer ever emits.
+		if (node.attribute(QStringLiteral("udlVersion")).isEmpty() && keywordsName == QStringLiteral("Delimiters"))
+		{
+			QString padded = first.nodeValue();
+			while (padded.size() < 6)
+				padded += u'0';
+			const auto at = [&padded](int i) { return padded[i]; };
+			const auto part = [&at](int i) { return at(i) == u'0' ? QString() : QString(at(i)); };
+			out.keywords[SCE_USER_KWLIST_DELIMITERS] =
+				QStringLiteral("00") + part(0) + QStringLiteral(" 01")
+				+ QStringLiteral(" 02") + part(3)
+				+ QStringLiteral(" 03") + part(1) + QStringLiteral(" 04")
+				+ QStringLiteral(" 05") + part(4)
+				+ QStringLiteral(" 06") + part(2) + QStringLiteral(" 07")
+				+ QStringLiteral(" 08") + part(5)
+				+ QStringLiteral(" 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23");
+			continue;
+		}
+		if (keywordsName == QStringLiteral("Comment"))
+		{
+			// The exact upstream reindexing loop, positional quirks included:
+			// " 0"->" 00" scanning forward from the last hit, then " 1"->" 03"
+			// and " 2"->" 04" each rescanning from the string start.
+			QString temp = u' ' + first.nodeValue();
+			for (qsizetype pos = temp.indexOf(QStringLiteral(" 0")); pos >= 0; pos = temp.indexOf(QStringLiteral(" 0"), pos + 1))
+				temp.replace(pos, 2, QStringLiteral(" 00"));
+			for (qsizetype pos = temp.indexOf(QStringLiteral(" 1")); pos >= 0; pos = temp.indexOf(QStringLiteral(" 1")))
+				temp.replace(pos, 2, QStringLiteral(" 03"));
+			for (qsizetype pos = temp.indexOf(QStringLiteral(" 2")); pos >= 0; pos = temp.indexOf(QStringLiteral(" 2")))
+				temp.replace(pos, 2, QStringLiteral(" 04"));
+			temp += QStringLiteral(" 01 02");
+			if (temp.startsWith(u' '))
+				temp.remove(0, 1);
+			out.keywords[SCE_USER_KWLIST_COMMENTS] = temp;
+			continue;
+		}
+		const int id = keywordIds().value(keywordsName, -1);
+		if (id < 0)
 			continue;
 		out.keywords[id] = first.nodeValue();
 	}

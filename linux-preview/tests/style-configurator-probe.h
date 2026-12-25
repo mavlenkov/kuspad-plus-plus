@@ -3724,4 +3724,48 @@ inline void widgetThemeCfgRestart(QMainWindow &window)
 	std::puts("PASS widget theme restart: saved WidgetStyle colours reach the tab bar at startup");
 }
 
+// Stage 134 / upstream 1c7b23e4e: a negative fontSize once overflowed the
+// Win32 dialog conversion buffer. The Qt port has no fixed stack buffer to
+// smash, but the boundary is pinned behaviourally: the hostile theme loads,
+// the negative size never reaches Scintilla, the configurator shows a blank
+// size instead of garbage, and an unrelated edit round trip neither crashes
+// nor invents a size.
+inline void negativeFontSizeStage(QMainWindow &window)
+{
+	auto &page = editor(window);
+	command(window, IDM_LANG_CPP)->trigger();
+	QApplication::processEvents();
+	// cpp KEYWORD is style 5 of the cpp lexer; the fixture theme carries
+	// fontSize="-5" on it. A negative size must never reach the engine.
+	const int size = int(page.send(SCI_STYLEGETSIZE, 5));
+	check(size > 0, qPrintable(QStringLiteral("negative fontSize reached the lexer, size %1").arg(size)));
+	withDialog(window, [&](QDialog &dialog) {
+		chooseStyle(dialog, QStringLiteral("cpp"), QStringLiteral("INSTRUCTION WORD"));
+		auto *fontSize = dialog.findChild<QComboBox *>(QStringLiteral("fontSize"));
+		auto *bold = dialog.findChild<QCheckBox *>(QStringLiteral("bold"));
+		check(fontSize && bold, "font controls exist");
+		check(fontSize->currentText().trimmed().isEmpty(),
+			qPrintable(QStringLiteral("negative fontSize shows blank, got <%1>").arg(fontSize->currentText())));
+		// An unrelated edit round trip must not invent a size.
+		bold->setChecked(true);
+		QApplication::processEvents();
+		check(fontSize->currentText().trimmed().isEmpty(), "unrelated edit invented a font size");
+		check(int(page.send(SCI_STYLEGETSIZE, 5)) > 0, "negative size reached the lexer during the edit");
+		dialog.findChild<QPushButton *>(QStringLiteral("saveClose"))->click();
+	});
+	QApplication::processEvents();
+	std::puts("PASS negative fontSize: hostile theme loads, blank in dialog, never reaches the lexer, edit round trip clean");
+	qApp->quit();
+}
+inline void negativeFontSizeRestart(QMainWindow &window)
+{
+	auto &page = editor(window);
+	command(window, IDM_LANG_CPP)->trigger();
+	QApplication::processEvents();
+	check(int(page.send(SCI_STYLEGETSIZE, 5)) > 0, "negative fontSize reached the lexer after restart");
+	check(page.send(SCI_STYLEGETBOLD, 5), "the unrelated bold edit persisted after restart");
+	std::puts("PASS negative fontSize restart: lexer still clean, genuine edit persisted");
+	qApp->quit();
+}
+
 }

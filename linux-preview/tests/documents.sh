@@ -1839,6 +1839,29 @@ MINIUDL
         timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$sdcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=slot-dark \
             "$preview/work/kuspad-plus-plus" -multiInst -nosession sample.cpp
 
+        # Stage 134 / upstream 1c7b23e4e: a hostile theme with a negative
+        # fontSize on the cpp instruction word — the live stage checks the
+        # load, the blank dialog field and a clean edit round trip, the
+        # restart stage verifies the lexer stays clean and the genuine edit
+        # persists. The user copy shadows the installed default stylers.xml.
+        nfcfg="$case_dir/stylecfg-negfont-$language"
+        mkdir -p "$nfcfg/kuspad-plus-plus"
+        python3 - "$preview/work/stylers.xml" "$nfcfg/kuspad-plus-plus/stylers.xml" <<'PYNEGFONT'
+import re, sys
+data = open(sys.argv[1]).read()
+m = re.search(r'<WordsStyle name="INSTRUCTION WORD" styleID="5"[^>]*/>', data)
+if not m:
+    raise SystemExit("cpp INSTRUCTION WORD row not found in stylers.xml")
+row = m.group(0).replace('fontSize=""', 'fontSize="-5"')
+if row == m.group(0):
+    raise SystemExit("fontSize attribute not patched")
+open(sys.argv[2], 'w').write(data.replace(m.group(0), row))
+PYNEGFONT
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$nfcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=negfont \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+        timeout 35s "${probe_env[@]}" XDG_CONFIG_HOME="$nfcfg" NPP_UI_LANGUAGE="$language" PREVIEW_STYLE_STAGE=negfont2 \
+            "$preview/work/kuspad-plus-plus" -nosession sample.cpp
+
         # 79c slot discipline: preview writes neither slots nor selection,
         # cancel keeps the profile byte-clean, a real Save binds exactly once.
         tscfg="$case_dir/stylecfg-themeslots-$language"
@@ -3085,6 +3108,38 @@ after = {line.split()[1]: line.split()[0] for line in Path("xml-after-readonly.s
 for key, digest in after.items():
     assert before[key] == digest, f"opening/editing rewrote {key}"
 PYUDLCMP
+    # Stage 134 robustness boundaries (upstream 59deaaefd/5b8f339e2/b8579aa2a):
+    # pre-2.0 UDL without udlVersion — the SHORT packed Delimiters that once
+    # read out of bounds upstream, a full packed reference, the singular
+    # pre-2.0 Comment list — plus a versioned negative control that must keep
+    # its payload verbatim. The probe removes the middle language; the shell
+    # then verifies the survivors and the foreign bytes of the rewritten XML.
+    robcfg="$case_dir/robcfg"
+    mkdir -m 700 -p "$robcfg/kuspad-plus-plus/userDefineLangs"
+    cat > "$robcfg/kuspad-plus-plus/userDefineLangs/pre20pack.xml" <<'PRE20X'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><ForeignRoot keep="yes" /><UserLang name="pre20full" ext="p20"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Comment">0// 1/* 2*/</Keywords><Keywords name="Delimiters">abcABC</Keywords><Keywords name="Words1">packedkw</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /><WordsStyle name="DELIMITERS1" fgColor="0000FF" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang><UserLang name="pre20short" ext="p2s"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Delimiters">{</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+PRE20X
+    cat > "$robcfg/kuspad-plus-plus/userDefineLangs/ver21.xml" <<'VER21X'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><UserLang name="ver21lang" ext="v21" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Delimiters">abcABC</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+VER21X
+    printf 'plain\n' > robsample.txt
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$robcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=robust         "$preview/work/kuspad-plus-plus" -nosession robsample.txt
+    python3 - "$robcfg/kuspad-plus-plus/userDefineLangs/pre20pack.xml" <<'PYROB'
+import sys
+data = open(sys.argv[1], encoding="utf-8").read()
+assert 'name="pre20short"' not in data, "removed middle language survived the rewrite"
+assert 'name="pre20full"' in data, "surviving language lost in the rewrite"
+assert '<ForeignRoot keep="yes"' in data, "foreign root bytes lost in the removal rewrite"
+# Byte-preservation architecture: the untouched survivor keeps its original
+# pre-2.0 packed payload verbatim. That is lossless — the conversion is
+# deterministic and reapplied on every load (the probe verified the converted
+# in-memory form byte-exact and the live lexer styling). Canonicalizing
+# untouched languages on removal would break the preservation guarantees.
+assert '<Keywords name="Delimiters">abcABC</Keywords>' in data, "survivor original bytes not preserved in the removal rewrite"
+print("PASS robust removal rewrite keeps survivors, foreign bytes and original payloads")
+PYROB
     exit 0
 fi
 if [[ $probe == shortcut-mapper ]]; then

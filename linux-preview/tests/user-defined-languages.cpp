@@ -5750,10 +5750,77 @@ void durabilityStage()
 	finish(nullptr);
 }
 
+
+// Stage 134: robustness boundaries reviewed against upstream fixes 59deaaefd,
+// 5b8f339e2 and b8579aa2a. The pre-2.0 packed Delimiters and singular Comment
+// conversions must reproduce the upstream reindexing byte-exact — including
+// the short value that once read out of bounds upstream — while versioned
+// files keep their verbatim 2.x payload. Removal of a middle language must
+// leave the survivors byte-exact across a restart (the upstream crash was a
+// manual array shuffle; the port moves a QList, but the boundary is pinned).
+void robustStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto &store = NppUdl::Store::instance();
+	// --- 59deaaefd area: exact upstream conversion of the packed format.
+	const auto *full = store.byName(QStringLiteral("pre20full"));
+	need(full, "pre20full fixture loaded");
+	const QString expectedFull = QStringLiteral("00a 01 02A 03b 04 05B 06c 07 08C 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23");
+	need(full->keywords[SCE_USER_KWLIST_DELIMITERS] == expectedFull,
+		qPrintable(QStringLiteral("packed conversion exact, got <%1>").arg(full->keywords[SCE_USER_KWLIST_DELIMITERS])));
+	const auto *shortLang = store.byName(QStringLiteral("pre20short"));
+	need(shortLang, "pre20short fixture loaded");
+	const QString expectedShort = QStringLiteral("00{ 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23");
+	need(shortLang->keywords[SCE_USER_KWLIST_DELIMITERS] == expectedShort,
+		qPrintable(QStringLiteral("short packed conversion exact, got <%1>").arg(shortLang->keywords[SCE_USER_KWLIST_DELIMITERS])));
+	// The singular pre-2.0 Comment conversion, upstream positional quirks included.
+	need(full->keywords[SCE_USER_KWLIST_COMMENTS] == QStringLiteral("00// 03/* 04*/ 01 02"),
+		qPrintable(QStringLiteral("pre-2.0 Comment conversion exact, got <%1>").arg(full->keywords[SCE_USER_KWLIST_COMMENTS])));
+	// Negative control: a versioned file keeps its payload verbatim, no conversion.
+	const auto *ver21 = store.byName(QStringLiteral("ver21lang"));
+	need(ver21, "ver21 fixture loaded");
+	need(ver21->keywords[SCE_USER_KWLIST_DELIMITERS] == QStringLiteral("abcABC"),
+		qPrintable(QStringLiteral("versioned delimiters stay verbatim, got <%1>").arg(ver21->keywords[SCE_USER_KWLIST_DELIMITERS])));
+	std::puts("PASS robust pre-2.0 conversions byte-exact, short input safe, versioned verbatim");
+	// Live lexer: the converted delimiter pair really styles a document.
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	const QString text = QStringLiteral("axA\n");
+	editor->send(SCI_SETTEXT, 0, reinterpret_cast<sptr_t>(text.toUtf8().constData()));
+	auto *action = udlAction(*window, QStringLiteral("pre20full"));
+	need(action, "pre20full menu item");
+	action->trigger();
+	settle(200);
+	const int styleA = int(editor->send(SCI_GETSTYLEAT, 0)) & 0xff;
+	need(styleA == SCE_USER_STYLE_DELIMITER1, qPrintable(QStringLiteral("converted delimiter open styles, got %1").arg(styleA)));
+	std::puts("PASS robust live lexer applies the converted delimiters");
+	// --- 5b8f339e2 area: removal of the middle language, survivors byte-exact.
+	const int middle = store.indexOfName(QStringLiteral("pre20short"));
+	need(middle >= 0, "middle language index");
+	QString error;
+	need(store.remove(middle, &error), qPrintable(QStringLiteral("middle removal failed: %1").arg(error)));
+	need(!store.byName(QStringLiteral("pre20short")), "removed language gone from the store");
+	need(store.byName(QStringLiteral("pre20full")) && store.byName(QStringLiteral("ver21lang")), "survivors intact in the store");
+	std::puts("PASS robust middle removal leaves survivors intact");
+	// --- b8579aa2a area: unknown language names resolve to no language,
+	// the function list opens over a parserless UDL document without incident.
+	need(Languages::fromSessionName(QStringLiteral("bogus@@language")) == 0 || Languages::fromSessionName(QStringLiteral("bogus@@language")) == IDM_LANG_TEXT,
+		"garbage session language resolves empty");
+	need(Languages::langType(0) == 0, "unknown command langType zero");
+	const auto bytesBeforePanel = bytes(*editor);
+	for (auto *entry : window->findChildren<QAction *>())
+		if (entry->data().toInt() == IDM_VIEW_FUNC_LIST) { entry->trigger(); break; }
+	settle(300);
+	need(bytes(*editor) == bytesBeforePanel, "function list pass modified the document");
+	std::puts("PASS robust unknown languages and parserless function list harmless");
+	finish(editor);
+}
+
 void stage()
 {
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
 	if (mode == "function") functionStage();
+	else if (mode == "robust") robustStage();
 	else if (mode == "editor") editorStage();
 	else if (mode == "workflow") workflowStage();
 	else if (mode == "workflow-restart") workflowRestartStage();

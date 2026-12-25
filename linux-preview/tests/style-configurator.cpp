@@ -9,7 +9,11 @@ void schedule()
 			if (auto *window = qobject_cast<QMainWindow *>(widget); window && window->isVisible())
 			{
 				const auto stage = qgetenv("PREVIEW_STYLE_STAGE");
-				if (stage == "verify")
+				if (stage == "negfont")
+					StyleProbe::negativeFontSizeStage(*window);
+				else if (stage == "negfont2")
+					StyleProbe::negativeFontSizeRestart(*window);
+				else if (stage == "verify")
 					StyleProbe::verify(*window);
 				else if (stage == "broken")
 					StyleProbe::brokenDirectory(*window);
