@@ -48,7 +48,7 @@ def xdotool(display, *args):
     subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=display), check=True)
 
 
-def drag(display, x1, y1, x2, y2, steps=14, ctrl=False, esc=False):
+def drag(display, x1, y1, x2, y2, steps=14, ctrl=False, esc=False, esc_quick=False):
     xdotool(display, "mousemove", str(x1), str(y1))
     time.sleep(0.15)
     xdotool(display, "mousedown", "1")
@@ -65,6 +65,16 @@ def drag(display, x1, y1, x2, y2, steps=14, ctrl=False, esc=False):
         if esc and step == steps - 3:
             xdotool(display, "key", "Escape")
             time.sleep(0.1)
+    if esc_quick:
+        # The hostile race: cancel at the very end of the gesture and let the
+        # finger off the button almost immediately — the physical release
+        # lands inside the source's post-drag settle window, exactly the case
+        # that must never be misread as a free-space drop.
+        xdotool(display, "key", "Escape")
+        time.sleep(0.03)
+        xdotool(display, "mouseup", "1")
+        time.sleep(0.4)
+        return
     if ctrl:
         xdotool(display, "keydown", "ctrl")
         time.sleep(0.1)
@@ -128,6 +138,8 @@ def main():
         keep = root / "keep.txt"
         keep.write_bytes(b"keep\n")
 
+        ui_language = os.environ.get("TT_LANG", "english")
+
         def launch(tag, args, extra=None, dirty=False):
             profile = root / ("profile-" + tag)
             profile.mkdir(exist_ok=True)
@@ -135,6 +147,7 @@ def main():
             client = dict(env, DISPLAY=display,
                           XDG_CONFIG_HOME=str(profile / ".config"), XDG_DATA_HOME=str(profile / ".local/share"),
                           HOME=str(profile), QT_QPA_PLATFORMTHEME="generic", QT_QPA_PLATFORM="xcb",
+                          NPP_UI_LANGUAGE=ui_language,
                           LD_PRELOAD=str(probe), NPP_TT_REPORT=str(report), NPP_TT_TRACE="1")
             if dirty:
                 client["NPP_TT_DIRTY"] = "1"
@@ -260,6 +273,34 @@ def main():
         procs.remove(src)
         procs.remove(dst)
 
+        # ---- scenario 3b: both copies clean but disk already moved on ----
+        # The absorb path must re-read the live disk revision: both windows
+        # hold the same old stamp, yet the file underneath is already
+        # different — the transfer premise is void and everything stays put.
+        victim.write_bytes(b"line one\nline two\nline three\n")
+        src, src_report = launch("src3s", ["-x100", "-y100", str(victim)])
+        dst, dst_report = launch("dst3s", ["-x850", "-y450", str(victim)])
+        rs = wait_report(src_report, lambda r: "tabrect" in r, "source3s tab")
+        rd = wait_report(dst_report, lambda r: "frame" in r, "receiver3s frame")
+        baseline_dst = list(parse_report(dst_report)["tabs"])
+        victim.write_bytes(b"completely different revision on disk\n")
+        drag(display, *tab_center(rs), *window_center(rd))
+        time.sleep(2.5)
+        after_src = parse_report(src_report)
+        after_dst = parse_report(dst_report)
+        if "victim.txt" not in after_src["tabs"]:
+            raise AssertionError("stale-disk transfer must leave the source tab in place: " + repr(after_src))
+        if src.poll() is not None:
+            raise AssertionError("stale-disk transfer must not close the source")
+        if list(after_dst["tabs"]) != baseline_dst:
+            raise AssertionError("stale-disk transfer must not alter the receiver: " + repr(after_dst))
+        print("PASS x11 stale disk: disk moved under both copies, transfer refused, both sides preserved", flush=True)
+        private_desktop.stop(src)
+        private_desktop.stop(dst)
+        procs.remove(src)
+        procs.remove(dst)
+        victim.write_bytes(b"line one\nline two\nline three\n")
+
         # ---- scenario 4: Escape cancels — nothing moves anywhere ----
         src, src_report = launch("src4", ["-x100", "-y100", str(victim)])
         dst, dst_report = launch("dst4", ["-x850", "-y450", str(keep)])
@@ -285,6 +326,28 @@ def main():
         private_desktop.stop(dst)
         procs.remove(src)
         procs.remove(dst)
+
+        # ---- scenario 4b: quick Escape — release inside the settle window ----
+        src, src_report = launch("src4q", ["-x100", "-y100", str(victim)])
+        rs = wait_report(src_report, lambda r: "tabrect" in r, "source4q tab")
+        wid = subprocess.run(["xdotool", "search", "--name", "victim.txt"],
+                             env=dict(os.environ, DISPLAY=display),
+                             capture_output=True, text=True, check=True).stdout.split()
+        xdotool(display, "windowfocus", wid[0])
+        time.sleep(0.3)
+        before = sum(1 for p in procs if p.poll() is None)
+        drag(display, *tab_center(rs), 1430, 940, esc_quick=True)
+        time.sleep(2.2)
+        report = parse_report(src_report)
+        if not any(t.rstrip("*") == "victim.txt" for t in report.get("tabs", [])):
+            raise AssertionError("quick-Escape drag must keep the source tab: " + repr(report))
+        if src.poll() is not None:
+            raise AssertionError("quick-Escape drag must not close the source process")
+        if sum(1 for p in procs if p.poll() is None) != before:
+            raise AssertionError("quick-Escape must never open a new instance")
+        print("PASS x11 quick escape: cancel with immediate release never becomes a free-space drop", flush=True)
+        private_desktop.stop(src)
+        procs.remove(src)
 
         # ---- scenario 5: release over empty root space — a NEW instance ----
         src, src_report = launch("src5", ["-x100", "-y100", str(victim)])
@@ -328,7 +391,10 @@ def main():
         # The upstream warning is modal — it must be showing and it must be
         # the upstream text, then Return dismisses it so the process exits
         # cleanly at teardown.
-        titles = subprocess.run(["xdotool", "search", "--name", "Move to new"],
+        # The upstream title is localized — search the text of the active
+        # UI language exactly as nativeLang carries it.
+        title_needle = "Переход к новому" if ui_language == "russian" else "Move to new"
+        titles = subprocess.run(["xdotool", "search", "--name", title_needle],
                                 capture_output=True, text=True, env={**os.environ, "DISPLAY": display}).stdout.strip()
         if not titles:
             raise AssertionError("the dirty drag-out must show the upstream CannotMoveDoc warning")

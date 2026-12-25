@@ -9224,44 +9224,42 @@ bool PreviewWindow::performExternalTabDrag(DocumentPage *page)
 		::close(listenFd);
 		// Qt's platform drags swallow Escape themselves — the key never
 		// reaches application filters and the loop reports the same
-		// IgnoreAction as a release onto nothing. The decisive evidence is
-		// the ending release EVENT, and the platforms differ physically:
-		// on X11 the active grab forwards it to this client without fail,
-		// while on wayland the pointer focus belongs to the drag alone and
-		// a release over compositor-owned background is delivered nowhere —
-		// verified empirically to be byte-identical silence to an
-		// Escape-cancel, keys included. There is no standard way to tell
-		// the two apart there, so wayland never performs the free-space
-		// transfer: the tab is preserved in every ambiguity, exactly the
-		// direction that can never lose a document.
-		// Wayland delivers the ending button release after — sometimes
-		// noticeably after — the compositor has already terminated the drag
-		// loop, so the instantaneous snapshot still shows the button held on
-		// a genuine free-space drop. Deciding here by pumping events is not
-		// an option: the nested loop re-enters the drag machinery half torn
-		// down and corrupts the heap (glibc aborts with munmap_chunk on both
-		// desktops). The decision therefore belongs to the normal event loop,
-		// after every trailing event of the gesture has landed — a single
-		// short timer re-reads the buttons there: still held means the drag
-		// was cancelled under a finger that never lifted (Escape), cleared
-		// means the release genuinely happened. The window stays deliberately
-		// short — the worst outcome of a misread is the document opening in a
-		// new instance, never the loss of a byte.
+		// IgnoreAction as a release onto nothing.
+		//
+		// Wayland: the two are indistinguishable in principle — the pointer
+		// focus is frozen to the drag, a release over compositor-owned
+		// background is delivered nowhere, keys are grabbed by the
+		// compositor, and QCursor::pos() carries no usable global position
+		// at all. Verified empirically: identical silence in both cases.
+		// No heuristic is safe there, so wayland is a plain conservative
+		// no-op — the tab is always preserved.
+		if (QGuiApplication::platformName().startsWith(QLatin1String("wayland")))
+		{
+			qApp->removeEventFilter(probe);
+			probe->deleteLater();
+			return true;
+		}
+		// X11: the drag holds an active server grab — the release that ENDS
+		// the drag is necessarily delivered to this grabbing client, while
+		// after an Escape-cancel the grab is already gone and any later
+		// physical release lands on whatever is under the cursor instead.
+		// Counting releases that genuinely reach this application inside a
+		// short window after the loop therefore discriminates the two
+		// cases by construction, not by timing luck. The decision belongs
+		// to the normal event loop: pumping events inside this half-torn
+		// drag stack was measured to corrupt the heap (munmap_chunk).
+		// The timer deliberately has no context object — it must fire even
+		// if this window dies first, because it alone retires the global
+		// filter; every use of the window goes through the guard.
 		const bool copy = QGuiApplication::keyboardModifiers().testFlag(Qt::ControlModifier);
 		const QRect frame = frameGeometry();
-		// The decisive evidence is not the platform button snapshot — on
-		// wayland it is outright garbage both ways — but the ending release
-		// EVENT itself: a real drop means the button physically came up at
-		// the drag end, and that release travels the application event stream
-		// like any other; an Escape-cancel has no release anywhere near the
-		// drag end, because the finger is still down. The probe keeps
-		// counting through this short settle window and is retired inside it.
-		QTimer::singleShot(70, this, [this, guard, docIdentity, path, releasePos, copy, frame, probe, releasesAtExit] {
+		const QPointer<PreviewWindow> winGuard(this);
+		QTimer::singleShot(70, [winGuard, guard, docIdentity, path, releasePos, copy, frame, probe, releasesAtExit] {
 			qApp->removeEventFilter(probe);
 			const int releasesLanded = probe->releases - releasesAtExit;
 			probe->deleteLater();
 			ttTrace("source", "settle", releasesLanded);
-			if (!guard || guard->doc.get() != docIdentity || guard->doc->path != path)
+			if (!winGuard || !guard || guard->doc.get() != docIdentity || guard->doc->path != path)
 				return;
 			if (releasesLanded == 0)
 			{
@@ -9277,7 +9275,7 @@ bool PreviewWindow::performExternalTabDrag(DocumentPage *page)
 			// exactly upstream's "not a Notepad++ window" branch: the
 			// document travels into a new instance at the drop point.
 			ttTrace("source", "free-drop");
-			openInNewInstance(guard, !copy, &releasePos);
+			winGuard->openInNewInstance(guard, !copy, &releasePos);
 		});
 		return true;
 	}
@@ -9290,6 +9288,11 @@ bool PreviewWindow::performExternalTabDrag(DocumentPage *page)
 	// regardless of the gesture, which would silently turn every move into a
 	// copy. Ctrl held through the release means copy on both desktops — the
 	// same rule the free-space fallback above already applies.
+	// The probe's work ended with the drag loop — a genuinely accepted drop
+	// has no cancel ambiguity to resolve, and the global filter must never
+	// outlive the gesture that installed it.
+	qApp->removeEventFilter(probe);
+	probe->deleteLater();
 	const bool copyDrop = QGuiApplication::keyboardModifiers().testFlag(Qt::ControlModifier);
 	awaitTabTransferReport(listenFd, nonce, offerBytes, expected, path, docIdentity,
 		pageValid ? guard : QPointer<DocumentPage>(), !copyDrop);
@@ -9467,9 +9470,11 @@ bool PreviewWindow::acceptTabTransferDrop(QDropEvent *event)
 		return false;
 	const auto raw = mime->data(QLatin1String(tabTransferFormat));
 	const auto ticket = parseTabTransferTicket(raw);
+	// The ticket itself is a credential — never written anywhere, not even
+	// the diagnostic channel: validity and the self-check outcome suffice.
 	if (tabTransferTrace())
-		std::fprintf(stderr, "tt-trace receiver enter raw=[%s] valid=%d pid=%lld\n",
-			raw.left(80).constData(), ticket.valid ? 1 : 0, static_cast<long long>(ticket.pid));
+		std::fprintf(stderr, "tt-trace receiver enter valid=%d self=%d\n",
+			ticket.valid ? 1 : 0, ticket.pid == static_cast<qint64>(::getpid()) ? 1 : 0);
 	// A drag of this very process is never accepted back: the release inside
 	// the source window's own frame is upstream's no-op zone, and accepting
 	// it here would masquerade as a successful transfer to another instance.
@@ -9595,29 +9600,49 @@ QByteArray PreviewWindow::receiveTabTransfer(const QJsonObject &offer)
 	{
 		// Already open here: only a clean copy of exactly the same revision
 		// may absorb the transfer — anything else is the user's newer state
-		// and wins untouched.
+		// and wins untouched. The disk revision itself is re-read too: when
+		// both open copies merely share the SAME stale stamp while the file
+		// on disk has already moved on, the transfer's premise is void —
+		// absorbing it would retire the source for a copy that no longer
+		// represents anything current. Refuse and let both sides keep what
+		// they have; the ordinary file-watcher path owns the reload question.
 		if (existing->isDirty() || existing->doc->diskStamp != stamp)
 			return QByteArray("conflict");
+		NppFileStatus::Observation disk = NppFileStatus::inspect(path);
+		if (NppFileStatus::revision(path, disk) != stamp)
+			return QByteArray("stale");
 		activatePage(existing);
 		return QByteArray("ok ") + existing->doc->diskStamp.toUtf8();
 	}
-	_recentFiles->opened(path);
+	// Recent-files changes only ever record a COMPLETED load — a transfer
+	// that turns out stale or missing below must leave no trace of a file
+	// the user never actually got.
+	const int tabsBefore = allPages().size();
 	addDocument(Source::File, info.absoluteFilePath(), singleEmptyDraft(_tabs));
 	auto *page = findFile(path);
 	if (!page)
 		return QByteArray("missing");
+	const QPointer<DocumentPage> pageGuard(page);
+	DocumentState *const pageIdentity = page->doc.get();
 	if (page->doc->diskStamp != stamp || page->isDirty())
 	{
 		// The disk file moved on between the source snapshot and this load —
-		// what arrived is not what the user dragged. The just-opened document
-		// is clean by construction, so undoing the open loses nothing and the
-		// source keeps its copy as the only safe outcome.
-		removePage(page, false);
-		normalizeViews();
-		if (auto *current = currentDocument())
-			activatePage(current);
+		// what arrived is not what the user dragged. Undoing the open is
+		// safe ONLY while the page is still exactly the untouched copy this
+		// transfer created: the nested loops above may have let the user —
+		// or a racing watcher answer — type into it or replace it, and that
+		// state is never sacrificed to a rollback.
+		if (pageGuard && pageGuard->doc.get() == pageIdentity && !pageGuard->isDirty()
+			&& pageGuard->doc->path == info.absoluteFilePath() && allPages().size() > tabsBefore)
+		{
+			removePage(pageGuard, false);
+			normalizeViews();
+			if (auto *current = currentDocument())
+				activatePage(current);
+		}
 		return QByteArray("stale");
 	}
+	_recentFiles->opened(path);
 	// The language and caret handoff of docOpenInNewInstance, applied to the
 	// document they traveled with exactly once.
 	if (const QString udl = offer.value(QStringLiteral("udl")).toString(); !udl.isEmpty())

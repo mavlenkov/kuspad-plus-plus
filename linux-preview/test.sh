@@ -149,8 +149,13 @@ for suite in edit-commands bookmarks recent-files toolbar test-languages view-op
 done
 bash "$preview/tests/view-modes.sh"
 bash "$preview/tests/new-instance.sh"
-python3 -B "$preview/tests/tab-transfer-x11.py"
-python3 -B "$preview/tests/tab-transfer-wayland.py"
+# The drag-out machine answers with upstream localized texts and reads
+# platform-specific input evidence — both physical harnesses therefore run
+# in each UI language the stage verified, not just the default one.
+TT_LANG=english python3 -B "$preview/tests/tab-transfer-x11.py"
+TT_LANG=russian python3 -B "$preview/tests/tab-transfer-x11.py"
+TT_LANG=english python3 -B "$preview/tests/tab-transfer-wayland.py"
+TT_LANG=russian python3 -B "$preview/tests/tab-transfer-wayland.py"
 python3 -B "$preview/tests/multi-instance.py"
 python3 -B "$preview/tests/package-publish.py"
 python3 -B "$preview/tests/view-modes-compositor.py"

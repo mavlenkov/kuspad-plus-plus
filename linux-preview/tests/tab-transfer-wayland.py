@@ -224,7 +224,7 @@ report();
             pump()
             (root / ("scene-" + tag + ".json")).write_text(json.dumps(windows))
 
-        def drag(x1, y1, x2, y2, steps=16, ctrl=False, esc=False):
+        def drag(x1, y1, x2, y2, steps=16, ctrl=False, esc=False, esc_quick=False):
             xdotool("mousemove", str(round(x1)), str(round(y1)))
             time.sleep(0.15)
             xdotool("mousedown", "1")
@@ -237,6 +237,14 @@ report();
                 if esc and step == steps - 3:
                     xdotool("key", "Escape")
                     time.sleep(0.1)
+            if esc_quick:
+                # The hostile race: cancel at the very end and lift the finger
+                # almost immediately — must never be misread anywhere.
+                xdotool("key", "Escape")
+                time.sleep(0.03)
+                xdotool("mouseup", "1")
+                time.sleep(0.4)
+                return
             if ctrl:
                 xdotool("keydown", "ctrl")
                 time.sleep(0.1)
@@ -268,6 +276,8 @@ report();
         keep = root / "keep.txt"
         keep.write_bytes(b"keep\n")
 
+        ui_language = os.environ.get("TT_LANG", "english")
+
         def launch(tag, args, dirty=False):
             profile = root / ("profile-" + tag)
             profile.mkdir(exist_ok=True)
@@ -275,7 +285,7 @@ report();
             client = dict(env, XDG_RUNTIME_DIR=str(runtime), HOME=str(profile),
                           XDG_CONFIG_HOME=str(profile / ".config"), XDG_DATA_HOME=str(profile / ".local/share"),
                           QT_QPA_PLATFORM="wayland", WAYLAND_DISPLAY=socket_name,
-                          QT_QPA_PLATFORMTHEME="generic",
+                          QT_QPA_PLATFORMTHEME="generic", NPP_UI_LANGUAGE=ui_language,
                           LD_PRELOAD=str(probe), NPP_TT_REPORT=str(report), NPP_TT_TRACE="1")
             client.pop("DISPLAY", None)
             if dirty:
@@ -370,6 +380,23 @@ report();
         if src.poll() is not None or dst.poll() is not None:
             raise AssertionError("cancelled wayland drag must not close any process")
         print("PASS wayland escape: cancelled gesture transfers nothing", flush=True)
+
+        # ---- scenario 2b: quick Escape over wayland — the hostile race ----
+        src, src_report = launch("wsrc2q", [str(victim)])
+        rs = wait_report(src_report, lambda r: "tabrect" in r, "wl source2q tab")
+        wsrc = find_window(src.pid, "victim.txt")
+        place_windows(src.pid, -1)
+        wsrc, _none = wait_placed(src.pid, -1)
+        drag(*tab_pos(rs, wsrc), 976, 780, esc_quick=True)
+        time.sleep(2.2)
+        report = parse_report(src_report)
+        if "victim.txt" not in report.get("tabs", []):
+            raise AssertionError("wayland quick-Escape must keep the source tab: " + repr(report))
+        if src.poll() is not None:
+            raise AssertionError("wayland quick-Escape must not close the source process")
+        print("PASS wayland quick escape: cancel with immediate release never transfers", flush=True)
+        private_desktop.stop(src)
+        procs.remove(src)
         stop_pair(src, dst)
 
         # ---- scenario 3: Ctrl copy over wayland ----

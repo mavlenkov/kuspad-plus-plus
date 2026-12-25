@@ -876,7 +876,16 @@ private:
 				tabBar()->setProperty("nppTabDragging", false);
 				_pressed.clear();
 				tabBar()->unsetCursor();
-				externalDragGesture(leaving);
+				// A refused or failed start (the document vanished mid-gesture,
+				// the private channel could not be created) must not strand the
+				// machine: re-arm so the drag coming back inside reorders
+				// exactly as if the crossing never happened.
+				if (!externalDragGesture(leaving) && leaving)
+				{
+					_pressed = leaving;
+					_dragging = true;
+					tabBar()->setProperty("nppTabDragging", true);
+				}
 				return true;
 			}
 			if (_peer && transferRequested)
