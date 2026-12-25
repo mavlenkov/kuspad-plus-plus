@@ -6,6 +6,7 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QGuiApplication>
 #include <QContextMenuEvent>
 #include <QDialog>
 #include <QHoverEvent>
@@ -83,6 +84,14 @@ public:
 	// beyond the window frame hands the document to a new instance at the drop
 	// point — page, global position, Ctrl-clone flag.
 	std::function<void(QWidget *, const QPoint &, bool)> dragOutRequested;
+	// Real Qt drag-and-drop handoff: when the pressed tab leaves the window
+	// frame the gesture becomes a compositor-routed QDrag, so a drop can
+	// land on the concrete window under the cursor — another running
+	// instance or free desktop space — without guessing foreign window
+	// geometry. The callback runs synchronously inside the mouse event
+	// (the Wayland press serial is only valid there) and returns true when
+	// it took the gesture over; the internal machine then stands down.
+	std::function<bool(QWidget *)> externalDragGesture;
 	// Live readers of the MISC Document Switcher pair of the original —
 	// _doTaskList (Enable) and _styleMRU (Enable MRU behaviour). Null means
 	// the factory default of the original: both enabled.
@@ -812,6 +821,34 @@ private:
 			// this property, it has no other channel into the drag machine.
 			tabBar()->setProperty("nppTabDragging", true);
 			setCurrentWidget(_pressed);
+			// Real drag-and-drop exists only where a window system can carry it:
+			// xcb and wayland are the two desktops this port targets. On any
+			// other platform (offscreen included) Qt's exec() is an inert no-op
+			// that cannot even report where the release happened — there the
+			// legacy internal machine below stays in charge of the gesture.
+			static const bool platformDrags =
+				QGuiApplication::platformName() == QLatin1String("xcb") ||
+				QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
+			if (platformDrags && _pressed && externalDragGesture && !window()->rect().contains(tabBar()->mapTo(window(), pos)))
+			{
+				// The drag has crossed the window frame: the rest of the
+				// gesture belongs to real Qt drag-and-drop, delivered by the
+				// compositor or the X server to whichever window is under the
+				// cursor. The crossing test works in WINDOW-LOCAL coordinates —
+				// on Wayland neither global positions nor frameGeometry carry
+				// any meaning, while the pressed-button grab keeps delivering
+				// out-of-bounds motion to the strip on both platforms. exec()
+				// is modal and consumes the release itself, so the internal
+				// machine is fully disarmed before handing over.
+				const QPointer<QWidget> leaving = _pressed;
+				_dragging = false;
+				tabBar()->setProperty("nppTabDragging", false);
+				_pressed.clear();
+				tabBar()->unsetCursor();
+				if (externalDragGesture(leaving))
+					return true;
+				return true;
+			}
 			if (_peer && transferRequested)
 			{
 				const auto where = dropTarget(mouse->globalPosition().toPoint());

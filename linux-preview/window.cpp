@@ -73,7 +73,11 @@
 #include <QMainWindow>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QDrag>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMimeData>
+#include <QRegularExpression>
 #include <QPointer>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -1561,6 +1565,99 @@ private:
 	QFont _font;
 };
 
+namespace {
+
+// The window-to-window tab transfer of NppNotification.cpp "Drop into another
+// Notepad++ instance": upstream broadcasts the path in plain text through
+// COPYDATA to whichever window class matches. The port routes real Qt
+// drag-and-drop through the compositor instead — only a window genuinely
+// under the cursor can receive — and the drag payload itself carries NOTHING
+// but an opaque channel ticket: a foreign program passing under the cursor
+// learns no path, no text, not even that a document travels at all. The path
+// itself moves only over the private abstract socket, and only after the
+// kernel proves the peer is this very binary running as this very user.
+constexpr char tabTransferFormat[] = "application/x-kuspad-plus-plus-tab";
+
+struct TabTransferTicket
+{
+	qint64 pid = 0;
+	QByteArray channel, nonce;
+	bool valid = false;
+};
+
+TabTransferTicket parseTabTransferTicket(const QByteArray &payload)
+{
+	TabTransferTicket ticket;
+	const auto first = payload.indexOf(':');
+	const auto second = payload.indexOf(':', first + 1);
+	if (first <= 0 || second <= first + 1)
+		return ticket;
+	bool numeric = false;
+	ticket.pid = payload.left(first).toLongLong(&numeric);
+	if (!numeric || ticket.pid <= 0)
+		return ticket;
+	ticket.channel = payload.mid(first + 1, second - first - 1);
+	ticket.nonce = payload.mid(second + 1);
+	// Channel names come from transferChannelName and the nonce is one uuid:
+	// both are hex-and-dash tokens of a fixed shape, so anything exotic in
+	// them means the payload was never written by this binary.
+	static const auto shape = QRegularExpression(QStringLiteral("\\A[0-9a-zA-Z-]+\\z"));
+	static const auto hexish = QRegularExpression(QStringLiteral("\\A[0-9a-fA-F-]+\\z"));
+	ticket.valid = ticket.channel.startsWith("kuspad-transfer-") && ticket.channel.size() < 96
+		&& ticket.nonce.size() >= 24 && ticket.nonce.size() < 96
+		&& shape.match(QString::fromUtf8(ticket.channel)).hasMatch()
+		&& hexish.match(QString::fromUtf8(ticket.nonce)).hasMatch();
+	return ticket;
+}
+
+// The kernel's own record of the peer binary: /proc/<pid>/exe is maintained
+// by the exec machinery itself — a process cannot write another path there.
+bool peerRunsThisBinary(pid_t pid)
+{
+	if (pid <= 0)
+		return false;
+	const QString own = QFile::symLinkTarget(QStringLiteral("/proc/self/exe"));
+	return !own.isEmpty() && QFile::symLinkTarget(QStringLiteral("/proc/%1/exe").arg(pid)) == own;
+}
+
+// Test-only phase tracing of the two-sided transfer handshake, enabled
+// explicitly through the environment — never on in normal operation.
+bool tabTransferTrace()
+{
+	static const bool enabled = qgetenv("NPP_TT_TRACE") == "1";
+	return enabled;
+}
+
+void ttTrace(const char *side, const char *phase, qint64 detail = -1)
+{
+	if (tabTransferTrace())
+		std::fprintf(stderr, "tt-trace %s %s %lld\n", side, phase, static_cast<long long>(detail));
+}
+
+// Escape during the modal QDrag::exec loop means the user cancelled — the
+// loop itself reports IgnoreAction both for Escape and for a release over
+// empty space, so the key has to be observed directly.
+class DragEscapeProbe : public QObject
+{
+public:
+	bool escape = false;
+	bool eventFilter(QObject *, QEvent *event) override
+	{
+		if (event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride)
+		{
+			if (tabTransferTrace())
+				std::fprintf(stderr, "tt-trace source key-in-drag type=%d key=%d\n",
+					static_cast<int>(event->type()), static_cast<QKeyEvent *>(event)->key());
+			if (static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape)
+				escape = true;
+		}
+		return false;
+	}
+};
+
+
+} // namespace
+
 class PreviewWindow final : public QMainWindow
 {
 public:
@@ -1598,9 +1695,24 @@ public:
 protected:
 	void closeEvent(QCloseEvent *event) override;
 	void changeEvent(QEvent *event) override;
-	void dragEnterEvent(QDragEnterEvent *event) override { acceptDroppedFiles(event); }
-	void dragMoveEvent(QDragMoveEvent *event) override { acceptDroppedFiles(event); }
+	void dragEnterEvent(QDragEnterEvent *event) override
+	{
+		if (!acceptTabTransferDrop(event))
+			acceptDroppedFiles(event);
+	}
+	void dragMoveEvent(QDragMoveEvent *event) override
+	{
+		if (!acceptTabTransferDrop(event))
+			acceptDroppedFiles(event);
+	}
 	void dropEvent(QDropEvent *event) override;
+	void dragLeaveEvent(QDragLeaveEvent *event) override
+	{
+		_tabTransferPid = 0;
+		_tabTransferChannel.clear();
+		_tabTransferNonce.clear();
+		QMainWindow::dragLeaveEvent(event);
+	}
 
 private:
 	Load _load;
@@ -2024,6 +2136,26 @@ private:
 	void trashDocument();
 	void openContainingFolder(int command);
 	bool mayClose(DocumentPage *page, CloseChoice *remaining = nullptr);
+	// Window-to-window tab transfer: the drag-out handoff starting a real
+	// QDrag, the source side of the private handshake and the receiver side
+	// accepting a foreign ticket drop. performExternalTabDrag is modal for
+	// the gesture itself — it returns after the mouse is released.
+	bool performExternalTabDrag(DocumentPage *page);
+	void awaitTabTransferReport(int listenFd, const QByteArray &nonce, const QByteArray &offer,
+		const QString &expected, const QString &originalPath, DocumentState *docIdentity,
+		QPointer<DocumentPage> target, bool move);
+	void closeTransferredOut(DocumentPage *target, const QString &expected, const QString &originalPath,
+		DocumentState *docIdentity);
+	bool acceptTabTransferDrop(QDropEvent *event);
+	// The Xdnd data retrieval of a foreign drag only succeeds while the
+	// source is still inside its modal drag — i.e. during enter/move, NOT
+	// inside the drop delivery itself. The ticket validated at enter time is
+	// therefore cached here and the drop reuses it; both describe the same
+	// continuous gesture in this one window. dragLeave/drop clear it again.
+	qint64 _tabTransferPid = 0;
+	QByteArray _tabTransferChannel, _tabTransferNonce;
+	void beginInboundTabTransfer(qint64 sourcePid, const QByteArray &channel, const QByteArray &nonce);
+	QByteArray receiveTabTransfer(const QJsonObject &offer);
 	void closeGroup(int command);
 	void openInNewInstance(DocumentPage *page, bool move, const QPoint *pos = nullptr);
 	void viewInBrowser(int id);
@@ -4964,6 +5096,33 @@ void PreviewWindow::openFiles()
 
 void PreviewWindow::dropEvent(QDropEvent *event)
 {
+	const auto *mime = event->mimeData();
+	if (mime->hasFormat(QLatin1String(tabTransferFormat)))
+	{
+		const auto raw = mime->data(QLatin1String(tabTransferFormat));
+		auto ticket = parseTabTransferTicket(raw);
+		// Xdnd delivers the payload lazily: inside the drop handler itself the
+		// retrieval comes back empty on X11 because answering it needs the
+		// event loop the handler is currently blocking. The enter-validated
+		// cache carries exactly this continuous gesture's ticket instead.
+		if (!ticket.valid && _tabTransferPid > 0)
+		{
+			ticket.pid = _tabTransferPid;
+			ticket.channel = _tabTransferChannel;
+			ticket.nonce = _tabTransferNonce;
+			ticket.valid = true;
+		}
+		_tabTransferPid = 0;
+		_tabTransferChannel.clear();
+		_tabTransferNonce.clear();
+		ttTrace("receiver", ticket.valid ? "drop-valid" : "drop-invalid", ticket.pid);
+		if (ticket.valid && ticket.pid != static_cast<qint64>(::getpid()))
+		{
+			event->acceptProposedAction();
+			beginInboundTabTransfer(ticket.pid, ticket.channel, ticket.nonce);
+		}
+		return;
+	}
 	const auto paths = acceptDroppedFiles(event);
 	if (paths.isEmpty())
 		return;
@@ -8958,6 +9117,484 @@ QByteArray transferChannelName()
 }
 
 } // namespace
+
+// NppNotification.cpp of the original, the COPYDATA branch of "drop into
+// another Notepad++": the gesture becomes a real QDrag exactly once — at the
+// frame crossing observed by the tab strip — so the compositor routes it to
+// the concrete window under the cursor on both X11 and Wayland. Nothing
+// about foreign window geometry is guessed anywhere in the port.
+bool PreviewWindow::performExternalTabDrag(DocumentPage *page)
+{
+	// The same walls as docOpenInNewInstance of the original, re-checked at
+	// the exact handoff moment: only a clean saved file document may travel —
+	// never text, never an untitled or dirty buffer, never an autosave.
+	if (!page || page->doc->source != Source::File || page->isDirty() || page->doc->unavailable)
+	{
+		ttTrace("source", "walls-refuse");
+		return false;
+	}
+	auto *view = tabsFor(page);
+	if (!view)
+		return false;
+	const QString path = page->doc->path;
+	const QString expected = page->doc->diskStamp;
+	DocumentState *const docIdentity = page->doc.get();
+
+	// The offer is fixed at the drag start: the revision in memory right now
+	// plus the caret and language the document travels with — the same
+	// handoff set the new-instance command line carries.
+	QJsonObject offer{{QStringLiteral("path"), path}, {QStringLiteral("stamp"), expected}};
+	if (NppUdl::isCommand(page->doc->language))
+	{
+		if (const QString udl = NppUdl::Store::instance().nameForCommand(page->doc->language); !udl.isEmpty())
+			offer[QStringLiteral("udl")] = udl;
+	}
+	else if (const QString lang = Languages::internalName(page->doc->language); !lang.isEmpty())
+		offer[QStringLiteral("lang")] = lang;
+	const auto caret = page->send(SCI_GETCURRENTPOS);
+	offer[QStringLiteral("line")] = static_cast<int>(page->send(SCI_LINEFROMPOSITION, caret) + 1);
+	offer[QStringLiteral("col")] = static_cast<int>(page->send(SCI_GETCOLUMN, caret) + 1);
+	const QByteArray offerBytes = QJsonDocument(offer).toJson(QJsonDocument::Compact);
+
+	// One private listening channel per gesture, one nonce per ticket. The
+	// mime payload is exactly pid:channel:nonce — usable once, by the one
+	// local peer that proves it runs this very binary, and meaningless to
+	// anything else the cursor passes over.
+	const QByteArray channel = transferChannelName();
+	const int listenFd = transferSocket(channel, true);
+	if (listenFd < 0)
+		return false;
+	const QByteArray nonce = QUuid::createUuid().toString(QUuid::WithoutBraces).toUtf8();
+	auto *mime = new QMimeData;
+	mime->setData(QLatin1String(tabTransferFormat),
+		QByteArray::number(static_cast<qint64>(::getpid())) + ':' + channel + ':' + nonce);
+
+	QDrag drag(view->tabBar());
+	drag.setMimeData(mime);
+	const int index = view->indexOf(page);
+	QString label = index >= 0 ? view->tabText(index) : QFileInfo(path).fileName();
+	QPixmap pixmap(qMax(48, fontMetrics().horizontalAdvance(label) + 20), fontMetrics().height() + 10);
+	pixmap.fill(palette().color(QPalette::Base));
+	{
+		QPainter painter(&pixmap);
+		painter.setPen(palette().color(QPalette::Text));
+		painter.drawText(pixmap.rect().adjusted(10, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft, label);
+	}
+	drag.setPixmap(pixmap);
+	drag.setHotSpot(QPoint(12, pixmap.height() / 2));
+
+	// exec() is the modal drag loop of Qt: it consumes the release itself and
+	// reports what genuinely happened — the action a real accepting window
+	// performed, or IgnoreAction when nothing accepted. Escape is observed
+	// directly because the loop maps both Escape and a drop onto nothing to
+	// the same IgnoreAction.
+	DragEscapeProbe probe;
+	qApp->installEventFilter(&probe);
+	ttTrace("source", "exec-start");
+	const auto action = drag.exec(Qt::MoveAction | Qt::CopyAction, Qt::MoveAction);
+	qApp->removeEventFilter(&probe);
+	const QPoint releasePos = QCursor::pos();
+
+	ttTrace("source", probe.escape ? "escape" : (action == Qt::IgnoreAction ? "ignored" : "accepted"), static_cast<qint64>(action));
+	if (probe.escape)
+	{
+		::close(listenFd);
+		return true;
+	}
+	if (action == Qt::IgnoreAction)
+	{
+		::close(listenFd);
+		// Qt's platform drags swallow Escape themselves — the key never
+		// reaches application filters and the loop reports the same
+		// IgnoreAction as a release onto nothing. The two differ in what the
+		// user is doing at this exact instant: a real drop means the button
+		// was just released, while a cancelled drag returns with the button
+		// still held down — the user has not even reacted yet.
+		if (QGuiApplication::mouseButtons().testFlag(Qt::LeftButton))
+		{
+			ttTrace("source", "cancel-held");
+			return true;
+		}
+		// isInNppZone of the original: a release back inside this window's own
+		// frame is a no-op — never a transfer, never a new instance.
+		if (frameGeometry().contains(releasePos))
+			return true;
+		// Released over free desktop space or a foreign application — exactly
+		// upstream's "not a Notepad++ window" branch: the document travels
+		// into a new instance at the drop point. Nothing was ever disclosed:
+		// the payload carried no path and the channel dies unused above.
+		const bool copy = QGuiApplication::keyboardModifiers().testFlag(Qt::ControlModifier);
+		openInNewInstance(page, !copy, &releasePos);
+		return true;
+	}
+	// A kuspad++ window genuinely accepted the drop. The action alone is
+	// never trusted for closing anything here — only the private handshake
+	// reporting the exact revision the receiver loaded can retire the
+	// source, and solely for a move.
+	// Copy-vs-move comes from what the user's hand is actually doing, not the
+	// negotiated action: wayland's dnd action negotiation resolves to Copy
+	// regardless of the gesture, which would silently turn every move into a
+	// copy. Ctrl held through the release means copy on both desktops — the
+	// same rule the free-space fallback above already applies.
+	const bool copyDrop = QGuiApplication::keyboardModifiers().testFlag(Qt::ControlModifier);
+	awaitTabTransferReport(listenFd, nonce, offerBytes, expected, path, docIdentity, page,
+		!copyDrop);
+	return true;
+}
+
+void PreviewWindow::closeTransferredOut(DocumentPage *target, const QString &expected,
+	const QString &originalPath, DocumentState *docIdentity)
+{
+	// Identical retirement rules as the new-instance transfer: the page is
+	// still the same DocumentState, still the same path, still exactly the
+	// revision the receiver confirmed and still clean — any edit, save or
+	// save-as since means the user's newer state wins and the tab stays.
+	if (!target || target->doc.get() != docIdentity || target->doc->path != originalPath
+		|| target->doc->diskStamp != expected || target->isDirty())
+		return;
+	if (allPages().size() <= 1)
+	{
+		removePage(target);
+		close();
+		if (isVisible())
+		{
+			// The close was refused — restore the ordinary empty draft and
+			// the working focus exactly like the new-instance path does.
+			normalizeViews();
+			activatePage(currentDocument());
+			periodicSnapshot();
+		}
+		return;
+	}
+	auto *view = tabsFor(target);
+	if (!view)
+		return;
+	if (!peerIn(target, otherView(view)) && !mayClose(target))
+		return;
+	removePage(target);
+	normalizeViews();
+	activatePage(currentDocument());
+	periodicSnapshot();
+}
+
+// The source side of the window-to-window handshake. Phases: accept a peer
+// the kernel proves local and same-binary, read its one-time nonce line
+// bound to the peer's own pid, write the frozen offer, read back which
+// revision the receiver truly ended up with. Anything short of an exact
+// `ok` with the expected stamp — silence, garbage, a conflict, a death —
+// leaves the document where it is.
+void PreviewWindow::awaitTabTransferReport(int listenFd, const QByteArray &nonce, const QByteArray &offer,
+	const QString &expected, const QString &originalPath, DocumentState *docIdentity,
+	QPointer<DocumentPage> target, bool move)
+{
+	struct TransferState
+	{
+		int fd = -1;
+		int phase = 0;
+		int outcome = 0;
+		pid_t peerPid = 0;
+		QByteArray bytes;
+		size_t written = 0;
+		~TransferState()
+		{
+			if (fd >= 0)
+				::close(fd);
+		}
+	};
+	auto state = std::make_shared<TransferState>();
+	auto timer = new QTimer(this);
+	timer->setInterval(100);
+	const qint64 deadline = QDateTime::currentMSecsSinceEpoch() + 30000;
+	connect(timer, &QTimer::timeout, this,
+		[this, timer, state, listenFd, nonce, offer, expected, originalPath, docIdentity, target, move, deadline] {
+		if (state->outcome == 0)
+		{
+			if (state->phase == 0)
+			{
+				const int connection = ::accept4(listenFd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+				if (connection >= 0)
+				{
+					ucred cred{};
+					socklen_t credLength = sizeof(cred);
+					if (::getsockopt(connection, SOL_SOCKET, SO_PEERCRED, &cred, &credLength) == 0
+						&& credLength == sizeof(cred) && cred.uid == ::getuid() && peerRunsThisBinary(cred.pid))
+					{
+						state->fd = connection;
+						state->peerPid = cred.pid;
+						state->phase = 1;
+					}
+					else
+						::close(connection); // a foreign or unrelated client confirms nothing
+					if (state->fd >= 0)
+						ttTrace("source", "peer-accepted", state->peerPid);
+				}
+			}
+			else if (state->phase == 1)
+			{
+				char chunk[1024];
+				const auto received = ::recv(state->fd, chunk, sizeof(chunk), MSG_DONTWAIT);
+				if (received > 0)
+					state->bytes.append(chunk, static_cast<int>(received));
+				else if (received == 0 || (received < 0 && errno != EAGAIN && errno != EWOULDBLOCK))
+					state->outcome = 2;
+				if (state->outcome == 0 && state->bytes.size() <= 4096 && state->bytes.contains('\n'))
+				{
+					const auto line = state->bytes.left(state->bytes.indexOf('\n'));
+					const auto parts = line.split(' ');
+					// The nonce is consumed by this very validation: one ticket,
+					// one transfer, bound to the kernel-verified peer pid.
+					if (parts.size() == 3 && parts[0] == "KUSPAD-DROP" && parts[1] == nonce
+						&& parts[2].toLongLong() == static_cast<qint64>(state->peerPid))
+					{
+						state->bytes = offer + '\n';
+						state->written = 0;
+						state->phase = 2;
+						ttTrace("source", "auth-ok");
+					}
+					else
+					{
+						state->outcome = 2;
+						ttTrace("source", "auth-rejected");
+					}
+				}
+				else if (state->bytes.size() > 4096)
+					state->outcome = 2;
+			}
+			else if (state->phase == 2)
+			{
+				const auto sent = ::send(state->fd, state->bytes.constData() + state->written,
+					state->bytes.size() - state->written, MSG_DONTWAIT | MSG_NOSIGNAL);
+				if (sent > 0)
+				{
+					state->written += static_cast<size_t>(sent);
+					if (state->written >= static_cast<size_t>(state->bytes.size()))
+					{
+						state->bytes.clear();
+						state->phase = 3;
+					}
+				}
+				else if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+					state->outcome = 2;
+			}
+			else if (state->phase == 3)
+			{
+				char chunk[1024];
+				const auto received = ::recv(state->fd, chunk, sizeof(chunk), MSG_DONTWAIT);
+				if (received > 0)
+					state->bytes.append(chunk, static_cast<int>(received));
+				else if (received == 0 || (received < 0 && errno != EAGAIN && errno != EWOULDBLOCK))
+					state->outcome = 2; // a truncated or absent answer confirms nothing
+				if (state->outcome == 0 && state->bytes.size() <= 4096 && state->bytes.contains('\n'))
+				{
+					const auto line = QString::fromUtf8(state->bytes.left(state->bytes.indexOf('\n'))).trimmed();
+					state->outcome = line == QStringLiteral("RESULT ok %1").arg(expected) ? 1 : 2;
+					ttTrace("source", state->outcome == 1 ? "confirmed" : "result-mismatch");
+				}
+				else if (state->bytes.size() > 4096)
+					state->outcome = 2;
+			}
+		}
+		const bool expired = QDateTime::currentMSecsSinceEpoch() > deadline;
+		if (state->outcome == 0 && !expired)
+			return;
+		timer->stop();
+		timer->deleteLater();
+		::close(listenFd); // closing the descriptor retires the abstract socket itself
+		if (state->outcome == 1 && move && target)
+			closeTransferredOut(target, expected, originalPath, docIdentity);
+	});
+	timer->start();
+}
+
+bool PreviewWindow::acceptTabTransferDrop(QDropEvent *event)
+{
+	const auto *mime = event->mimeData();
+	if (!mime->hasFormat(QLatin1String(tabTransferFormat)))
+		return false;
+	const auto raw = mime->data(QLatin1String(tabTransferFormat));
+	const auto ticket = parseTabTransferTicket(raw);
+	if (tabTransferTrace())
+		std::fprintf(stderr, "tt-trace receiver enter raw=[%s] valid=%d pid=%lld\n",
+			raw.left(80).constData(), ticket.valid ? 1 : 0, static_cast<long long>(ticket.pid));
+	// A drag of this very process is never accepted back: the release inside
+	// the source window's own frame is upstream's no-op zone, and accepting
+	// it here would masquerade as a successful transfer to another instance.
+	if (!ticket.valid || ticket.pid == static_cast<qint64>(::getpid()))
+	{
+		_tabTransferPid = 0;
+		_tabTransferChannel.clear();
+		_tabTransferNonce.clear();
+		return false;
+	}
+	_tabTransferPid = ticket.pid;
+	_tabTransferChannel = ticket.channel;
+	_tabTransferNonce = ticket.nonce;
+	event->acceptProposedAction();
+	return true;
+}
+
+// The receiver side: connect back to the source's private channel, prove the
+// one-time nonce together with this process's kernel-verified pid, read the
+// frozen offer, genuinely open the document and report which revision this
+// window ended up with. The report is a statement of fact — the source alone
+// decides what it means for its own tab.
+void PreviewWindow::beginInboundTabTransfer(qint64 sourcePid, const QByteArray &channel, const QByteArray &nonce)
+{
+	const int fd = transferSocket(channel, false);
+	ttTrace("receiver", fd >= 0 ? "connected" : "connect-failed");
+	if (fd < 0)
+		return;
+	::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
+	struct InboundState
+	{
+		int fd = -1;
+		int phase = 0;
+		QByteArray bytes, reply;
+		size_t written = 0;
+		~InboundState()
+		{
+			if (fd >= 0)
+				::close(fd);
+		}
+	};
+	auto state = std::make_shared<InboundState>();
+	state->fd = fd;
+	state->bytes = QByteArray("KUSPAD-DROP ") + nonce + ' ' + QByteArray::number(static_cast<qint64>(::getpid())) + '\n';
+	auto timer = new QTimer(this);
+	timer->setInterval(100);
+	const qint64 deadline = QDateTime::currentMSecsSinceEpoch() + 15000;
+	connect(timer, &QTimer::timeout, this, [this, timer, state, deadline] {
+		bool done = false;
+		if (state->phase == 0)
+		{
+			const auto sent = ::send(state->fd, state->bytes.constData() + state->written,
+				state->bytes.size() - state->written, MSG_DONTWAIT | MSG_NOSIGNAL);
+			if (sent > 0)
+			{
+				state->written += static_cast<size_t>(sent);
+				if (state->written >= static_cast<size_t>(state->bytes.size()))
+				{
+					state->bytes.clear();
+					state->written = 0;
+					state->phase = 1;
+				}
+			}
+			else if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+				done = true;
+		}
+		else if (state->phase == 1)
+		{
+			char chunk[4096];
+			const auto received = ::recv(state->fd, chunk, sizeof(chunk), MSG_DONTWAIT);
+			if (received > 0)
+				state->bytes.append(chunk, static_cast<int>(received));
+			else if (received == 0 || (received < 0 && errno != EAGAIN && errno != EWOULDBLOCK))
+				done = true; // a source that says nothing offers nothing
+			if (!done && state->bytes.size() <= 65536 && state->bytes.contains('\n'))
+			{
+				const auto line = state->bytes.left(state->bytes.indexOf('\n'));
+				const auto document = QJsonDocument::fromJson(line);
+				state->reply = QByteArray("RESULT ") + (document.isObject()
+					? receiveTabTransfer(document.object()) : QByteArray("error")) + '\n';
+				ttTrace("receiver", "offer-processed");
+				state->bytes.clear();
+				state->written = 0;
+				state->phase = 2;
+			}
+			else if (state->bytes.size() > 65536)
+				done = true;
+		}
+		else if (state->phase == 2)
+		{
+			const auto sent = ::send(state->fd, state->reply.constData() + state->written,
+				state->reply.size() - state->written, MSG_DONTWAIT | MSG_NOSIGNAL);
+			if (sent > 0)
+			{
+				state->written += static_cast<size_t>(sent);
+				if (state->written >= static_cast<size_t>(state->reply.size()))
+					done = true;
+			}
+			else if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+				done = true;
+		}
+		if (!done && QDateTime::currentMSecsSinceEpoch() <= deadline)
+			return;
+		timer->stop();
+		timer->deleteLater();
+	});
+	timer->start();
+}
+
+// The receiver's actual acceptance test: genuinely open exactly the offered
+// file — or activate it when already open — and answer which disk revision
+// this window now represents. A dirty or different-revision copy already
+// open here is a conflict the user never loses data to: the transfer is
+// refused without replacing anything.
+QByteArray PreviewWindow::receiveTabTransfer(const QJsonObject &offer)
+{
+	const QString path = offer.value(QStringLiteral("path")).toString();
+	const QString stamp = offer.value(QStringLiteral("stamp")).toString();
+	const QFileInfo info(path);
+	if (path.isEmpty() || stamp.isEmpty() || !info.isAbsolute() || !info.isFile())
+		return QByteArray("missing");
+	if (auto *existing = findFile(path))
+	{
+		// Already open here: only a clean copy of exactly the same revision
+		// may absorb the transfer — anything else is the user's newer state
+		// and wins untouched.
+		if (existing->isDirty() || existing->doc->diskStamp != stamp)
+			return QByteArray("conflict");
+		activatePage(existing);
+		return QByteArray("ok ") + existing->doc->diskStamp.toUtf8();
+	}
+	_recentFiles->opened(path);
+	addDocument(Source::File, info.absoluteFilePath(), singleEmptyDraft(_tabs));
+	auto *page = findFile(path);
+	if (!page)
+		return QByteArray("missing");
+	if (page->doc->diskStamp != stamp || page->isDirty())
+	{
+		// The disk file moved on between the source snapshot and this load —
+		// what arrived is not what the user dragged. The just-opened document
+		// is clean by construction, so undoing the open loses nothing and the
+		// source keeps its copy as the only safe outcome.
+		removePage(page, false);
+		normalizeViews();
+		if (auto *current = currentDocument())
+			activatePage(current);
+		return QByteArray("stale");
+	}
+	// The language and caret handoff of docOpenInNewInstance, applied to the
+	// document they traveled with exactly once.
+	if (const QString udl = offer.value(QStringLiteral("udl")).toString(); !udl.isEmpty())
+		if (const int command = NppUdl::Store::instance().commandForName(udl))
+			setDocumentLanguagePublic(page, command);
+	if (const QString lang = offer.value(QStringLiteral("lang")).toString(); !lang.isEmpty())
+	{
+		const auto needle = lang.toUtf8();
+		for (int command : Languages::commands())
+			if (Languages::internalName(command).toUtf8() == needle)
+			{
+				setDocumentLanguagePublic(page, command);
+				break;
+			}
+		if (needle == "javascript")
+			setDocumentLanguagePublic(page, IDM_LANG_JS);
+	}
+	const int line = offer.value(QStringLiteral("line")).toInt();
+	const int col = offer.value(QStringLiteral("col")).toInt();
+	if (line > 0 || col > 0)
+	{
+		const auto targetLine = static_cast<sptr_t>(qMax(0, line - 1));
+		sptr_t pos = col > 0
+			? page->send(SCI_FINDCOLUMN, static_cast<uptr_t>(targetLine), static_cast<sptr_t>(col - 1))
+			: page->send(SCI_POSITIONFROMLINE, static_cast<uptr_t>(targetLine));
+		page->send(SCI_SETSEL, static_cast<uptr_t>(pos), static_cast<sptr_t>(pos));
+		page->send(SCI_SCROLLCARET);
+	}
+	activatePage(page);
+	return QByteArray("ok ") + page->doc->diskStamp.toUtf8();
+}
 
 void PreviewWindow::openInNewInstance(DocumentPage *page, bool move, const QPoint *pos)
 {
@@ -16125,6 +16762,9 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 		view->transferRequested = [this](QWidget *page, bool clone) { transferPage(static_cast<DocumentPage *>(page), clone); };
 		view->dragOutRequested = [this](QWidget *page, const QPoint &global, bool clone) {
 			openInNewInstance(static_cast<DocumentPage *>(page), !clone, &global);
+		};
+		view->externalDragGesture = [this](QWidget *page) {
+			return performExternalTabDrag(static_cast<DocumentPage *>(page));
 		};
 		view->pinnedChanged = [this, view](QWidget *widget, bool pinned) {
 			auto *page = static_cast<DocumentPage *>(widget);

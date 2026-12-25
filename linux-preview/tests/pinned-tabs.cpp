@@ -401,7 +401,11 @@ void overflow(Editor &ui)
 			qFatal("Overflow drag %s moved %s from %d to invisible index %d", where, qPrintable(dragged), last, ui.index(dragged));
 	};
 	dragTo(forward->mapToGlobal(forward->rect().center()), "over the scroll arrow");
-	dragTo(ui.bar.mapToGlobal(QPoint(ui.bar.width() + 2 * rect.width(), rect.center().y())), "outside the bar");
+	// Positions beyond the window frame itself belong to the drag-out
+	// machinery since stage 138 — the clamping check uses the furthest point
+	// the strip still owns: inside the window, below the bar, horizontally
+	// aligned past the last visible tab.
+	dragTo(ui.bar.mapToGlobal(QPoint(ui.bar.width() - 4, rect.center().y() + rect.height() + 6)), "below the bar end");
 
 	ui.select(dirty);
 	auto *edited = qobject_cast<ScintillaEditBase *>(ui.tabs.currentWidget());

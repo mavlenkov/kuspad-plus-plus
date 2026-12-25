@@ -94,6 +94,7 @@ run_probe() {
     QT_QPA_PLATFORM="${NPP_TEST_QPA:-offscreen}" timeout 90s env \
         LD_LIBRARY_PATH="$case_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD=test.so \
         NPP_TEST_CHILD_REPORT="$case_dir/child-report-$language.txt" \
+        NPP_TT_TRACE="${NPP_TT_TRACE:-}" \
         NPP_UI_LANGUAGE="$language" "$preview/work/kuspad-plus-plus" -nosession "$doc" "$doc2" "$doc3" >"$case_dir/out-$language.log" 2>&1 || rc=$?
     cat "$case_dir/out-$language.log"
     if [ "$rc" -ne 0 ]; then
