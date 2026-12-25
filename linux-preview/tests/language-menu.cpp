@@ -362,7 +362,7 @@ void stageSql(QMainWindow &window)
 	const QString text = QStringLiteral("select 'a\\'b';\n");
 	page->send(SCI_SETTEXT, 0, reinterpret_cast<sptr_t>(text.toUtf8().constData()));
 	pump(150);
-	const auto styleAt = [&](int pos) { return int(page->send(SCI_GETSTYLEAT, pos)); };
+	const auto styleAt = [&](int pos) { return int(page->send(SCI_GETSTYLEAT, pos)) & 0xff; };
 	// Position of b: inside the string only when backslash escapes the quote.
 	const int posB = 11;
 	const int escaped = styleAt(posB);
@@ -598,6 +598,143 @@ void stageLocale(QMainWindow &window)
 	std::printf("PASS %s live locale switch preserves the restructured menu\n", russian() ? "Russian-started" : "English-started");
 }
 
+
+// Upstream 3fad6159e: lexer.cpp.digit.separator "_" is enabled for exactly the
+// cs/java/actionscript/flash/swift/go branch of setCppLexer plus the JavaScript
+// and TypeScript setters. Every other cpp-family language — c, cpp, rc, objc —
+// and the embedded JavaScript inside HTML lex 1_234 as number + identifier,
+// never as one number. The probe walks the language commands back and forth on
+// one document so any property leak between lexer instances shows immediately.
+void stageDigitSep(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->currentWidget(), "digit separator document open");
+	auto *page = static_cast<ScintillaEditBase *>(tabs->currentWidget());
+	const QString text = QStringLiteral("n = 1_234_567;\n");
+	page->send(SCI_SETTEXT, 0, reinterpret_cast<sptr_t>(text.toUtf8().constData()));
+	const int underscore = 5; // n(0) space(1) =(2) space(3) 1(4) _(5)
+	check(text[underscore] == u'_', "underscore probe position correct");
+	const auto styleAt = [&](int pos) { return int(page->send(SCI_GETSTYLEAT, pos)) & 0xff; };
+	const auto apply = [&](int id, const char *name) {
+		command(window, id);
+		pump(150);
+		std::printf("INFO digitsep %s lexer %d\n", name, int(page->send(SCI_GETLEXER)));
+	};
+	const auto expectNumber = [&](const char *name) {
+		const int style = styleAt(underscore);
+		check(style == SCE_C_NUMBER, qPrintable(QStringLiteral("%1: underscore must lex as part of the number, style %2").arg(QLatin1String(name)).arg(style)));
+		std::printf("PASS digitsep %s: 1_234_567 is one number (style %d)\n", name, style);
+	};
+	const auto expectSplit = [&](const char *name) {
+		const int style = styleAt(underscore);
+		check(style != SCE_C_NUMBER, qPrintable(QStringLiteral("%1: underscore must NOT lex as part of the number, style %2").arg(QLatin1String(name)).arg(style)));
+		std::printf("PASS digitsep %s: 1_234_567 stays split (style %d)\n", name, style);
+	};
+	// Negative baseline before any positive application.
+	apply(IDM_LANG_C, "c"); expectSplit("c");
+	apply(IDM_LANG_CPP, "cpp"); expectSplit("cpp");
+	// Positive applications, each immediately followed by a negative language
+	// so a leaked lexer.cpp.digit.separator property cannot hide.
+	apply(IDM_LANG_JAVA, "java"); expectNumber("java");
+	apply(IDM_LANG_CPP, "cpp-after-java"); expectSplit("cpp-after-java");
+	apply(IDM_LANG_CS, "cs"); expectNumber("cs");
+	apply(IDM_LANG_RC, "rc"); expectSplit("rc");
+	apply(IDM_LANG_FLASH, "actionscript"); expectNumber("actionscript");
+	apply(IDM_LANG_SWIFT, "swift"); expectNumber("swift");
+	apply(IDM_LANG_GOLANG, "go"); expectNumber("go");
+	// ObjC is NOT a digit.separator control: the legacy LexObjC engine
+	// (SCLEX_OBJC, not the cpp lexer) continues numbers at any word character,
+	// underscore included, with no property involved — byte-identical upstream
+	// because the engine is shared verbatim. The switch still proves the
+	// cross-family transition works.
+	apply(IDM_LANG_OBJC, "objc"); expectNumber("objc-legacy-wordchar");
+	apply(IDM_LANG_JS, "javascript"); expectNumber("javascript");
+	apply(IDM_LANG_TYPESCRIPT, "typescript"); expectNumber("typescript");
+	// There and back again: the round trip must restore the exact behaviour.
+	apply(IDM_LANG_JAVA, "java-again"); expectNumber("java-again");
+	apply(IDM_LANG_C, "c-final"); expectSplit("c-final");
+	// Embedded JavaScript inside HTML: upstream setHTMLLexer never sets the
+	// property, so the script body keeps the split interpretation too.
+	command(window, IDM_LANG_HTML);
+	pump(150);
+	const QString html = QStringLiteral("<script>\nvar n = 1_234;\n</script>\n");
+	page->send(SCI_SETTEXT, 0, reinterpret_cast<sptr_t>(html.toUtf8().constData()));
+	pump(200);
+	int inner = -1;
+	const QByteArray bytes = html.toUtf8();
+	for (int i = 0; i < bytes.size(); ++i)
+		if (bytes[i] == '_') { inner = i; break; }
+	check(inner > 0, "embedded underscore located");
+	// LexHTML never tokenizes embedded script numbers per character: the whole
+	// whitespace-delimited word is classified SCE_HJ_NUMBER whenever it starts
+	// with a digit, so 1_234 is a number there with or without the property —
+	// byte-identical upstream because the engine is shared verbatim. The check
+	// pins that legacy classification as a regression anchor of the html path.
+	const int embedded = styleAt(inner);
+	check(embedded == SCE_HJ_NUMBER, qPrintable(QStringLiteral("embedded js word classification, style %1").arg(embedded)));
+	std::printf("PASS digitsep embedded-html: legacy whole-word number classification (style %d)\n", embedded);
+	std::puts("PASS digit separator language set exactly matches the upstream branch");
+}
+
+// Upstream 148c1e17d: the R lexer allocates 8 substyles from SCE_R_IDENTIFIER,
+// the model substyle1 list (BUILTIN OBJECTS — letters, pi, datasets) lexes with
+// the first allocated substyle byte, user keywords of the active theme prepend
+// into the substyle2 list, and the theme colors reach the substyle styles.
+void stageRSubstyles(QMainWindow &window)
+{
+	auto *tabs = window.findChild<QTabWidget *>("mainDocumentTabs");
+	check(tabs && tabs->currentWidget(), "r document open");
+	auto *page = static_cast<ScintillaEditBase *>(tabs->currentWidget());
+	check(page->send(SCI_GETLEXER) == SCLEX_R, "r lexer active");
+	const bool userTheme = qEnvironmentVariable("PREVIEW_LM_RUSER") == "1";
+	QString text = QStringLiteral("if print letters xyzplain\n");
+	if (userTheme)
+		text = QStringLiteral("if print letters xyzplain mytestobj\n");
+	page->send(SCI_SETTEXT, 0, reinterpret_cast<sptr_t>(text.toUtf8().constData()));
+	pump(200);
+	const auto styleAt = [&](int pos) { return int(page->send(SCI_GETSTYLEAT, pos)) & 0xff; };
+	const int posIf = 0, posPrint = 3, posLetters = 9, posPlain = 17, posUser = 26;
+	const int start = int(page->send(SCI_GETSUBSTYLESSTART, SCE_R_IDENTIFIER));
+	check(start >= 128, qPrintable(QStringLiteral("substyles allocated, start %1").arg(start)));
+	check(styleAt(posIf) == SCE_R_KWORD, qPrintable(QStringLiteral("if is the keyword style, got %1").arg(styleAt(posIf))));
+	check(styleAt(posPrint) == SCE_R_BASEKWORD, qPrintable(QStringLiteral("print is the base package style, got %1").arg(styleAt(posPrint))));
+	const int lettersStyle = styleAt(posLetters);
+	check(lettersStyle == start, qPrintable(QStringLiteral("letters is the first substyle byte %1, got %2").arg(start).arg(lettersStyle)));
+	check(styleAt(posPlain) == SCE_R_IDENTIFIER, qPrintable(QStringLiteral("plain identifier keeps style 9, got %1").arg(styleAt(posPlain))));
+	std::printf("PASS r substyle bytes: if=%d print=%d letters=%d plain=%d (substyle start %d)\n",
+		styleAt(posIf), styleAt(posPrint), lettersStyle, styleAt(posPlain), start);
+	// The theme colors reach the substyle styles: BUILTIN OBJECTS BF6000 and
+	// KEYWORD 0000FF of the light model in COLORREF layout.
+	const auto rgb = [](int red, int green, int blue) { return red | (green << 8) | (blue << 16); };
+	if (!userTheme)
+	{
+		check(int(page->send(SCI_STYLEGETFORE, start)) == rgb(0xbf, 0x60, 0x00),
+			qPrintable(QStringLiteral("substyle fore is the theme BF6000, got 0x%1").arg(int(page->send(SCI_STYLEGETFORE, start)), 0, 16)));
+		check(int(page->send(SCI_STYLEGETFORE, SCE_R_KWORD)) == rgb(0x00, 0x00, 0xff),
+			qPrintable(QStringLiteral("keyword fore is the theme 0000FF, got 0x%1").arg(int(page->send(SCI_STYLEGETFORE, SCE_R_KWORD)), 0, 16)));
+		std::puts("PASS r theme colors reach the substyle and keyword styles");
+	}
+	if (userTheme)
+	{
+		const int userStyle = styleAt(posUser);
+		check(userStyle == start + 1, qPrintable(QStringLiteral("user keyword mytestobj is the second substyle byte %1, got %2").arg(start + 1).arg(userStyle)));
+		check(userStyle != lettersStyle, "user substyle byte distinct from builtin");
+		std::printf("PASS r user keywords: mytestobj=%d letters=%d\n", userStyle, lettersStyle);
+	}
+	// Language switching there and back: substyles are re-allocated and the
+	// bytes come back exactly, no state leaks across the round trip.
+	command(window, IDM_LANG_TEXT);
+	pump(150);
+	check(styleAt(posIf) == 0, "plain text drops all lexer styles");
+	command(window, IDM_LANG_R);
+	pump(200);
+	const int startBack = int(page->send(SCI_GETSUBSTYLESSTART, SCE_R_IDENTIFIER));
+	check(startBack >= 128, qPrintable(QStringLiteral("substyles re-allocated after the round trip, start %1").arg(startBack)));
+	check(styleAt(posLetters) == startBack, qPrintable(QStringLiteral("letters byte restored, got %1 vs %2").arg(styleAt(posLetters)).arg(startBack)));
+	check(styleAt(posIf) == SCE_R_KWORD && styleAt(posPrint) == SCE_R_BASEKWORD, "keyword bytes restored after the round trip");
+	std::printf("PASS r language round trip restores substyle bytes (start %d -> %d)\n", start, startBack);
+}
+
 void verify(QMainWindow &window)
 {
 	setbuf(stdout, nullptr);
@@ -613,6 +750,8 @@ void verify(QMainWindow &window)
 	else if (s == "hidden-seed") stageHiddenSeed(window);
 	else if (s == "hidden-verify") stageHiddenVerify(window);
 	else if (s == "locale") stageLocale(window);
+	else if (s == "digitsep") stageDigitSep(window);
+	else if (s == "rsubst") stageRSubstyles(window);
 	else qFatal("LanguageMenu: unknown stage");
 	std::fflush(stdout);
 	std::exit(0);

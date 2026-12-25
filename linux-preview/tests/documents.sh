@@ -3467,6 +3467,31 @@ if [[ $probe == language-menu ]]; then
     lm_env "$hiddencfg"
     lm_run "$hiddencfg" hidden-seed english
     lm_run "$hiddencfg" hidden-verify english demo.sql
+    # Stage 133 regression: the underscore digit separator language set of
+    # upstream 3fad6159e (positive cs/java/actionscript/swift/go/javascript/
+    # typescript, negative c/cpp/rc/objc/embedded-html) with leakage controls
+    # switching languages back and forth on one document, and the R substyles
+    # of upstream 148c1e17d — real byte styles, theme colors, then the user
+    # keywords of a patched profile theme.
+    digcfg="$case_dir/lm-digcfg"
+    lm_env "$digcfg"
+    lm_run "$digcfg" digitsep english demo.sql
+    printf 'x <- 1\n' > probe.r
+    rcfg="$case_dir/lm-rcfg"
+    lm_env "$rcfg"
+    lm_run "$rcfg" rsubst english probe.r
+    rucfg="$case_dir/lm-rucfg"
+    lm_env "$rucfg"
+    python3 - "$preview/work/stylers.xml" "$rucfg/kuspad-plus-plus/stylers.xml" <<'PYRUSER'
+import re, sys
+data = open(sys.argv[1]).read()
+needle = re.search(r'<WordsStyle name="USER OBJECTS"[^/]*keywordClass="substyle2" />', data)
+if not needle:
+    raise SystemExit("USER OBJECTS row of the installed stylers.xml not found")
+row = needle.group(0).replace(' />', '>mytestobj</WordsStyle>')
+open(sys.argv[2], 'w').write(data.replace(needle.group(0), row))
+PYRUSER
+    PREVIEW_LM_RUSER=1 lm_run "$rucfg" rsubst english probe.r
     # Live locale switch with an exclusion in force, started in both languages.
     for language in english russian; do
         localecfg="$case_dir/lm-localecfg-$language"

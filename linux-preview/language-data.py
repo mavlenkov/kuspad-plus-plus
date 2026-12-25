@@ -195,6 +195,14 @@ def config(key, lang, setups, cpp):
     properties.update(re.findall(r'SCI_SETPROPERTY,\s*reinterpret_cast<WPARAM>\("([^"]+)"\),\s*reinterpret_cast<LPARAM>\("([^"]*)"\)', body))
     if key in CPP_LANGUAGES and key not in ("go","javascript.js","typescript"):
         properties.pop("lexer.cpp.backquoted.strings", None)  # guard in setCppLexer
+    # Upstream 3fad6159e enables the underscore digit separator only where the
+    # language actually allows it in numbers: the cs/java/actionscript/swift/go
+    # branch of setCppLexer plus the JS and TypeScript setters. The shared-body
+    # extraction above picks the property up for every cpp-family language, so
+    # the others — c, cpp, rc, objc among them — must drop it again: there
+    # 1_234 is not a number upstream and must not lex as one here either.
+    if key in CPP_LANGUAGES and key not in ("cs","java","actionscript","swift","go","javascript.js","typescript"):
+        properties.pop("lexer.cpp.digit.separator", None)
     # Only the legacy JavaScript-styler fallback sets EOL-filled C styles.
     if key != "javascript.js":
         eol_filled.extend(re.findall(r"SCI_STYLESETEOLFILLED,\s*(SCE_\w+),\s*true", body))
@@ -263,8 +271,13 @@ def generate():
             alloc.append((base, first_style, size))
             for offset in range(size):
                 base, extra = get_word_parts(source, f"substyle{first+offset}")
-                if base or extra:
-                    words.append((first_style+offset, base or "nullptr", literal(source), literal(f"substyle{first+offset}"), extra or "nullptr"))
+                # Unlike the plain keyword lists above, substyle rows are emitted
+                # even when both model halves are empty: upstream populateSubStyleKeywords
+                # calls SCI_SETIDENTIFIERS for every allocated substyle unconditionally,
+                # so user keywords of the runtime theme must reach substyle2..8 lists
+                # the model itself leaves empty. Without the row there is nothing to
+                # attach those user words to and the feature silently dies.
+                words.append((first_style+offset, base or "nullptr", literal(source), literal(f"substyle{first+offset}"), extra or "nullptr"))
         # Auto-indent language class of the upstream maintainIndentation switch,
         # plus the model tabSettings bitmask (0x80 replace-by-space, 0x7F size).
         c_like = {"c","cpp","java","cs","objc","php","javascript.js","jsp","css","perl",
