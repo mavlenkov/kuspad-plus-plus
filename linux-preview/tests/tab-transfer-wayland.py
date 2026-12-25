@@ -192,10 +192,11 @@ report();
                 pump()
                 first = next((w for w in windows if w["pid"] == pid1), None)
                 second = next((w for w in windows if w["pid"] == pid2), None)
-                if (first and second
-                        and abs(first["fx"] - 0) < 4 and abs(first["fy"] - 50) < 4
-                        and abs(second["fx"] - 650) < 4 and abs(second["fy"] - 50) < 4
-                        and abs(first["fw"] - 610) < 4 and abs(second["fw"] - 610) < 4):
+                first_ok = (first and abs(first["fx"] - 0) < 4 and abs(first["fy"] - 50) < 4
+                            and abs(first["fw"] - 610) < 4)
+                second_ok = pid2 < 0 or (second and abs(second["fx"] - 650) < 4 and abs(second["fy"] - 50) < 4
+                                         and abs(second["fw"] - 610) < 4)
+                if first_ok and second_ok:
                     return first, second
                 time.sleep(0.08)
             raise AssertionError("windows never reached their placement slots: "
@@ -387,6 +388,35 @@ report();
             raise AssertionError("wayland Ctrl copy must keep the source tab")
         print("PASS wayland ctrl copy: receiver gains the document, source keeps it", flush=True)
         stop_pair(src, dst)
+
+        # ---- scenario 4: release over free background — conservative no-op ----
+        # The exact regression geometry reported by the owner: 37 steps from
+        # the tab centre to (976,780), below every window on the 1280x800
+        # screen. Verified platform truth of this compositor: a release over
+        # bare wayland background delivers NO button-release event to the
+        # source application — the pointer focus is frozen to the drag and
+        # the compositor owns the empty space — and Escape-cancelling a drag
+        # produces the very same silence, with the platform button snapshot
+        # reading garbage in both directions. The two gestures are therefore
+        # indistinguishable in principle, and the port resolves every such
+        # ambiguity the safe way: the tab stays where it is, nothing opens,
+        # nothing closes, no byte is ever traded for a guess. X11 differs
+        # physically — the active grab forwards the ending release — so the
+        # free-space transfer exists there alone.
+        src, src_report = launch("wsrc4", [str(victim)])
+        rs = wait_report(src_report, lambda r: "tabrect" in r, "wl source4 tab")
+        wsrc = find_window(src.pid, "victim.txt")
+        place_windows(src.pid, -1)
+        wsrc, _none = wait_placed(src.pid, -1)
+        x1, y1 = tab_pos(rs, wsrc)
+        drag(x1, y1, 976, 780, steps=37)
+        time.sleep(2.4)
+        report = parse_report(src_report)
+        if "victim.txt" not in report.get("tabs", []):
+            raise AssertionError("wayland free-space release must preserve the source tab: " + repr(report))
+        if src.poll() is not None:
+            raise AssertionError("wayland free-space release must not close the source process")
+        print("PASS wayland free space: indistinguishable from cancel, tab conservatively preserved", flush=True)
 
         print("PASS tab transfer wayland physical drag scenarios", flush=True)
     except (RuntimeError, AssertionError) as exc:

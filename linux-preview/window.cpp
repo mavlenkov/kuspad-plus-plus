@@ -1641,6 +1641,7 @@ class DragEscapeProbe : public QObject
 {
 public:
 	bool escape = false;
+	int releases = 0;
 	bool eventFilter(QObject *, QEvent *event) override
 	{
 		if (event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride)
@@ -1651,6 +1652,8 @@ public:
 			if (static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape)
 				escape = true;
 		}
+		else if (event->type() == QEvent::MouseButtonRelease)
+			++releases;
 		return false;
 	}
 };
@@ -9188,16 +9191,31 @@ bool PreviewWindow::performExternalTabDrag(DocumentPage *page)
 	// performed, or IgnoreAction when nothing accepted. Escape is observed
 	// directly because the loop maps both Escape and a drop onto nothing to
 	// the same IgnoreAction.
-	DragEscapeProbe probe;
-	qApp->installEventFilter(&probe);
+	// exec() is a nested modal loop: anything may happen to the document
+	// while it spins — a session snapshot, a close-command racing the drag,
+	// the tab itself being reordered or moved between views. Everything the
+	// post-exec branches need is therefore frozen BEFORE entering the loop,
+	// and the page is only ever touched through this guarding pointer after
+	// it — a deleted or re-purposed document nulls it at destruction time.
+	const QPointer<DocumentPage> guard(page);
+	auto *probe = new DragEscapeProbe;
+	qApp->installEventFilter(probe);
 	ttTrace("source", "exec-start");
 	const auto action = drag.exec(Qt::MoveAction | Qt::CopyAction, Qt::MoveAction);
-	qApp->removeEventFilter(&probe);
 	const QPoint releasePos = QCursor::pos();
+	const int releasesAtExit = probe->releases;
+	const bool escapeSeen = probe->escape;
+	// Identity revalidation before ANY use: the same DocumentState must
+	// still back the same page object carrying the same path — anything
+	// less means the document this drag offered no longer exists as such,
+	// and every branch below degrades to closing the channel untouched.
+	const bool pageValid = guard && guard->doc.get() == docIdentity && guard->doc->path == path;
 
-	ttTrace("source", probe.escape ? "escape" : (action == Qt::IgnoreAction ? "ignored" : "accepted"), static_cast<qint64>(action));
-	if (probe.escape)
+	ttTrace("source", escapeSeen ? "escape" : (action == Qt::IgnoreAction ? "ignored" : "accepted"), static_cast<qint64>(action));
+	if (escapeSeen)
 	{
+		qApp->removeEventFilter(probe);
+		probe->deleteLater();
 		::close(listenFd);
 		return true;
 	}
@@ -9206,25 +9224,61 @@ bool PreviewWindow::performExternalTabDrag(DocumentPage *page)
 		::close(listenFd);
 		// Qt's platform drags swallow Escape themselves — the key never
 		// reaches application filters and the loop reports the same
-		// IgnoreAction as a release onto nothing. The two differ in what the
-		// user is doing at this exact instant: a real drop means the button
-		// was just released, while a cancelled drag returns with the button
-		// still held down — the user has not even reacted yet.
-		if (QGuiApplication::mouseButtons().testFlag(Qt::LeftButton))
-		{
-			ttTrace("source", "cancel-held");
-			return true;
-		}
-		// isInNppZone of the original: a release back inside this window's own
-		// frame is a no-op — never a transfer, never a new instance.
-		if (frameGeometry().contains(releasePos))
-			return true;
-		// Released over free desktop space or a foreign application — exactly
-		// upstream's "not a Notepad++ window" branch: the document travels
-		// into a new instance at the drop point. Nothing was ever disclosed:
-		// the payload carried no path and the channel dies unused above.
+		// IgnoreAction as a release onto nothing. The decisive evidence is
+		// the ending release EVENT, and the platforms differ physically:
+		// on X11 the active grab forwards it to this client without fail,
+		// while on wayland the pointer focus belongs to the drag alone and
+		// a release over compositor-owned background is delivered nowhere —
+		// verified empirically to be byte-identical silence to an
+		// Escape-cancel, keys included. There is no standard way to tell
+		// the two apart there, so wayland never performs the free-space
+		// transfer: the tab is preserved in every ambiguity, exactly the
+		// direction that can never lose a document.
+		// Wayland delivers the ending button release after — sometimes
+		// noticeably after — the compositor has already terminated the drag
+		// loop, so the instantaneous snapshot still shows the button held on
+		// a genuine free-space drop. Deciding here by pumping events is not
+		// an option: the nested loop re-enters the drag machinery half torn
+		// down and corrupts the heap (glibc aborts with munmap_chunk on both
+		// desktops). The decision therefore belongs to the normal event loop,
+		// after every trailing event of the gesture has landed — a single
+		// short timer re-reads the buttons there: still held means the drag
+		// was cancelled under a finger that never lifted (Escape), cleared
+		// means the release genuinely happened. The window stays deliberately
+		// short — the worst outcome of a misread is the document opening in a
+		// new instance, never the loss of a byte.
 		const bool copy = QGuiApplication::keyboardModifiers().testFlag(Qt::ControlModifier);
-		openInNewInstance(page, !copy, &releasePos);
+		const QRect frame = frameGeometry();
+		// The decisive evidence is not the platform button snapshot — on
+		// wayland it is outright garbage both ways — but the ending release
+		// EVENT itself: a real drop means the button physically came up at
+		// the drag end, and that release travels the application event stream
+		// like any other; an Escape-cancel has no release anywhere near the
+		// drag end, because the finger is still down. The probe keeps
+		// counting through this short settle window and is retired inside it.
+		QTimer::singleShot(70, this, [this, guard, docIdentity, path, releasePos, copy, frame, probe, releasesAtExit] {
+			qApp->removeEventFilter(probe);
+			const int releasesLanded = probe->releases - releasesAtExit;
+			probe->deleteLater();
+			ttTrace("source", "settle", releasesLanded);
+			if (!guard || guard->doc.get() != docIdentity || guard->doc->path != path)
+				return;
+			if (releasesLanded == 0)
+			{
+				ttTrace("source", "cancel-held");
+				return;
+			}
+			// isInNppZone of the original: a release back inside this
+			// window's own frame is a no-op — never a transfer, never a
+			// new instance.
+			if (frame.contains(releasePos))
+				return;
+			// Released over free desktop space or a foreign application —
+			// exactly upstream's "not a Notepad++ window" branch: the
+			// document travels into a new instance at the drop point.
+			ttTrace("source", "free-drop");
+			openInNewInstance(guard, !copy, &releasePos);
+		});
 		return true;
 	}
 	// A kuspad++ window genuinely accepted the drop. The action alone is
@@ -9237,8 +9291,8 @@ bool PreviewWindow::performExternalTabDrag(DocumentPage *page)
 	// copy. Ctrl held through the release means copy on both desktops — the
 	// same rule the free-space fallback above already applies.
 	const bool copyDrop = QGuiApplication::keyboardModifiers().testFlag(Qt::ControlModifier);
-	awaitTabTransferReport(listenFd, nonce, offerBytes, expected, path, docIdentity, page,
-		!copyDrop);
+	awaitTabTransferReport(listenFd, nonce, offerBytes, expected, path, docIdentity,
+		pageValid ? guard : QPointer<DocumentPage>(), !copyDrop);
 	return true;
 }
 
@@ -16761,10 +16815,30 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 		view->switcherPath = [](QWidget *page) { return printFilePath(static_cast<DocumentPage *>(page)); };
 		view->transferRequested = [this](QWidget *page, bool clone) { transferPage(static_cast<DocumentPage *>(page), clone); };
 		view->dragOutRequested = [this](QWidget *page, const QPoint &global, bool clone) {
-			openInNewInstance(static_cast<DocumentPage *>(page), !clone, &global);
+			auto *doc = static_cast<DocumentPage *>(page);
+			// CannotMoveDoc of the original (NppNotification.cpp:840): an
+			// attempt to move a modified document out of the window answers
+			// with the upstream message instead of travelling — the disk
+			// revision is not the user's current text and must never masquerade
+			// as it. Untitled and unavailable documents stay silent exactly
+			// like the menu walls of docOpenInNewInstance do.
+			if (doc && doc->doc->source == Source::File && doc->isDirty() && !doc->doc->unavailable)
+			{
+				QMessageBox::warning(this, NppUiLanguage::message("CannotMoveDoc", "title"),
+					NppUiLanguage::message("CannotMoveDoc", "message"));
+				return;
+			}
+			openInNewInstance(doc, !clone, &global);
 		};
 		view->externalDragGesture = [this](QWidget *page) {
 			return performExternalTabDrag(static_cast<DocumentPage *>(page));
+		};
+		// The same walls as docOpenInNewInstance, asked before any drag
+		// object exists: only a clean saved file document may cross the
+		// frame into real drag-and-drop.
+		view->externalDragEligible = [](QWidget *page) {
+			auto *doc = static_cast<DocumentPage *>(page);
+			return doc && doc->doc->source == Source::File && !doc->isDirty() && !doc->doc->unavailable;
 		};
 		view->pinnedChanged = [this, view](QWidget *widget, bool pinned) {
 			auto *page = static_cast<DocumentPage *>(widget);

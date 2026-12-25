@@ -309,6 +309,36 @@ def main():
                                  + repr(parse_report(src_report)))
         print("PASS x11 free space: release over bare root opens the document in a new instance", flush=True)
 
+        # ---- scenario 6: a DIRTY tab dragged out — refused, preserved ----
+        # The walls of the original: a modified document never travels. The
+        # crossing refuses the handoff so the internal machine stays armed,
+        # the release outside answers with the upstream CannotMoveDoc warning
+        # and the dirty tab must survive in its own window — no transfer, no
+        # new instance, no lost byte.
+        src, src_report = launch("src6", ["-x100", "-y100", str(victim)], dirty=True)
+        rs = wait_report(src_report, lambda r: r.get("dirtyactive") == "1", "source6 dirty victim")
+        before = sum(1 for p in procs if p.poll() is None)
+        drag(display, *tab_center(rs), 1430, 940)
+        time.sleep(2.2)
+        report = parse_report(src_report)
+        if not any(t.rstrip("*") == "victim.txt" for t in report.get("tabs", [])) or report.get("dirtyactive") != "1":
+            raise AssertionError("a dirty tab dragged outside must survive dirty in its window: " + repr(report))
+        if src.poll() is not None:
+            raise AssertionError("the dirty drag-out must not close the source process")
+        # The upstream warning is modal — it must be showing and it must be
+        # the upstream text, then Return dismisses it so the process exits
+        # cleanly at teardown.
+        titles = subprocess.run(["xdotool", "search", "--name", "Move to new"],
+                                capture_output=True, text=True, env={**os.environ, "DISPLAY": display}).stdout.strip()
+        if not titles:
+            raise AssertionError("the dirty drag-out must show the upstream CannotMoveDoc warning")
+        xdotool(display, "key", "Return")
+        time.sleep(0.5)
+        after = sum(1 for p in procs if p.poll() is None)
+        if after != before:
+            raise AssertionError("no new instance may appear from a dirty drag-out")
+        print("PASS x11 dirty drag-out: CannotMoveDoc shown, modified tab preserved, nothing travels", flush=True)
+
         print("PASS tab transfer X11 physical drag scenarios", flush=True)
     except (RuntimeError, AssertionError) as exc:
         failure = exc

@@ -434,9 +434,30 @@ void run()
 				page->sends(SCI_INSERTTEXT, 0, "d");
 				QCoreApplication::processEvents();
 				const int before = tabs->count();
+				// The port now answers this gesture with the upstream
+				// CannotMoveDoc warning — a modal box the probe must both
+				// verify and dismiss, exactly like a user reading it.
+				bool sawWarning = false;
+				auto *dismisser = new QTimer(qApp);
+				dismisser->setInterval(80);
+				QObject::connect(dismisser, &QTimer::timeout, qApp, [&sawWarning] {
+					auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+					if (box && box->isVisible())
+					{
+						if ((box->text().contains(QLatin1String("Document is modified")) || box->text().contains(QString::fromUtf8("Документ был изменен"))))
+							sawWarning = true;
+						box->done(0);
+					}
+				});
+				dismisser->start();
 				dragTabOut(*win, tabs->widget(victimAt), win->frameGeometry().topRight() + QPoint(260, 140), false);
 				for (int i = 0; i < 10; ++i) pump(200);
 				check(tabs->count() == before, "dirty-keep: dirty victim refused, still open");
+				check(sawWarning, "dirty-keep: upstream CannotMoveDoc warning shown");
+				dismisser->stop();
+				auto *leftover = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+				if (leftover)
+					leftover->done(0);
 				page->send(SCI_UNDO);
 				QCoreApplication::processEvents();
 				exitSoon();
@@ -819,16 +840,35 @@ void run()
 			for (int i = 0; i < 20; ++i) pump(200);
 			check(tabs->count() == countBefore && tabs->indexOf(doc2Page) >= 0, "drag-out clone: source document stays open");
 
-			// 3. Dirty document: the drag is refused silently — no receiver, no close.
+			// 3. Dirty document: the drag never travels — no receiver, no close —
+			//    and the port surfaces the upstream CannotMoveDoc warning for the
+			//    attempt, verified and dismissed here exactly like a user would.
 			auto *dirtyPage = static_cast<ScintillaEditBase *>(doc2Page);
 			dirtyPage->sends(SCI_INSERTTEXT, 0, "d");
 			QCoreApplication::processEvents();
 			const int dirtyCount = tabs->count();
+			bool sawMoveWarning = false;
+			auto *moveWarner = new QTimer(qApp);
+			moveWarner->setInterval(80);
+			QObject::connect(moveWarner, &QTimer::timeout, qApp, [&sawMoveWarning] {
+				auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+				if (box && box->isVisible())
+				{
+					if ((box->text().contains(QLatin1String("Document is modified")) || box->text().contains(QString::fromUtf8("Документ был изменен"))))
+						sawMoveWarning = true;
+					box->done(0);
+				}
+			});
+			moveWarner->start();
 			dragTabOut(win, doc2Page, dropA + QPoint(90, 90), false);
 			for (int i = 0; i < 10; ++i) pump(200);
 			check(tabs->count() == dirtyCount && dirtyPage->send(SCI_GETMODIFY),
-				"drag-out of a dirty document: silently refused, tab and edits intact");
+				"drag-out of a dirty document: refused, tab and edits intact");
 			check(findInstance(doc2).isEmpty(), "drag-out of a dirty document: no receiver process ever started");
+			check(sawMoveWarning, "drag-out of a dirty document: upstream CannotMoveDoc warning shown");
+			moveWarner->stop();
+			if (auto *leftover = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+				leftover->done(0);
 			dirtyPage->send(SCI_UNDO);
 			QCoreApplication::processEvents();
 

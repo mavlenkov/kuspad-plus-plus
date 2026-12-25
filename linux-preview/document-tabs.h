@@ -92,6 +92,11 @@ public:
 	// (the Wayland press serial is only valid there) and returns true when
 	// it took the gesture over; the internal machine then stands down.
 	std::function<bool(QWidget *)> externalDragGesture;
+	// Asked BEFORE any handoff: may this document travel outside at all?
+	// The internal machine only disarms for an eligible drag — everything
+	// else (dirty, untitled, unavailable) keeps reordering inside exactly
+	// like upstream, with no drag object ever created for it.
+	std::function<bool(QWidget *)> externalDragEligible;
 	// Live readers of the MISC Document Switcher pair of the original —
 	// _doTaskList (Enable) and _styleMRU (Enable MRU behaviour). Null means
 	// the factory default of the original: both enabled.
@@ -544,6 +549,10 @@ private:
 	QPoint _pressPoint;
 	int _previousSwap = -1;
 	bool _dragging = false;
+	// Set the first time the pressed-drag cursor genuinely leaves the window
+	// rect — a release outside without that journey (a jittery slip of a few
+	// pixels straight from the strip) must never become a drag-out.
+	bool _dragBeyondFrame = false;
 	bool _commandsActive = true;
 	bool _reordering = false;
 	bool _closeEnabled = true, _pinEnabled = true, _onlyPinned = false, _showInactive = false;
@@ -768,7 +777,15 @@ private:
 		{
 			// Upstream isInNppZone: a release inside the window frame is a no-op,
 			// anywhere beyond it the document travels into a new instance.
-			if (dragOutRequested && page && !window()->frameGeometry().contains(global))
+			// The beyond-frame journey is required only where it can physically
+			// be observed: on xcb/wayland the pressed grab delivers out-of-frame
+			// motion, so a release outside without that journey is no drag-out.
+			// Synthetic offscreen input never delivers such motion at all —
+			// there the release position remains the only available evidence.
+			static const bool grabObserved =
+				QGuiApplication::platformName() == QLatin1String("xcb") ||
+				QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
+			if (dragOutRequested && page && (!grabObserved || _dragBeyondFrame) && !window()->frameGeometry().contains(global))
 			{
 				QTimer::singleShot(0, this, [this, page, global, clone] {
 					if (page && indexOf(page) >= 0 && dragOutRequested)
@@ -809,6 +826,7 @@ private:
 			_pressPoint = pos;
 			_previousSwap = -1;
 			_dragging = false;
+			_dragBeyondFrame = false;
 			tabBar()->setProperty("nppTabDragging", false);
 		}
 		else if (mouse->type() == QEvent::MouseMove && mouse->buttons().testFlag(Qt::LeftButton) && _pressed && isMovable())
@@ -826,10 +844,12 @@ private:
 			// other platform (offscreen included) Qt's exec() is an inert no-op
 			// that cannot even report where the release happened — there the
 			// legacy internal machine below stays in charge of the gesture.
+			if (!window()->rect().contains(tabBar()->mapTo(window(), pos)))
+				_dragBeyondFrame = true;
 			static const bool platformDrags =
 				QGuiApplication::platformName() == QLatin1String("xcb") ||
 				QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
-			if (platformDrags && _pressed && externalDragGesture && !window()->rect().contains(tabBar()->mapTo(window(), pos)))
+			if (platformDrags && _pressed && externalDragGesture && _dragBeyondFrame)
 			{
 				// The drag has crossed the window frame: the rest of the
 				// gesture belongs to real Qt drag-and-drop, delivered by the
@@ -841,12 +861,22 @@ private:
 				// is modal and consumes the release itself, so the internal
 				// machine is fully disarmed before handing over.
 				const QPointer<QWidget> leaving = _pressed;
+				// Two phases, deliberately ordered. First the cheap walls:
+				// a document that may not travel refuses here and the
+				// internal machine simply continues — the drag can still
+				// come back inside and reorder exactly like upstream. Only
+				// an eligible drag disarms, and it disarms BEFORE exec():
+				// the modal loop and the event settling after it re-enter
+				// this very handler with the tail of the gesture, and a
+				// disarmed machine is the only state in which that release
+				// cannot be mistaken for a fresh drop.
+				if (externalDragEligible && !externalDragEligible(leaving))
+					return true;
 				_dragging = false;
 				tabBar()->setProperty("nppTabDragging", false);
 				_pressed.clear();
 				tabBar()->unsetCursor();
-				if (externalDragGesture(leaving))
-					return true;
+				externalDragGesture(leaving);
 				return true;
 			}
 			if (_peer && transferRequested)
