@@ -1364,6 +1364,11 @@ if [[ $probe == autocompletion ]]; then
     mkdir -p "пути автодополнения/подкаталог"
     printf 'x' > "пути автодополнения/файл с пробелом.txt"
     printf 'x' > "пути автодополнения/подкаталог/внутри.txt"
+    # CJK fixtures of the b32f629d8 regression: a plain component and one with a
+    # space inside, file names multibyte as well.
+    mkdir -p "補完パス" "補完 パス"
+    printf 'x' > "補完パス/日本語ファイル.txt"
+    printf 'x' > "補完 パス/副 ファイル.txt"
     mkdir -p "Зона набора" "abs зона"
     printf 'x' > "Зона набора/фигура.dat"
     printf 'x' > "Зона набора/фигура2.dat"

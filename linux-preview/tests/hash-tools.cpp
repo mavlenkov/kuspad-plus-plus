@@ -263,6 +263,16 @@ void captionsAndFilesIntact(QMainWindow &window)
 	}
 	inside<QPushButton>(filesDialog, "hashFilesClose")->click();
 
+	// The second SHA-512 title of upstream edfdf0842: the text dialog carries
+	// "Generate SHA-512 digest" — both titles come from the real localized XML.
+	command(window, IDM_TOOL_SHA512_GENERATE);
+	auto *textDialog512 = shownDialog(window, "SHA512FromTextDlg");
+	if (russian)
+		check(textDialog512->windowTitle() == QString::fromUtf8("\u0421\u0433\u0435\u043d\u0435\u0440\u0438\u0440\u043e\u0432\u0430\u0442\u044c SHA-512"), "russian sha512 text dialog title");
+	else
+		check(textDialog512->windowTitle() == QLatin1String("Generate SHA-512 digest"), "english sha512 text dialog title");
+	inside<QPushButton>(textDialog512, "hashTextClose")->click();
+
 	// The hash operations never touch the source files.
 	const auto readFile = [](const char *path) {
 		QFile file(path);

@@ -466,6 +466,70 @@ void sqlOverloadsAndRealBracket(QMainWindow &window, ScintillaEditBase &page)
 	command(window, IDM_LANG_TEXT);
 }
 
+void pathCompletionCjk(QMainWindow &window, ScintillaEditBase &page)
+{
+	command(window, IDM_LANG_TEXT);
+	// Regression of upstream b32f629d8 (path completion with CJK characters):
+	// the length parameter of AUTOCSHOW is a byte length of the typed UTF-8
+	// prefix — passing its character count instead would land the replacement
+	// range inside the multibyte path and duplicate/garble the typed bytes.
+	// Fixture tree (documents.sh): "cjk-dir/cjk-file" and "cjk spaced dir/cjk spaced file".
+
+	// A. Multibyte prefix and multibyte entry name, mid-document: the bytes
+	//    before the anchor and after the caret must survive byte-identically.
+	const QByteArray preA = QByteArray("ab ./\xe8\xa3\x9c\xe5\xae\x8c\xe3\x83\x91\xe3\x82\xb9/\xe6\x97\xa5");
+	reset(page, preA + " zz");
+	const QByteArray originalA = contents(page);
+	page.send(SCI_SETSEL, preA.size(), preA.size());
+	key(page, Qt::Key_Space, Qt::ControlModifier | Qt::AltModifier);
+	check(listVisible(page), "CJK path completion lists entries");
+	check(contents(page) == originalA, "CJK path list opening is byte neutral");
+	key(page, Qt::Key_Return);
+	const QByteArray completedA = QByteArray("ab ./\xe8\xa3\x9c\xe5\xae\x8c\xe3\x83\x91\xe3\x82\xb9/\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe3\x83\x95\xe3\x82\xa1\xe3\x82\xa4\xe3\x83\xab\x2e\x74\x78\x74 zz");
+	if (contents(page) != completedA)
+		qFatal("CJK path completion replacement range wrong: %s", contents(page).toHex(' ').constData());
+	check(!listVisible(page), "CJK path list closed after confirmation");
+	page.send(SCI_UNDO);
+	check(contents(page) == originalA, "CJK path completion is one undo step");
+	page.send(SCI_REDO);
+	check(contents(page) == completedA, "CJK path completion redo exact");
+	page.send(SCI_UNDO);
+	page.send(SCI_EMPTYUNDOBUFFER);
+
+	// B. A space inside the multibyte component plus a spaced multibyte file
+	//    name: the anchored scan keeps spaces, the range stays byte-exact.
+	const QByteArray preB = QByteArray("zz ./\xe8\xa3\x9c\xe5\xae\x8c\x20\xe3\x83\x91\xe3\x82\xb9/\xe5\x89\xaf");
+	reset(page, preB + " yy");
+	const QByteArray originalB = contents(page);
+	page.send(SCI_SETSEL, preB.size(), preB.size());
+	key(page, Qt::Key_Space, Qt::ControlModifier | Qt::AltModifier);
+	check(listVisible(page), "CJK path with a space inside the component lists entries");
+	key(page, Qt::Key_Return);
+	const QByteArray completedB = QByteArray("zz ./\xe8\xa3\x9c\xe5\xae\x8c\x20\xe3\x83\x91\xe3\x82\xb9/\xe5\x89\xaf\x20\xe3\x83\x95\xe3\x82\xa1\xe3\x82\xa4\xe3\x83\xab\x2e\x74\x78\x74 yy");
+	if (contents(page) != completedB)
+		qFatal("spaced CJK path completion wrong: %s", contents(page).toHex(' ').constData());
+	page.send(SCI_UNDO);
+	check(contents(page) == originalB, "spaced CJK completion undo exact");
+	page.send(SCI_EMPTYUNDOBUFFER);
+
+	// C. A space typed live while the list is open narrows instead of
+	//    cancelling (component with a space still matches); Esc then cancels
+	//    byte-neutrally.
+	reset(page, QByteArray("./\xe8\xa3\x9c\xe5\xae\x8c"));
+	const QByteArray typedC = contents(page);
+	key(page, Qt::Key_Space, Qt::ControlModifier | Qt::AltModifier);
+	check(listVisible(page), "CJK stem lists entries");
+	key(page, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+	check(listVisible(page), "typed space narrows the CJK path list instead of cancelling");
+	key(page, Qt::Key_Escape);
+	check(!listVisible(page), "Esc cancels the narrowed CJK list");
+	check(contents(page) == typedC + " ", "cancel after a typed space is byte exact");
+	page.send(SCI_UNDO);
+	check(contents(page) == QByteArray("./\xe8\xa3\x9c\xe5\xae\x8c"), "undo of the live space exact");
+	page.send(SCI_EMPTYUNDOBUFFER);
+	page.send(SCI_SETSAVEPOINT);
+}
+
 void pathCompletionSpaces(QMainWindow &window, ScintillaEditBase &page)
 {
 	command(window, IDM_LANG_TEXT);
@@ -1416,6 +1480,7 @@ void verify()
 	pathCompletion(*window, *page);
 	automaticWordCompletion(*window, *page);
 	sqlOverloadsAndRealBracket(*window, *page);
+	pathCompletionCjk(*window, *page);
 	pathCompletionSpaces(*window, *page);
 	draftAndEncoding(*window, *tabs, *page);
 	themeColours(*window, *page);
