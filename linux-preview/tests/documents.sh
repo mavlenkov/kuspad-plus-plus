@@ -40,7 +40,7 @@ stop_scheduler() {
     scheduler_pid=
     return $rc
 }
-trap 'npp_isolate_end; stop_scheduler || true; rm -rf -- "$case_dir"' EXIT
+trap 'npp_isolate_end; stop_scheduler || true; if [[ -n ${park_child_pid:-} ]]; then kill -9 "$park_child_pid" 2>/dev/null || true; wait "$park_child_pid" 2>/dev/null || true; fi; rm -rf -- "$case_dir"' EXIT
 . "$preview/tests/desktop-isolation.sh"
 # binary-clipboard proves the cross-process X11 clipboard on the private Xvfb
 # the supervisor then owns. editor-context can opt into the same desktop for
@@ -1083,16 +1083,48 @@ if [[ $probe == delimiter ]]; then
     killcfg="$case_dir/delim-killcfg"
     ini_env "$killcfg"
     killini="$killcfg/kuspad-plus-plus/kuspad-plus-plus.ini"
-    PREVIEW_DELIM_PARK=1 timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$killcfg" PREVIEW_DELIM_STAGE=durability NPP_UI_LANGUAGE=english \
+    # No timeout wrapper: env execs the editor in-place, so park_pid IS the
+    # editor itself and SIGKILLing it really tests the forced kill — with the
+    # wrapper the kill hit timeout(1) and the editor survived untouched,
+    # making the whole proof vacuous. park_child_pid arms the EXIT-trap reap
+    # for every failure or interruption path out of this block.
+    PREVIEW_DELIM_PARK=1 "${probe_env[@]}" XDG_CONFIG_HOME="$killcfg" PREVIEW_DELIM_STAGE=durability NPP_UI_LANGUAGE=english \
         "$preview/work/kuspad-plus-plus" -multiInst -nosession sample.txt > park.log 2>&1 &
     park_pid=$!
+    park_child_pid=$park_pid
     for wait_pass in $(seq 1 80); do
         grep -q 'PASS preferences durability' park.log 2>/dev/null && break
         sleep 0.25
     done
-    grep -q 'PASS preferences durability' park.log || { echo "FAIL park probe never reached the parked state"; cat park.log; kill -9 "$park_pid" 2>/dev/null; wait "$park_pid" 2>/dev/null || true; exit 1; }
-    kill -9 "$park_pid" 2>/dev/null
-    wait "$park_pid" 2>/dev/null || true
+    if ! grep -q 'PASS preferences durability' park.log; then
+        echo "FAIL park probe never reached the parked state"; cat park.log
+        kill -9 "$park_pid" 2>/dev/null || true
+        wait "$park_pid" 2>/dev/null || true
+        park_child_pid=
+        exit 1
+    fi
+    # The kill must prove itself: the editor has to be alive for it and the
+    # wait status must be exactly 137 (128+SIGKILL) — a self-exited probe or
+    # any other death would mean nothing was force-killed at all.
+    if ! kill -9 "$park_pid" 2>/dev/null; then
+        echo "FAIL parked editor was not alive for the forced kill"
+        wait "$park_pid" 2>/dev/null || true
+        park_child_pid=
+        exit 1
+    fi
+    kill_status=0
+    wait "$park_pid" 2>/dev/null || kill_status=$?
+    park_child_pid=
+    if [[ $kill_status != 137 ]]; then
+        echo "FAIL parked editor death was not the SIGKILL (wait status $kill_status)"
+        exit 1
+    fi
+    # No leftover children: the reaped pid must be gone for good — kill -0
+    # of a reaped process fails, anything else means the proof left debris.
+    if kill -0 "$park_pid" 2>/dev/null; then
+        echo "FAIL killed editor is still present after the reap"
+        exit 1
+    fi
     grep -q 'charsAdded=zq9' "$killini" || { echo "FAIL forced kill lost the accepted word characters"; exit 1; }
     grep -q 'onEntireDocument=false' "$killini" || { echo "FAIL forced kill lost the second accepted edit"; exit 1; }
     grep -q 'foreignProbe=keepme' "$killini" || { echo "FAIL forced kill lost the external merge"; exit 1; }
@@ -2275,16 +2307,48 @@ MINISEED
 <NotepadPlus><UserLang name="mini" ext="mini" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">alpha</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /><WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" colorStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
 MINISEED2
     durxml="$durpark/kuspad-plus-plus/userDefineLangs/mini.xml"
-    PREVIEW_UDL_PARK=1 timeout 40s "${probe_env[@]}" XDG_CONFIG_HOME="$durpark" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=durability \
+    # No timeout wrapper: env execs the editor in-place, so udlpark_pid IS
+    # the editor itself and SIGKILLing it really tests the forced kill — the
+    # wrapper made the kill hit timeout(1) while the editor survived, and the
+    # proof was vacuous. park_child_pid arms the EXIT-trap reap for every
+    # failure or interruption path out of this block.
+    PREVIEW_UDL_PARK=1 "${probe_env[@]}" XDG_CONFIG_HOME="$durpark" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=durability \
         "$preview/work/kuspad-plus-plus" -nosession dursample.txt > udlpark.log 2>&1 &
     udlpark_pid=$!
+    park_child_pid=$udlpark_pid
     for wait_pass in $(seq 1 80); do
         grep -q 'PASS UDL durability' udlpark.log 2>/dev/null && break
         sleep 0.25
     done
-    grep -q 'PASS UDL durability' udlpark.log || { echo "FAIL UDL park probe never reached the parked state"; cat udlpark.log; kill -9 "$udlpark_pid" 2>/dev/null; wait "$udlpark_pid" 2>/dev/null || true; exit 1; }
-    kill -9 "$udlpark_pid" 2>/dev/null
-    wait "$udlpark_pid" 2>/dev/null || true
+    if ! grep -q 'PASS UDL durability' udlpark.log; then
+        echo "FAIL UDL park probe never reached the parked state"; cat udlpark.log
+        kill -9 "$udlpark_pid" 2>/dev/null || true
+        wait "$udlpark_pid" 2>/dev/null || true
+        park_child_pid=
+        exit 1
+    fi
+    # The kill must prove itself: the editor has to be alive for it and the
+    # wait status must be exactly 137 (128+SIGKILL) — a self-exited probe or
+    # any other death would mean nothing was force-killed at all.
+    if ! kill -9 "$udlpark_pid" 2>/dev/null; then
+        echo "FAIL parked UDL editor was not alive for the forced kill"
+        wait "$udlpark_pid" 2>/dev/null || true
+        park_child_pid=
+        exit 1
+    fi
+    kill_status=0
+    wait "$udlpark_pid" 2>/dev/null || kill_status=$?
+    park_child_pid=
+    if [[ $kill_status != 137 ]]; then
+        echo "FAIL parked UDL editor death was not the SIGKILL (wait status $kill_status)"
+        exit 1
+    fi
+    # No leftover children: the reaped pid must be gone for good — kill -0
+    # of a reaped process fails, anything else means the proof left debris.
+    if kill -0 "$udlpark_pid" 2>/dev/null; then
+        echo "FAIL killed UDL editor is still present after the reap"
+        exit 1
+    fi
     grep -q 'durabilitee' "$durxml" || { echo "FAIL forced kill lost the accepted UDL edit"; exit 1; }
     ! grep -q 'scratchtoken' "$durxml" || { echo "FAIL scratch draft reached the disk"; exit 1; }
     echo "PASS forced kill after the UDL close loses no accepted edit"
