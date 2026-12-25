@@ -553,6 +553,12 @@ private:
 	// rect — a release outside without that journey (a jittery slip of a few
 	// pixels straight from the strip) must never become a drag-out.
 	bool _dragBeyondFrame = false;
+	// Latched the first time a handoff into real drag-and-drop fails to even
+	// start — the release is still owed to the internal machine then, and
+	// every further crossing of the frame within the same press must not
+	// re-attempt the handoff (it would only repeat the failure, possibly
+	// against a different window the cursor happens to pass over).
+	bool _externalDragFailed = false;
 	bool _commandsActive = true;
 	bool _reordering = false;
 	bool _closeEnabled = true, _pinEnabled = true, _onlyPinned = false, _showInactive = false;
@@ -827,6 +833,7 @@ private:
 			_previousSwap = -1;
 			_dragging = false;
 			_dragBeyondFrame = false;
+			_externalDragFailed = false;
 			tabBar()->setProperty("nppTabDragging", false);
 		}
 		else if (mouse->type() == QEvent::MouseMove && mouse->buttons().testFlag(Qt::LeftButton) && _pressed && isMovable())
@@ -844,12 +851,20 @@ private:
 			// other platform (offscreen included) Qt's exec() is an inert no-op
 			// that cannot even report where the release happened — there the
 			// legacy internal machine below stays in charge of the gesture.
-			if (!window()->rect().contains(tabBar()->mapTo(window(), pos)))
+			// The latch and the now-test are deliberately separate: the latch
+			// is evidence for dropOutside (did the gesture ever cross the
+			// frame), while the handoff itself must fire only while the
+			// cursor is CURRENTLY outside. Testing the latch here stranded
+			// the machine after any crossing — a dirty or untitled tab whose
+			// drag came back inside could never reorder again, and a failed
+			// DND start was retried against whatever the cursor passed over.
+			const bool nowBeyondFrame = !window()->rect().contains(tabBar()->mapTo(window(), pos));
+			if (nowBeyondFrame)
 				_dragBeyondFrame = true;
 			static const bool platformDrags =
 				QGuiApplication::platformName() == QLatin1String("xcb") ||
 				QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
-			if (platformDrags && _pressed && externalDragGesture && _dragBeyondFrame)
+			if (platformDrags && _pressed && externalDragGesture && nowBeyondFrame && !_externalDragFailed)
 			{
 				// The drag has crossed the window frame: the rest of the
 				// gesture belongs to real Qt drag-and-drop, delivered by the
@@ -880,11 +895,15 @@ private:
 				// the private channel could not be created) must not strand the
 				// machine: re-arm so the drag coming back inside reorders
 				// exactly as if the crossing never happened.
-				if (!externalDragGesture(leaving) && leaving)
+				if (!externalDragGesture(leaving))
 				{
-					_pressed = leaving;
-					_dragging = true;
-					tabBar()->setProperty("nppTabDragging", true);
+					_externalDragFailed = true;
+					if (leaving)
+					{
+						_pressed = leaving;
+						_dragging = true;
+						tabBar()->setProperty("nppTabDragging", true);
+					}
 				}
 				return true;
 			}

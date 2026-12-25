@@ -254,6 +254,24 @@ report();
                 xdotool("keyup", "ctrl")
             time.sleep(0.4)
 
+        def drag_path(points, steps_per_leg=8):
+            # Multi-leg gesture: a genuine frame crossing followed by a
+            # return inside — inexpressible as one straight line.
+            x1, y1 = points[0]
+            xdotool("mousemove", str(round(x1)), str(round(y1)))
+            time.sleep(0.15)
+            xdotool("mousedown", "1")
+            time.sleep(0.15)
+            for a, b in zip(points, points[1:]):
+                for step in range(1, steps_per_leg + 1):
+                    x = round(a[0] + (b[0] - a[0]) * step / steps_per_leg)
+                    y = round(a[1] + (b[1] - a[1]) * step / steps_per_leg)
+                    xdotool("mousemove", str(x), str(y))
+                    time.sleep(0.07)
+            time.sleep(0.2)
+            xdotool("mouseup", "1")
+            time.sleep(0.4)
+
         # Probe library with the real Qt flags of the bridge build.
         compile_env = dict(os.environ)
         for var in ("PKG_CONFIG_PATH", "NPP_QT_CORE5COMPAT_INCLUDE"):
@@ -444,6 +462,51 @@ report();
         if src.poll() is not None:
             raise AssertionError("wayland free-space release must not close the source process")
         print("PASS wayland free space: indistinguishable from cancel, tab conservatively preserved", flush=True)
+
+        # ---- scenario 5: DIRTY drag out and back inside — reorder must still work ----
+        # Same regression pin as the x11 twin: once the gesture crosses the
+        # frame, motion back inside must reach the internal machine again —
+        # the dirty tab can never hand off, so only the internal machine can
+        # reorder it, and the release inside must not warn, close, or spawn.
+        buddy = root / "buddy.txt"
+        buddy.write_bytes(b"buddy\n")
+        src, src_report = launch("wsrc5", [str(victim), str(buddy)], dirty=True)
+        rs = wait_report(src_report, lambda r: r.get("dirtyactive") == "1" and "tabrect1" in r,
+                         "wl source5 two tabs, active dirty")
+        wsrc = find_window(src.pid, "buddy.txt")
+        place_windows(src.pid, -1)
+        wsrc, _none = wait_placed(src.pid, -1)
+        rs = wait_report(src_report, lambda r: "tabrect1" in r, "wl source5 tab rects")
+        tabs_before = list(parse_report(src_report)["tabs"])
+        if len(tabs_before) != 2:
+            raise AssertionError("wl source5 must open exactly two tabs: " + repr(tabs_before))
+        cur = int(rs.get("current", "0"))
+        other = 1 - cur
+
+        def tab_xy(report, window, index):
+            tx, ty, tw, th = (int(v) for v in report["tabrect" + str(index)].split(","))
+            return window["cx"] + tx + tw // 2, window["cy"] + ty + th // 2
+
+        start = tab_xy(rs, wsrc, cur)
+        target = tab_xy(rs, wsrc, other)
+        # Below the placed window bottom (50+655=705) but inside the screen.
+        outside = (start[0], 770)
+        drag_path([start, outside, target])
+        time.sleep(1.8)
+        report = parse_report(src_report)
+        if report.get("dirtyactive") != "1":
+            raise AssertionError("wl dirty tab must survive the out-and-back drag dirty: " + repr(report))
+        tabs_after = list(report.get("tabs", []))
+        if sorted(t.strip("*") for t in tabs_after) != sorted(t.strip("*") for t in tabs_before):
+            raise AssertionError("no tab may be lost in the wl out-and-back drag: " + repr(tabs_after))
+        if tabs_after == tabs_before:
+            raise AssertionError("wl reorder after returning inside must swap the tab order: "
+                                 + repr(tabs_before) + " -> " + repr(tabs_after))
+        if src.poll() is not None:
+            raise AssertionError("the wl out-and-back drag must not close the source process")
+        print("PASS wayland dirty out-and-back: frame crossing does not strand internal reordering", flush=True)
+        private_desktop.stop(src)
+        procs.remove(src)
 
         print("PASS tab transfer wayland physical drag scenarios", flush=True)
     except (RuntimeError, AssertionError) as exc:

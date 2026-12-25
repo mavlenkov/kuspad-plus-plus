@@ -85,6 +85,26 @@ def drag(display, x1, y1, x2, y2, steps=14, ctrl=False, esc=False, esc_quick=Fal
     time.sleep(0.4)
 
 
+def drag_path(display, points, steps_per_leg=8):
+    """Drag through a list of absolute waypoints — the out-and-back gesture
+    needs a genuine frame crossing followed by a return inside, which a
+    straight line cannot express."""
+    x1, y1 = points[0]
+    xdotool(display, "mousemove", str(x1), str(y1))
+    time.sleep(0.15)
+    xdotool(display, "mousedown", "1")
+    time.sleep(0.15)
+    for a, b in zip(points, points[1:]):
+        for step in range(1, steps_per_leg + 1):
+            x = round(a[0] + (b[0] - a[0]) * step / steps_per_leg)
+            y = round(a[1] + (b[1] - a[1]) * step / steps_per_leg)
+            xdotool(display, "mousemove", str(x), str(y))
+            time.sleep(0.06)
+    time.sleep(0.2)
+    xdotool(display, "mouseup", "1")
+    time.sleep(0.4)
+
+
 def main():
     root = Path(tempfile.mkdtemp(prefix="tab-transfer-x11-", dir=work))
     env, runtime, bus = private_desktop.prepare(root)
@@ -404,6 +424,63 @@ def main():
         if after != before:
             raise AssertionError("no new instance may appear from a dirty drag-out")
         print("PASS x11 dirty drag-out: CannotMoveDoc shown, modified tab preserved, nothing travels", flush=True)
+
+        # ---- scenario 7: DIRTY drag out and back inside — reorder must still work ----
+        # The regression this pins: the beyond-frame latch used to gate the
+        # handoff branch, so after ANY crossing every further motion — even
+        # back inside the window — was swallowed by the external-drag branch
+        # (predicate refusal for the dirty tab) and internal reordering never
+        # ran again within that press. Physically: press the dirty tab, cross
+        # the frame, come back onto the other tab, release — the order must
+        # swap exactly like an ordinary in-window reorder.
+        buddy = root / "buddy.txt"
+        buddy.write_bytes(b"buddy\n")
+        src, src_report = launch("src7", ["-x100", "-y100", str(victim), str(buddy)], dirty=True)
+        rs = wait_report(src_report, lambda r: r.get("dirtyactive") == "1" and "tabrect1" in r,
+                         "source7 two tabs, active dirty")
+        tabs_before = list(parse_report(src_report)["tabs"])
+        if len(tabs_before) != 2:
+            raise AssertionError("source7 must open exactly two tabs: " + repr(tabs_before))
+        cur = int(rs.get("current", "0"))
+        other = 1 - cur
+        fx, fy, fw, fh = frame(rs)
+        ix, iy = (int(v) for v in rs.get("inner", "0,0").split(","))
+
+        def tab_xy(report, index):
+            tx, ty, tw, th = (int(v) for v in report["tabrect" + str(index)].split(","))
+            return fx + ix + tx + tw // 2, fy + iy + ty + th // 2
+
+        start = tab_xy(rs, cur)
+        target = tab_xy(rs, other)
+        # The outside waypoint must be genuinely beyond the frame on every
+        # side it passes — straight down below the window bottom.
+        outside = (start[0], fy + fh + 90)
+        before = sum(1 for p in procs if p.poll() is None)
+        drag_path(display, [start, outside, target])
+        time.sleep(1.8)
+        report = parse_report(src_report)
+        if report.get("dirtyactive") != "1":
+            raise AssertionError("the dirty tab must survive the out-and-back drag dirty: " + repr(report))
+        tabs_after = list(report.get("tabs", []))
+        if sorted(t.strip("*") for t in tabs_after) != sorted(t.strip("*") for t in tabs_before):
+            raise AssertionError("no tab may be lost in the out-and-back drag: " + repr(tabs_after))
+        if tabs_after == tabs_before:
+            raise AssertionError("reorder after returning inside must swap the tab order: "
+                                 + repr(tabs_before) + " -> " + repr(tabs_after))
+        if src.poll() is not None:
+            raise AssertionError("the out-and-back drag must not close the source process")
+        if sum(1 for p in procs if p.poll() is None) != before:
+            raise AssertionError("no new instance may appear from an inside release")
+        # The release landed inside — the CannotMoveDoc warning belongs to a
+        # release OUTSIDE only, nothing modal may be up here.
+        title_needle = "Переход к новому" if ui_language == "russian" else "Move to new"
+        titles = subprocess.run(["xdotool", "search", "--name", title_needle],
+                                capture_output=True, text=True, env={**os.environ, "DISPLAY": display}).stdout.strip()
+        if titles:
+            raise AssertionError("an inside release must not raise the CannotMoveDoc warning")
+        print("PASS x11 dirty out-and-back: frame crossing does not strand internal reordering", flush=True)
+        private_desktop.stop(src)
+        procs.remove(src)
 
         print("PASS tab transfer X11 physical drag scenarios", flush=True)
     except (RuntimeError, AssertionError) as exc:

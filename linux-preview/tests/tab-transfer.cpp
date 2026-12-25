@@ -99,6 +99,15 @@ void writeReport()
 		// learn global coordinates, so nothing here depends on them.
 		const QPoint local = bar->mapTo(window, rect.topLeft());
 		report += QStringLiteral("tabrect=%1,%2,%3,%4\n").arg(local.x()).arg(local.y()).arg(rect.width()).arg(rect.height());
+		// Every tab rect in strip order — reorder scenarios aim the drag at
+		// the exact target tab rather than guessing strip geometry.
+		for (int index = 0; index < bar->count(); ++index)
+		{
+			const QRect r = bar->tabRect(index);
+			const QPoint l = bar->mapTo(window, r.topLeft());
+			report += QStringLiteral("tabrect%1=%2,%3,%4,%5\n").arg(index).arg(l.x()).arg(l.y()).arg(r.width()).arg(r.height());
+		}
+		report += QStringLiteral("current=") + QString::number(view->currentIndex()) + QLatin1Char('\n');
 	}
 	for (int index = 0; index < view->count(); ++index)
 		report += QStringLiteral("tab=") + view->tabText(index) + QLatin1Char('\n');
