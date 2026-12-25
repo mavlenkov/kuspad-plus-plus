@@ -5951,6 +5951,82 @@ void legacyRestartStage()
 	finish(editor);
 }
 
+
+// Neighbour protection of the shared userDefineLang.xml: create/rename/edit
+// operations must touch only their own target node — a legacy pre-2.0
+// neighbour keeps its versionless structure, packed payload, prefix
+// attributes, aliases and inactive duplicates byte-for-byte in values.
+void neighborsStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto &store = NppUdl::Store::instance();
+	const auto *legacy = store.byName(QStringLiteral("Legacy"));
+	need(legacy, "Legacy neighbour loaded");
+	need(legacy->prefix[0] && !legacy->prefix[4], "legacy prefix read: words1 yes, Keywords5 unread");
+	need(legacy->keywords[SCE_USER_KWLIST_DELIMITERS] == QStringLiteral("00a 01 02 03b 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23"),
+		qPrintable(QStringLiteral("legacy packed conversion, got <%1>").arg(legacy->keywords[SCE_USER_KWLIST_DELIMITERS])));
+	need(legacy->keywords[SCE_USER_KWLIST_KEYWORDS1] == QStringLiteral("dupshadow"), "last childed duplicate wins at load");
+	need(store.byName(QStringLiteral("OrbitQA")), "OrbitQA neighbour loaded");
+	QString error;
+	// CREATE: only the new node may be appended.
+	NppUdl::Definition created;
+	created.name = QStringLiteral("Created1");
+	created.extensions = QStringLiteral("cr1");
+	need(store.add(created, &error), qPrintable(QStringLiteral("create failed: %1").arg(error)));
+	need(store.byName(QStringLiteral("Created1")), "created language in memory");
+	std::puts("PASS neighbors create appends only the new language");
+	// RENAME: only the target node may change, no data lost.
+	const int cindex = store.indexOfName(QStringLiteral("Created1"));
+	need(cindex >= 0, "created index");
+	auto renamed = *store.byName(QStringLiteral("Created1"));
+	renamed.name = QStringLiteral("Renamed1");
+	need(store.replace(cindex, renamed, &error), qPrintable(QStringLiteral("rename failed: %1").arg(error)));
+	need(!store.byName(QStringLiteral("Created1")) && store.byName(QStringLiteral("Renamed1")), "rename in memory");
+	std::puts("PASS neighbors rename keeps the language in memory");
+	// EDIT Keywords1 of the renamed language.
+	const int rindex = store.indexOfName(QStringLiteral("Renamed1"));
+	need(rindex >= 0, "renamed index");
+	auto edited = *store.byName(QStringLiteral("Renamed1"));
+	edited.keywords[SCE_USER_KWLIST_KEYWORDS1] = QStringLiteral("editedword");
+	need(store.replace(rindex, edited, &error), qPrintable(QStringLiteral("edit failed: %1").arg(error)));
+	need(store.byName(QStringLiteral("Renamed1"))->keywords[SCE_USER_KWLIST_KEYWORDS1] == QStringLiteral("editedword"), "edit in memory");
+	std::puts("PASS neighbors edit lands in the target language");
+	// The separate-file neighbour: multi.xml holds two languages; editing one
+	// must leave the other structurally alone (saveSeparate path).
+	const int mindex = store.indexOfName(QStringLiteral("MultiA"));
+	need(mindex >= 0, "MultiA index");
+	auto medited = *store.byName(QStringLiteral("MultiA"));
+	medited.keywords[SCE_USER_KWLIST_KEYWORDS1] = QStringLiteral("multiword");
+	need(store.replace(mindex, medited, &error), qPrintable(QStringLiteral("separate edit failed: %1").arg(error)));
+	std::puts("PASS neighbors separate-file edit succeeds");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	finish(editor);
+}
+
+void neighborsRestartStage()
+{
+	auto *window = mainWindow(); need(window, "window");
+	auto &store = NppUdl::Store::instance();
+	// Fresh process over the written profile: every value reads back — the
+	// legacy conversion still applies because the neighbour was never
+	// migrated, and the created/renamed/edited language is intact.
+	const auto *legacy = store.byName(QStringLiteral("Legacy"));
+	need(legacy, "Legacy reloaded");
+	need(legacy->prefix[0] && !legacy->prefix[4], "legacy prefixes survive restart");
+	need(legacy->keywords[SCE_USER_KWLIST_DELIMITERS].startsWith(QStringLiteral("00a 01 02 03b ")), "legacy conversion still applies after restart");
+	need(legacy->keywords[SCE_USER_KWLIST_KEYWORDS1] == QStringLiteral("dupshadow"), "legacy duplicates unchanged after restart");
+	const auto *renamed = store.byName(QStringLiteral("Renamed1"));
+	need(renamed, "renamed language reloaded");
+	need(renamed->keywords[SCE_USER_KWLIST_KEYWORDS1] == QStringLiteral("editedword"), "edit survived restart");
+	need(store.byName(QStringLiteral("MultiA"))->keywords[SCE_USER_KWLIST_KEYWORDS1] == QStringLiteral("multiword"), "separate edit survived restart");
+	need(store.byName(QStringLiteral("MultiB")), "separate neighbour reloaded");
+	std::puts("PASS neighbors restart re-reads every value");
+	auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs")); need(tabs && tabs->count(), "tabs");
+	auto *editor = qobject_cast<ScintillaEditBase *>(tabs->currentWidget()); need(editor, "editor");
+	finish(editor);
+}
+
 void stage()
 {
 	const QByteArray mode = qgetenv("PREVIEW_UDL_MODE");
@@ -5958,6 +6034,8 @@ void stage()
 	else if (mode == "robust") robustStage();
 	else if (mode == "legacy") legacyStage();
 	else if (mode == "legacy-restart") legacyRestartStage();
+	else if (mode == "neighbors") neighborsStage();
+	else if (mode == "neighbors-restart") neighborsRestartStage();
 	else if (mode == "editor") editorStage();
 	else if (mode == "workflow") workflowStage();
 	else if (mode == "workflow-restart") workflowRestartStage();

@@ -1008,7 +1008,7 @@ public:
 		}
 		const auto before = _definitions;
 		_definitions.append(def);
-		if (!saveDefault(error))
+		if (!saveDefaultAppending({def}, error))
 		{
 			_definitions = before;
 			return false;
@@ -1052,7 +1052,7 @@ public:
 		_definitions[index] = def;
 		// Definitions loaded from userDefineLangs/name.xml stay in their own file;
 		// the other UserLang nodes of that file are preserved in the existing DOM.
-		const bool ok = !separate.isEmpty() && separate != defaultPath() ? saveSeparate(index, oldName, error) : saveDefault(error, oldName, def.name);
+		const bool ok = !separate.isEmpty() && separate != defaultPath() ? saveSeparate(index, oldName, error) : saveDefaultTarget(def, oldName, error);
 		if (!ok)
 		{
 			_definitions = before;
@@ -1171,7 +1171,7 @@ public:
 			def.sourcePath = defaultPath();
 			_definitions.append(def);
 		}
-		if (!saveDefault(error))
+		if (!saveDefaultAppending(defs, error))
 		{
 			// Roll back exactly like add/replace/remove: the write was atomic
 			// (freshness refusal or QSaveFile), so the pre-import in-memory state
@@ -1188,7 +1188,20 @@ public:
 
 	QString defaultPath() const { return _profileDir + QStringLiteral("/userDefineLang.xml"); }
 
-	bool saveDefault(QString *error, const QString &oldName = {}, const QString &renamedName = {})
+	// The shared userDefineLang.xml may hold languages the user never opened
+	// in the editor — legacy pre-2.0 ones included. Rewriting every node from
+	// memory on any change (what the upstream wholesale rewrite does) would
+	// canonicalize neighbours that were never touched: packed pre-2.0
+	// payloads replaced by their converted form, udlVersion stamped 2.1,
+	// legacy prefix attributes dropped, aliases renamed, inactive duplicates
+	// collapsed. Writes therefore touch ONLY the target nodes: creation and
+	// import append their own new nodes, editing patches the single target
+	// node, removal drops the single victim — neighbours keep their original
+	// structure, version, payloads, prefix attributes, aliases and
+	// duplicates. QDom re-serializes the document, so byte-level formatting
+	// of the file may normalize — the guarantee is structural: no neighbour
+	// value, attribute, node or ordering is ever altered.
+	bool saveDefaultAppending(const QVector<Definition> &added, QString *error)
 	{
 		if (_defaultMalformed)
 		{
@@ -1196,17 +1209,25 @@ public:
 			return false;
 		}
 		return writeMerged(defaultPath(), [&](QDomDocument &doc) {
-			for (const auto &def : _definitions)
-			{
-				if (!def.sourcePath.isEmpty() && def.sourcePath != defaultPath())
-					continue;
-				const QString lookup = !oldName.isEmpty() && def.name == renamedName ? oldName : def.name;
-				auto node = findUserLang(doc, lookup);
-				if (node.isNull())
-					appendUserLang(doc, def);
-				else
-					updateUserLangNode(doc, node, def);
-			}
+			for (const auto &def : added)
+				appendUserLang(doc, def);
+			return true;
+		}, error);
+	}
+
+	bool saveDefaultTarget(const Definition &def, const QString &lookupName, QString *error)
+	{
+		if (_defaultMalformed)
+		{
+			if (error) *error = QStringLiteral("userDefineLang.xml is not valid XML; it was left unchanged");
+			return false;
+		}
+		return writeMerged(defaultPath(), [&](QDomDocument &doc) {
+			auto node = findUserLang(doc, lookupName);
+			if (node.isNull())
+				appendUserLang(doc, def);
+			else
+				updateUserLangNode(doc, node, def);
 			return true;
 		}, error);
 	}

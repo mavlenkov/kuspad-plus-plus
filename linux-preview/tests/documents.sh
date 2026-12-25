@@ -3180,6 +3180,66 @@ assert akws.get('Delimiters', '').startswith('00\U0001F600 '), "astral delimiter
 print("PASS legacy migration write keeps valid XML, foreign bytes, prefixes and converted rows")
 PYLEG
     timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$legcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=legacy-restart         "$preview/work/kuspad-plus-plus" -nosession legsample.txt
+    # Neighbour protection of the SHARED userDefineLang.xml: a versionless
+    # legacy neighbour with a packed payload, legacy prefix attributes and
+    # inactive duplicates must stay structurally untouched when an unrelated
+    # language is created, renamed and edited next to it.
+    nbcfg="$case_dir/nbcfg"
+    mkdir -m 700 -p "$nbcfg/kuspad-plus-plus/userDefineLangs"
+    cat > "$nbcfg/kuspad-plus-plus/userDefineLang.xml" <<'NEIGHX'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><ForeignRoot keep="yes" /><UserLang name="OrbitQA" ext="orb" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">orbitkw</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang><UserLang name="Legacy" ext="old"><Settings><Global caseIgnored="no" /><Prefix words1="yes" Keywords5="yes" /></Settings><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles><KeywordLists><Keywords name="Delimiters">ab</Keywords><Keywords name="Comment">0// 1/* 2*/</Keywords><Keywords name="Words1">legacykw</Keywords><Keywords name="Keywords1">dupshadow</Keywords></KeywordLists></UserLang></NotepadPlus>
+NEIGHX
+    cp "$nbcfg/kuspad-plus-plus/userDefineLang.xml" neigh-original.xml
+    cat > "$nbcfg/kuspad-plus-plus/userDefineLangs/multi.xml" <<'MULTIX'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><UserLang name="MultiA" ext="mua" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">aaa</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang><UserLang name="MultiB" ext="mub"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Delimiters">xy</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+MULTIX
+    cp "$nbcfg/kuspad-plus-plus/userDefineLangs/multi.xml" multi-original.xml
+    printf 'plain\n' > neighsample.txt
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$nbcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=neighbors         "$preview/work/kuspad-plus-plus" -nosession neighsample.txt
+    python3 - neigh-original.xml "$nbcfg/kuspad-plus-plus/userDefineLang.xml" multi-original.xml "$nbcfg/kuspad-plus-plus/userDefineLangs/multi.xml" <<'PYNEIGH'
+import sys, xml.etree.ElementTree as ET
+
+def canon(elem):
+    # Structural fingerprint: tag, sorted attributes, text, children in
+    # order — formatting and empty-element spelling are QDom's business,
+    # but no value, attribute, node or ordering may differ.
+    return (elem.tag, dict(sorted(elem.attrib.items())), (elem.text or '').strip(),
+            [canon(c) for c in elem])
+
+def lang(rootfile, name):
+    root = ET.parse(rootfile).getroot()
+    for node in root.iter('UserLang'):
+        if node.get('name') == name:
+            return node
+    return None
+
+before_legacy = canon(lang(sys.argv[1], 'Legacy'))
+after_root = ET.parse(sys.argv[2]).getroot()  # must stay valid XML
+after_legacy_node = lang(sys.argv[2], 'Legacy')
+assert after_legacy_node is not None, "Legacy neighbour lost"
+assert canon(after_legacy_node) == before_legacy,     "Legacy neighbour rewritten by create/rename/edit of another language: " + repr(canon(after_legacy_node))[:400]
+assert canon(lang(sys.argv[1], 'OrbitQA')) == canon(lang(sys.argv[2], 'OrbitQA')), "OrbitQA neighbour rewritten"
+assert after_legacy_node.get('udlVersion') is None, "neighbour migrated to 2.1"
+assert after_root.find('ForeignRoot') is not None, "foreign root lost"
+renamed = lang(sys.argv[2], 'Renamed1')
+assert renamed is not None, "renamed language missing"
+assert lang(sys.argv[2], 'Created1') is None, "pre-rename name survived"
+assert renamed.get('udlVersion') == '2.1', "new language not written as 2.1"
+kws = {k.get('name'): (k.text or '') for k in renamed.find('KeywordLists')}
+assert kws.get('Keywords1') == 'editedword', f"edited Keywords1 wrong: {kws.get('Keywords1')!r}"
+# The separate-file neighbour: MultiB keeps its versionless packed payload.
+before_b = canon(lang(sys.argv[3], 'MultiB'))
+after_b = lang(sys.argv[4], 'MultiB')
+assert after_b is not None and canon(after_b) == before_b, "separate-file neighbour MultiB rewritten"
+assert after_b.get('udlVersion') is None, "separate neighbour migrated"
+multi_a = lang(sys.argv[4], 'MultiA')
+akws = {k.get('name'): (k.text or '') for k in multi_a.find('KeywordLists')}
+assert akws.get('Keywords1') == 'multiword', f"separate edit wrong: {akws.get('Keywords1')!r}"
+print("PASS neighbors write leaves legacy neighbours structurally untouched in both files")
+PYNEIGH
+    timeout 30s "${probe_env[@]}" XDG_CONFIG_HOME="$nbcfg" NPP_UI_LANGUAGE=english PREVIEW_UDL_MODE=neighbors-restart         "$preview/work/kuspad-plus-plus" -nosession neighsample.txt
     exit 0
 fi
 if [[ $probe == shortcut-mapper ]]; then
