@@ -19,6 +19,7 @@
 #include <QTest>
 #include <QRegularExpression>
 #include <cstdio>
+#include <sys/stat.h>
 #include <cstring>
 #include "Scintilla.h"
 #include "ScintillaEditBase.h"
@@ -124,13 +125,23 @@ void dragTabOut(QMainWindow &win, QWidget *page, const QPoint &globalDrop, bool 
 
 void childReport()
 {
-	// Only the instance carrying the main fixture reports; the interference
-	// fixtures spawn their own children which must not clobber its file.
-	if (!QCoreApplication::arguments().contains(QString::fromUtf8(qgetenv("NPP_TEST_DOC"))))
+	// Only instances carrying a tracked fixture report; the interference
+	// fixtures spawn their own children which must not clobber the files.
+	// The victim of the session scenarios reports into its own suffix file —
+	// the driver proves the receiver genuinely loaded the transferred document,
+	// not merely started a process.
+	const auto args = QCoreApplication::arguments();
+	const QString mainFixture = QString::fromUtf8(qgetenv("NPP_TEST_DOC"));
+	const QString victimFixture = QString::fromUtf8(qgetenv("NPP_TEST_VICTIM"));
+	const bool mainInstance = args.contains(mainFixture);
+	const bool victimInstance = !victimFixture.isEmpty() && !mainInstance && args.contains(victimFixture);
+	if (!mainInstance && !victimInstance)
 	{
 		QTimer::singleShot(2500, qApp, [] { std::fflush(stdout); ::exit(0); });
 		return;
 	}
+	if (victimInstance)
+		qputenv("NPP_TEST_CHILD_REPORT", QByteArray(qgetenv("NPP_TEST_CHILD_REPORT")) + ".victim");
 	// The second instance: verify what the handoff actually delivered and
 	// write it down for the parent probe — language, caret line/column, and
 	// the document path itself.
@@ -336,10 +347,14 @@ void run()
 			}
 			// The preservation scenarios: victim + keep + absent-placeholder all
 			// restored from the pre-seeded session.
+			const bool preserveFamily = mode != QLatin1String("refuse-close");
 			const int victimAt = indexOfPath(victim);
 			check(victimAt >= 0, "preserve: victim restored from the seeded session");
-			check(indexOfPath(keep) >= 0, "preserve: keep document restored from the seeded session");
-			check(indexOfPath(missing) >= 0, "preserve: absent-file placeholder restored from the seeded session");
+			if (preserveFamily)
+			{
+				check(indexOfPath(keep) >= 0, "preserve: keep document restored from the seeded session");
+				check(indexOfPath(missing) >= 0, "preserve: absent-file placeholder restored from the seeded session");
+			}
 			if (victimAt < 0)
 				return finish();
 			auto exitSoon = [] {
@@ -425,6 +440,81 @@ void run()
 				page->send(SCI_UNDO);
 				QCoreApplication::processEvents();
 				exitSoon();
+				return;
+			}
+			if (mode == QLatin1String("refuse-close"))
+			{
+				// The victim moved out is already removed when closeEvent runs:
+				// the loaded-session writeback failure (the manual session file
+				// lives in a read-only directory) makes closeEvent IGNORE the
+				// close. The living window must not stay tab-less — the fix
+				// restores the ordinary empty draft with working focus.
+				// Every modal here is the writeback error box: dismiss it.
+				auto *dismisser = new QTimer(qApp);
+				dismisser->setInterval(100);
+				QObject::connect(dismisser, &QTimer::timeout, qApp, [] {
+					auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+					if (box && box->isVisible() && box->objectName() != QLatin1String("sessionAbsentFilesQuestion"))
+						box->done(0);
+				});
+				dismisser->start();
+				check(victimAt >= 0, "refuse-close: victim restored from the manual session");
+				if (victimAt < 0)
+					return finish();
+				tabs->setCurrentIndex(victimAt);
+				QCoreApplication::processEvents();
+				trigger(*win, IDM_VIEW_GOTO_NEW_INSTANCE);
+				// Wait for the handshake refusal-of-close cycle: the victim tab
+				// disappears while the window stays alive.
+				auto *poller = new QTimer(qApp);
+				auto *ticks = new int(0);
+				poller->setInterval(200);
+				QObject::connect(poller, &QTimer::timeout, qApp, [poller, ticks, tabs, win, victim, exitSoon, indexOfPath]() mutable {
+					if (++*ticks > 60)
+					{
+						poller->stop();
+						check(false, "refuse-close: victim never transferred");
+						exitSoon();
+						return;
+					}
+					if (indexOfPath(victim) >= 0)
+						return; // handshake still pending
+					// The victim is gone — but the probe may be looking from inside
+					// the nested modal loop of the very writeback error that refuses
+					// the close: the restore of the empty draft happens only after
+					// closeEvent returns. Evaluating in between would measure the
+					// mid-close window, not the outcome.
+					if (QApplication::activeModalWidget() || tabs->count() == 0)
+						return;
+					poller->stop();
+					// The refusal point: window alive, victim gone. The restored
+					// document must be a normal empty draft accepting real input.
+					check(win->isVisible(), "refuse-close: window alive after the refused close");
+					check(tabs->count() == 1, "refuse-close: exactly one restored document, no tab-less window");
+					auto *draft = static_cast<ScintillaEditBase *>(tabs->currentWidget());
+					check(draft && draft->send(SCI_GETLENGTH) == 0, "refuse-close: restored document is empty");
+					if (!draft)
+					{
+						exitSoon();
+						return;
+					}
+					const QString draftCaption = tabs->tabText(tabs->currentIndex());
+					check(!draftCaption.contains(QLatin1String("perenos")) && draft->send(SCI_GETMODIFY) == 0,
+						"refuse-close: restored document is a clean untitled draft");
+					// Working focus: real keyboard input lands in the draft.
+					const auto before = draft->send(SCI_GETLENGTH);
+					QTest::keyClicks(draft, QStringLiteral("abc"));
+					QCoreApplication::processEvents();
+					check(draft->send(SCI_GETLENGTH) == before + 3, "refuse-close: keyboard input lands in the restored draft");
+					draft->send(SCI_UNDO); // back to clean-empty: the exit must not ask anything
+					draft->send(SCI_SETSAVEPOINT);
+					QCoreApplication::processEvents();
+					// The correct next exit: the manual session directory becomes
+					// writable — File > Exit now finishes the process genuinely.
+					::chmod(QString::fromUtf8(qgetenv("NPP_TEST_SESSIONDIR")).toUtf8().constData(), 0755);
+					exitSoon();
+				});
+				poller->start();
 				return;
 			}
 			if (mode == QLatin1String("late-edit"))
@@ -763,13 +853,18 @@ void run()
 			const QString docPath = QString::fromUtf8(qgetenv("NPP_TEST_DOC"));
 			auto *screen = QGuiApplication::primaryScreen();
 			const auto work = screen ? screen->availableGeometry() : QRect(0, 0, 1024, 768);
-			struct Launch { QString tag; int x, y; int expectX, expectY; };
+			struct Launch { QString tag; int x, y; int expectX, expectY; bool scaled = false; };
 			const int midX = work.x() + 60, midY = work.y() + 60;
 			const int edgeX = work.right() - 5, edgeY = work.bottom() - 5;
+			// The scaled case: at Qt scale factor 2 every logical measurement of
+			// the child halves — aim inside the child's own scaled-down edge zone.
+			const int scaledX = work.x() + work.width() / 2 - 5;
+			const int scaledY = work.y() + work.height() / 2 - 5;
 			const QList<Launch> launches{
 				{"mid", midX, midY, midX, midY},
 				{"edge", edgeX, edgeY, edgeX - 170, edgeY - 170},
 				{"neg", -300, midY, -300, midY},
+				{"scaled", scaledX, scaledY, scaledX - 170, scaledY - 170, true},
 			};
 			const auto baseEnv = QProcessEnvironment::systemEnvironment();
 			for (const auto &one : launches)
@@ -778,6 +873,8 @@ void run()
 				QFile::remove(reportPath);
 				auto env = baseEnv;
 				env.insert("NPP_TEST_CHILD_REPORT", reportPath);
+				if (one.scaled)
+					env.insert("QT_SCALE_FACTOR", "2");
 				auto *proc = new QProcess();
 				QObject::connect(proc, &QProcess::finished, proc, &QObject::deleteLater);
 				proc->setProcessEnvironment(env);
@@ -800,19 +897,50 @@ void run()
 				{
 					const auto xy = report.mid(frameAt + 6, report.indexOf('\n', frameAt) - frameAt - 6).split(',');
 					const int fx = xy.value(0).toInt(), fy = xy.value(1).toInt();
-					// The negative-coordinate case proves the validity-flag fix:
-					// before it the value never travelled at all. Offscreen platform
-					// geometry nudges partially offscreen windows by a couple of
-					// pixels, so that case is verified by sign and close tolerance
-					// rather than bit-exact equality — the edge/middle cases, where
-					// the upstream rule itself lives, stay exact.
-					const bool negative = one.tag == QLatin1String("neg");
-					const bool ok = negative
-						? (fx < 0 && qAbs(fx - one.expectX) <= 4 && fy == one.expectY)
-						: (fx == one.expectX && fy == one.expectY);
-					if (!ok)
-						std::fprintf(stderr, "GEO %s: got %d,%d want %d,%d\n", one.tag.toLatin1().constData(), fx, fy, one.expectX, one.expectY);
-					check(ok, (one.tag.toLatin1() + " launch: upstream 10/170 positioning rule honoured").constData());
+					if (one.scaled)
+					{
+						// Scale factor 2, verified in isolation: every coordinate of
+						// the handoff and every constant of the upstream rule is in
+						// Qt LOGICAL pixels — the scale must apply nowhere twice.
+						// The child's own reported work area proves the scale really
+						// engaged (logical width halves), and the rule is re-derived
+						// from that very area rather than assumed: the 170 shift is
+						// logical, never 340/85, and the drop point arrives unscaled.
+						const auto workAt = report.indexOf("work=");
+						check(workAt >= 0, "scaled launch: child reported its work area");
+						if (workAt >= 0)
+						{
+							const auto wxy = report.mid(workAt + 5, report.indexOf('\n', workAt) - workAt - 5).split(',');
+							const int cw = wxy.value(2).toInt(), ch = wxy.value(3).toInt();
+							const bool scaleEngaged = cw > 0 && cw <= work.width() / 2 + 8 && ch <= work.height() / 2 + 8;
+							check(scaleEngaged, "scaled launch: scale factor 2 measurably halves the logical work area");
+							const qint64 childRight = wxy.value(0).toLongLong() + cw;
+							const qint64 childBottom = wxy.value(1).toLongLong() + ch;
+							const int wantX = one.x > childRight - 10 ? one.x - 170 : one.x;
+							const int wantY = one.y > childBottom - 10 ? one.y - 170 : one.y;
+							const bool ok = fx == wantX && fy == wantY && wantX == one.x - 170;
+							if (!ok)
+								std::fprintf(stderr, "GEO scaled: got %d,%d rule-want %d,%d childwork %d,%d,%d,%d\n",
+									fx, fy, wantX, wantY, wxy.value(0).toInt(), wxy.value(1).toInt(), cw, ch);
+							check(ok, "scaled launch: logical-pixel rule exact under scale factor 2, no double scaling");
+						}
+					}
+					else
+					{
+						// The negative-coordinate case proves the validity-flag fix:
+						// before it the value never travelled at all. Offscreen platform
+						// geometry nudges partially offscreen windows by a couple of
+						// pixels, so that case is verified by sign and close tolerance
+						// rather than bit-exact equality — the edge/middle cases, where
+						// the upstream rule itself lives, stay exact.
+						const bool negative = one.tag == QLatin1String("neg");
+						const bool ok = negative
+							? (fx < 0 && qAbs(fx - one.expectX) <= 4 && fy == one.expectY)
+							: (fx == one.expectX && fy == one.expectY);
+						if (!ok)
+							std::fprintf(stderr, "GEO %s: got %d,%d want %d,%d\n", one.tag.toLatin1().constData(), fx, fy, one.expectX, one.expectY);
+						check(ok, (one.tag.toLatin1() + " launch: upstream 10/170 positioning rule honoured").constData());
+					}
 				}
 			}
 		}

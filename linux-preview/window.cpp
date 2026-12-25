@@ -9127,6 +9127,18 @@ void PreviewWindow::openInNewInstance(DocumentPage *page, bool move, const QPoin
 			// die with the window a moment later.
 			removePage(target);
 			close();
+			// closeEvent is cancellable — a dirty project panel or UDL scratch
+			// the user chooses to keep, a failed loaded-session writeback. The
+			// document is already transferred either way: the receiver owns the
+			// bytes now. A refused close must never leave the living window
+			// tab-less — restore the ordinary empty draft and the working focus
+			// exactly like any other last-document close does.
+			if (isVisible())
+			{
+				normalizeViews();
+				activatePage(currentDocument());
+				periodicSnapshot();
+			}
 			return;
 		}
 		auto *view = tabsFor(target);

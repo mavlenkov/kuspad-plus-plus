@@ -186,7 +186,8 @@ run_session_parent() {
     local mode="$1" home="$2"
     shift 2
     local rc=0
-    env XDG_CONFIG_HOME="$home" QT_QPA_PLATFORM="${NPP_TEST_QPA:-offscreen}"         LD_LIBRARY_PATH="$case_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD=test.so         NPP_TEST_SESSION_MODE="$mode" NPP_TEST_VICTIM="$victim" NPP_TEST_KEEP="$keep" NPP_TEST_MISSING="$missing"         NPP_TEST_SESSION_REPORT="$case_dir/session-report-$mode.txt"         NPP_TEST_CHILD_REPORT="$case_dir/child-unused-$mode.txt" NPP_TEST_BROWSERLOG="$case_dir/browserlog"         NPP_UI_LANGUAGE=english timeout 60s "$preview/work/kuspad-plus-plus" "$@" \
+    env XDG_CONFIG_HOME="$home" QT_QPA_PLATFORM="${NPP_TEST_QPA:-offscreen}"         LD_LIBRARY_PATH="$case_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD=test.so         NPP_TEST_SESSION_MODE="$mode" NPP_TEST_VICTIM="$victim" NPP_TEST_KEEP="$keep" NPP_TEST_MISSING="$missing"         NPP_TEST_SESSION_REPORT="$case_dir/session-report-$mode.txt"         NPP_TEST_CHILD_REPORT="$case_dir/child-unused-$mode.txt" NPP_TEST_BROWSERLOG="$case_dir/browserlog"         NPP_TEST_SESSIONDIR="${NPP_TEST_SESSIONDIR:-}" \
+        NPP_UI_LANGUAGE=english timeout 60s "$preview/work/kuspad-plus-plus" "$@" \
         >"$case_dir/out-session-$mode.log" 2>&1 || rc=$?
     cat "$case_dir/out-session-$mode.log"
     return "$rc"
@@ -197,6 +198,16 @@ session_fail() {
     failures=$((failures + 1))
 }
 
+wait_victim_report() {
+    # $1 — report path: the receiver writes caret stability seconds after the
+    # parent exits — poll the result file instead of guessing a fixed delay.
+    local waited=0
+    while ! grep -q "caret=" "$1" 2>/dev/null && [ "$waited" -lt 24 ]; do
+        sleep 0.5
+        waited=$((waited + 1))
+    done
+}
+
 # move-last through the menu and through the genuine drag gesture: the window
 # closes itself, the writeback at exit must NOT carry the victim, and the real
 # relaunch must NOT resurrect it.
@@ -204,10 +215,14 @@ for mode in move-last-menu move-last-drag; do
     home="$case_dir/sessionhome-$mode"
     mkdir -p "$home"
     rm -f "$case_dir/session-report-verify.txt"
+    rm -f "$case_dir/child-unused-$mode.txt.victim"
     rc=0
     run_session_parent "$mode" "$home" "$victim" || rc=$?
     xml="$home/kuspad-plus-plus/session/session.xml"
-    if [ "$rc" -ne 0 ]; then
+    wait_victim_report "$case_dir/child-unused-$mode.txt.victim"
+    if ! grep -q "caret=stable" "$case_dir/child-unused-$mode.txt.victim" 2>/dev/null; then
+        session_fail "$mode: victim receiver never reported a stable genuine load"
+    elif [ "$rc" -ne 0 ]; then
         session_fail "$mode: parent exited rc=$rc"
     elif [ ! -s "$xml" ]; then
         session_fail "$mode: no session.xml written at exit — the writeback itself is unproven"
@@ -273,9 +288,15 @@ for mode in preserve clone-keep dirty-keep late-edit; do
         session_fail "$mode: absent-entry injection failed"
         continue
     fi
+    rm -f "$case_dir/child-unused-$mode.txt.victim"
     rc=0
     run_session_parent "$mode" "$home" || rc=$?
     xml="$home/kuspad-plus-plus/session/session.xml"
+    [ "$mode" = preserve ] && wait_victim_report "$case_dir/child-unused-$mode.txt.victim"
+    if [ "$mode" = preserve ] && ! grep -q "caret=stable" "$case_dir/child-unused-$mode.txt.victim" 2>/dev/null; then
+        session_fail "$mode: victim receiver never reported a stable genuine load"
+        continue
+    fi
     if [ "$rc" -ne 0 ]; then
         session_fail "$mode: parent exited rc=$rc"
         continue
@@ -305,12 +326,62 @@ for mode in preserve clone-keep dirty-keep late-edit; do
     [ "$ok" = yes ] && echo "PASS session $mode: session.xml exactly reflects the transfer outcome"
 done
 
+# The refused close: the victim transfer empties the window, but closeEvent
+# ignores the close because the loaded-session writeback fails — the manual
+# session file sits in a read-only directory. The living window must not stay
+# tab-less: the probe verifies the restored draft, real keyboard input, and the
+# correct next exit after the directory becomes writable again.
+refdir="$case_dir/refuse-dir"
+mkdir -p "$refdir"
+manual="$refdir/ручная сессия.xml"
+cat > "$manual" <<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<NotepadPlus>
+<Session activeView="0">
+<mainView activeIndex="0">
+<File filename="$victim" />
+</mainView>
+<subView activeIndex="0" />
+</Session>
+</NotepadPlus>
+XML
+chmod 555 "$refdir"
+home="$case_dir/sessionhome-refuse"
+mkdir -p "$home/kuspad-plus-plus"
+# The writeback of a command-line-loaded session is only tracked in the
+# session-in-instance mode of the original — anything else is a trivially
+# passing close and proves nothing about the refused path.
+printf '[MultiInstance]\nMode=1\n' > "$home/kuspad-plus-plus/kuspad-plus-plus.ini"
+rm -f "$case_dir/child-unused-refuse-close.txt.victim"
+NPP_TEST_SESSIONDIR="$refdir"
+export NPP_TEST_SESSIONDIR
+rc=0
+run_session_parent refuse-close "$home" -openSession "$manual" || rc=$?
+unset NPP_TEST_SESSIONDIR
+chmod 755 "$refdir" 2>/dev/null || true
+if [ "$rc" -ne 0 ]; then
+    session_fail "refuse-close: parent exited rc=$rc"
+elif grep -q "FAILURES\|FAIL new-instance" "$case_dir/out-session-refuse-close.log"; then
+    session_fail "refuse-close: probe red, see out-session-refuse-close.log"
+elif ! { wait_victim_report "$case_dir/child-unused-refuse-close.txt.victim"; grep -q "caret=stable" "$case_dir/child-unused-refuse-close.txt.victim" 2>/dev/null; }; then
+    session_fail "refuse-close: victim receiver never reported a stable genuine load"
+elif grep -qF "$victim" "$manual"; then
+    session_fail "refuse-close: rewritten manual session still carries the transferred victim"
+elif [ "$(grep -c '<File ' "$manual")" -ne 0 ]; then
+    session_fail "refuse-close: rewritten manual session carries unexpected entries"
+else
+    echo "PASS session refuse-close: ignored close left no tab-less window, draft takes input, next exit correct, victim not resurrected in the manual session"
+fi
+
 # The -nosession children must never write or alter the user session stores.
-if find "$XDG_CONFIG_HOME" -name "session.xml" -o -name "*.npp-backup*" 2>/dev/null | grep -q .; then
-    echo "FAIL session protection: nosession instances wrote session files" >&2
+# The real store artifacts of the port: session.xml plus buffer-*.utf8 backup
+# payloads — a -nosession instance must never create either in the profile.
+if find "$XDG_CONFIG_HOME" \( -name "session.xml" -o -name "buffer-*.utf8" \) 2>/dev/null | grep -q .; then
+    echo "FAIL session protection: nosession instances wrote session files or backups" >&2
+    find "$XDG_CONFIG_HOME" \( -name "session.xml" -o -name "buffer-*.utf8" \) 2>/dev/null >&2
     failures=$((failures + 1))
 else
-    echo "PASS session protection: no session.xml or backups written by -nosession instances"
+    echo "PASS session protection: no session.xml and no buffer-*.utf8 backups written by -nosession instances"
 fi
 
 if [ "$failures" -ne 0 ]; then
