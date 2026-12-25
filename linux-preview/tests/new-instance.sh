@@ -72,8 +72,14 @@ doc="$subdir/документ с пробелами #1.txt"
 printf 'alpha\nbeta\ngamma\n' > "$doc"
 doc2="$subdir/второй файл.txt"
 printf 'keep\n' > "$doc2"
+# A third fixture exclusively for the external-interference cases: they replace
+# its disk bytes underneath the editor, so it can never double as the clean
+# victim of the drag-out transfer checks — that role stays with doc2, which
+# nothing else in the probe ever disturbs.
+doc3="$subdir/третий файл.txt"
+printf 'keep\n' > "$doc3"
 
-export NPP_TEST_DIR="$case_dir" NPP_TEST_DOC="$doc" NPP_TEST_DOC2="$doc2" \
+export NPP_TEST_DIR="$case_dir" NPP_TEST_DOC="$doc" NPP_TEST_DOC2="$doc2" NPP_TEST_DOC3="$doc3" \
     NPP_TEST_CHILD_REPORT="$case_dir/child-report.txt" NPP_TEST_BROWSERLOG="$case_dir/browserlog"
 cd -- "$case_dir"
 
@@ -83,11 +89,12 @@ run_probe() {
     rm -f "$case_dir/child-report-$language.txt" "$case_dir/browserlog"/*.log 2>/dev/null || true
     printf 'alpha\nbeta\ngamma\n' > "$doc"
     printf 'keep\n' > "$doc2"
-    rm -f "$doc2.moved-away"
+    printf 'keep\n' > "$doc3"
+    rm -f "$doc3.moved-away"
     QT_QPA_PLATFORM="${NPP_TEST_QPA:-offscreen}" timeout 90s env \
         LD_LIBRARY_PATH="$case_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD=test.so \
         NPP_TEST_CHILD_REPORT="$case_dir/child-report-$language.txt" \
-        NPP_UI_LANGUAGE="$language" "$preview/work/kuspad-plus-plus" -nosession "$doc" "$doc2" >"$case_dir/out-$language.log" 2>&1 || rc=$?
+        NPP_UI_LANGUAGE="$language" "$preview/work/kuspad-plus-plus" -nosession "$doc" "$doc2" "$doc3" >"$case_dir/out-$language.log" 2>&1 || rc=$?
     cat "$case_dir/out-$language.log"
     if [ "$rc" -ne 0 ]; then
         echo "FAIL driver: probe $language exited rc=$rc" >&2

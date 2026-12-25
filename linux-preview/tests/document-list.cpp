@@ -322,7 +322,10 @@ void verifySortedOperations(QMainWindow &w, QTreeWidget &list, QTabWidget &main,
 {
 	// Regression of upstream 4cd56911a: with the list sorted, row positions no
 	// longer match insertion order — every operation must still target the
-	// document of its own row. Ground truth here is the visual order itself.
+	// document of its own row. Ground truth here is the visual order itself,
+	// and every critical operation is preceded by an explicit inversion proof:
+	// the rows involved must stand in an order that a row-index-confusing
+	// implementation could never reproduce, in BOTH locales.
 	run(action(w, IDM_FILE_NEW));
 	auto *na = main.currentWidget();
 	typeText(*static_cast<ScintillaEditBase *>(na), "alpha");
@@ -331,52 +334,83 @@ void verifySortedOperations(QMainWindow &w, QTreeWidget &list, QTabWidget &main,
 	auto *nb = main.currentWidget();
 	typeText(*static_cast<ScintillaEditBase *>(nb), "beta");
 	static_cast<ScintillaEditBase *>(nb)->send(SCI_SETSAVEPOINT);
+	run(action(w, IDM_FILE_NEW));
+	auto *nc = main.currentWidget();
+	typeText(*static_cast<ScintillaEditBase *>(nc), "gamma");
+	static_cast<ScintillaEditBase *>(nc)->send(SCI_SETSAVEPOINT);
 	auto *base = main.widget(0);
-	check(main.count() == 3, "three documents for the sorted operations");
+	check(main.count() == 4, "four documents for the sorted operations");
 
 	auto *header = list.header();
 	const QPoint at(header->sectionViewportPosition(0) + 22, header->height() / 2);
-	click(*header->viewport(), at);
-	click(*header->viewport(), at);
-	check(header->isSortIndicatorShown() && header->sortIndicatorOrder() == Qt::DescendingOrder, "sorted descending for the operations");
+	// The three-way cycle of the original: none, ascending, descending. sortTo
+	// walks the cycle until the wanted state is really reached.
+	auto sortTo = [&](Qt::SortOrder want) {
+		for (int guard = 0; guard < 4; ++guard)
+		{
+			if (want == Qt::AscendingOrder && header->isSortIndicatorShown() && header->sortIndicatorOrder() == Qt::AscendingOrder)
+				return;
+			if (want == Qt::DescendingOrder && header->isSortIndicatorShown() && header->sortIndicatorOrder() == Qt::DescendingOrder)
+				return;
+			click(*header->viewport(), at);
+		}
+		qFatal("Document List: sort cycle never reached the wanted order");
+	};
+	sortTo(Qt::DescendingOrder);
 	const auto visual = pages(list);
-	const QList<QWidget *> physical{base, na, nb};
-	// The two drafts are created in ascending name order, so the descending
-	// sort always inverts them: the visual rows never coincide with physical.
-	check(visual.size() == 3 && visual != physical, "the sorted order differs from the physical tab order");
+	const QList<QWidget *> physical{base, na, nb, nc};
+	check(visual.size() == 4 && visual != physical, "the sorted order differs from the physical tab order");
+	// The drafts are numbered ascending in creation order, so the descending
+	// name sort always inverts the pair in both locales: nb stands before na.
+	const int posNa = visual.indexOf(na), posNb = visual.indexOf(nb);
+	check(posNb >= 0 && posNa >= 0 && posNb < posNa, "inversion proven before the operations: sorted nb precedes sorted na");
 
 	// Activation by click hits the document of the clicked row, not the row index.
-	select(list, visual[2]);
-	check(main.currentWidget() == visual[2], "click under sort activates the row's own document");
+	select(list, visual[3]);
+	check(main.currentWidget() == visual[3], "click under sort activates the row's own document");
 	select(list, visual[0]);
 	check(main.currentWidget() == visual[0], "second click under sort activates its own document");
 
 	// Arrow keys move only the selection; Enter activates the selected row's document.
 	key(list, Qt::Key_Down);
-	auto *expected = visual[(visual.indexOf(static_cast<QWidget *>(main.currentWidget())) + 1) % 3];
+	auto *expected = visual[(visual.indexOf(static_cast<QWidget *>(main.currentWidget())) + 1) % 4];
 	// the selection moved one row down from the current row of the active document
 	key(list, Qt::Key_Return);
 	check(main.currentWidget() == expected, "Enter under sort activates the document of the selected row");
 
-	// Copy names under sort: the clipboard order follows the visual rows.
-	select(list, visual[0]);
-	select(list, visual[2], Qt::ControlModifier);
-	auto &popup = context(*list.viewport(), position(list, visual[2]), "documentListSelectionMenu");
+	// Copy names under sort on the INVERTED pair: the correct clipboard order
+	// (nb before na) is the exact opposite of what a physical-order confusion
+	// would produce — the check cannot pass by coincidence in either locale.
+	check(pages(list).indexOf(nb) < pages(list).indexOf(na), "inversion still holds right before Copy Names");
+	select(list, na);
+	select(list, nb, Qt::ControlModifier);
+	auto &popup = context(*list.viewport(), position(list, nb), "documentListSelectionMenu");
 	choose(popup, action(popup, IDM_DOCLIST_COPYNAMES));
-	QString expectedNames;
-	for (auto *page : visual)
-		if (page == visual[0] || page == visual[2])
-			expectedNames += main.tabText(main.indexOf(page)) + "\r\n";
-	check(QApplication::clipboard()->text() == expectedNames, "copy names under sort follows the visual rows and hits the right documents");
-	// middle-click close under sort removes exactly the row's own document.
-	const QByteArray before = bytesOf(nb);
-	click(*list.viewport(), position(list, na), Qt::MiddleButton);
-	check(main.indexOf(na) < 0 && main.count() == 2 && main.indexOf(nb) >= 0,
-		"middle click under sort closes the row's own document");
-	check(bytesOf(nb) == before, "the surviving document keeps its bytes under sort");
+	const QString expectedNames = main.tabText(main.indexOf(nb)) + "\r\n" + main.tabText(main.indexOf(na)) + "\r\n";
+	check(QApplication::clipboard()->text() == expectedNames, "copy names under sort follows the inverted visual rows, not the physical order");
 
-	// Refusal under sort: a dirty document asks, Cancel keeps it open and intact.
-	typeText(*static_cast<ScintillaEditBase *>(nb), "!");
+	// Middle-click close under sort removes exactly the row's own document.
+	// Prove first that na's visual row differs from its physical tab index —
+	// an index-confusing close would hit a different document here.
+	check(pages(list).indexOf(na) != 1, "inversion proven before the close: na's row is not its physical index");
+	const QByteArray beforeNb = bytesOf(nb), beforeNc = bytesOf(nc);
+	click(*list.viewport(), position(list, na), Qt::MiddleButton);
+	check(main.indexOf(na) < 0 && main.count() == 3 && main.indexOf(nb) >= 0 && main.indexOf(nc) >= 0,
+		"middle click under sort closes the row's own document");
+	check(bytesOf(nb) == beforeNb && bytesOf(nc) == beforeNc, "the surviving documents keep their bytes under sort");
+
+	// After the deletion the rows shift. The dirty close targets nc: under the
+	// descending sort its visual row provably differs from its physical tab
+	// index in BOTH locales — descending EN is {base,nc,nb} with nc at row 1
+	// against physical index 2, descending RU is {nc,nb,base} with nc at row 0
+	// against the same physical index 2 — so an index-confusing close would
+	// hit a different document everywhere.
+	{
+		const auto rows = pages(list);
+		check(rows.indexOf(nc) >= 0 && rows.indexOf(nc) != main.indexOf(nc),
+			"inversion proven before the dirty close: nc's row is not its physical index");
+	}
+	typeText(*static_cast<ScintillaEditBase *>(nc), "!");
 	bool prompted = false;
 	QTimer timer;
 	timer.setSingleShot(true);
@@ -393,15 +427,22 @@ void verifySortedOperations(QMainWindow &w, QTreeWidget &list, QTabWidget &main,
 		qFatal("Document List: missing Cancel in the sorted dirty close");
 	});
 	timer.start(0);
+	const QByteArray beforeNcDirty = bytesOf(nc);
+	click(*list.viewport(), position(list, nc), Qt::MiddleButton);
+	check(prompted && main.indexOf(nc) >= 0 && bytesOf(nc) == beforeNcDirty && bytesOf(nb) == beforeNb,
+		"Cancel under sort keeps the dirty document byte-identical and the witness untouched");
+	static_cast<ScintillaEditBase *>(nc)->send(SCI_UNDO);
+	static_cast<ScintillaEditBase *>(nc)->send(SCI_SETSAVEPOINT);
+	check(pages(list).indexOf(nc) != main.indexOf(nc), "inversion still holds before the confirmed close");
+	click(*list.viewport(), position(list, nc), Qt::MiddleButton);
+	check(main.indexOf(nc) < 0 && main.count() == 2 && bytesOf(nb) == beforeNb,
+		"the confirmed close under sort removes nc and spares the rest");
 	click(*list.viewport(), position(list, nb), Qt::MiddleButton);
-	check(prompted && main.indexOf(nb) >= 0 && bytesOf(nb) == before + "!", "Cancel under sort keeps the dirty document byte-identical");
-	static_cast<ScintillaEditBase *>(nb)->send(SCI_UNDO);
-	static_cast<ScintillaEditBase *>(nb)->send(SCI_SETSAVEPOINT);
-	click(*list.viewport(), position(list, nb), Qt::MiddleButton);
-	check(main.count() == 1, "the confirmed close under sort removes the draft");
+	check(main.count() == 1, "the last draft closes under sort as well");
 
 	// Restore the physical tab order for the following stages.
-	click(*header->viewport(), at);
+	for (int guard = 0; guard < 4 && header->isSortIndicatorShown(); ++guard)
+		click(*header->viewport(), at);
 	check(!header->isSortIndicatorShown(), "sorting switched off after the operations");
 	(void)ru;
 }

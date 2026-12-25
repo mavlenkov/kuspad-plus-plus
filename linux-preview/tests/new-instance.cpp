@@ -7,6 +7,7 @@
 #include <QMainWindow>
 #include <QAction>
 #include <QTabWidget>
+#include <QTabBar>
 #include <QTimer>
 #include <QFile>
 #include <QDir>
@@ -92,6 +93,33 @@ QStringList findInstance(const QString &path)
 	return {};
 }
 
+
+// The real drag-out gesture of upstream NppNotification: press on the tab,
+// drag beyond the window frame, release — Ctrl meaning clone. QTest window
+// events are the same input path the desktop delivers.
+void dragTabOut(QMainWindow &win, QWidget *page, const QPoint &globalDrop, bool ctrl)
+{
+	auto *tabs = win.findChild<QTabWidget *>("mainDocumentTabs");
+	auto *bar = tabs->tabBar();
+	const int index = tabs->indexOf(page);
+	if (index < 0)
+		qFatal("new-instance: drag source tab missing");
+	auto *handle = win.windowHandle();
+	const QPoint pressWin = handle->mapFromGlobal(bar->mapToGlobal(bar->tabRect(index).center()));
+	const QPoint dropWin = handle->mapFromGlobal(globalDrop);
+	const auto mods = ctrl ? Qt::KeyboardModifiers(Qt::ControlModifier) : Qt::KeyboardModifiers();
+	QTest::mousePress(handle, Qt::LeftButton, mods, pressWin);
+	pump(40);
+	for (int i = 1; i <= 4; ++i)
+	{
+		const QPoint mid = pressWin + (dropWin - pressWin) * i / 4;
+		QTest::mouseMove(handle, mid);
+		pump(40);
+	}
+	QTest::mouseRelease(handle, Qt::LeftButton, mods, dropWin);
+	pump(120);
+}
+
 void childReport()
 {
 	// Only the instance carrying the main fixture reports; the interference
@@ -117,6 +145,17 @@ void childReport()
 		if (f.open(QIODevice::WriteOnly))
 		{
 			f.write(QString("line=%1 col=%2 len=%3\n").arg(line).arg(col).arg(page->send(SCI_GETLENGTH)).toUtf8());
+			// The receiver-side positioning evidence of 2ccef4531: where the
+			// window actually landed and which work area its screen reports —
+			// the parent probe derives the upstream 10/170 rule independently.
+			const auto frame = window->frameGeometry();
+			QString geo = QString("frame=%1,%2\n").arg(frame.x()).arg(frame.y());
+			if (auto *screen = window->screen())
+			{
+				const auto work = screen->availableGeometry();
+				geo += QString("work=%1,%2,%3,%4\n").arg(work.x()).arg(work.y()).arg(work.width()).arg(work.height());
+			}
+			f.write(geo.toUtf8());
 			f.close();
 		}
 		std::printf("PASS child instance: opened document, caret at line %d col %d\n", line, col);
@@ -162,6 +201,7 @@ void childReport()
 }
 
 bool dialogSeen = false;
+QWidget *doc2PageGlobal = nullptr;
 
 void run()
 {
@@ -191,6 +231,8 @@ void run()
 			std::fprintf(stderr, "WARN new-instance: window not visible\n");
 		auto *page = editor(win);
 		const QString dir = QString::fromUtf8(qgetenv("NPP_TEST_DIR"));
+		auto *allTabs = win.findChild<QTabWidget *>("mainDocumentTabs");
+		doc2PageGlobal = allTabs->count() > 1 ? allTabs->widget(1) : nullptr;
 		// The driver started the editor with the fixture file as its argument:
 		// a clean, named document — both commands must be enabled.
 		const bool gotoOk = action(win, IDM_VIEW_GOTO_NEW_INSTANCE).isEnabled();
@@ -329,8 +371,8 @@ void run()
 		{
 			auto *tabs = win.findChild<QTabWidget *>("mainDocumentTabs");
 			// The second fixture is still a clean named document here.
-			const QString doc2 = QString::fromUtf8(qgetenv("NPP_TEST_DOC2"));
-			const QString stash = doc2 + ".moved-away";
+			const QString doc3 = QString::fromUtf8(qgetenv("NPP_TEST_DOC3"));
+			const QString stash = doc3 + ".moved-away";
 			for (int i = 0; i < tabs->count(); ++i)
 				tabs->setCurrentIndex(i); // settle on the last tab — doc2
 			QCoreApplication::processEvents();
@@ -353,15 +395,15 @@ void run()
 			// a pure transfer-mechanism test exactly like the acceptance
 			// scenario, where the watcher cache had not yet updated.
 			// Case 1: the file disappears right before the command.
-			QFile::rename(doc2, stash);
+			QFile::rename(doc3, stash);
 			trigger(win, IDM_VIEW_GOTO_NEW_INSTANCE);
 			tabs->setCurrentIndex(0);
 			for (int i = 0; i < 12; ++i) pump(200);
 			check(tabs->count() == beforeMove, "move with the file externally missing: source document preserved");
 			// Case 2: the file is replaced by different bytes.
-			QFile::rename(stash, doc2);
+			QFile::rename(stash, doc3);
 			{
-				QFile f(doc2);
+				QFile f(doc3);
 				if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
 				{
 					f.write("replaced-by-another-revision\n");
@@ -423,6 +465,122 @@ void run()
 			tabsAfter = win.findChild<QTabWidget *>("mainDocumentTabs")->count();
 		}
 		check(tabsAfter == tabsAtMove - 1, "GOTO move: source document closed in the first instance once the receiver confirmed the same revision");
+
+		// --- Dragging a tab out of the window (upstream 2ccef4531 applicability) ---
+		{
+			auto *tabs = win.findChild<QTabWidget *>("mainDocumentTabs");
+			const QString doc2 = QString::fromUtf8(qgetenv("NPP_TEST_DOC2"));
+			auto *doc2Page = doc2PageGlobal;
+			check(doc2Page && tabs->indexOf(doc2Page) >= 0, "the untouched doc2 fixture is still open for the drag checks");
+			tabs->setCurrentWidget(doc2Page);
+			QCoreApplication::processEvents();
+			const int countBefore = tabs->count();
+
+			// 1. Ctrl-drag clone: the receiver carries the exact drop point and
+			//    the source document stays open.
+			const QPoint dropA = win.frameGeometry().topRight() + QPoint(260, 140);
+			dragTabOut(win, doc2Page, dropA, true);
+			QStringList cloneArgs;
+			for (int i = 0; i < 30 && cloneArgs.isEmpty(); ++i)
+			{
+				pump(200);
+				cloneArgs = findInstance(doc2);
+			}
+			check(!cloneArgs.isEmpty(), "drag-out clone: receiver instance started");
+			if (!cloneArgs.isEmpty())
+				check(cloneArgs.contains("-x" + QString::number(dropA.x())) && cloneArgs.contains("-y" + QString::number(dropA.y())),
+					"drag-out clone: receiver carries the exact drop point, negative-safe");
+			for (int i = 0; i < 20; ++i) pump(200);
+			check(tabs->count() == countBefore && tabs->indexOf(doc2Page) >= 0, "drag-out clone: source document stays open");
+
+			// 3. Dirty document: the drag is refused silently — no receiver, no close.
+			auto *dirtyPage = static_cast<ScintillaEditBase *>(doc2Page);
+			dirtyPage->sends(SCI_INSERTTEXT, 0, "d");
+			QCoreApplication::processEvents();
+			const int dirtyCount = tabs->count();
+			dragTabOut(win, doc2Page, dropA + QPoint(90, 90), false);
+			for (int i = 0; i < 10; ++i) pump(200);
+			check(tabs->count() == dirtyCount && dirtyPage->send(SCI_GETMODIFY),
+				"drag-out of a dirty document: silently refused, tab and edits intact");
+			check(findInstance(doc2).isEmpty(), "drag-out of a dirty document: no receiver process ever started");
+			dirtyPage->send(SCI_UNDO);
+			QCoreApplication::processEvents();
+
+			// 2. Plain drag move: the source closes only after the receiver
+			//    confirms the same disk revision — the handshake of the menu
+			//    command covers the drag gesture exactly the same way.
+			const QPoint dropB = dropA + QPoint(40, 30);
+			dragTabOut(win, doc2Page, dropB, false);
+			int afterMove = tabs->count();
+			for (int i = 0; i < 50 && afterMove != countBefore - 1; ++i)
+			{
+				pump(200);
+				afterMove = tabs->count();
+			}
+			check(afterMove == countBefore - 1 && tabs->indexOf(doc2Page) < 0,
+				"drag-out move: source document closed once the receiver confirmed");
+
+			// 4. Receiver-side positioning rule: dedicated launches with crafted
+			//    coordinates — the clamp engages only within 10px of the work
+			//    area right/bottom edge, negative coordinates travel verbatim.
+			const QString binary = QCoreApplication::applicationFilePath();
+			const QString docPath = QString::fromUtf8(qgetenv("NPP_TEST_DOC"));
+			auto *screen = QGuiApplication::primaryScreen();
+			const auto work = screen ? screen->availableGeometry() : QRect(0, 0, 1024, 768);
+			struct Launch { QString tag; int x, y; int expectX, expectY; };
+			const int midX = work.x() + 60, midY = work.y() + 60;
+			const int edgeX = work.right() - 5, edgeY = work.bottom() - 5;
+			const QList<Launch> launches{
+				{"mid", midX, midY, midX, midY},
+				{"edge", edgeX, edgeY, edgeX - 170, edgeY - 170},
+				{"neg", -300, midY, -300, midY},
+			};
+			const auto baseEnv = QProcessEnvironment::systemEnvironment();
+			for (const auto &one : launches)
+			{
+				const QString reportPath = QString::fromUtf8(qgetenv("NPP_TEST_DIR")) + "/geo-" + one.tag + ".txt";
+				QFile::remove(reportPath);
+				auto env = baseEnv;
+				env.insert("NPP_TEST_CHILD_REPORT", reportPath);
+				auto *proc = new QProcess();
+				QObject::connect(proc, &QProcess::finished, proc, &QObject::deleteLater);
+				proc->setProcessEnvironment(env);
+				proc->start(binary, {docPath, "-multiInst", "-nosession", "-x" + QString::number(one.x), "-y" + QString::number(one.y)});
+			}
+			for (const auto &one : launches)
+			{
+				const QString reportPath = QString::fromUtf8(qgetenv("NPP_TEST_DIR")) + "/geo-" + one.tag + ".txt";
+				QString report;
+				for (int i = 0; i < 50 && !report.contains("frame="); ++i)
+				{
+					pump(200);
+					QFile f(reportPath);
+					if (f.open(QIODevice::ReadOnly))
+						report = QString::fromUtf8(f.readAll());
+				}
+				const auto frameAt = report.indexOf("frame=");
+				check(frameAt >= 0, ("receiver report present for the " + one.tag.toLatin1() + " launch").constData());
+				if (frameAt >= 0)
+				{
+					const auto xy = report.mid(frameAt + 6, report.indexOf('\n', frameAt) - frameAt - 6).split(',');
+					const int fx = xy.value(0).toInt(), fy = xy.value(1).toInt();
+					// The negative-coordinate case proves the validity-flag fix:
+					// before it the value never travelled at all. Offscreen platform
+					// geometry nudges partially offscreen windows by a couple of
+					// pixels, so that case is verified by sign and close tolerance
+					// rather than bit-exact equality — the edge/middle cases, where
+					// the upstream rule itself lives, stay exact.
+					const bool negative = one.tag == QLatin1String("neg");
+					const bool ok = negative
+						? (fx < 0 && qAbs(fx - one.expectX) <= 4 && fy == one.expectY)
+						: (fx == one.expectX && fy == one.expectY);
+					if (!ok)
+						std::fprintf(stderr, "GEO %s: got %d,%d want %d,%d\n", one.tag.toLatin1().constData(), fx, fy, one.expectX, one.expectY);
+					check(ok, (one.tag.toLatin1() + " launch: upstream 10/170 positioning rule honoured").constData());
+				}
+			}
+		}
+
 
 		std::printf(failures ? "FAILURES %d\n" : "ALL PASS\n", failures);
 		std::fflush(stdout);

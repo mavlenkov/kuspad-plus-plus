@@ -2025,7 +2025,7 @@ private:
 	void openContainingFolder(int command);
 	bool mayClose(DocumentPage *page, CloseChoice *remaining = nullptr);
 	void closeGroup(int command);
-	void openInNewInstance(bool move);
+	void openInNewInstance(DocumentPage *page, bool move, const QPoint *pos = nullptr);
 	void viewInBrowser(int id);
 	void showRunDialog();
 	bool runCommandLine(const QString &cmdline, bool reportError = true);
@@ -2159,7 +2159,8 @@ struct CommandLineInput
 	QStringList paths;
 	bool demo = false, noSession = false, openSession = false, monitor = false, foldersAsWorkspace = false, multiInst = false;
 	QString lang, udl, transferAck;
-	int line = 0, column = 0, x = -1, y = -1;
+	int line = 0, column = 0, x = 0, y = 0;
+	bool xValid = false, yValid = false;
 };
 
 CommandLineInput parseCommandLineArgs(const QStringList &arguments)
@@ -2191,9 +2192,15 @@ CommandLineInput parseCommandLineArgs(const QStringList &arguments)
 		else if (parseOptions && arg.startsWith("-c") && arg.size() > 2)
 			input.column = arg.mid(2).toInt();
 		else if (parseOptions && arg.startsWith("-x") && arg.size() > 2)
+		{
 			input.x = arg.mid(2).toInt();
+			input.xValid = true;
+		}
 		else if (parseOptions && arg.startsWith("-y") && arg.size() > 2)
+		{
 			input.y = arg.mid(2).toInt();
+			input.yValid = true;
+		}
 		else if (parseOptions && arg.startsWith("-transferAck="))
 			input.transferAck = arg.mid(strlen("-transferAck="));
 		else
@@ -8952,9 +8959,8 @@ QByteArray transferChannelName()
 
 } // namespace
 
-void PreviewWindow::openInNewInstance(bool move)
+void PreviewWindow::openInNewInstance(DocumentPage *page, bool move, const QPoint *pos)
 {
-	auto *page = currentDocument();
 	// The walls of Notepad_plus.cpp:2826-2827, re-checked at execution time:
 	// a dirty, untitled or inaccessible buffer never reaches this command —
 	// the document on disk IS the confirmed saved version, so closing the
@@ -8966,6 +8972,14 @@ void PreviewWindow::openInNewInstance(bool move)
 	// then -multiInst -nosession, then the language — user-defined languages use
 	// the original's separate -udl=<name> handoff rather than -ludf.
 	QStringList args{path, QStringLiteral("-multiInst"), QStringLiteral("-nosession")};
+	if (pos)
+	{
+		// Drag-out handoff: the drop point travels with the document, negative
+		// coordinates included — a monitor left of or above the primary one is
+		// a legitimate landing zone in X11.
+		args.append(QStringLiteral("-x") + QString::number(pos->x()));
+		args.append(QStringLiteral("-y") + QString::number(pos->y()));
+	}
 	if (NppUdl::isCommand(page->doc->language))
 	{
 		const QString udl = NppUdl::Store::instance().nameForCommand(page->doc->language);
@@ -15347,8 +15361,8 @@ void PreviewWindow::addTabMenu()
 	onCommand(IDM_VIEW_GOTO_ANOTHER_VIEW, [this] { transferPage(currentDocument(), false); });
 	onCommand(IDM_VIEW_CLONE_TO_ANOTHER_VIEW, [this] { transferPage(currentDocument(), true); });
 	// docOpenInNewInstance of the original: GOTO moves the document, LOAD only opens it.
-	onCommand(IDM_VIEW_GOTO_NEW_INSTANCE, [this] { openInNewInstance(true); });
-	onCommand(IDM_VIEW_LOAD_IN_NEW_INSTANCE, [this] { openInNewInstance(false); });
+	onCommand(IDM_VIEW_GOTO_NEW_INSTANCE, [this] { openInNewInstance(currentDocument(), true); });
+	onCommand(IDM_VIEW_LOAD_IN_NEW_INSTANCE, [this] { openInNewInstance(currentDocument(), false); });
 	for (int id : {IDM_VIEW_IN_FIREFOX, IDM_VIEW_IN_CHROME, IDM_VIEW_IN_EDGE, IDM_VIEW_IN_IE})
 		onCommand(id, [this, id] { viewInBrowser(id); });
 	onCommand(IDM_EXECUTE, [this] { showRunDialog(); });
@@ -16089,6 +16103,9 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 		// TaskListDlg rows of the original show Buffer::getFullPathName.
 		view->switcherPath = [](QWidget *page) { return printFilePath(static_cast<DocumentPage *>(page)); };
 		view->transferRequested = [this](QWidget *page, bool clone) { transferPage(static_cast<DocumentPage *>(page), clone); };
+		view->dragOutRequested = [this](QWidget *page, const QPoint &global, bool clone) {
+			openInNewInstance(static_cast<DocumentPage *>(page), !clone, &global);
+		};
 		view->pinnedChanged = [this, view](QWidget *widget, bool pinned) {
 			auto *page = static_cast<DocumentPage *>(widget);
 			auto *other = otherView(view);
@@ -16291,6 +16308,8 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 		foldersAsWorkspace = input.foldersAsWorkspace;
 	const auto &transferAck = input.transferAck;
 	const int cmdlineX = input.x, cmdlineY = input.y;
+	// isPointValid() of the original: the point counts only when BOTH -x and -y were given.
+	const bool cmdlinePos = input.xValid && input.yValid;
 
 	// winmain.cpp mono-instance handoff: unless the user or the command line
 	// asked for a separate instance (-multiInst, the Always-in-multi-instance
@@ -16419,10 +16438,30 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 				}
 			}
 	}
-	if (cmdlineX >= 0 || cmdlineY >= 0)
+	if (cmdlinePos)
 	{
 		const auto frame = window.frameGeometry();
-		window.move(cmdlineX >= 0 ? cmdlineX : frame.x(), cmdlineY >= 0 ? cmdlineY : frame.y());
+		QPoint target(input.xValid ? cmdlineX : frame.x(), input.yValid ? cmdlineY : frame.y());
+		// Notepad_plus_Window.cpp init of the original, after 2ccef4531: a drop
+		// landing within 10px of the work-area right or bottom edge shifts the
+		// window back by 170 so a part of its title bar always stays reachable —
+		// the monitor is resolved for the drop point itself, which is what makes
+		// a right-side X11 monitor work. Qt screens already span the complete
+		// X11 multi-monitor layout, negative coordinates included.
+		auto *screen = QGuiApplication::screenAt(target);
+		if (!screen)
+			screen = QGuiApplication::primaryScreen(); // MONITOR_DEFAULTTONEAREST role
+		if (screen)
+		{
+			const auto work = screen->availableGeometry();
+			if (target.x() > work.right() - 10)
+				target.setX(target.x() - 170);
+			if (target.y() > work.bottom() - 10)
+				target.setY(target.y() - 170);
+		}
+		// On Wayland the compositor owns top-level placement and silently
+		// ignores client moves: the position simply cannot be honoured there.
+		window.move(target);
 	}
 	if (!demo)
 		window.finishStartup();

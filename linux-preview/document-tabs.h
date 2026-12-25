@@ -79,6 +79,10 @@ public:
 	std::function<void()> activated;
 	std::function<bool(QWidget *)> canTransfer;
 	std::function<void(QWidget *, bool)> transferRequested;
+	// NppNotification.cpp "Drop outside of current Notepad++": releasing the drag
+	// beyond the window frame hands the document to a new instance at the drop
+	// point — page, global position, Ctrl-clone flag.
+	std::function<void(QWidget *, const QPoint &, bool)> dragOutRequested;
 	// Live readers of the MISC Document Switcher pair of the original —
 	// _doTaskList (Enable) and _styleMRU (Enable MRU behaviour). Null means
 	// the factory default of the original: both enabled.
@@ -752,7 +756,18 @@ private:
 	{
 		const auto where = dropTarget(global);
 		if (where == DropTarget::None)
+		{
+			// Upstream isInNppZone: a release inside the window frame is a no-op,
+			// anywhere beyond it the document travels into a new instance.
+			if (dragOutRequested && page && !window()->frameGeometry().contains(global))
+			{
+				QTimer::singleShot(0, this, [this, page, global, clone] {
+					if (page && indexOf(page) >= 0 && dragOutRequested)
+						dragOutRequested(page, global, clone);
+				});
+			}
 			return;
+		}
 		// Let QTabBar finish the native release before reparenting its selected page.
 		QTimer::singleShot(0, this, [this, page, global, clone, where] {
 			if (!page || indexOf(page) < 0 || !transferRequested || (canTransfer && !canTransfer(page)))
