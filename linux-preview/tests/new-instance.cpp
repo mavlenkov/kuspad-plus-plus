@@ -10,9 +10,11 @@
 #include <QTabBar>
 #include <QTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QDir>
 #include <QTextStream>
 #include <QMessageBox>
+#include <QAbstractButton>
 #include <QProcess>
 #include <QTest>
 #include <QRegularExpression>
@@ -218,6 +220,240 @@ void run()
 		QTimer::singleShot(1200, qApp, [] {
 			auto &win = *mainWindow();
 			trigger(win, IDM_VIEW_GOTO_NEW_INSTANCE);
+		});
+		return;
+	}
+
+	// --- Session resurrection regression of stage 137a: the parent process owns
+	// a real writable session (no -nosession anywhere here). The scenarios prove
+	// the transferred document never lands back into session.xml while every
+	// other entry — including absent-file placeholders — survives. ---
+	const QByteArray sessionMode = qgetenv("NPP_TEST_SESSION_MODE");
+	if (!sessionMode.isEmpty())
+	{
+		// The seeded session carries an absent-file entry on purpose: the restore
+		// asks the upstream FileInaccessible question exactly once, inside a modal
+		// nested loop possibly earlier than the scenario itself. "Yes" keeps the
+		// placeholder — the entry whose survival the scenario then proves.
+		auto *answerer = new QTimer(qApp);
+		answerer->setInterval(100);
+		QObject::connect(answerer, &QTimer::timeout, qApp, [] {
+			auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			if (box && box->isVisible() && box->objectName() == QLatin1String("sessionAbsentFilesQuestion")
+				&& box->button(QMessageBox::Yes))
+				box->button(QMessageBox::Yes)->click();
+		});
+		answerer->start();
+		QTimer::singleShot(1400, qApp, [mode = QString::fromUtf8(sessionMode)] {
+			auto *win = mainWindow();
+			if (!win)
+				qFatal("new-instance session: no window");
+			auto *tabs = win->findChild<QTabWidget *>("mainDocumentTabs");
+			const QString victim = QString::fromUtf8(qgetenv("NPP_TEST_VICTIM"));
+			const QString keep = QString::fromUtf8(qgetenv("NPP_TEST_KEEP"));
+			const QString missing = QString::fromUtf8(qgetenv("NPP_TEST_MISSING"));
+			// Documents are identified by their tab captions — the exact file
+			// names of the fixtures are unique within every scenario.
+			auto indexOfPath = [tabs](const QString &path) {
+				const QString name = QFileInfo(path).fileName();
+				for (int i = 0; i < tabs->count(); ++i)
+					if (tabs->tabText(i) == name)
+						return i;
+				return -1;
+			};
+			auto finish = [] {
+				std::printf(failures ? "FAILURES %d\n" : "ALL PASS\n", failures);
+				std::fflush(stdout);
+				::exit(failures ? 1 : 0);
+			};
+			if (mode == QLatin1String("exit"))
+			{
+				// The seeding run: close the window through the genuine close
+				// path so the session writeback produces real entries.
+				if (auto *w = mainWindow())
+					w->close();
+				auto *watchdog = new QTimer(qApp);
+				auto *ticks = new int(0);
+				watchdog->setInterval(500);
+				QObject::connect(watchdog, &QTimer::timeout, qApp, [watchdog, ticks] {
+					if (++*ticks > 30)
+					{
+						std::fprintf(stderr, "FAIL new-instance session: seed exit never finished\n");
+						::exit(1);
+					}
+				});
+				watchdog->start();
+				return;
+			}
+			if (mode == QLatin1String("verify"))
+			{
+				// Relaunch proof: report exactly which file documents the session
+				// restore actually opened — the driver greps this file.
+				QString report;
+				for (int i = 0; i < tabs->count(); ++i)
+					report += tabs->tabText(i) + QLatin1Char('\n');
+				QFile f(QString::fromUtf8(qgetenv("NPP_TEST_SESSION_REPORT")));
+				if (f.open(QIODevice::WriteOnly))
+				{
+					f.write(report.toUtf8());
+					f.close();
+				}
+				finish();
+				return;
+			}
+			if (mode == QLatin1String("move-last-menu") || mode == QLatin1String("move-last-drag"))
+			{
+				// Exactly one file document: its transfer empties the window, so
+				// the process ends by itself — session write at exit is the test.
+				const int victimAt = indexOfPath(victim);
+				check(victimAt >= 0, "move-last: victim document open");
+				if (victimAt < 0)
+					return finish();
+				tabs->setCurrentIndex(victimAt);
+				QCoreApplication::processEvents();
+				if (mode == QLatin1String("move-last-menu"))
+					trigger(*win, IDM_VIEW_GOTO_NEW_INSTANCE);
+				else
+				{
+					auto *page = tabs->widget(victimAt);
+					dragTabOut(*win, page, win->frameGeometry().topRight() + QPoint(260, 140), false);
+				}
+				// The window closes on its own once the receiver confirms; a
+				// watchdog ends the probe red if that never happens.
+				auto *watchdog = new QTimer(qApp);
+				auto *ticks = new int(0);
+				watchdog->setInterval(500);
+				QObject::connect(watchdog, &QTimer::timeout, qApp, [watchdog, ticks] {
+					if (++*ticks > 40)
+					{
+						std::fprintf(stderr, "FAIL new-instance session: move-last window never closed\n");
+						std::fflush(stderr);
+						::exit(1);
+					}
+				});
+				watchdog->start();
+				return;
+			}
+			// The preservation scenarios: victim + keep + absent-placeholder all
+			// restored from the pre-seeded session.
+			const int victimAt = indexOfPath(victim);
+			check(victimAt >= 0, "preserve: victim restored from the seeded session");
+			check(indexOfPath(keep) >= 0, "preserve: keep document restored from the seeded session");
+			check(indexOfPath(missing) >= 0, "preserve: absent-file placeholder restored from the seeded session");
+			if (victimAt < 0)
+				return finish();
+			auto exitSoon = [] {
+				// The real File > Exit command of the menu — the session write
+				// under test happens inside the genuine close path.
+				QTimer::singleShot(400, qApp, [] {
+					if (auto *w = mainWindow())
+						trigger(*w, IDM_FILE_EXIT);
+				});
+				// The process must end by itself through the real exit path;
+				// the watchdog only guards against a hang.
+				auto *watchdog = new QTimer(qApp);
+				auto *ticks = new int(0);
+				watchdog->setInterval(500);
+				QObject::connect(watchdog, &QTimer::timeout, qApp, [watchdog, ticks] {
+					if (++*ticks > 40)
+					{
+						std::fprintf(stderr, "FAIL new-instance session: exit never finished\n");
+						std::fflush(stderr);
+						::exit(1);
+					}
+				});
+				watchdog->start();
+			};
+			tabs->setCurrentIndex(victimAt);
+			QCoreApplication::processEvents();
+			if (mode == QLatin1String("preserve"))
+			{
+				// Non-last move: the victim closes after the handshake while the
+				// window — and the other documents — stay.
+				const int before = tabs->count();
+				trigger(*win, IDM_VIEW_GOTO_NEW_INSTANCE);
+				auto *poller = new QTimer(qApp);
+				auto *ticks = new int(0);
+				poller->setInterval(200);
+				QObject::connect(poller, &QTimer::timeout, qApp, [poller, ticks, tabs, victim, before, exitSoon, indexOfPath]() mutable {
+					if (++*ticks > 60)
+					{
+						poller->stop();
+						check(false, "preserve: victim never closed after the confirmed move");
+						exitSoon();
+						return;
+					}
+					if (indexOfPath(victim) < 0)
+					{
+						poller->stop();
+						check(tabs->count() == before - 1, "preserve: exactly the victim tab closed, others untouched");
+						exitSoon();
+					}
+				});
+				poller->start();
+				return;
+			}
+			if (mode == QLatin1String("clone-keep"))
+			{
+				const int before = tabs->count();
+				dragTabOut(*win, tabs->widget(victimAt), win->frameGeometry().topRight() + QPoint(260, 140), true);
+				auto *poller = new QTimer(qApp);
+				auto *ticks = new int(0);
+				poller->setInterval(200);
+				QObject::connect(poller, &QTimer::timeout, qApp, [poller, ticks, tabs, victim, before, exitSoon]() mutable {
+					// Give the receiver time to start and confirm — then the
+					// victim must STILL be open, clone never closes anything.
+					if (++*ticks > 25)
+					{
+						poller->stop();
+						check(tabs->count() == before, "clone-keep: victim still open after the clone transfer");
+						exitSoon();
+					}
+				});
+				poller->start();
+				return;
+			}
+			if (mode == QLatin1String("dirty-keep"))
+			{
+				auto *page = static_cast<ScintillaEditBase *>(tabs->widget(victimAt));
+				page->sends(SCI_INSERTTEXT, 0, "d");
+				QCoreApplication::processEvents();
+				const int before = tabs->count();
+				dragTabOut(*win, tabs->widget(victimAt), win->frameGeometry().topRight() + QPoint(260, 140), false);
+				for (int i = 0; i < 10; ++i) pump(200);
+				check(tabs->count() == before, "dirty-keep: dirty victim refused, still open");
+				page->send(SCI_UNDO);
+				QCoreApplication::processEvents();
+				exitSoon();
+				return;
+			}
+			if (mode == QLatin1String("late-edit"))
+			{
+				// Start the move, then edit+save the victim while the receiver is
+				// still starting: the captured revision is gone, the transfer is
+				// off, the tab stays — and so does its session entry.
+				const int before = tabs->count();
+				trigger(*win, IDM_VIEW_GOTO_NEW_INSTANCE);
+				auto *page = static_cast<ScintillaEditBase *>(tabs->widget(victimAt));
+				page->sends(SCI_INSERTTEXT, 0, "u");
+				trigger(*win, IDM_FILE_SAVE);
+				QCoreApplication::processEvents();
+				auto *poller = new QTimer(qApp);
+				auto *ticks = new int(0);
+				poller->setInterval(200);
+				QObject::connect(poller, &QTimer::timeout, qApp, [poller, ticks, tabs, before, exitSoon]() mutable {
+					if (++*ticks > 30)
+					{
+						poller->stop();
+						check(tabs->count() == before, "late-edit: victim survives the aborted transfer");
+						exitSoon();
+					}
+				});
+				poller->start();
+				return;
+			}
+			std::fprintf(stderr, "FAIL new-instance session: unknown mode\n");
+			::exit(1);
 		});
 		return;
 	}

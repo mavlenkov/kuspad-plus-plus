@@ -169,6 +169,142 @@ else
     echo "PASS negative control: wrong status and missing answer both make move-last red"
 fi
 
+# --- Stage 137a: session resurrection regression ---
+# Parents WITH the session enabled, each in its own dedicated config home.
+# The transferred document must never land back into session.xml — before the
+# fix the window close wrote the session while the transferred page was still
+# open, and the file resurrected at the next launch.
+victim="$subdir/жертва переноса.txt"
+keep="$subdir/оставшийся файл.txt"
+missing="$subdir/отсутствующий файл.txt"
+printf 'victim bytes\n' > "$victim"
+printf 'keep bytes\n' > "$keep"
+rm -f -- "$missing"  # the absent-file placeholder entry: never on disk
+
+run_session_parent() {
+    # $1 mode, $2 config home, rest — editor arguments; returns the process rc
+    local mode="$1" home="$2"
+    shift 2
+    local rc=0
+    env XDG_CONFIG_HOME="$home" QT_QPA_PLATFORM="${NPP_TEST_QPA:-offscreen}"         LD_LIBRARY_PATH="$case_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD=test.so         NPP_TEST_SESSION_MODE="$mode" NPP_TEST_VICTIM="$victim" NPP_TEST_KEEP="$keep" NPP_TEST_MISSING="$missing"         NPP_TEST_SESSION_REPORT="$case_dir/session-report-$mode.txt"         NPP_TEST_CHILD_REPORT="$case_dir/child-unused-$mode.txt" NPP_TEST_BROWSERLOG="$case_dir/browserlog"         NPP_UI_LANGUAGE=english timeout 60s "$preview/work/kuspad-plus-plus" "$@" \
+        >"$case_dir/out-session-$mode.log" 2>&1 || rc=$?
+    cat "$case_dir/out-session-$mode.log"
+    return "$rc"
+}
+
+session_fail() {
+    echo "FAIL session: $1" >&2
+    failures=$((failures + 1))
+}
+
+# move-last through the menu and through the genuine drag gesture: the window
+# closes itself, the writeback at exit must NOT carry the victim, and the real
+# relaunch must NOT resurrect it.
+for mode in move-last-menu move-last-drag; do
+    home="$case_dir/sessionhome-$mode"
+    mkdir -p "$home"
+    rm -f "$case_dir/session-report-verify.txt"
+    rc=0
+    run_session_parent "$mode" "$home" "$victim" || rc=$?
+    xml="$home/kuspad-plus-plus/session/session.xml"
+    if [ "$rc" -ne 0 ]; then
+        session_fail "$mode: parent exited rc=$rc"
+    elif [ ! -s "$xml" ]; then
+        session_fail "$mode: no session.xml written at exit — the writeback itself is unproven"
+    elif grep -qF "$victim" "$xml"; then
+        session_fail "$mode: session.xml carries the transferred victim — resurrection not fixed"
+    else
+        # The real relaunch into the same profile: the restore must not open it.
+        rc=0
+        run_session_parent verify "$home" || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            session_fail "$mode: relaunch probe exited rc=$rc"
+        elif [ ! -s "$case_dir/session-report-verify.txt" ]; then
+            session_fail "$mode: no relaunch report"
+        elif grep -qF "$(basename -- "$victim")" "$case_dir/session-report-verify.txt"; then
+            session_fail "$mode: victim resurrected at relaunch"
+        else
+            echo "PASS session $mode: victim absent from session.xml and from the real relaunch"
+        fi
+    fi
+done
+
+# Seed once for the preservation scenarios: genuine store entries for victim
+# and keep written by the editor's own close path, then the absent-file entry
+# injected by template-copy — the loader-validated structure stays intact.
+seedhome="$case_dir/sessionhome-seed"
+mkdir -p "$seedhome"
+rc=0
+run_session_parent exit "$seedhome" "$victim" "$keep" || rc=$?
+seedxml="$seedhome/kuspad-plus-plus/session/session.xml"
+if [ "$rc" -ne 0 ] || [ ! -s "$seedxml" ]; then
+    session_fail "seed: exit rc=$rc or no session.xml — preservation scenarios impossible"
+elif [ "$(grep -c '<File ' "$seedxml")" -ne 2 ]; then
+    session_fail "seed: expected exactly 2 store entries, got $(grep -c '<File ' "$seedxml")"
+else
+    echo "PASS session seed: genuine victim+keep entries written by the editor itself"
+fi
+
+inject_missing() {
+    # $1 — target session.xml: template-copy the keep entry as the absent one
+    python3 - "$1" "$missing" <<'INJECT'
+import re, sys, uuid
+xml_path, missing = sys.argv[1], sys.argv[2]
+xml = open(xml_path).read()
+entries = re.findall(r'            <File [^>]*/>', xml)
+assert entries, 'no template entry'
+template = entries[-1]
+entry = template
+entry = re.sub(r'filename="[^"]*"', 'filename="%s"' % missing, entry)
+entry = re.sub(r'linuxId="[^"]*"', 'linuxId="%s"' % uuid.uuid4(), entry)
+entry = re.sub(r'linuxDiskStamp="[^"]*"', 'linuxDiskStamp=""', entry)
+xml = xml.replace('</mainView>', entry + '</mainView>')
+open(xml_path, 'w').write(xml)
+INJECT
+}
+
+for mode in preserve clone-keep dirty-keep late-edit; do
+    home="$case_dir/sessionhome-$mode"
+    mkdir -p "$home/kuspad-plus-plus"
+    cp -r "$seedhome/kuspad-plus-plus/session" "$home/kuspad-plus-plus/session" 2>/dev/null
+    rm -f "$home/kuspad-plus-plus/session/.lock"
+    printf '[Backup]\nKeepSessionAbsentFileEntries=true\n' > "$home/kuspad-plus-plus/kuspad-plus-plus.ini"
+    if ! inject_missing "$home/kuspad-plus-plus/session/session.xml"; then
+        session_fail "$mode: absent-entry injection failed"
+        continue
+    fi
+    rc=0
+    run_session_parent "$mode" "$home" || rc=$?
+    xml="$home/kuspad-plus-plus/session/session.xml"
+    if [ "$rc" -ne 0 ]; then
+        session_fail "$mode: parent exited rc=$rc"
+        continue
+    fi
+    if grep -q "FAILURES\|FAIL new-instance" "$case_dir/out-session-$mode.log"; then
+        session_fail "$mode: probe red, see out-session-$mode.log"
+        continue
+    fi
+    if [ ! -s "$xml" ]; then
+        session_fail "$mode: no session.xml at exit"
+        continue
+    fi
+    ok=yes
+    grep -qF "$keep" "$xml" || { session_fail "$mode: keep entry lost"; ok=no; }
+    grep -qF "$missing" "$xml" || { session_fail "$mode: absent-file placeholder entry lost"; ok=no; }
+    if [ "$mode" = preserve ]; then
+        if grep -qF "$victim" "$xml"; then
+            session_fail "$mode: moved victim still in session.xml"
+            ok=no
+        fi
+    else
+        if ! grep -qF "$victim" "$xml"; then
+            session_fail "$mode: victim wrongly dropped (clone/refusal/late-edit must keep it)"
+            ok=no
+        fi
+    fi
+    [ "$ok" = yes ] && echo "PASS session $mode: session.xml exactly reflects the transfer outcome"
+done
+
 # The -nosession children must never write or alter the user session stores.
 if find "$XDG_CONFIG_HOME" -name "session.xml" -o -name "*.npp-backup*" 2>/dev/null | grep -q .; then
     echo "FAIL session protection: nosession instances wrote session files" >&2

@@ -9118,6 +9118,14 @@ void PreviewWindow::openInNewInstance(DocumentPage *page, bool move, const QPoin
 			return;
 		if (allPages().size() <= 1)
 		{
+			// The exact order of the original (Notepad_plus.cpp:5167-5171):
+			// doClose FIRST, then the empty application closes itself. The
+			// removal has to be real before closeEvent writes the session —
+			// otherwise the writeback enumerates the still-open transferred
+			// document and the file resurrects at the next launch. No
+			// normalizeViews here: its replacement draft would only exist to
+			// die with the window a moment later.
+			removePage(target);
 			close();
 			return;
 		}
@@ -16450,13 +16458,36 @@ extern "C" int open_window(int argc, char **argv, TrackEdit track, EditorGone ed
 		// X11 multi-monitor layout, negative coordinates included.
 		auto *screen = QGuiApplication::screenAt(target);
 		if (!screen)
-			screen = QGuiApplication::primaryScreen(); // MONITOR_DEFAULTTONEAREST role
+		{
+			// MONITOR_DEFAULTTONEAREST is NOT the primary monitor: a drop into
+			// the gap between two monitors belongs to the geometrically nearest
+			// one — distance to each screen's rectangle, zero inside.
+			qint64 best = -1;
+			for (auto *candidate : QGuiApplication::screens())
+			{
+				const auto g = candidate->geometry();
+				const qint64 dx = qMax<qint64>(0, qMax(g.left() - target.x(), target.x() - (g.left() + g.width())));
+				const qint64 dy = qMax<qint64>(0, qMax(g.top() - target.y(), target.y() - (g.top() + g.height())));
+				const qint64 distance = dx * dx + dy * dy;
+				if (best < 0 || distance < best)
+				{
+					best = distance;
+					screen = candidate;
+				}
+			}
+		}
 		if (screen)
 		{
 			const auto work = screen->availableGeometry();
-			if (target.x() > work.right() - 10)
+			// Win32 RECT edges are EXCLUSIVE (right = left + width) while
+			// QRect::right()/bottom() are inclusive (one pixel less) — the
+			// upstream comparison against rcWork.right is reproduced against
+			// x()+width() here, not against the inclusive right().
+			const qint64 rightEdge = static_cast<qint64>(work.x()) + work.width();
+			const qint64 bottomEdge = static_cast<qint64>(work.y()) + work.height();
+			if (target.x() > rightEdge - 10)
 				target.setX(target.x() - 170);
-			if (target.y() > work.bottom() - 10)
+			if (target.y() > bottomEdge - 10)
 				target.setY(target.y() - 170);
 		}
 		// On Wayland the compositor owns top-level placement and silently
