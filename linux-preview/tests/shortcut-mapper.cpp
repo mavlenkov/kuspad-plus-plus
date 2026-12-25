@@ -1282,10 +1282,132 @@ void virtualPasteStage()
 		"virtual read-only: the direct paste refuses a read-only document");
 	page.send(SCI_SETREADONLY, 0);
 
+	// Regression one: a selection of REAL bytes pastes unpadded no matter how
+	// much virtual space its caret carried — the engine's ClearSelection
+	// collapses the range onto its start position and the caret's virtual
+	// space dies with the deleted content.
+	resetDocument(*window, "\xD0\x9F\xD0\xB5\xD1\x80\xD0\xB2\xD1\x8B\xD0\xB9\r\nsecond");
+	page.send(SCI_SETVIRTUALSPACEOPTIONS, SCVS_USERACCESSIBLE | SCVS_RECTANGULARSELECTION);
+	page.send(SCI_SETSELECTION, 12, 2);
+	page.send(SCI_SETSELECTIONNCARETVIRTUALSPACE, 0, 4);
+	pump(10);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	const QByteArray expectedR1 = QByteArray("\xD0\x9F\x41\x42\x43\r\nsecond");
+	check(docBytes() == expectedR1,
+		qPrintable("virtual sel-real: paste replaces unpadded, got " + QString::fromUtf8(docBytes().toHex())));
+	check(page.send(SCI_GETCURRENTPOS) == 5,
+		qPrintable("virtual sel-real: caret at 5, got " + QString::number(page.send(SCI_GETCURRENTPOS))));
+	page.send(SCI_UNDO);
+	pump(10);
+	check(docBytes() == QByteArray("\xD0\x9F\xD0\xB5\xD1\x80\xD0\xB2\xD1\x8B\xD0\xB9\r\nsecond"),
+		"virtual sel-real: undo restores byte-exact");
+
+	// Regression two: an all-virtual selection pastes at its NEARER edge —
+	// anchor 2, caret 4 columns into the void means the two selected virtual
+	// columns are replaced, so exactly two spaces precede the payload.
+	resetDocument(*window, "\xD0\x9F\xD0\xB5\xD1\x80\xD0\xB2\xD1\x8B\xD0\xB9\r\nsecond");
+	page.send(SCI_SETVIRTUALSPACEOPTIONS, SCVS_USERACCESSIBLE | SCVS_RECTANGULARSELECTION);
+	page.send(SCI_GOTOPOS, 12);
+	page.send(SCI_SETSELECTIONNCARETVIRTUALSPACE, 0, 4);
+	page.send(SCI_SETSELECTIONNANCHORVIRTUALSPACE, 0, 2);
+	pump(10);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	const QByteArray expectedR2 = QByteArray("\xD0\x9F\xD0\xB5\xD1\x80\xD0\xB2\xD1\x8B\xD0\xB9  ABC\r\nsecond");
+	check(docBytes() == expectedR2,
+		qPrintable("virtual sel-virtual: two spaces precede the payload, got " + QString::fromUtf8(docBytes().toHex())));
+	check(page.send(SCI_GETCURRENTPOS) == 17,
+		qPrintable("virtual sel-virtual: caret at 17, got " + QString::number(page.send(SCI_GETCURRENTPOS))));
+	page.send(SCI_UNDO);
+	pump(10);
+	check(docBytes() == QByteArray("\xD0\x9F\xD0\xB5\xD1\x80\xD0\xB2\xD1\x8B\xD0\xB9\r\nsecond"),
+		"virtual sel-virtual: undo restores byte-exact");
+
+	// Regression three: a protected range refuses the paste whole — the style
+	// is protected when either not changeable OR not visible, matching
+	// RangeContainsProtected of Editor.cxx.
+	resetDocument(*window, "plain text\n");
+	page.send(SCI_STYLESETCHANGEABLE, 0, 0);
+	pump(10);
+	page.send(SCI_SETSEL, 0, 10);
+	pump(10);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	check(docBytes() == QByteArray("plain text\n") && !page.send(SCI_GETMODIFY),
+		qPrintable("virtual protected: unchangeable style refuses the paste, got " + QString::fromUtf8(docBytes())));
+	page.send(SCI_STYLESETCHANGEABLE, 0, 1);
+	page.send(SCI_SETSEL, 0, 10);
+	pump(10);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	check(docBytes() == QByteArray("ABC\n"),
+		qPrintable("virtual protected positive: changeable again pastes, got " + QString::fromUtf8(docBytes())));
+	// Invisible styles protect exactly alike.
+	page.send(SCI_UNDO);
+	pump(10);
+	page.send(SCI_STYLESETVISIBLE, 0, 0);
+	page.send(SCI_SETSEL, 0, 10);
+	pump(10);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	check(docBytes() == QByteArray("plain text\n") && !page.send(SCI_GETMODIFY),
+		"virtual protected-invisible: invisible style refuses the paste");
+	page.send(SCI_STYLESETVISIBLE, 0, 1);
+	pump(10);
+
+	// Reentrancy: a clipboard owner whose retrieval moves the focus away —
+	// the shape of the X11 round trip delivering events mid-read. The paste
+	// must abort whole: nothing in the editor, nothing anywhere.
+	resetDocument(*window, "reentrant\n");
+	page.setFocus();
+	pump(10);
+	page.send(SCI_SETSEL, 0, 0);
+	class FocusStealingMime final : public QMimeData
+	{
+	public:
+		QWidget *thief = nullptr;
+		bool hasFormat(const QString &mimeType) const override
+		{
+			return mimeType == QStringLiteral("text/plain");
+		}
+		QStringList formats() const override
+		{
+			return {QStringLiteral("text/plain")};
+		}
+	protected:
+		QVariant retrieveData(const QString &mimeType, QMetaType type) const override
+		{
+			Q_UNUSED(type);
+			if (mimeType != QStringLiteral("text/plain"))
+				return {};
+			if (thief)
+				thief->setFocus();
+			return QStringLiteral("STOLEN");
+		}
+	};
+	auto *thiefField = new QLineEdit(window);
+	thiefField->setText(QStringLiteral("thief"));
+	thiefField->show();
+	auto *stealingMime = new FocusStealingMime;
+	stealingMime->thief = thiefField;
+	QApplication::clipboard()->setMimeData(stealingMime);
+	pump(10);
+	page.setFocus();
+	pump(10);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	check(docBytes() == QByteArray("reentrant\n"),
+		qPrintable("reentrancy: focus stolen mid-read aborts the editor paste, got " + QString::fromUtf8(docBytes())));
+	check(thiefField->text() == QStringLiteral("thief"),
+		qPrintable("reentrancy: the new focus target receives nothing either, got '" + thiefField->text() + "'"));
+	thiefField->deleteLater();
+	pump(10);
+
 	resetDocument(*window, "target\n");
 	page.send(SCI_SETVIRTUALSPACEOPTIONS, 0);
 	pump(10);
-	std::printf("PASS %s virtual paste: engine RealizeVirtualSpace parity — owner reproduction, multi-caret, tab-aware indent, undo/redo, read-only\n",
+	std::printf("PASS %s virtual paste: engine RealizeVirtualSpace parity — owner reproduction, multi-caret, tab-aware indent, undo/redo, read-only, real-selection unpadded, virtual edge, protected, reentrancy\n",
 		russian() ? "Russian" : "English");
 	std::fflush(stdout);
 	qApp->quit();
