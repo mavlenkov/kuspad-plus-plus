@@ -151,6 +151,26 @@ def await_state(poll, needle=None, timeout=14):
     return last, False
 
 
+def await_geometry(env, expected, timeout=8):
+    """Bounded wait until the real window geometry becomes exactly the
+    expected one. KWin restores the geometry ASYNCHRONOUSLY after the state
+    atoms already read normal — a snapshot taken right after the xprop
+    transition can catch the window mid-restore (measured: fullscreen exit
+    reported cleared while the window still sat at a transient position,
+    reaching the remembered one later), and comparing against that snapshot
+    fails strict equality without any product fault. The last seen geometry
+    is returned either way, so a genuine misplacement still fails the exact
+    comparison instead of being hidden."""
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        last = window_geometry(env)
+        if last is not None and expected is not None and last == expected:
+            return last, True
+        time.sleep(0.25)
+    return last, False
+
+
 def xtst_press(display, *keysyms):
     """Real physical key input through XTestFakeKeyEvent of libXtst — exactly
     what the keyboard produces, keycodes resolved for the first keysym group
@@ -451,6 +471,8 @@ def scenario_x11(root, env, probe, pinbin):
         # XTEST keys go to the focused window only: activate ours explicitly
         # first — focus-follows-mouse would otherwise leave the keys nowhere.
         activate_editor(env, "vm-physical")
+        geometry_original = window_geometry(env)
+        check("x11 physical: original geometry measured before the modes", geometry_original is not None)
         xtst_press(disp, "F11")
         state, matched = await_state(lambda: xprop_state(env), "_NET_WM_STATE_FULLSCREEN")
         check("x11 physical F11: fullscreen entered through real key input", matched,
@@ -465,7 +487,12 @@ def scenario_x11(root, env, probe, pinbin):
                 break
             time.sleep(0.4)
         check("x11 physical F11 again: fullscreen exited with the menu hidden", cleared)
-        geometry_before = window_geometry(env)
+        # The state atom clears BEFORE KWin finishes restoring the remembered
+        # geometry — the baseline must be the settled original, not whatever
+        # transient position the window is passing through right now.
+        geometry_before, settled = await_geometry(env, geometry_original)
+        check("x11 physical F11 again: geometry back at the original after fullscreen",
+              settled, f"original={geometry_original} last={geometry_before}")
         xtst_press(disp, "F12")
         state, matched = await_state(lambda: xprop_state(env), "_NET_WM_STATE_ABOVE")
         check("x11 physical F12: post-it entered through real key input", matched)
@@ -473,10 +500,27 @@ def scenario_x11(root, env, probe, pinbin):
         check("x11 physical F12: decoration positively removed",
               decoration == 0, f"motif decorations {decoration}")
         xtst_press(disp, "F12")
-        time.sleep(3)
-        state = xprop_state(env) or ""
-        decoration_after = frame_decoration(env)
-        geometry_after = window_geometry(env)
+        # Bounded wait for the real stable end-state of the exit: pin cleared,
+        # frame back AND geometry at the pre-postit one simultaneously — KWin
+        # applies the three asynchronously, and the geometry alone can be
+        # trivially unchanged throughout post-it, so waiting on it by itself
+        # would measure before the exit was even processed. The strict
+        # comparisons below are evaluated at that settled point — and on
+        # timeout they evaluate the last live evidence exactly as before,
+        # so nothing is weakened.
+        deadline = time.monotonic() + 8
+        state = ""
+        decoration_after = None
+        geometry_after = None
+        while time.monotonic() < deadline:
+            state = xprop_state(env) or ""
+            decoration_after = frame_decoration(env)
+            geometry_after = window_geometry(env)
+            if ("_NET_WM_STATE" in state and "_NET_WM_STATE_ABOVE" not in state
+                    and decoration_after not in (None, 0)
+                    and geometry_after is not None and geometry_after == geometry_before):
+                break
+            time.sleep(0.3)
         pin_cleared = "_NET_WM_STATE_ABOVE" not in state
         frame_back = decoration_after is not None and decoration_after != 0
         geo_back = geometry_before is not None and geometry_before == geometry_after
