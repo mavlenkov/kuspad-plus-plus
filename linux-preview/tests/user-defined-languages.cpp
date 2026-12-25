@@ -51,6 +51,28 @@ void need(bool value, const char *message) { if (!value) qFatal("UDL: %s", messa
 template <typename T> T *need2(T *ptr, const char *message) { need(ptr != nullptr, message); return ptr; }
 void settle(int ms = 120) { QTest::qWait(ms); QApplication::processEvents(); }
 
+// Real paste keys can only reach a widget genuinely holding the focus of an
+// active window — a keystroke landing in an unfocused widget is a synthetic
+// artifact no user input can produce. The offscreen platform never restores
+// the activation a real window manager returns when a modal message box
+// closes, so the activation is re-established explicitly and the resulting
+// focus is VERIFIED rather than assumed: simulating keys at a widget the
+// focus system refused tests nothing.
+void focusReally(QWidget *target, const char *context)
+{
+	need(target, context);
+	if (auto *window = target->window())
+	{
+		window->raise();
+		window->activateWindow();
+	}
+	target->setFocus();
+	settle();
+	if (QApplication::focusWidget() != target)
+		qFatal("UDL: focus could not be established for %s (focus=%p)", context,
+			static_cast<void *>(QApplication::focusWidget()));
+}
+
 QByteArray bytes(ScintillaEditBase &editor)
 {
 	const auto length = editor.send(SCI_GETLENGTH);
@@ -2079,7 +2101,7 @@ void multilineStage()
 	// Ctrl+V paste of mixed unicode with empty lines and double spaces.
 	const QString pasted = QStringLiteral("первое\n\nвторое  \U0001F600хвост");
 	QApplication::clipboard()->setText(pasted);
-	keywords->setFocus();
+	focusReally(keywords, "paste focus of keywords");
 	auto cursor = keywords->textCursor();
 	cursor.movePosition(QTextCursor::End);
 	keywords->setTextCursor(cursor);
@@ -2423,7 +2445,7 @@ void mergeStage()
 		settle();
 		auto *ok1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
 		need(ok1, "orbit keywords1 missing");
-		ok1->setFocus();
+		focusReally(ok1, "paste focus of ok1");
 		settle();
 		QApplication::clipboard()->setText(big);
 		QTest::keyClick(ok1, Qt::Key_A, Qt::ControlModifier);
@@ -2464,7 +2486,7 @@ void mergeStage()
 		tabsPanel->setCurrentIndex(1);
 		settle();
 		auto *ok2 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_KEYWORDS2));
-		ok2->setFocus();
+		focusReally(ok2, "paste focus of ok2");
 		settle();
 		// replace-all with a tiny multiline paste
 		QApplication::clipboard()->setText(QStringLiteral("x\ny"));
@@ -2514,7 +2536,7 @@ void mergeStage()
 		tabsPanel->setCurrentIndex(1);
 		settle();
 		auto *ck1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
-		ck1->setFocus();
+		focusReally(ck1, "paste focus of ck1");
 		settle();
 		QApplication::clipboard()->setText(QStringLiteral("new1\nnew2\n\nnew3"));
 		QTest::keyClick(ck1, Qt::Key_A, Qt::ControlModifier);
@@ -2534,7 +2556,7 @@ void mergeStage()
 		tabsPanel->setCurrentIndex(1);
 		settle();
 		ck1 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeywords1"));
-		ck1->setFocus();
+		focusReally(ck1, "paste focus of ck1");
 		settle();
 		QApplication::clipboard()->setText(QStringLiteral("new1\nnew2\n\nnew3"));
 		QTest::keyClick(ck1, Qt::Key_A, Qt::ControlModifier);
@@ -2630,7 +2652,7 @@ void directStage()
 		tabsPanel->setCurrentIndex(3);
 		settle();
 		ops = dialog->findChild<QPlainTextEdit *>(opsObject);
-		ops->setFocus();
+		focusReally(ops, "paste focus of ops");
 		settle();
 		QApplication::clipboard()->setText(big);
 		QTest::keyClick(ops, Qt::Key_A, Qt::ControlModifier);
@@ -2669,7 +2691,7 @@ void directStage()
 		settle();
 		auto *fold = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlKeyword%1").arg(SCE_USER_KWLIST_FOLDERS_IN_CODE1_OPEN));
 		need(fold, "folder direct box missing");
-		fold->setFocus();
+		focusReally(fold, "paste focus of fold");
 		auto cursor = fold->textCursor();
 		cursor.movePosition(QTextCursor::End);
 		fold->setTextCursor(cursor);
@@ -2894,7 +2916,7 @@ void indexedStage()
 		settle();
 		auto *dopen = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter1Open"));
 		need(dopen, "delimiter open part missing");
-		dopen->setFocus();
+		focusReally(dopen, "paste focus of dopen");
 		settle();
 		QApplication::clipboard()->setText(big);
 		QTest::keyClick(dopen, Qt::Key_A, Qt::ControlModifier);
@@ -3320,11 +3342,20 @@ void indexedStage()
 			"scratch delimiter parts not empty at start — test polluted");
 		// Paste the whole ambiguous display at once: exactly one validation
 		// step, so the accepted scratch memory stays empty byte-exact.
-		part23->setFocus();
+		auto *scratchEditor = qobject_cast<ScintillaEditBase *>(
+			mainWindow()->findChild<QTabWidget *>(QStringLiteral("mainDocumentTabs"))->currentWidget());
+		need(scratchEditor, "scratch round editor missing");
+		const QByteArray docBeforePaste = bytes(*scratchEditor);
+		focusReally(part23, "scratch delimiter field");
 		QApplication::clipboard()->setText(QStringLiteral("((a 01b))"));
 		QTest::keyClick(part23, Qt::Key_V, Qt::ControlModifier);
 		settle();
 		need(keywordInternalProbe(part23) == QStringLiteral("((a 01b))"), "scratch draft missing from the widget");
+		// The paste belongs to the field alone: the document bytes and its
+		// modified state survive untouched, exactly the focus-routed delivery
+		// a real keystroke produces.
+		need(bytes(*scratchEditor) == docBeforePaste && !scratchEditor->send(SCI_GETMODIFY),
+			"paste inside the UDL field reached the document");
 		const int target = combo->findText(QStringLiteral("SpliceCase"));
 		need(target > 0, "spliceCase row missing");
 		bool switchRefused = false;
@@ -3375,7 +3406,7 @@ void indexedStage()
 		tabsPanel->setCurrentIndex(3);
 		settle();
 		auto *part23 = dialog->findChild<QPlainTextEdit *>(QStringLiteral("udlDelimiter8Close"));
-		part23->setFocus();
+		focusReally(part23, "paste focus of part23");
 		QApplication::clipboard()->setText(QStringLiteral("((a 01b))"));
 		QTest::keyClick(part23, Qt::Key_V, Qt::ControlModifier);
 		settle();
