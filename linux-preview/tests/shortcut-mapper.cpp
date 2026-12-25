@@ -951,6 +951,233 @@ void emptyPasteStage()
 	qApp->quit();
 }
 
+
+// A clipboard source whose text can be retrieved only a limited number of
+// times — the shape of one-shot password-manager clipboards and of an owner
+// that disappears mid-paste. Every retrieveData is counted.
+class LimitedMime final : public QMimeData
+{
+public:
+	QString payload;
+	mutable int readsLeft = 0;
+	mutable int reads = 0;
+
+	bool hasFormat(const QString &mimeType) const override
+	{
+		return mimeType == QStringLiteral("text/plain");
+	}
+	QStringList formats() const override
+	{
+		return {QStringLiteral("text/plain")};
+	}
+
+protected:
+	QVariant retrieveData(const QString &mimeType, QMetaType type) const override
+	{
+		Q_UNUSED(type);
+		if (mimeType != QStringLiteral("text/plain"))
+			return {};
+		++reads;
+		if (readsLeft-- > 0)
+			return payload;
+		return QString();
+	}
+};
+
+// Regression stage of the single-snapshot paste: a read-limited source must
+// paste its text exactly once and in full — the text that was read is the
+// text that lands — and the exhausted source afterwards is the harmless
+// no-op, never a selection deletion.
+void oneshotPasteStage()
+{
+	auto *window = mainWindow();
+	check(window, "main window exists for oneshot paste");
+	auto &page = editor(*window);
+	resetDocument(*window, "xx second yy\n");
+	const auto docBytes = [&page]() {
+		const auto len = page.send(SCI_GETLENGTH);
+		return QByteArray(reinterpret_cast<const char *>(page.send(SCI_GETRANGEPOINTER, 0, len)), int(len));
+	};
+	const QByteArray original = docBytes();
+	auto *clipboard = QApplication::clipboard();
+
+	// Limit 1 — the harshest one-shot source: exactly one retrieval exists
+	// for the whole paste action, and it must still land in full.
+	auto *mime = new LimitedMime;
+	mime->payload = QStringLiteral("TestPaste");
+	mime->readsLeft = 1;
+	clipboard->setMimeData(mime);
+	pump(10);
+	page.setFocus();
+	pump(10);
+	page.send(SCI_SETSEL, 0, 2);
+	pump(10);
+	commandAction(*window, IDM_EDIT_PASTE)->trigger();
+	pump(30);
+	check(docBytes() == "TestPaste second yy\n",
+		qPrintable("oneshot limit-1: the single read pastes in full, got " + QString::fromUtf8(docBytes())));
+	check(page.send(SCI_GETCURRENTPOS) == 9, qPrintable("oneshot limit-1: caret after the insertion, got " + QString::number(page.send(SCI_GETCURRENTPOS))));
+	check(page.send(SCI_GETMODIFY), "oneshot limit-1: document modified by the real paste");
+	const int readsAfterPaste = static_cast<const LimitedMime *>(clipboard->mimeData())->reads;
+	check(readsAfterPaste <= 2, qPrintable("oneshot limit-1: at most one-two retrievals for the whole action, got " + QString::number(readsAfterPaste)));
+
+	// The exhausted source: the same paste again must be the perfect no-op —
+	// bytes, selection, no extra undo step.
+	page.send(SCI_UNDO);
+	pump(10);
+	check(docBytes() == original, "oneshot: undo of the real paste is byte-exact");
+	page.send(SCI_EMPTYUNDOBUFFER);
+	page.send(SCI_SETSAVEPOINT);
+	page.send(SCI_SETSEL, 0, 2);
+	pump(10);
+	const QByteArray beforeSecond = docBytes();
+	commandAction(*window, IDM_EDIT_PASTE)->trigger();
+	pump(30);
+	check(docBytes() == beforeSecond, "oneshot exhausted: bytes untouched");
+	check(page.send(SCI_GETANCHOR) == 0 && page.send(SCI_GETCURRENTPOS) == 2, "oneshot exhausted: selection preserved");
+	check(!page.send(SCI_GETMODIFY) && !page.send(SCI_CANUNDO), "oneshot exhausted: clean, no phantom undo");
+
+	// The physical Ctrl+V keypress path with a fresh two-read source.
+	auto *mime2 = new LimitedMime;
+	mime2->payload = QStringLiteral("KeyPaste");
+	mime2->readsLeft = 2;
+	clipboard->setMimeData(mime2);
+	pump(10);
+	page.send(SCI_SETSEL, 0, 2);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	check(docBytes() == "KeyPaste second yy\n",
+		qPrintable("oneshot key path: physical Ctrl+V pastes the snapshot, got " + QString::fromUtf8(docBytes())));
+	page.send(SCI_UNDO);
+	pump(10);
+	page.send(SCI_EMPTYUNDOBUFFER);
+	page.send(SCI_SETSAVEPOINT);
+
+	// The multi-selection stream paste: full text at EVERY caret of the
+	// read-limited source, single undo.
+	auto *mime3 = new LimitedMime;
+	mime3->payload = QStringLiteral("MM");
+	mime3->readsLeft = 2;
+	clipboard->setMimeData(mime3);
+	pump(10);
+	page.setFocus();
+	pump(10);
+	page.send(SCI_SETMULTIPLESELECTION, 1);
+	page.send(SCI_SETSELECTIONMODE, 0);
+	page.send(SCI_SETSEL, 0, 0);
+	page.send(SCI_ADDSELECTION, 2, 2);
+	pump(10);
+	commandAction(*window, IDM_EDIT_PASTE)->trigger();
+	pump(30);
+	check(docBytes() == "MMxxMM second yy\n",
+		qPrintable("oneshot multi: full text at every caret, got " + QString::fromUtf8(docBytes())));
+	check(page.send(SCI_GETSELECTIONS) == 2, "oneshot multi: both carets survive");
+	page.send(SCI_UNDO);
+	pump(10);
+	check(docBytes() == original, "oneshot multi: single undo restores byte-exact");
+	page.send(SCI_SETMULTIPLESELECTION, 0);
+	page.send(SCI_EMPTYUNDOBUFFER);
+	page.send(SCI_SETSAVEPOINT);
+
+	// The incremental field: one-shot paste lands in the field exactly once,
+	// the exhausted retry does not eat the field selection.
+	openIncrementalBar(*window);
+	auto *field = incrementalField(*window);
+	field->setText(QStringLiteral("second"));
+	pump(30);
+	field->setSelection(1, 3);
+	field->setFocus();
+	pump(10);
+	auto *mime4 = new LimitedMime;
+	mime4->payload = QStringLiteral("FF");
+	mime4->readsLeft = 1;
+	clipboard->setMimeData(mime4);
+	pump(10);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	check(field->text() == QStringLiteral("sFFnd"), qPrintable("oneshot field: paste lands once, got " + field->text()));
+	field->setSelection(1, 2);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	check(field->text() == QStringLiteral("sFFnd"), "oneshot field exhausted: field text untouched");
+	check(field->selectionStart() == 1, "oneshot field exhausted: selection preserved");
+
+	// A foreign document replacement while the clipboard waits must not
+	// corrupt the waiting text: the snapshot already holds the bytes.
+	resetDocument(*window, "zz yy\n");
+	check(docBytes() == "zz yy\n", "oneshot: document replaced cleanly for the next profile");
+	page.send(SCI_EMPTYUNDOBUFFER);
+	page.send(SCI_SETSAVEPOINT);
+	clipboard->clear();
+	pump(10);
+
+	std::printf("PASS %s oneshot paste: read-limited source pastes once in full in editor, keys, multi-caret and field; exhausted source is a no-op; single undo\n",
+		russian() ? "Russian" : "English");
+	std::fflush(stdout);
+	qApp->quit();
+}
+
+
+// Regression stage of the reassigned-stroke pass-through: Undo seeded onto
+// Shift+Insert must fire even with a textless clipboard — the empty-paste
+// guard swallows only what would actually paste, never another command.
+void reboundPasteStage()
+{
+	auto *window = mainWindow();
+	check(window, "main window exists for rebound paste");
+	// The seeded XML gives Shift+Insert to Undo alone — Paste keeps only its
+	// Ctrl+V row — so the reassigned command is the single unambiguous owner
+	// of the stroke. The empty clipboard must never eat it.
+	expectActionStroke(*window, IDM_EDIT_UNDO, QKeySequence(int(Qt::ShiftModifier) + Qt::Key_Insert),
+		QStringLiteral("rebound Undo"));
+	auto &page = editor(*window);
+	resetDocument(*window, "base\n");
+	const auto docBytes = [&page]() {
+		const auto len = page.send(SCI_GETLENGTH);
+		return QByteArray(reinterpret_cast<const char *>(page.send(SCI_GETRANGEPOINTER, 0, len)), int(len));
+	};
+	page.setFocus();
+	pump(10);
+	page.send(SCI_SETSEL, 4, 4);
+	QApplication::clipboard()->setText(QStringLiteral("seeded"));
+	pump(10);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	check(docBytes() == "baseseeded\n", qPrintable("rebound: control paste landed, got " + QString::fromUtf8(docBytes())));
+	// Populated clipboard first: the reassigned stroke is Undo business as
+	// usual — never a paste, no matter what the clipboard carries.
+	pressWindowKey(*window, Qt::Key_Insert, Qt::KeyboardModifiers(Qt::ShiftModifier));
+	pump(30);
+	check(docBytes() == "base\n",
+		qPrintable("rebound: populated clipboard — reassigned Shift+Insert undoes, got " + QString::fromUtf8(docBytes())));
+	page.send(SCI_REDO);
+	pump(10);
+	check(docBytes() == "baseseeded\n", "rebound: redo re-arms the undoable state");
+	// The core requirement: a textless clipboard must not eat the reassigned
+	// stroke — Undo fires exactly the same.
+	QApplication::clipboard()->clear();
+	pump(10);
+	pressWindowKey(*window, Qt::Key_Insert, Qt::KeyboardModifiers(Qt::ShiftModifier));
+	pump(30);
+	check(docBytes() == "base\n",
+		qPrintable("rebound: the reassigned Shift+Insert Undo fires past the empty clipboard, got " + QString::fromUtf8(docBytes())));
+	// And the paste keys stay paste when nothing rebinds them: the empty
+	// clipboard still deletes nothing.
+	page.send(SCI_EMPTYUNDOBUFFER);
+	page.send(SCI_SETSAVEPOINT);
+	page.send(SCI_SETSEL, 0, 2);
+	pump(10);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	check(docBytes() == "base\n" && page.send(SCI_GETANCHOR) == 0 && page.send(SCI_GETCURRENTPOS) == 2,
+		"rebound: the plain paste key on the empty clipboard is still a strict no-op");
+	check(!page.send(SCI_GETMODIFY) && !page.send(SCI_CANUNDO), "rebound: clean, no phantom undo anywhere");
+	std::printf("PASS %s rebound paste: reassigned Shift+Insert fires Undo populated or empty; unbound paste keys stay safe no-ops\n",
+		russian() ? "Russian" : "English");
+	std::fflush(stdout);
+	qApp->quit();
+}
+
 void focusPasteStage() { pasteStage(true); }
 void pasteMenuStage() { pasteStage(false); }
 
@@ -1585,6 +1812,10 @@ void schedule()
 			pasteMenuStage();
 		else if (mode == QStringLiteral("empty-paste"))
 			emptyPasteStage();
+		else if (mode == QStringLiteral("oneshot-paste"))
+			oneshotPasteStage();
+		else if (mode == QStringLiteral("rebound-paste"))
+			reboundPasteStage();
 		else if (mode == QStringLiteral("focus-incfind"))
 			focusIncFindConflictStage();
 		else if (mode == QStringLiteral("focus-incfind-default"))
