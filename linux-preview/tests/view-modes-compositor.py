@@ -151,24 +151,35 @@ def await_state(poll, needle=None, timeout=14):
     return last, False
 
 
-def await_geometry(env, expected, timeout=8):
+def await_geometry(env, expected, timeout=8, not_before=0.0):
     """Bounded wait until the real window geometry becomes exactly the
     expected one. KWin restores the geometry ASYNCHRONOUSLY after the state
     atoms already read normal — a snapshot taken right after the xprop
-    transition can catch the window mid-restore (measured: fullscreen exit
-    reported cleared while the window still sat at a transient position,
-    reaching the remembered one later), and comparing against that snapshot
-    fails strict equality without any product fault. The last seen geometry
-    is returned either way, so a genuine misplacement still fails the exact
-    comparison instead of being hidden."""
+    transition can catch the window mid-restore, and comparing against that
+    snapshot fails strict equality without any product fault. Equality is
+    additionally never accepted before the not_before clock time: the
+    product's own restore passes keep rewriting the position until one of
+    them confirms the target, so only a measurement after the LAST pass can
+    prove the final geometry. The last seen geometry is returned either way,
+    so a genuine misplacement still fails the exact comparison instead of
+    being hidden."""
     deadline = time.monotonic() + timeout
     last = None
     while time.monotonic() < deadline:
         last = window_geometry(env)
-        if last is not None and expected is not None and last == expected:
+        if last is not None and expected is not None and last == expected and time.monotonic() >= not_before:
             return last, True
         time.sleep(0.25)
     return last, False
+
+
+# The restore passes of the product fire at 80/400/1000/1800 ms after a mode
+# exit (window.cpp restoreWindowSnapshot) and each one may still move the
+# window until a pass confirms the target on the compositor — any geometry
+# measured earlier can be rewritten afterwards. 2.2 s covers the last pass
+# and the compositor applying it, staying well under the fixed 3 s sleeps
+# this scenario used before.
+LATE_PASSES_END = 2.2
 
 
 def xtst_press(display, *keysyms):
@@ -477,6 +488,7 @@ def scenario_x11(root, env, probe, pinbin):
         state, matched = await_state(lambda: xprop_state(env), "_NET_WM_STATE_FULLSCREEN")
         check("x11 physical F11: fullscreen entered through real key input", matched,
               (state or "no xprop").strip()[:110])
+        f11_exit_press = time.monotonic()
         xtst_press(disp, "F11")
         deadline = time.monotonic() + 8
         cleared = False
@@ -487,10 +499,13 @@ def scenario_x11(root, env, probe, pinbin):
                 break
             time.sleep(0.4)
         check("x11 physical F11 again: fullscreen exited with the menu hidden", cleared)
-        # The state atom clears BEFORE KWin finishes restoring the remembered
-        # geometry — the baseline must be the settled original, not whatever
-        # transient position the window is passing through right now.
-        geometry_before, settled = await_geometry(env, geometry_original)
+        # Two asynchronous restorations overlap here: KWin clears the state
+        # atom before finishing its own geometry restore, AND the product's
+        # deferred passes may keep moving the window until the 1800 ms pass
+        # confirms the target. The baseline counts only when it equals the
+        # original AFTER the last pass — never an earlier transient.
+        geometry_before, settled = await_geometry(env, geometry_original,
+                                                  not_before=f11_exit_press + LATE_PASSES_END)
         check("x11 physical F11 again: geometry back at the original after fullscreen",
               settled, f"original={geometry_original} last={geometry_before}")
         xtst_press(disp, "F12")
@@ -499,29 +514,32 @@ def scenario_x11(root, env, probe, pinbin):
         decoration = frame_decoration(env)
         check("x11 physical F12: decoration positively removed",
               decoration == 0, f"motif decorations {decoration}")
+        f12_exit_press = time.monotonic()
         xtst_press(disp, "F12")
-        # Bounded wait for the real stable end-state of the exit: pin cleared,
-        # frame back AND geometry at the pre-postit one simultaneously — KWin
-        # applies the three asynchronously, and the geometry alone can be
-        # trivially unchanged throughout post-it, so waiting on it by itself
-        # would measure before the exit was even processed. The strict
-        # comparisons below are evaluated at that settled point — and on
-        # timeout they evaluate the last live evidence exactly as before,
-        # so nothing is weakened.
+        # Bounded wait for the real stable end-state of the exit: valid state
+        # with the pin cleared, frame back AND geometry at the pre-postit one
+        # simultaneously — and never before the product's last deferred
+        # restore pass (1800 ms) had its chance to move the window, because a
+        # first-match snapshot taken earlier can still be rewritten by the
+        # 1000/1800 ms passes afterwards. The strict comparisons below are
+        # evaluated at that settled point — and on timeout they evaluate the
+        # last live evidence exactly as before, so nothing is weakened.
         deadline = time.monotonic() + 8
         state = ""
         decoration_after = None
         geometry_after = None
+        passes_over = f12_exit_press + LATE_PASSES_END
         while time.monotonic() < deadline:
             state = xprop_state(env) or ""
             decoration_after = frame_decoration(env)
             geometry_after = window_geometry(env)
             if ("_NET_WM_STATE" in state and "_NET_WM_STATE_ABOVE" not in state
                     and decoration_after not in (None, 0)
-                    and geometry_after is not None and geometry_after == geometry_before):
+                    and geometry_after is not None and geometry_after == geometry_before
+                    and time.monotonic() >= passes_over):
                 break
             time.sleep(0.3)
-        pin_cleared = "_NET_WM_STATE_ABOVE" not in state
+        pin_cleared = "_NET_WM_STATE" in state and "_NET_WM_STATE_ABOVE" not in state
         frame_back = decoration_after is not None and decoration_after != 0
         geo_back = geometry_before is not None and geometry_before == geometry_after
         check("x11 physical F12 again: post-it left, pin cleared, frame and geometry restored",
