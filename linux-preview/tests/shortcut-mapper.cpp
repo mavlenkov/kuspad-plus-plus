@@ -1178,6 +1178,119 @@ void reboundPasteStage()
 	qApp->quit();
 }
 
+// Engine parity of the virtual space paste: Ctrl+V with the caret parked in
+// the virtual void must realize the padding — spaces beyond the text, or the
+// tab-aware indentation growth when the caret sits exactly on the line indent
+// position — exactly as RealizeVirtualSpace of Editor.cxx does for the
+// engine's own paste. The regression of the snapshot implementation pasted
+// the text unpadded, landing it straight against the line end.
+void virtualPasteStage()
+{
+	auto *window = mainWindow();
+	check(window, "main window exists for virtual paste");
+	auto &page = editor(*window);
+	const auto docBytes = [&page]() {
+		const auto len = page.send(SCI_GETLENGTH);
+		return QByteArray(reinterpret_cast<const char *>(page.send(SCI_GETRANGEPOINTER, 0, len)), int(len));
+	};
+	page.setFocus();
+	pump(10);
+
+	// The exact reproduction: Cyrillic line end, 4 columns of virtual space,
+	// a plain stream paste of ABC — the padding lands before the payload.
+	resetDocument(*window, "\xD0\x9F\xD0\xB5\xD1\x80\xD0\xB2\xD1\x8B\xD0\xB9\r\nsecond");
+	page.send(SCI_SETVIRTUALSPACEOPTIONS, SCVS_USERACCESSIBLE | SCVS_RECTANGULARSELECTION);
+	page.send(SCI_GOTOPOS, 12);
+	page.send(SCI_SETSELECTIONNCARETVIRTUALSPACE, 0, 4);
+	page.send(SCI_SETSELECTIONNANCHORVIRTUALSPACE, 0, 4);
+	pump(10);
+	QApplication::clipboard()->setText(QStringLiteral("ABC"));
+	pump(10);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	const QByteArray expectedA = QByteArray("\xD0\x9F\xD0\xB5\xD1\x80\xD0\xB2\xD1\x8B\xD0\xB9    ABC\r\nsecond");
+	check(docBytes() == expectedA,
+		qPrintable("virtual: owner reproduction pads before pasting, got " + QString::fromUtf8(docBytes().toHex())));
+	check(page.send(SCI_GETCURRENTPOS) == 19,
+		qPrintable("virtual: caret past the payload at 19, got " + QString::number(page.send(SCI_GETCURRENTPOS))));
+	check(page.send(SCI_GETSELECTIONNCARETVIRTUALSPACE, 0) == 0, "virtual: the caret carries no virtual space afterwards");
+	// One undo step undoes padding and payload alike — the engine groups them.
+	page.send(SCI_UNDO);
+	pump(10);
+	check(docBytes() == QByteArray("\xD0\x9F\xD0\xB5\xD1\x80\xD0\xB2\xD1\x8B\xD0\xB9\r\nsecond"),
+		"virtual: a single undo restores the original byte-exact");
+	page.send(SCI_REDO);
+	pump(10);
+	check(docBytes() == expectedA, "virtual: redo re-applies the padded paste byte-exact");
+
+	// Two carets in the virtual void of two lines: each line realizes its own
+	// padding and the final carets track both insertions.
+	resetDocument(*window, "ab\ncd\n");
+	page.send(SCI_SETVIRTUALSPACEOPTIONS, SCVS_USERACCESSIBLE | SCVS_RECTANGULARSELECTION);
+	page.send(SCI_SETSELECTION, 2, 2);
+	page.send(SCI_ADDSELECTION, 5, 5);
+	page.send(SCI_SETSELECTIONNCARETVIRTUALSPACE, 0, 2);
+	page.send(SCI_SETSELECTIONNANCHORVIRTUALSPACE, 0, 2);
+	page.send(SCI_SETSELECTIONNCARETVIRTUALSPACE, 1, 1);
+	page.send(SCI_SETSELECTIONNANCHORVIRTUALSPACE, 1, 1);
+	pump(10);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	check(docBytes() == QByteArray("ab  ABC\ncd ABC\n"),
+		qPrintable("virtual multi: both lines padded independently, got " + QString::fromUtf8(docBytes())));
+	check(page.send(SCI_GETSELECTIONNCARET, 0) == 7 && page.send(SCI_GETSELECTIONNCARET, 1) == 14,
+		qPrintable(QStringLiteral("virtual multi: carets %1/%2 past their payloads")
+			.arg(page.send(SCI_GETSELECTIONNCARET, 0)).arg(page.send(SCI_GETSELECTIONNCARET, 1))));
+	page.send(SCI_UNDO);
+	pump(10);
+	check(docBytes() == QByteArray("ab\ncd\n"), "virtual multi: one undo restores everything byte-exact");
+
+	// The indent-position realization: the caret exactly on the line indent
+	// position grows the indentation tab-aware — tab width 4, tabs on, the
+	// existing 4-column tab plus 3 virtual columns rewrites the indent as a
+	// tab and three spaces rather than padding raw spaces into the void.
+	resetDocument(*window, "\t\nx\n");
+	page.send(SCI_SETVIRTUALSPACEOPTIONS, SCVS_USERACCESSIBLE | SCVS_RECTANGULARSELECTION);
+	page.send(SCI_SETTABWIDTH, 4);
+	page.send(SCI_SETUSETABS, 1);
+	check(page.send(SCI_GETLINEINDENTPOSITION, 0) == 1, "virtual indent: the tab line indents to position 1");
+	page.send(SCI_GOTOPOS, 1);
+	page.send(SCI_SETSELECTIONNCARETVIRTUALSPACE, 0, 3);
+	page.send(SCI_SETSELECTIONNANCHORVIRTUALSPACE, 0, 3);
+	pump(10);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	check(docBytes() == QByteArray("\t   ABC\nx\n"),
+		qPrintable("virtual indent: tab-aware indentation growth, got " + QString::fromUtf8(docBytes().toHex())));
+	page.send(SCI_UNDO);
+	pump(10);
+	check(docBytes() == QByteArray("\t\nx\n"), "virtual indent: undo restores byte-exact");
+
+	// The shared path carries the read-only gate of its own — the editPaste
+	// entry never passes through the checked caller, so a read-only document
+	// must refuse the paste whichever entry performed it.
+	resetDocument(*window, "locked\n");
+	page.send(SCI_SETVIRTUALSPACEOPTIONS, SCVS_USERACCESSIBLE | SCVS_RECTANGULARSELECTION);
+	page.send(SCI_GOTOPOS, 3);
+	page.send(SCI_SETSELECTIONNCARETVIRTUALSPACE, 0, 2);
+	page.send(SCI_SETSELECTIONNANCHORVIRTUALSPACE, 0, 2);
+	page.send(SCI_SETREADONLY, 1);
+	pump(10);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	check(docBytes() == QByteArray("locked\n") && !page.send(SCI_GETMODIFY),
+		"virtual read-only: the direct paste refuses a read-only document");
+	page.send(SCI_SETREADONLY, 0);
+
+	resetDocument(*window, "target\n");
+	page.send(SCI_SETVIRTUALSPACEOPTIONS, 0);
+	pump(10);
+	std::printf("PASS %s virtual paste: engine RealizeVirtualSpace parity — owner reproduction, multi-caret, tab-aware indent, undo/redo, read-only\n",
+		russian() ? "Russian" : "English");
+	std::fflush(stdout);
+	qApp->quit();
+}
+
 void focusPasteStage() { pasteStage(true); }
 void pasteMenuStage() { pasteStage(false); }
 
@@ -1816,6 +1929,8 @@ void schedule()
 			oneshotPasteStage();
 		else if (mode == QStringLiteral("rebound-paste"))
 			reboundPasteStage();
+		else if (mode == QStringLiteral("virtual-paste"))
+			virtualPasteStage();
 		else if (mode == QStringLiteral("focus-incfind"))
 			focusIncFindConflictStage();
 		else if (mode == QStringLiteral("focus-incfind-default"))

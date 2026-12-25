@@ -3005,7 +3005,7 @@ EOFSM
         # Applied-conflict acceptance of the accelerator order: three isolated
         # profiles seeding InternalCommands collisions straight into trusted
         # shortcuts.xml — no mapper driving needed to create the conflicts.
-        for scenario in a b c focus-new focus-copy focus-cut focus-paste paste-menu empty-paste oneshot-paste rebound-paste focus-incfind focus-incfind-default; do
+        for scenario in a b c focus-new focus-copy focus-cut focus-paste paste-menu empty-paste oneshot-paste rebound-paste virtual-paste focus-incfind focus-incfind-default; do
             ccfg="$case_dir/sm-cfl$scenario-$lang/kuspad-plus-plus"
             mkdir -m 700 -p "$ccfg"
             case $scenario in
@@ -3042,6 +3042,9 @@ EOFSM
             rebound-paste) # Undo onto Shift+Insert — the empty clipboard must not swallow it
                 inner='<Shortcut id="42003" Ctrl="no" Alt="no" Shift="yes" Key="45" /><Shortcut id="42005" Ctrl="yes" Alt="no" Shift="no" Key="86" />'
                 stage=rebound-paste ;;
+            virtual-paste) # no conflict: virtual space paste pads exactly like the engine
+                inner=''
+                stage=virtual-paste ;;
             focus-incfind)  # New onto Ctrl+Alt+I — collides with the default Find Increment binding
                 inner='<Shortcut id="41001" Ctrl="yes" Alt="yes" Shift="no" Key="73" />'
                 stage=focus-incfind ;;

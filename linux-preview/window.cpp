@@ -11948,44 +11948,83 @@ void PreviewWindow::pasteStreamSnapshot(DocumentPage *page, const QString &text)
 	if (bytes.isEmpty())
 		return;
 	const sptr_t nbSel = page->send(SCI_GETSELECTIONS);
-	struct PasteRange { sptr_t start = 0, end = 0; };
+	struct PasteRange { sptr_t start = 0, end = 0, caret = 0, virtualSpace = 0; };
 	QVector<PasteRange> ranges;
 	ranges.resize(int(nbSel));
 	for (sptr_t i = 0; i < nbSel; ++i)
 	{
 		ranges[int(i)].start = page->send(SCI_GETSELECTIONNSTART, i);
 		ranges[int(i)].end = page->send(SCI_GETSELECTIONNEND, i);
+		ranges[int(i)].caret = page->send(SCI_GETSELECTIONNCARET, i);
+		ranges[int(i)].virtualSpace = page->send(SCI_GETSELECTIONNCARETVIRTUALSPACE, i);
 	}
-	QVector<int> order;
-	for (int i = 0; i < int(nbSel); ++i)
-		order.append(i);
-	std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return ranges[a].start > ranges[b].start; });
-	page->send(SCI_BEGINUNDOACTION);
-	for (const int index : order)
-	{
-		page->send(SCI_SETTARGETRANGE, ranges[index].start, ranges[index].end);
-		page->sends(SCI_REPLACETARGET, bytes.size(), bytes.constData());
-	}
-	page->send(SCI_ENDUNDOACTION);
-	// The final caret of range i in the finished document: its original start
-	// plus the inserted length plus the length deltas of every edit anchored
-	// before it — the descending order of the edits themselves is irrelevant
-	// to the arithmetic, only positions count.
 	QVector<int> ascending;
 	for (int i = 0; i < int(nbSel); ++i)
 		ascending.append(i);
 	std::stable_sort(ascending.begin(), ascending.end(), [&](int a, int b) { return ranges[a].start < ranges[b].start; });
-	sptr_t delta = 0;
+	// InsertPaste of Editor.cxx per range, in the document order: clear the
+	// selection content, realize the caret's virtual space, then insert.
+	// RealizeVirtualSpace of the engine indents with the document indentation
+	// when the caret sits exactly on the line indent position — the tab-aware
+	// padding of SetLineIndentation — and pads plain spaces anywhere else;
+	// skipping the realization is what pasted "ABC" unspaced into the virtual
+	// void of the 130b regression. Processing runs low-to-high positions with
+	// the running length delta of the edits already done, so every position
+	// stays correct in the live document and the final caret needs no
+	// compensation afterwards: later edits only touch positions after it.
+	sptr_t cumDelta = 0;
 	QVector<sptr_t> carets(int(nbSel), 0);
+	page->send(SCI_BEGINUNDOACTION);
 	for (const int index : ascending)
 	{
-		carets[index] = ranges[index].start + delta + bytes.size();
-		delta += bytes.size() - (ranges[index].end - ranges[index].start);
+		const PasteRange &range = ranges[index];
+		const sptr_t start = range.start + cumDelta;
+		const sptr_t end = range.end + cumDelta;
+		const sptr_t caretPos = range.caret + cumDelta;
+		const sptr_t delLen = end - start;
+		sptr_t caretAfterDel = caretPos;
+		if (caretPos > end)
+			caretAfterDel = caretPos - delLen;
+		else if (caretPos > start)
+			caretAfterDel = start;
+		if (delLen > 0)
+		{
+			page->send(SCI_SETTARGETRANGE, start, end);
+			page->sends(SCI_REPLACETARGET, 0, "");
+		}
+		sptr_t insertPos = caretAfterDel;
+		sptr_t padLen = 0;
+		if (range.virtualSpace > 0)
+		{
+			const sptr_t line = page->send(SCI_LINEFROMPOSITION, caretAfterDel);
+			if (caretAfterDel == page->send(SCI_GETLINEINDENTPOSITION, line))
+			{
+				page->send(SCI_SETLINEINDENTATION, line,
+					page->send(SCI_GETLINEINDENTATION, line) + range.virtualSpace);
+				insertPos = page->send(SCI_GETLINEINDENTPOSITION, line);
+				padLen = insertPos - caretAfterDel;
+			}
+			else
+			{
+				const QByteArray padding(int(range.virtualSpace), ' ');
+				page->send(SCI_SETTARGETRANGE, caretAfterDel, caretAfterDel);
+				page->sends(SCI_REPLACETARGET, padding.size(), padding.constData());
+				padLen = range.virtualSpace;
+				insertPos = caretAfterDel + padLen;
+			}
+		}
+		page->send(SCI_SETTARGETRANGE, insertPos, insertPos);
+		page->sends(SCI_REPLACETARGET, bytes.size(), bytes.constData());
+		carets[index] = insertPos + bytes.size();
+		cumDelta += bytes.size() + padLen - delLen;
 	}
+	page->send(SCI_ENDUNDOACTION);
 	for (int i = 0; i < int(nbSel); ++i)
 	{
 		page->send(SCI_SETSELECTIONNANCHOR, i, carets[i]);
 		page->send(SCI_SETSELECTIONNCARET, i, carets[i]);
+		page->send(SCI_SETSELECTIONNCARETVIRTUALSPACE, i, 0);
+		page->send(SCI_SETSELECTIONNANCHORVIRTUALSPACE, i, 0);
 	}
 }
 
@@ -12005,15 +12044,35 @@ void PreviewWindow::pasteSnapshot(DocumentPage *page)
 	const QMimeData *mime = clipboard ? clipboard->mimeData() : nullptr;
 	if (!mime)
 		return;
+	// The marker format is copied out before the payload read — the mime data
+	// object belongs to the clipboard and must not be dereferenced after a
+	// round trip that may have cost its owner its life.
+	const bool rectangular = mime->hasFormat(QStringLiteral("text/x-rectangular-marker"));
+	const sptr_t documentIdentity = page->send(SCI_GETDOCPOINTER);
+	const QPointer<DocumentPage> pageGuard(page);
 	const QString text = clipboard->text();
 	if (text.isEmpty())
 		return;
-	pasteSnapshotText(page, text, mime->hasFormat(QStringLiteral("text/x-rectangular-marker")));
+	if (!pageGuard || page->send(SCI_GETDOCPOINTER) != documentIdentity)
+		return;
+	pasteSnapshotText(page, text, rectangular);
 }
 
 // The snapshot half of the paste: every shape decided from data already read.
+// The read-only gate lives here rather than at the callers — editPaste never
+// passes through pasteSnapshot, so the protection must not depend on the
+// entry path. The macro step is recorded the same way for the same reason:
+// the original's engine emitted the macroRecord notification for every
+// SCI_PASTE however it arrived — menu, context menu, tray command — and the
+// snapshot implementation bypassing the engine must reproduce that step or
+// every one of those paths silently drops the paste from the recording.
 void PreviewWindow::pasteSnapshotText(DocumentPage *page, const QString &text, bool rectangular)
 {
+	if (!page || page->send(SCI_GETREADONLY))
+		return;
+	if (_recordingMacro && !_playingBackMacro)
+		NppMacro::recordStep(_macro, SCI_PASTE, 0, 0,
+			page->send(SCI_GETEOLMODE) == SC_EOL_CRLF);
 	if (rectangular && page->send(SCI_GETSELECTIONS) > 1
 		&& page->send(SCI_GETSELECTIONMODE) == SC_SEL_STREAM
 		&& pasteToMultiSelection(page, text))
@@ -12061,30 +12120,42 @@ void PreviewWindow::editPaste()
 	QWidget *focus = QApplication::focusWidget();
 	// The one read of the whole action — feeding the editor shapes and the
 	// text controls alike, so a one-shot source can never tear between a
-	// check and the insert in any of the branches.
+	// check and the insert in any of the branches. The mime data object is
+	// owned by the clipboard and dies with the owner's exit or replacement —
+	// and on X11 the text read below is a round trip that can process events,
+	// so nothing about it may be touched afterwards. Every fact needed from
+	// it is copied out BEFORE the payload read: the rectangular marker now,
+	// the text next, never a dereference later.
 	QClipboard *clipboard = QApplication::clipboard();
 	const QMimeData *mime = clipboard ? clipboard->mimeData() : nullptr;
 	if (!mime)
 		return;
+	const bool rectangular = mime->hasFormat(QStringLiteral("text/x-rectangular-marker"));
 	const QString text = clipboard->text();
 	if (text.isEmpty())
 		return;
+	// The round trip above can deliver events — the target widget can be
+	// destroyed, the tab can switch documents — so the paste goes to the
+	// intended target only if it is still the same live object carrying the
+	// same document; a vanished or repurposed target aborts the paste whole
+	// rather than landing the text in whatever replaced it.
+	const QPointer<QWidget> focusGuard(focus);
 	if (auto *editor = currentDocument())
 		if (focus == editor)
 		{
+			const sptr_t documentIdentity = editor->send(SCI_GETDOCPOINTER);
+			const QPointer<DocumentPage> pageGuard(editor);
+			if (!pageGuard || !focusGuard
+				|| editor->send(SCI_GETDOCPOINTER) != documentIdentity)
+				return;
 			// One snapshot feeds whichever shape the clipboard carries —
 			// the multi-selection distribution, the engine rectangular shape
 			// or the stream insertion — never a second read of a one-shot source.
-			pasteSnapshotText(editor, text, mime->hasFormat(QStringLiteral("text/x-rectangular-marker")));
-			// The engine never sees the insertion, so its own macroRecord
-			// notification never fires — record the step the original's
-			// WM_PASTE-to-Scintilla path would have produced, or a recorded
-			// paste silently vanishes from the macro.
-			if (_recordingMacro && !_playingBackMacro)
-				NppMacro::recordStep(_macro, SCI_PASTE, 0, 0,
-					editor->send(SCI_GETEOLMODE) == SC_EOL_CRLF);
+			pasteSnapshotText(editor, text, rectangular);
 			return;
 		}
+	if (!focusGuard)
+		return;
 	if (auto *lineEdit = qobject_cast<QLineEdit *>(focus))
 	{
 		// QLineEdit::paste() of Qt IS insert(clipboard->text()) — inserting
