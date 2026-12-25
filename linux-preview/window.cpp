@@ -2059,6 +2059,7 @@ private:
 	void editPaste();
 	bool pasteToMultiSelection(DocumentPage *page);
 	void installAcceleratorOrderFilter();
+	void installEmptyPasteKeyFilter();
 	int _armedConflictStroke = 0;
 	int _armedFocusCommand = 0;
 	friend class AcceleratorOrderFilter;
@@ -5913,6 +5914,8 @@ void PreviewWindow::openEditorContextMenuForEditing()
 		activatePage(page);
 }
 
+static bool pasteClipboardEmpty();
+
 void PreviewWindow::fillEditorContextMenu(DocumentPage *editor, QMenu *menu)
 {
 	if (!_editorContextMenuLoaded)
@@ -5987,7 +5990,13 @@ void PreviewWindow::fillEditorContextMenu(DocumentPage *editor, QMenu *menu)
 				auto *action = menu->addAction(QString::fromLatin1(entry.label));
 				action->setData(entry.id);
 				action->setEnabled(enabled);
-				connect(action, &QAction::triggered, menu, [editor, message = entry.message] { editor->send(message); });
+				connect(action, &QAction::triggered, menu, [editor, message = entry.message] {
+				// Paste obeys the same textless-clipboard no-op as the main
+				// menu path — this menu sends the engine message directly.
+				if (message == SCI_PASTE && pasteClipboardEmpty())
+					return;
+				editor->send(message);
+			});
 			}
 		}
 	};
@@ -7831,6 +7840,11 @@ void PreviewWindow::macroPlayback(const NppMacro::Macro &macro, QVector<sptr_t> 
 		}
 		else if (NppMacro::isMacroable(step.message, step.type == 1 ? 1 : 0))
 		{
+			// A recorded SCI_PASTE replayed with a textless clipboard is the
+			// same no-op it is in the original — skipping it here keeps the
+			// Qt engine from clearing the selection for an empty insertion.
+			if (step.message == SCI_PASTE && pasteClipboardEmpty())
+				continue;
 			// The PlayBack loop of the original runs only macroable Scintilla
 			// messages; anything else in the file (unknown numbers, type
 			// mismatches) is skipped rather than executed blindly.
@@ -11885,6 +11899,25 @@ bool PreviewWindow::pasteToMultiSelection(DocumentPage *page)
 	return true;
 }
 
+// Paste of a textless clipboard is a no-op upstream — OpenClipboard without
+// CF_UNICODETEXT inserts nothing and deletes nothing. The Qt engine instead
+// runs ClearSelection before inserting the empty text, erasing the selection
+// for nothing (and a never-populated offscreen clipboard is a null mimeData
+// the engine outright dereferences). One text() read decides every empty
+// case alike — null mime, cleared clipboard, image-only content, empty
+// string — while whitespace, EOL-only and NUL text stay meaningful content.
+// The read happens only at paste intent, never per keystroke or menu update.
+// X11 makes that read a synchronous round trip to the owner and the owner
+// can change right after — the engine re-reads at paste time either way,
+// exactly like the original re-reads inside its own Paste.
+static bool pasteClipboardEmpty()
+{
+	const QClipboard *clipboard = QApplication::clipboard();
+	if (!clipboard || !clipboard->mimeData())
+		return true;
+	return clipboard->text().isEmpty();
+}
+
 // IDM_EDIT_PASTE of NppCommands.cpp:639: the focus decides exactly like
 // Copy/Cut. In the editing surface the document pastes (multi-selection and
 // all); in a real text control — the incremental search field being the
@@ -11894,17 +11927,11 @@ bool PreviewWindow::pasteToMultiSelection(DocumentPage *page)
 void PreviewWindow::editPaste()
 {
 	QWidget *focus = QApplication::focusWidget();
+	if (pasteClipboardEmpty())
+		return;
 	if (auto *editor = currentDocument())
 		if (focus == editor)
 		{
-			// An empty clipboard pastes nothing — the CF_UNICODETEXT-less
-			// OpenClipboard of the original is a no-op. Qt reports the
-			// never-populated clipboard as a null mimeData (proven on the
-			// offscreen platform), and the Qt engine dereferences that
-			// pointer unconditionally in PasteFromMode — the guard is what
-			// keeps an empty paste the harmless no-op it is upstream.
-			if (!QApplication::clipboard()->mimeData())
-				return;
 			// IDM_EDIT_PASTE of NppCommands.cpp:642: several stream selections
 			// in a writable document try the distribution first; a non-column
 			// clipboard or a rectangular target falls through to SCI_PASTE.
@@ -11938,6 +11965,8 @@ void PreviewWindow::performEditCommand(unsigned command)
 {
 	auto *editor = currentDocument();
 	if (!editor)
+		return;
+	if (command == SCI_PASTE && pasteClipboardEmpty())
 		return;
 	if ((command == SCI_CUT || command == SCI_COPY) && editor->send(SCI_GETSELECTIONEMPTY)
 		&& NppEditing::lineCopyCutWithoutSelection(_preferences))
@@ -15260,6 +15289,65 @@ void PreviewWindow::installAcceleratorOrderFilter()
 	qApp->installEventFilter(filter);
 }
 
+// A physical paste stroke reaches the focused control on paths no menu
+// routing ever sees: the engine carries its own default Ctrl+V and
+// Shift+Insert bindings (KeyMap.cxx), so any stroke the shortcut system
+// does not claim — Shift+Insert names no QAction at all — pastes straight
+// inside Scintilla, and a QLineEdit accepts Ctrl+V in its own key handling
+// ahead of the window accelerator. Every one of those paths clears the
+// selection before inserting, so a textless clipboard deletes the selection
+// of the document or the field and inserts nothing. The filter swallows
+// exactly the paste strokes at exactly the paste-capable targets when the
+// clipboard carries no pasteable content; everything else — every other
+// key, every other target, every populated clipboard — passes through
+// byte-identical. The clipboard is read only when such a stroke actually
+// arrives at such a target, never per keystroke in general.
+class EmptyPasteKeyFilter final : public QObject
+{
+	static bool pasteStroke(const QKeyEvent *event)
+	{
+		const Qt::KeyboardModifiers mods = event->modifiers() &
+			(Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
+		if (event->key() == Qt::Key_V && mods == Qt::ControlModifier)
+			return true;
+		if (event->key() == Qt::Key_Insert && mods == Qt::ShiftModifier)
+			return true;
+		return false;
+	}
+
+	static bool pasteCapableTarget(QObject *target)
+	{
+		if (qobject_cast<ScintillaEditBase *>(target))
+			return true;
+		return qobject_cast<QLineEdit *>(target) || qobject_cast<QPlainTextEdit *>(target)
+			|| qobject_cast<QTextEdit *>(target);
+	}
+
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		if (event->type() != QEvent::KeyPress || !pasteStroke(static_cast<QKeyEvent *>(event))
+			|| !pasteCapableTarget(watched))
+			return false;
+		// A rich text target genuinely pastes HTML and images as content —
+		// only a plain-text-less clipboard together with no richer format is
+		// the no-op case there; editors and line fields read nothing but text.
+		if (qobject_cast<QTextEdit *>(watched) && !qobject_cast<QPlainTextEdit *>(watched))
+		{
+			if (const QMimeData *mime = QApplication::clipboard()->mimeData())
+				if (mime->hasHtml() || mime->hasImage())
+					return false;
+		}
+		return pasteClipboardEmpty();
+	}
+};
+
+void PreviewWindow::installEmptyPasteKeyFilter()
+{
+	auto *filter = new EmptyPasteKeyFilter;
+	filter->setParent(this);
+	qApp->installEventFilter(filter);
+}
+
 // Shared validation and candidate collection of both phases. Returns the
 // upstream-ordered winner list of the stroke — empty when the key names zero
 // or one action (no conflict, Qt must behave byte-identically to before).
@@ -15468,6 +15556,7 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 	// hints is the WM_SETTINGCHANGE of the original.
 	applyDarkMode();
 	installAcceleratorOrderFilter();
+	installEmptyPasteKeyFilter();
 	connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this](Qt::ColorScheme) {
 		queueDarkModeReapply();
 	});

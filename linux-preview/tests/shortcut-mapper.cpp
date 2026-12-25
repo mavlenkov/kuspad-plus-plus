@@ -18,6 +18,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QImage>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
@@ -30,6 +31,7 @@
 #include <QtTest/QTest>
 #include <QtXml/QDomDocument>
 #include <cstdio>
+#include <functional>
 
 namespace {
 
@@ -810,6 +812,145 @@ void pasteStage(bool conflicted)
 	qApp->quit();
 }
 
+
+// Regression stage of the empty-clipboard paste guard: a textless clipboard
+// must paste NOTHING anywhere — no bytes, no selection loss, no dirty flag,
+// no phantom undo step — through the physical keys, the menu action and the
+// focused-field path alike, while meaningful content (whitespace, EOL-only)
+// still pastes. The shapes mirror the user findings: clear(), a 1x1 image
+// and the empty string all carry a live mimeData with empty text.
+void emptyPasteStage()
+{
+	auto *window = mainWindow();
+	check(window, "main window exists for empty paste");
+	auto &page = editor(*window);
+	resetDocument(*window, "xx second yy second zz\n");
+	const auto docBytes = [&page]() {
+		const auto len = page.send(SCI_GETLENGTH);
+		return QByteArray(reinterpret_cast<const char *>(page.send(SCI_GETRANGEPOINTER, 0, len)), int(len));
+	};
+	const QByteArray original = docBytes();
+	check(!page.send(SCI_GETMODIFY), "empty-paste: document starts clean");
+	auto *clipboard = QApplication::clipboard();
+
+	const QImage pixel(1, 1, QImage::Format_ARGB32);
+	enum class Shape { Cleared, Image, EmptyString };
+	auto expectNoOp = [&](Shape shape, const char *how, const std::function<void()> &act) {
+		page.setFocus();
+		pump(10);
+		page.send(SCI_SETSEL, 0, 2);
+		pump(10);
+		switch (shape)
+		{
+			case Shape::Cleared: clipboard->clear(); break;
+			case Shape::Image: clipboard->setImage(pixel); break;
+			case Shape::EmptyString: clipboard->setText(QString()); break;
+		}
+		pump(10);
+		const QByteArray beforeBytes = docBytes();
+		const sptr_t anchorBefore = page.send(SCI_GETANCHOR);
+		const sptr_t caretBefore = page.send(SCI_GETCURRENTPOS);
+		check(anchorBefore != caretBefore, "empty-paste: selection armed");
+		act();
+		pump(30);
+		const char *shapeName = shape == Shape::Cleared ? "clear()" : shape == Shape::Image ? "image" : "empty string";
+		check(docBytes() == beforeBytes, qPrintable(QStringLiteral("empty-paste %1 %2: bytes untouched").arg(shapeName, how)));
+		check(page.send(SCI_GETANCHOR) == anchorBefore && page.send(SCI_GETCURRENTPOS) == caretBefore,
+			qPrintable(QStringLiteral("empty-paste %1 %2: selection preserved").arg(shapeName, how)));
+		check(!page.send(SCI_GETMODIFY), qPrintable(QStringLiteral("empty-paste %1 %2: no dirty flag").arg(shapeName, how)));
+		check(!page.send(SCI_CANUNDO), qPrintable(QStringLiteral("empty-paste %1 %2: no phantom undo step").arg(shapeName, how)));
+	};
+
+	// The physical Ctrl+V, the physical Shift+Insert and the bare menu action
+	// — three distinct delivery paths into SCI_PASTE.
+	for (Shape shape : {Shape::Cleared, Shape::Image, Shape::EmptyString})
+	{
+		expectNoOp(shape, "ctrl+v", [&] {
+			pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+		});
+		expectNoOp(shape, "shift+insert", [&] {
+			pressWindowKey(*window, Qt::Key_Insert, Qt::KeyboardModifiers(Qt::ShiftModifier));
+		});
+		expectNoOp(shape, "menu", [&] {
+			commandAction(*window, IDM_EDIT_PASTE)->trigger();
+		});
+	}
+
+	// Multi-selection: both selections survive the empty paste untouched.
+	page.setFocus();
+	pump(10);
+	clipboard->setImage(pixel);
+	pump(10);
+	page.send(SCI_SETMULTIPLESELECTION, 1);
+	page.send(SCI_SETSELECTIONMODE, 0); // SC_SEL_STREAM
+	page.send(SCI_SETSEL, 0, 2);
+	page.send(SCI_ADDSELECTION, 12, 10);
+	pump(10);
+	check(page.send(SCI_GETSELECTIONS) == 2, "empty-paste multi: two selections armed");
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	check(docBytes() == original, "empty-paste multi: bytes untouched");
+	check(page.send(SCI_GETSELECTIONS) == 2, "empty-paste multi: both selections preserved");
+	check(page.send(SCI_GETSELECTIONNSTART, 1) == 10 && page.send(SCI_GETSELECTIONNEND, 1) == 12,
+		"empty-paste multi: second selection range intact");
+	check(!page.send(SCI_GETMODIFY) && !page.send(SCI_CANUNDO), "empty-paste multi: clean, no undo step");
+	page.send(SCI_SETMULTIPLESELECTION, 0);
+
+	// Positive controls: meaningful content still pastes through the very same
+	// guard — plain text, whitespace-only and EOL-only clipboards included.
+	for (const QByteArray payload : {QByteArray("ABC"), QByteArray(" \t"), QByteArray("\n")})
+	{
+		page.setFocus();
+		pump(10);
+		page.send(SCI_SETSEL, 0, 2);
+		pump(10);
+		clipboard->setText(QString::fromUtf8(payload));
+		pump(10);
+		pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+		pump(30);
+		const QByteArray expected = payload + original.mid(2);
+		check(docBytes() == expected, qPrintable(QStringLiteral("empty-paste positive [%1]: selection replaced by the payload").arg(QString::fromUtf8(payload.toHex()))));
+		check(page.send(SCI_GETMODIFY), "empty-paste positive: paste marks modified");
+		page.send(SCI_UNDO);
+		pump(10);
+		check(docBytes() == original, "empty-paste positive: undo restores byte-exact");
+		page.send(SCI_EMPTYUNDOBUFFER);
+		page.send(SCI_SETSAVEPOINT);
+	}
+
+	// The incremental field: a textless clipboard must not eat the field
+	// selection either — the field accepts Ctrl+V in its own key handling.
+	openIncrementalBar(*window);
+	auto *field = incrementalField(*window);
+	field->setText(QStringLiteral("second"));
+	pump(30);
+	field->setSelection(1, 3);
+	field->setFocus();
+	pump(10);
+	clipboard->setImage(pixel);
+	pump(10);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	check(field->text() == QStringLiteral("second"), qPrintable("empty-paste field: text untouched, got '" + field->text() + "'"));
+	check(field->selectionStart() == 1 && field->selectedText() == QStringLiteral("eco"),
+		qPrintable("empty-paste field: selection preserved, start=" + QString::number(field->selectionStart())));
+	// Same stroke with content still pastes into the field.
+	clipboard->setText(QStringLiteral("XYZ"));
+	pump(10);
+	pressWindowKey(*window, Qt::Key_V, Qt::KeyboardModifiers(Qt::ControlModifier));
+	pump(30);
+	check(field->text() == QStringLiteral("sXYZnd"), qPrintable("empty-paste field positive: content pastes, got '" + field->text() + "'"));
+
+	// Leave nothing dirty behind: a modified document on quit opens the save
+	// prompt of the exit flow and the probe would hang on the modal.
+	page.send(SCI_EMPTYUNDOBUFFER);
+	page.send(SCI_SETSAVEPOINT);
+	std::printf("PASS %s empty clipboard paste: keys, menu and field are no-ops for clear/image/empty; selections, bytes, dirty and undo preserved; meaningful content still pastes\n",
+		russian() ? "Russian" : "English");
+	std::fflush(stdout);
+	qApp->quit();
+}
+
 void focusPasteStage() { pasteStage(true); }
 void pasteMenuStage() { pasteStage(false); }
 
@@ -1442,6 +1583,8 @@ void schedule()
 			focusPasteStage();
 		else if (mode == QStringLiteral("paste-menu"))
 			pasteMenuStage();
+		else if (mode == QStringLiteral("empty-paste"))
+			emptyPasteStage();
 		else if (mode == QStringLiteral("focus-incfind"))
 			focusIncFindConflictStage();
 		else if (mode == QStringLiteral("focus-incfind-default"))

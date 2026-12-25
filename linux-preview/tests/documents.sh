@@ -3005,7 +3005,7 @@ EOFSM
         # Applied-conflict acceptance of the accelerator order: three isolated
         # profiles seeding InternalCommands collisions straight into trusted
         # shortcuts.xml — no mapper driving needed to create the conflicts.
-        for scenario in a b c focus-new focus-copy focus-cut focus-paste paste-menu focus-incfind focus-incfind-default; do
+        for scenario in a b c focus-new focus-copy focus-cut focus-paste paste-menu empty-paste focus-incfind focus-incfind-default; do
             ccfg="$case_dir/sm-cfl$scenario-$lang/kuspad-plus-plus"
             mkdir -m 700 -p "$ccfg"
             case $scenario in
@@ -3033,6 +3033,9 @@ EOFSM
             paste-menu) # no conflict: the bare menu QAction paste must reach the focused field
                 inner=''
                 stage=paste-menu ;;
+            empty-paste) # no conflict: textless clipboard must paste nothing anywhere
+                inner=''
+                stage=empty-paste ;;
             focus-incfind)  # New onto Ctrl+Alt+I — collides with the default Find Increment binding
                 inner='<Shortcut id="41001" Ctrl="yes" Alt="yes" Shift="no" Key="73" />'
                 stage=focus-incfind ;;

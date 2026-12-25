@@ -5,6 +5,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QImage>
 #include <QContextMenuEvent>
 #include <QFile>
 #include <QKeyEvent>
@@ -403,6 +404,29 @@ void verifyBroken(QMainWindow &window, bool ru)
 	choose(menu, IDM_EDIT_COPY);
 	check(QApplication::clipboard()->text() == "safe", "the deterministic fallback Copy acts on the clicked editor, not malformed XML");
 	QApplication::processEvents();
+	// The fallback Paste bypasses the menu routing — it sends SCI_PASTE to the
+	// editor directly, so it is the dangerous path for a textless clipboard:
+	// bytes, selection and the clean state must all survive it untouched.
+	const QImage pixel(1, 1, QImage::Format_ARGB32);
+	QApplication::clipboard()->setImage(pixel);
+	left.send(SCI_SETSEL, 0, 4);
+	auto &menuEmpty = at(left, 1);
+	choose(menuEmpty, IDM_EDIT_PASTE);
+	QApplication::processEvents();
+	check(bytes(left) == "safe text", "textless clipboard fallback paste leaves the bytes untouched");
+	check(left.send(SCI_GETANCHOR) != left.send(SCI_GETCURRENTPOS), "textless clipboard fallback paste keeps the selection");
+	check(!left.send(SCI_GETMODIFY), "textless clipboard fallback paste stays clean");
+	// Positive control through the very same item: real content still pastes.
+	QApplication::clipboard()->setText(QStringLiteral("XY"));
+	auto &menuPaste = at(left, 1);
+	choose(menuPaste, IDM_EDIT_PASTE);
+	QApplication::processEvents();
+	check(bytes(left) == "XY text", "fallback paste of real content replaces the selection");
+	left.send(SCI_UNDO);
+	QApplication::processEvents();
+	check(bytes(left) == "safe text", "fallback positive paste undone byte-exact");
+	left.send(SCI_EMPTYUNDOBUFFER);
+	left.send(SCI_SETSAVEPOINT);
 	QTimer watcher;
 	QObject::connect(&watcher, &QTimer::timeout, &window, [] {
 		if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
