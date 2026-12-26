@@ -46,7 +46,7 @@ trap 'npp_isolate_end; stop_scheduler || true; if [[ -n ${park_child_pid:-} ]]; 
 # the supervisor then owns. editor-context can opt into the same desktop for
 # real XTest right-button input; every other probe is offscreen.
 isolation_mode=offscreen
-if [[ ($probe == system-tray || $probe == binary-clipboard || $probe == bsl-language || ($probe == editor-context && "${NPP_CONTEXT_DESKTOP:-}" == x11) || ($probe == searching && "${NPP_SEARCHING_DESKTOP:-}" == x11) || ($probe == document-peeker && "${NPP_PEEKER_DESKTOP:-}" == x11)) ]] && command -v Xvfb >/dev/null; then
+if [[ ($probe == system-tray || $probe == binary-clipboard || $probe == bsl-language || $probe == platform-language || ($probe == editor-context && "${NPP_CONTEXT_DESKTOP:-}" == x11) || ($probe == searching && "${NPP_SEARCHING_DESKTOP:-}" == x11) || ($probe == document-peeker && "${NPP_PEEKER_DESKTOP:-}" == x11)) ]] && command -v Xvfb >/dev/null; then
     isolation_mode=x11
 fi
 npp_isolate_begin "$case_dir" "$isolation_mode"
@@ -414,7 +414,11 @@ if [[ $probe == platform-language ]]; then
     for language in english russian; do
         desktop=ru_RU
         [[ $language == english ]] || desktop=en_US
-        timeout 70s env HOME="$case_dir/home" "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop" \
+        # xcb with the real KFileWidget is the confirmed regression desktop —
+        # offscreen only where no Xvfb exists at all.
+        mangling_qpa=offscreen
+        [[ $isolation_mode == x11 ]] && mangling_qpa=xcb
+        timeout 70s env HOME="$case_dir/home" QT_QPA_PLATFORM="$mangling_qpa" "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop" \
             NPP_UI_LANGUAGE="$language" PREVIEW_PLATFORM_MANGLING=1 "$preview/work/kuspad-plus-plus" -nosession second.txt
     done
     exit 0

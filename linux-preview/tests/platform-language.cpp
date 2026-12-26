@@ -623,19 +623,28 @@ void verifyMangling()
 	// final keystroke lands and the confirm fires in the same event burst —
 	// the product must still write the FULL typed name, never the mid-typing
 	// prefix. spaced proves internal spaces of the typed name survive.
-	struct Case { QString typed; QString tail; QString expect; bool uncheck; };
+	// accept: 0 — physical Shift+Return on the Save button (the exact
+	// confirmed report), 1 — the plain button click, 2 — Return inside the
+	// location edit. All three confirming paths must deliver the typed name.
+	// navdir: the location-bar navigation into a subdirectory before typing —
+	// the bare name must land strictly inside the directory the platform
+	// actually accepts in, never back in the initial one.
+	struct Case { QString navdir; QString typed; QString tail; QString expect; bool uncheck; int accept; };
 	const QList<Case> cases = {
-		{QStringLiteral("copyfoo.foo"), QString(), QStringLiteral("copyfoo.foo"), false},
-		{QStringLiteral(".hidden"), QString(), QStringLiteral(".hidden"), false},
-		{QStringLiteral("copybare"), QString(), QStringLiteral("copybare"), true},
-		{QStringLiteral("copytxt"), QString(), QStringLiteral("copytxt.txt"), false},
-		{QStringLiteral("cop"), QStringLiteral("y"), QStringLiteral("copy.txt"), false},
-		{QStringLiteral("copy me"), QString(), QStringLiteral("copy me.txt"), false},
+		{QString(), QStringLiteral("copyfoo.foo"), QString(), QStringLiteral("copyfoo.foo"), false, 0},
+		{QString(), QStringLiteral(".hidden"), QString(), QStringLiteral(".hidden"), false, 2},
+		{QString(), QStringLiteral("copybare"), QString(), QStringLiteral("copybare"), true, 1},
+		{QString(), QStringLiteral("copytxt"), QString(), QStringLiteral("copytxt.txt"), false, 2},
+		{QString(), QStringLiteral("cop"), QStringLiteral("y"), QStringLiteral("copy.txt"), false, 0},
+		{QString(), QStringLiteral("copy me"), QString(), QStringLiteral("copy me.txt"), false, 1},
+		{QStringLiteral("subdeep"), QStringLiteral("copydeep"), QString(), QStringLiteral("subdeep/copydeep.txt"), false, 0},
 	};
+	QDir::current().mkpath(QStringLiteral("subdeep"));
 	auto *index = new int(-1);
+	auto *navDone = new int(0);
 	auto *phase = new int(0);   // 0 wait dialog+type, 1 typed settle, 2 clicked
 	auto *driver = new QTimer(qApp);
-	QObject::connect(driver, &QTimer::timeout, [driver, index, phase, cases, copyAs] {
+	QObject::connect(driver, &QTimer::timeout, [driver, index, phase, cases, copyAs, navDone] {
 		if (*index < 0 || *index >= cases.size())
 			return;
 		const Case &current = cases.at(*index);
@@ -667,11 +676,24 @@ void verifyMangling()
 			// against the reused platform widget — a fixed form window is what
 			// a user perceives as "the dialog is there".
 			static int formed = 0;
+			if (!current.navdir.isEmpty() && *navDone == 1)
+			{
+				// The navigation settle runs free of the form gate below —
+				// the location edit legitimately goes empty while the platform
+				// enters the directory.
+				static int navsettle = 0;
+				if (++navsettle < 12)
+					return;
+				navsettle = 0;
+				*navDone = 2;
+			}
 			// No particular filter is awaited here: the persisted unchecked
 			// preference legitimately forces the wildcard (the case four dialog
 			// opens on All types exactly like the original) — the form time is
 			// purely about the platform finishing its own assembly.
-			if (edit->text().isEmpty())
+			// After the directory navigation the edit legitimately stays empty
+			// in save mode — the form gate only guards the initial assembly.
+			if (edit->text().isEmpty() && (current.navdir.isEmpty() || *navDone < 2))
 			{
 				formed = 0;
 				return;
@@ -695,6 +717,19 @@ void verifyMangling()
 				if (!ready)
 					return;
 			}
+			if (!current.navdir.isEmpty() && !*navDone)
+			{
+				// The location-bar navigation of the platform: type the
+				// directory, confirm — the widget changes into it — then the
+				// bare name typed afterwards must land strictly there.
+				edit->setFocus();
+				edit->selectAll();
+				QTest::keyClicks(edit, current.navdir);
+				QTest::keyClick(edit, Qt::Key_Return);
+				*navDone = 1;
+				return;
+			}
+			edit->setFocus();
 			edit->selectAll();
 			QTest::keyClicks(edit, current.typed);
 			std::fprintf(stderr, "FACT mangling typed '%s' edit='%s'\n", qPrintable(current.typed), qPrintable(edit->text()));
@@ -715,13 +750,24 @@ void verifyMangling()
 			if (!current.tail.isEmpty())
 				QTest::keyClicks(edit, current.tail);
 			std::fprintf(stderr, "FACT mangling accept edit='%s'\n", qPrintable(edit->text()));
+			if (current.accept == 2)
+			{
+				// Return straight inside the location edit.
+				edit->setFocus();
+				QTest::keyClick(edit, Qt::Key_Return);
+				*phase = 2;
+				return;
+			}
 			for (auto *button : kfile->findChildren<QPushButton *>())
 			{
 				const auto label = NppUiLanguage::plainCaption(button->text());
 				if (button->isVisible() && (label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
 				{
 					button->setFocus();
-					QTest::keyClick(button, Qt::Key_Return, Qt::ShiftModifier);
+					if (current.accept == 1)
+						button->click();
+					else
+						QTest::keyClick(button, Qt::Key_Return, Qt::ShiftModifier);
 					*phase = 2;
 					return;
 				}
@@ -751,6 +797,7 @@ void verifyMangling()
 			::unlink(abs(current.typed).toLocal8Bit().constData());
 		*index = c;
 		*phase = 0;
+		*navDone = current.navdir.isEmpty() ? 2 : 0;
 		copyAs->trigger();
 		if (!spinUntil([&] { return QFile::exists(abs(current.expect)); }, 400))
 			qFatal("mangling: typed '%s' did not produce exactly '%s'", qPrintable(current.typed), qPrintable(current.expect));

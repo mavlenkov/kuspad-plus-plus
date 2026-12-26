@@ -8919,6 +8919,11 @@ struct SaveTypeDialogState
 	// visibility, so the authoritative typed name and the real platform
 	// checkbox state are captured live by the watcher of the dialog.
 	QString nativeTyped;
+	// The exact name at the moment the confirming INPUT begins — before the
+	// platform accept handling can rewrite the edit. Refreshed by every new
+	// confirming input, invalidated by further typing and by the re-show of
+	// the repick. This is the only authoritative value for the final path.
+	QString nativeConfirmed;
 	int nativeAppend = -1;
 	int preselectWaits = 0;
 	bool nativeBoxWired = false;
@@ -8992,6 +8997,75 @@ static int saveFilterIndex(const NppSaveFilters::Model &model, const QString &qt
 	return fallback;
 }
 
+// The confirming-input sniffer of the native save dialog: KDE rewrites the
+// location edit inside its own accept handling (the auto-extension append of
+// the platform), so the value latched from textChanged alone can already be
+// the mangled one — the regression of the instant Shift+Return confirm. The
+// exact pre-accept name is therefore snapshotted when the confirming input
+// BEGINS: Return/Enter anywhere inside the host (the edit, the Save button,
+// the list), a mouse press on a button, or a mouse double click (the list
+// activation). Further typing invalidates the snapshot — it is refreshed by
+// the next confirming input anyway — and the re-show of the repick clears it.
+// Application-wide but strictly scoped to the host window of this dialog and
+// destroyed with the QFileDialog it is parented to.
+class SaveTypeNativeGuard : public QObject
+{
+public:
+	SaveTypeNativeGuard(QFileDialog &dialog, SaveTypeDialogState &state, QLineEdit *edit)
+		: QObject(&dialog), _state(state), _edit(edit), _host(edit->window())
+	{
+		qApp->installEventFilter(this);
+	}
+	~SaveTypeNativeGuard() override
+	{
+		if (qApp)
+			qApp->removeEventFilter(this);
+	}
+
+protected:
+	bool eventFilter(QObject *obj, QEvent *event) override
+	{
+		if (!_edit || !_host)
+			return false;
+		const auto type = event->type();
+		if (type == QEvent::Show && obj == _host)
+		{
+			// The repick re-entry: the previous snapshot belongs to the
+			// previous confirmation and must never substitute the new one.
+			_state.nativeConfirmed.clear();
+			return false;
+		}
+		if (type != QEvent::KeyPress && type != QEvent::MouseButtonPress && type != QEvent::MouseButtonDblClick)
+			return false;
+		auto *w = qobject_cast<QWidget *>(obj);
+		if (!w || w->window() != _host)
+			return false;
+		if (type == QEvent::KeyPress)
+		{
+			auto *key = static_cast<QKeyEvent *>(event);
+			const int k = key->key();
+			if (k == Qt::Key_Return || k == Qt::Key_Enter)
+			{
+				if (!_edit->text().isEmpty())
+					_state.nativeConfirmed = _edit->text();
+				return false;
+			}
+			if (obj == _edit && (!key->text().isEmpty() || k == Qt::Key_Backspace || k == Qt::Key_Delete))
+				_state.nativeConfirmed.clear();
+			return false;
+		}
+		if (type == QEvent::MouseButtonDblClick || qobject_cast<QAbstractButton *>(w))
+			if (!_edit->text().isEmpty())
+				_state.nativeConfirmed = _edit->text();
+		return false;
+	}
+
+private:
+	SaveTypeDialogState &_state;
+	QPointer<QLineEdit> _edit;
+	QPointer<QWidget> _host;
+};
+
 // The sibling location edit inside the same native host as the given combo —
 // the focus witness telling platform auto-switches from genuine filter picks.
 static QLineEdit *nativeKdeLocationEditFocusHost(QWidget *combo)
@@ -9023,9 +9097,17 @@ static void wireNativeSaveTypes(QFileDialog &dialog, SaveTypeDialogState &state)
 			if (!edit->text().isEmpty())
 				state.nativeTyped = edit->text();
 			QObject::connect(edit, &QLineEdit::textChanged, &dialog, [&state](const QString &text) {
+				// Even the platform's own accept-time rewrite lands here —
+				// harmless now, because the confirming-input snapshot of the
+				// guard is the authoritative value for the final path; this
+				// live capture only covers the accepts that no input event
+				// ever announced.
 				if (!text.isEmpty())
 					state.nativeTyped = text;
 			});
+			// The exact pre-accept name is captured by the confirming-input
+			// sniffer — see the class comment.
+			new SaveTypeNativeGuard(dialog, state, edit);
 		}
 	if (!state.nativeBoxWired)
 		if (auto *box = nativeKdeAutoExtBox(dialog))
@@ -9276,19 +9358,21 @@ static QString saveTypeFinalPath(const QString &path, QFileDialog &dialog, const
 		// already invisible here.
 		if (state.nativeAppend >= 0)
 			append = state.nativeAppend == 1;
-		const QString typed = state.nativeTyped.trimmed();
-		if (!typed.isEmpty())
-		{
-			QString recovered = typed;
-			if (!QFileInfo(recovered).isAbsolute() && !recovered.contains(QLatin1String("://")))
-				recovered = dialog.directory().absoluteFilePath(recovered);
-			// The recovered input wins whenever it still resolves to the same
-			// directory the platform accepted in — a clicked list entry lands
-			// in the edit as the very same name, so the recovery is transparent
-			// for every non-mangled acceptance.
-			if (QFileInfo(recovered).absolutePath() == QFileInfo(base).absolutePath())
-				base = recovered;
-		}
+		// The confirming-input snapshot is authoritative; the live capture is
+		// the fallback for the accepts no input event announced. NO trimming —
+		// the significant spaces of the typed name are the user's bytes.
+		QString typed = state.nativeConfirmed;
+		if (typed.isEmpty())
+			typed = state.nativeTyped;
+		// Only a BARE name is ever recovered — resolved strictly inside the
+		// directory the platform actually accepted in, so a directory change
+		// inside the dialog can never cross directories, and a clicked list
+		// entry (landing in the edit as the very same bare name) stays
+		// transparent. Anything carrying a separator or an url scheme was
+		// already resolved by the platform itself.
+		if (!typed.isEmpty() && !typed.contains(u'/') && !typed.contains(u'\\')
+			&& !typed.contains(QLatin1String("://")))
+			base = QFileInfo(base).absolutePath() + QLatin1Char('/') + typed;
 	}
 	return NppSaveFilters::finalize(base, state.model, index, append);
 }
