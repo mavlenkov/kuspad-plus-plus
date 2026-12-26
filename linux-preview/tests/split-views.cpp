@@ -656,6 +656,200 @@ struct OverwriteDriver : QObject
 	}
 };
 
+
+// Stage 141b — explicit Save As onto the document's own file: exactly one
+// overwrite question is owed by writeFile now that the picker confirmation
+// is suppressed; the plain control and the changed-on-disk warning are
+// distinguished because an externally changed target must surface the
+// warning instead of the plain question — never both for one overwrite.
+struct SelfSaveDriver : QObject
+{
+	enum class Mode { Approve, SwapApprove, Decline };
+	Mode mode = Mode::Approve;
+	QString swapTarget;
+	QByteArray swapBytes{"SELF-CHANGED\n"};
+	QStringList errors;
+	int confirms = 0;    // plain overwrite control
+	int warnings = 0;    // changed-on-disk warning question
+	int swaps = 0;
+	QSet<const QMessageBox *> seen;
+	void arm()
+	{
+		auto *timer = new QTimer(this);
+		connect(timer, &QTimer::timeout, this, [this] {
+			for (auto *widget : QApplication::topLevelWidgets())
+			{
+				auto *box = qobject_cast<QMessageBox *>(widget);
+				if (!box || !box->isVisible() || seen.contains(box))
+					continue;
+				seen.insert(box);
+				connect(box, &QObject::destroyed, this, [this, box] { seen.remove(box); });
+				const bool plain = box->objectName() == QStringLiteral("sessionOverwriteConfirm");
+				bool yes = false, no = false;
+				for (auto *button : box->findChildren<QPushButton *>())
+				{
+					const auto role = box->buttonRole(button);
+					if (role == QMessageBox::YesRole || role == QMessageBox::AcceptRole)
+						yes = true;
+					if (role == QMessageBox::NoRole || role == QMessageBox::RejectRole)
+						no = true;
+				}
+				if (plain)
+					++confirms;
+				else if (yes && no && (box->text().contains(QStringLiteral("обновить"))
+					|| box->text().contains(QStringLiteral("updated")) || box->windowTitle().contains(QStringLiteral("Обновление"))))
+				{
+					// The file-change detection of the editor itself notices
+					// the swapped bytes of the OPEN target once the overwrite
+					// question unwinds — that reload prompt is noise for this
+					// stage, not a save question: refuse the reload so the
+					// dirty document, its edits and its undo history survive.
+					for (auto *button : box->findChildren<QPushButton *>())
+						if (button->isVisible() && (box->buttonRole(button) == QMessageBox::NoRole
+							|| box->buttonRole(button) == QMessageBox::RejectRole))
+						{
+							button->click();
+							break;
+						}
+					continue;
+				}
+				else if (yes && no)
+					++warnings;
+				else
+				{
+					errors.append((box->text() + QLatin1Char(' ') + box->informativeText()).left(200));
+					for (auto *button : box->findChildren<QPushButton *>())
+						if (button->isVisible() && box->buttonRole(button) == QMessageBox::AcceptRole)
+						{
+							button->click();
+							break;
+						}
+					continue;
+				}
+				if (mode == Mode::SwapApprove && !swapTarget.isEmpty())
+				{
+					QSaveFile swap(swapTarget);
+					if (swap.open(QIODevice::WriteOnly) && swap.write(swapBytes) == swapBytes.size() && swap.commit())
+						++swaps;
+				}
+				const auto role = mode == Mode::Decline ? QMessageBox::RejectRole : QMessageBox::AcceptRole;
+				for (auto *button : box->findChildren<QPushButton *>())
+					if (button->isVisible() && (box->buttonRole(button) == role
+						|| (mode != Mode::Decline && box->buttonRole(button) == QMessageBox::YesRole)))
+					{
+						button->click();
+						break;
+					}
+			}
+		});
+		timer->start(40);
+	}
+};
+
+void saveasSelf(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
+{
+	SelfSaveDriver driver;
+	driver.arm();
+	const QString self = QStringLiteral("original.txt");
+	const auto abs = [](const QString &n) { return QDir::current().absoluteFilePath(n); };
+	const auto spin = [](int ms) {
+		for (int t = 0; t < ms / 15; ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	};
+	// The fixture launches with original.txt as its argument, already seeded
+	// by the profile — rewriting it here would BE an external modification.
+	check(disk(self) == QByteArray("SELF-ORIG\n"), "the seeded file is on disk untouched");
+	bool opened = false;
+	for (int i = 0; i < main.count(); ++i)
+		if (name(main, i) == self)
+			opened = true;
+	check(opened, "the seeded file is open");
+	// The only tab is already current; native focus on bare Xvfb settles
+	// through the same explicit activation the keyboard helper uses.
+	xdo({"windowfocus", "--sync", QString::number(window.winId())});
+	auto &page = pageAt(main, indexOf(main, self));
+	append(page, " editA");
+	check(page.send(SCI_GETMODIFY), "the source is dirty before Save As");
+	const int tabs0 = main.count() + sub.count();
+
+	// --- Phase A: confirm — exactly one plain question, bytes written, the
+	// verbose backup of the overwritten bytes lands in nppBackup.
+	driver.mode = SelfSaveDriver::Mode::Approve;
+	chooseTarget(IDM_FILE_SAVEAS, window, self, false);
+	for (int t = 0; t < 300 && page.send(SCI_GETMODIFY); ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(!page.send(SCI_GETMODIFY), "confirmed same-path Save As writes and cleans the document");
+	for (const auto &e : driver.errors)
+	check(driver.confirms == 1 && driver.warnings == 0, "exactly one plain overwrite question for the same path");
+	check(disk(self).endsWith(" editA"), "confirmed same-path Save As writes the edited bytes");
+	{
+		QDir backupDir(abs(QStringLiteral("nppBackup")));
+		bool backupFound = false;
+		if (backupDir.exists())
+			for (const auto &entry : backupDir.entryList(QDir::Files))
+			{
+				QFile probe(backupDir.absoluteFilePath(entry));
+				if (probe.open(QIODevice::ReadOnly) && probe.readAll() == QByteArray("SELF-ORIG\n"))
+					backupFound = true;
+			}
+		check(backupFound, "the usual verbose backup keeps the overwritten bytes");
+	}
+	check(main.count() + sub.count() == tabs0, "the confirmed same-path Save As opens nothing");
+	check(window.windowFilePath() == abs(self), "the document keeps its own path");
+
+	// --- Phase B: decline — disk bytes, dirty flag and undo survive; the
+	// repick picker is cancelled without writing anything.
+	append(page, " editB");
+	driver.mode = SelfSaveDriver::Mode::Decline;
+	const QByteArray bytesA = disk(self);
+	const int confirmsBeforeDecline = driver.confirms;
+	bool cancelled = false;
+	driveFileDialog({}, true, "self-decline repick", [&](QFileDialog &dialog, QLineEdit &) {
+		if (driver.confirms == confirmsBeforeDecline)
+			return false;
+		QMetaObject::invokeMethod(&dialog, "reject", Qt::DirectConnection);
+		cancelled = true;
+		return true;
+	});
+	chooseTarget(IDM_FILE_SAVEAS, window, self, false);
+	for (int t = 0; t < 300 && !cancelled; ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(cancelled, "declining the same-path overwrite returns to the picker");
+	spin(300);
+	check(disk(self) == bytesA, "the declined same-path overwrite writes nothing");
+	check(page.send(SCI_GETMODIFY), "the declined same-path overwrite keeps the document dirty");
+	check(page.send(SCI_CANUNDO), "the declined same-path overwrite keeps the undo history");
+	driver.mode = SelfSaveDriver::Mode::Approve;
+
+	// --- Phase C: substitution during the question — approval refuses
+	// without touching the foreign bytes, the document or the tabs.
+	append(page, " editC");
+	driver.mode = SelfSaveDriver::Mode::SwapApprove;
+	driver.swapTarget = abs(self);
+	const int errorsBefore = driver.errors.size();
+	chooseTarget(IDM_FILE_SAVEAS, window, self, false);
+	for (int t = 0; t < 300 && driver.errors.size() == errorsBefore; ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(driver.errors.size() > errorsBefore, "the swapped same-path overwrite reports the changed target");
+	check(driver.swaps >= 1, "the same-path target was swapped during the question");
+	check(disk(self) == QByteArray("SELF-CHANGED\n"), "same-path race: foreign bytes survive untouched");
+	check(page.send(SCI_GETMODIFY), "same-path race keeps the document dirty");
+	check(window.windowFilePath() == abs(self), "same-path race never rebinds the document");
+	driver.mode = SelfSaveDriver::Mode::Approve;
+	driver.swapTarget.clear();
+
+	// --- Phase D: the target already changed externally — the single
+	// question is the changed-on-disk warning, never hidden and never
+	// followed by a second question about the same overwrite.
+	append(page, " editD");
+	const int confirmsBeforeD = driver.confirms;
+	const int warningsBeforeD = driver.warnings;
+	chooseTarget(IDM_FILE_SAVEAS, window, self, false);
+	for (int t = 0; t < 300 && page.send(SCI_GETMODIFY); ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(!page.send(SCI_GETMODIFY), "the warning-confirmed same-path Save As writes");
+	check(driver.warnings == warningsBeforeD + 1, "the externally changed target surfaces the warning");
+	check(driver.confirms == confirmsBeforeD, "no second plain question about the same overwrite");
+	check(disk(self).endsWith(" editD"), "the warning-confirmed write carries the edited bytes");
+
+	std::puts("PASS saveas-self: same-path Save As asks exactly once, confirm writes with backup, decline keeps bytes/dirty/undo, race refused, external change surfaces the warning");
+}
+
 void overwriteRace(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
 {
 	OverwriteDriver driver;
@@ -1152,6 +1346,8 @@ void verify()
 		copyOpen(*window, *main, *sub);
 	else if (stage == "overwrite-race")
 		overwriteRace(*window, *main, *sub);
+	else if (stage == "saveas-self")
+		saveasSelf(*window, *main, *sub);
 	else if (stage == "copy-draft")
 		copyDraft(*window, *main, *sub);
 	else if (stage == "batch")

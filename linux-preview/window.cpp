@@ -11477,6 +11477,11 @@ bool PreviewWindow::writeFile(DocumentPage *page, const QString &path, bool copy
 		activatePage(existing);
 		return false;
 	}
+	// The invoking identity is pinned across every modal question of this
+	// write (этап 141b): a closed tab, a replaced document or a target opened
+	// meanwhile — noticed before the write exactly like the save-asis flow.
+	QPointer<DocumentPage> invoking(page);
+	const std::shared_ptr<DocumentState> invokingDoc = page->doc;
 
 	auto approved = page->doc->diskStamp;
 	// Backup on save of the original fileSave: an in-place overwrite of a named
@@ -11536,6 +11541,69 @@ bool PreviewWindow::writeFile(DocumentPage *page, const QString &path, bool copy
 			}
 			break;
 		}
+		if (saveAsFlow)
+		{
+			// Explicit Save As onto the document's own file (этап 141b): the
+			// file dialog confirmation is suppressed, so exactly one overwrite
+			// question is owed here — the common dialog of the original asked
+			// it inside the picker. The revision is pinned BEFORE the prompt
+			// and re-verified after the answer; a change, deletion or
+			// substitution during the question refuses the write without data
+			// loss. When the file already changed externally the single
+			// question IS the changed-on-disk warning — never hidden, and
+			// never two questions about the same overwrite. A confirmed
+			// overwrite keeps the regular backup-on-save of an in-place save;
+			// declining returns to the picker like the Windows common dialog.
+			approved = NppFileStatus::revision(path, disk);
+			if (disk.state == NppFileStatus::State::Present)
+			{
+				bool confirmed = false;
+				if (!NppFileStatus::matchesRevision(path, disk, page->doc->diskStamp))
+				{
+					QMessageBox dialog(QMessageBox::Warning, NppUiLanguage::port("file.changed-on-disk"),
+						NppUiLanguage::port("file.confirm-overwrite"),
+						QMessageBox::Yes | QMessageBox::No, this);
+					dialog.setInformativeText(path);
+					confirmed = confirmFileChange(dialog);
+				}
+				else
+					confirmed = confirmOverwrite(path);
+				if (!confirmed)
+				{
+					if (overwriteDeclined)
+						*overwriteDeclined = true;
+					return false;
+				}
+				if (!invoking || invoking->doc != invokingDoc || !tabsFor(page))
+					return false;
+				auto answered = NppFileStatus::inspect(path);
+				auto pinned = approved;
+				if (!NppFileStatus::matchesRevision(path, answered, pinned))
+				{
+					showFileError(NppUiLanguage::message("FileLockedWarning", "title"),
+						NppUiLanguage::port("file.changed-during-save"), path);
+					return false;
+				}
+				// The backup of an in-place overwrite, exactly the regular save.
+				if (!backupDeclined && !page->doc->largeFile)
+				{
+					QString backupTarget, backupError;
+					if (!NppBackupOnSave::perform(path, _preferences, &backupTarget, &backupError))
+					{
+						QMessageBox ask(QMessageBox::Warning, NppUiLanguage::message("FileBackupFailed", "title", QStringLiteral("File Backup Failed")),
+							NppUiLanguage::message("FileBackupFailed", "message",
+								QStringLiteral("The previous version of the file could not be saved into the backup directory at \"$STR_REPLACE$\".\n\nDo you want to save the current file anyway?"))
+								.replace("$STR_REPLACE$", backupTarget),
+							QMessageBox::Yes | QMessageBox::No, this);
+						ask.setEscapeButton(QMessageBox::No);
+						ask.setDefaultButton(QMessageBox::No);
+						if (ask.exec() != QMessageBox::Yes)
+							return false;
+					}
+				}
+			}
+			break;
+		}
 		if (!NppFileStatus::matchesRevision(path, disk, approved))
 		{
 			approved = NppFileStatus::revision(path, disk);
@@ -11568,6 +11636,18 @@ bool PreviewWindow::writeFile(DocumentPage *page, const QString &path, bool copy
 		break;
 	}
 
+	// Pre-write revalidation after every modal question above (этап 141b):
+	// the invoking page must still be alive, tabbed and the same document,
+	// and the target must not have been opened meanwhile — the same guards
+	// the save-asis consent applies.
+	if (!invoking || invoking->doc != invokingDoc || !tabsFor(page))
+		return false;
+	if (auto *existing = findFile(path, copy ? nullptr : page))
+	{
+		showFileError(NppUiLanguage::message("FileLockedWarning", "title"), NppUiLanguage::message("FileAlreadyOpenedInNpp", "message"), path);
+		activatePage(existing);
+		return false;
+	}
 	SaveDestination destination(path, approved);
 	const char *error = _save(page, &destination, &page->doc->info, !copy, false);
 	if (error && qstrcmp(error, "io.buffer-utf8") == 0 && saveAsFlow && !copy)

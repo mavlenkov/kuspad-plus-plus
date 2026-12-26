@@ -85,6 +85,16 @@ def exercise(root, env):
         assert (race.directory / "sarace.txt").read_bytes() == b"CHANGED-RACE\n"
         assert (race.directory / "newrace.txt").read_bytes() == b"CHANGED-RACE\n"
         print("PASS overwrite race: substitution during the overwrite question refuses without data loss for copy, Save As and new document, shift latch and final cancel", flush=True)
+        selfsave = profile_at(root, env, "saveas-self")
+        (selfsave.directory / "original.txt").write_bytes(b"SELF-ORIG\n")
+        ini = Path(selfsave.env["XDG_CONFIG_HOME"]) / "kuspad-plus-plus" / "kuspad-plus-plus.ini"
+        ini.parent.mkdir(parents=True, exist_ok=True)
+        ini.write_text("[Backup]\nOnSave=2\n")
+        selfsave.run("saveas-self", "-nosession", "original.txt")
+        backups = list((selfsave.directory / "nppBackup").glob("original.txt.*.bak")) if (selfsave.directory / "nppBackup").exists() else []
+        assert any(path.read_bytes() == b"SELF-ORIG\n" for path in backups), [str(p) for p in backups]
+        assert (selfsave.directory / "original.txt").read_bytes().endswith(b" editD")
+        print("PASS same-path Save As: exactly one overwrite question, confirm writes with the usual backup, decline keeps bytes/dirty/undo, substitution refused, external change surfaces the warning", flush=True)
         draft = profile_at(root, env, "copy-draft")
         draft.run("copy-draft", "-nosession")
         print("PASS empty source draft with redo history survives the shift-opened copy", flush=True)
