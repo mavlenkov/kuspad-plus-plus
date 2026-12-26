@@ -9032,8 +9032,38 @@ protected:
 		const auto type = event->type();
 		if (type == QEvent::Show && obj == _host)
 		{
-			// The repick re-entry: the previous snapshot belongs to the
-			// previous confirmation and must never substitute the new one.
+			// The repick re-entry. KDE re-applies its extension logic
+			// ASYNCHRONOUSLY on the re-show and mangles even the edit content
+			// itself (the confirmed copy.foo resurfaced as copy.f) — the
+			// hand-typed confirmed name is therefore restored over the
+			// platform vandalism at several deferred points, and the manual
+			// flag with it, so a repeated Save without retyping confirms and
+			// writes exactly the same final target again. Any real input of
+			// the user after the re-show — a keystroke or a mouse press —
+			// cancels the restoration: from then on the edit content is
+			// genuinely theirs. The state snapshot itself is cleared as
+			// before — it must never substitute the new confirmation.
+			if (_state.nativeConfirmedManual && !_state.nativeConfirmed.isEmpty())
+			{
+				_repickName = _state.nativeConfirmed;
+				_repickDirty = false;
+				for (const int delay : {100, 300, 500, 700, 900, 1200})
+					QTimer::singleShot(delay, this, [this] {
+						if (_repickName.isEmpty() || _repickDirty || !_edit)
+							return;
+						if (_edit->text() == _repickName)
+						{
+							_repickName.clear();
+							return;
+						}
+						_edit->setText(_repickName);
+						// Programmatic restoration emits no textEdited —
+						// the manual provenance is re-declared directly, so
+						// the next confirming snapshot freezes manual=true
+						// exactly as if the user had retyped the name.
+						_state.nativeManualText = _repickName;
+					});
+			}
 			_state.nativeConfirmed.clear();
 			_state.nativeConfirmedManual = false;
 			return false;
@@ -9055,6 +9085,7 @@ protected:
 			}
 			if (obj == _edit && (!key->text().isEmpty() || k == Qt::Key_Backspace || k == Qt::Key_Delete))
 			{
+				_repickDirty = true;
 				_state.nativeConfirmed.clear();
 				_state.nativeConfirmedManual = false;
 			}
@@ -9075,6 +9106,7 @@ protected:
 		// surviving stale value override a genuinely selected existing file.
 		if (type == QEvent::MouseButtonPress)
 		{
+			_repickDirty = true;
 			_state.nativeConfirmed.clear();
 			_state.nativeConfirmedManual = false;
 		}
@@ -9082,6 +9114,8 @@ protected:
 	}
 
 private:
+	QString _repickName;
+	bool _repickDirty = true;
 	void snap()
 	{
 		// The manual-input flag is frozen TOGETHER with the value: the KDE

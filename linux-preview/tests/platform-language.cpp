@@ -803,6 +803,17 @@ void verifyMangling()
 		}
 		return pred();
 	};
+	// The repick pair of the confirmed report: BOTH the final target and the
+	// foreign mangled file exist before the first dialog ever opens.
+	for (const char *pair : {"copyboth.foo", "copyboth.foo.f"})
+	{
+		const QString pairName = QString::fromLatin1(pair);
+		QFile pairFile(abs(pairName));
+		if (!pairFile.open(QIODevice::WriteOnly))
+			qFatal("mangling: cannot plant the repick pair");
+		pairFile.write(pairName.endsWith(QStringLiteral(".f")) ? "FOREIGN-BYTES-MUST-SURVIVE" : "PLANTED-TARGET-BYTES");
+		pairFile.close();
+	}
 	for (const auto &planted : cases)
 		if (!planted.decoy.isEmpty())
 		{
@@ -815,6 +826,160 @@ void verifyMangling()
 			decoyFile.write("FOREIGN-BYTES-MUST-SURVIVE");
 			decoyFile.close();
 		}
+	// The repick restoration of the confirmed report: the overwrite question
+	// for the correct final target copyboth.foo is DECLINED, the platform
+	// mangles the edit asynchronously on the re-show — the product must
+	// restore the hand-typed name, and a repeated Save WITHOUT retyping must
+	// ask exactly about copyboth.foo again and write only there.
+	auto *rphase = new int(0);
+	auto *rdriver = new QTimer(qApp);
+	QObject::connect(rdriver, &QTimer::timeout, [rphase, copyAs] {
+		QWidget *kfile = nullptr;
+		for (auto *top : QApplication::topLevelWidgets())
+		{
+			if (!top->isVisible())
+				continue;
+			for (auto *part : top->findChildren<QWidget *>())
+				if (part->inherits("KFileWidget") && part->isVisible())
+					kfile = part;
+		}
+		const auto overwriteBox = []() -> QMessageBox * {
+			for (auto *top : QApplication::topLevelWidgets())
+				if (auto *box = qobject_cast<QMessageBox *>(top))
+					if (box->objectName() == QStringLiteral("sessionOverwriteConfirm") && box->isVisible())
+						return box;
+			return nullptr;
+		};
+		const auto clickBoxButton = [](QMessageBox *box, bool accept) {
+			for (auto *button : box->findChildren<QPushButton *>())
+			{
+				const auto role = box->buttonRole(button);
+				if ((accept && role == QMessageBox::AcceptRole) || (!accept && role == QMessageBox::RejectRole))
+				{
+					button->click();
+					return;
+				}
+			}
+		};
+		const auto verifyQuestion = [](QMessageBox *box) {
+			const QString text = box->text();
+			if (!text.contains(QStringLiteral("copyboth.foo")) || text.contains(QStringLiteral("copyboth.foo.f")))
+				qFatal("repick: overwrite question about the WRONG target: '%s'", qPrintable(text));
+		};
+		if (*rphase == 0)
+		{
+			if (!kfile)
+				return;
+			static int rformed = 0;
+			if (++rformed < 12)
+				return;
+			QLineEdit *edit = nullptr;
+			for (auto *le : kfile->findChildren<QLineEdit *>())
+				if (le->isVisible() && le->parentWidget()
+					&& le->parentWidget()->inherits("KUrlComboBox")
+					&& !le->parentWidget()->inherits("KFileFilterCombo"))
+					edit = le;
+			if (!edit || edit->text().isEmpty())
+				return;
+			for (auto *cb : kfile->findChildren<QCheckBox *>())
+				if (cb->isVisible() && !cb->isChecked())
+					cb->setChecked(true);
+			edit->setFocus();
+			edit->selectAll();
+			QTest::keyClicks(edit, QStringLiteral("copyboth.foo"));
+			*rphase = 1;
+			return;
+		}
+		if (*rphase == 1)
+		{
+			static int rsettle = 0;
+			if (++rsettle < 6)
+				return;
+			rsettle = 0;
+			for (auto *button : kfile->findChildren<QPushButton *>())
+			{
+				const auto label = NppUiLanguage::plainCaption(button->text());
+				if (button->isVisible() && (label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
+				{
+					button->setFocus();
+					QTest::mouseClick(button, Qt::LeftButton);
+					*rphase = 2;
+					return;
+				}
+			}
+			return;
+		}
+		if (*rphase == 2)
+		{
+			if (auto *box = overwriteBox())
+			{
+				verifyQuestion(box);
+				clickBoxButton(box, false);   // decline — the repick re-entry
+				*rphase = 3;
+			}
+			return;
+		}
+		if (*rphase == 3)
+		{
+			if (!kfile)
+				return;
+			// The confirmed report waited 700 ms: the platform vandalism of
+			// the re-show is over by then, the restoration must have won.
+			static int rwait = 0;
+			if (++rwait < 52)
+				return;
+			QLineEdit *edit = nullptr;
+			for (auto *le : kfile->findChildren<QLineEdit *>())
+				if (le->isVisible() && le->parentWidget()
+					&& le->parentWidget()->inherits("KUrlComboBox")
+					&& !le->parentWidget()->inherits("KFileFilterCombo"))
+					edit = le;
+			if (!edit)
+				return;
+			std::fprintf(stderr, "FACT repick re-show edit='%s'\n", qPrintable(edit->text()));
+			if (edit->text() != QStringLiteral("copyboth.foo"))
+				qFatal("repick: the re-shown edit holds '%s' instead of the hand-typed copyboth.foo", qPrintable(edit->text()));
+			for (auto *button : kfile->findChildren<QPushButton *>())
+			{
+				const auto label = NppUiLanguage::plainCaption(button->text());
+				if (button->isVisible() && (label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
+				{
+					button->setFocus();
+					QTest::mouseClick(button, Qt::LeftButton);   // repeated Save WITHOUT retyping
+					*rphase = 4;
+					return;
+				}
+			}
+			return;
+		}
+		if (*rphase == 4)
+		{
+			if (auto *box = overwriteBox())
+			{
+				verifyQuestion(box);
+				clickBoxButton(box, true);   // confirmed — the write happens
+				*rphase = 5;
+			}
+			return;
+		}
+	});
+	rdriver->start(25);
+	copyAs->trigger();
+	const auto pairTarget = abs(QStringLiteral("copyboth.foo"));
+	if (!spinUntil([&] {
+			QFile target(pairTarget);
+			return target.open(QIODevice::ReadOnly) && target.readAll() != "PLANTED-TARGET-BYTES";
+		}, 600))
+		qFatal("repick: the repeated Save never wrote copyboth.foo");
+	{
+		QFile decoyFile(abs(QStringLiteral("copyboth.foo.f")));
+		if (!decoyFile.open(QIODevice::ReadOnly) || decoyFile.readAll() != "FOREIGN-BYTES-MUST-SURVIVE")
+			qFatal("repick: the foreign copyboth.foo.f was overwritten");
+	}
+	if (*rphase < 5)
+		qFatal("repick: the scenario never reached the confirmed write (phase %d)", *rphase);
+	std::fprintf(stderr, "FACT repick scenario clean\n");
+
 	for (int c = 0; c < cases.size(); ++c)
 	{
 		const auto &current = cases.at(c);
