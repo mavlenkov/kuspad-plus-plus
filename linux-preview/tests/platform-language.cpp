@@ -803,21 +803,22 @@ void verifyMangling()
 		}
 		return pred();
 	};
-	for (int c = 0; c < cases.size(); ++c)
-	{
-		const auto &current = cases.at(c);
-		::unlink(abs(current.expect).toLocal8Bit().constData());
-		if (!current.decoy.isEmpty())
+	for (const auto &planted : cases)
+		if (!planted.decoy.isEmpty())
 		{
-			// The foreign mangled file of the confirmed report: it exists on
-			// disk BEFORE the user types the new name — the write must never
-			// be redirected into it and its bytes must survive untouched.
-			QFile decoyFile(abs(current.decoy));
+			// The foreign mangled file of the confirmed report: planted
+			// BEFORE the first dialog ever opens — visible in the listing
+			// from the start, exactly like the user's pre-existing file.
+			QFile decoyFile(abs(planted.decoy));
 			if (!decoyFile.open(QIODevice::WriteOnly))
 				qFatal("mangling: cannot plant the decoy");
 			decoyFile.write("FOREIGN-BYTES-MUST-SURVIVE");
 			decoyFile.close();
 		}
+	for (int c = 0; c < cases.size(); ++c)
+	{
+		const auto &current = cases.at(c);
+		::unlink(abs(current.expect).toLocal8Bit().constData());
 		const auto before = QDir(QDir::current()).entryList(QDir::Files | QDir::Hidden);
 		if (current.expect != current.typed)
 			::unlink(abs(current.typed).toLocal8Bit().constData());

@@ -8920,6 +8920,7 @@ struct SaveTypeDialogState
 	// checkbox state are captured live by the watcher of the dialog.
 	QString nativeTyped;
 	QString nativeManualText;  // textEdited only — never the list sync
+	bool nativeConfirmedManual = false;  // frozen at the confirming input — KDE cannot spoof it
 	// The exact name at the moment the confirming INPUT begins — before the
 	// platform accept handling can rewrite the edit. Refreshed by every new
 	// confirming input, invalidated by further typing and by the re-show of
@@ -9034,6 +9035,7 @@ protected:
 			// The repick re-entry: the previous snapshot belongs to the
 			// previous confirmation and must never substitute the new one.
 			_state.nativeConfirmed.clear();
+			_state.nativeConfirmedManual = false;
 			return false;
 		}
 		if (type != QEvent::KeyPress && type != QEvent::MouseButtonPress && type != QEvent::MouseButtonDblClick)
@@ -9048,17 +9050,20 @@ protected:
 			if (k == Qt::Key_Return || k == Qt::Key_Enter)
 			{
 				if (!_edit->text().isEmpty())
-					_state.nativeConfirmed = _edit->text();
+					snap();
 				return false;
 			}
 			if (obj == _edit && (!key->text().isEmpty() || k == Qt::Key_Backspace || k == Qt::Key_Delete))
+			{
 				_state.nativeConfirmed.clear();
+				_state.nativeConfirmedManual = false;
+			}
 			return false;
 		}
 		if (type == QEvent::MouseButtonDblClick || qobject_cast<QPushButton *>(w))
 		{
 			if (!_edit->text().isEmpty())
-				_state.nativeConfirmed = _edit->text();
+				snap();
 			return false;
 		}
 		// A press anywhere else — the file list, the location edit itself —
@@ -9069,11 +9074,24 @@ protected:
 		// and the verified recovery in the finalization never lets even a
 		// surviving stale value override a genuinely selected existing file.
 		if (type == QEvent::MouseButtonPress)
+		{
 			_state.nativeConfirmed.clear();
+			_state.nativeConfirmedManual = false;
+		}
 		return false;
 	}
 
 private:
+	void snap()
+	{
+		// The manual-input flag is frozen TOGETHER with the value: the KDE
+		// accept processing itself emits a fake textEdited with the mangled
+		// name without a single real keystroke, so the live comparison would
+		// be spoofed after this moment — the frozen pair is immune.
+		_state.nativeConfirmed = _edit->text();
+		_state.nativeConfirmedManual = !_edit->text().isEmpty() && _edit->text() == _state.nativeManualText;
+	}
+
 	SaveTypeDialogState &_state;
 	QPointer<QLineEdit> _edit;
 	QPointer<QWidget> _host;
@@ -9411,7 +9429,9 @@ static QString saveTypeFinalPath(const QString &path, QFileDialog &dialog, const
 			// redirect the write into it. Only a name NOT typed by hand (a
 			// list sync or a stale snapshot) still requires the target to be
 			// absent — a genuinely selected existing file always wins.
-			const bool manual = !typed.isEmpty() && typed == state.nativeManualText;
+			const bool manual = typed == state.nativeConfirmed
+				? state.nativeConfirmedManual
+				: !typed.isEmpty() && typed == state.nativeManualText;
 			if (typed != acceptedName && acceptedName.startsWith(typed) && (manual || !acceptedInfo.exists()))
 			{
 				const QString suffix = acceptedName.mid(typed.size());
