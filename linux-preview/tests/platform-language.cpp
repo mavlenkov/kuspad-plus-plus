@@ -923,8 +923,9 @@ void verifyMangling()
 		{
 			if (!kfile)
 				return;
-			// The confirmed report waited 700 ms: the platform vandalism of
-			// the re-show is over by then, the restoration must have won.
+			// The confirmed report waited 700 ms: the asynchronous extension
+			// rewrite of the platform re-show is over by then, the
+			// restoration must have won.
 			static int rwait = 0;
 			if (++rwait < 52)
 				return;
@@ -978,6 +979,155 @@ void verifyMangling()
 	}
 	if (*rphase < 5)
 		qFatal("repick: the scenario never reached the confirmed write (phase %d)", *rphase);
+	// The no-clobber guarantee of the restoration: real input after the
+	// repick re-show — typed EARLY inside the deferred window and LATE after
+	// it — must never be replaced by the pending restoration.
+	for (int round = 0; round < 2; ++round)
+	{
+		const bool early = round == 0;
+		const QString wanted = early ? QStringLiteral("retaken.txt") : QStringLiteral("laterwin.txt");
+		auto *xphase = new int(0);
+		auto *typed = new bool(false);
+		auto *xdriver = new QTimer(qApp);
+		QObject::connect(xdriver, &QTimer::timeout, [xphase, typed, wanted, early] {
+			QWidget *kfile = nullptr;
+			for (auto *top : QApplication::topLevelWidgets())
+			{
+				if (!top->isVisible())
+					continue;
+				for (auto *part : top->findChildren<QWidget *>())
+					if (part->inherits("KFileWidget") && part->isVisible())
+						kfile = part;
+			}
+			const auto findEdit = [kfile]() -> QLineEdit * {
+				if (!kfile)
+					return nullptr;
+				for (auto *le : kfile->findChildren<QLineEdit *>())
+					if (le->isVisible() && le->parentWidget()
+						&& le->parentWidget()->inherits("KUrlComboBox")
+						&& !le->parentWidget()->inherits("KFileFilterCombo"))
+						return le;
+				return nullptr;
+			};
+			const auto clickSave = [kfile]() -> bool {
+				for (auto *button : kfile->findChildren<QPushButton *>())
+				{
+					const auto label = NppUiLanguage::plainCaption(button->text());
+					if (button->isVisible() && (label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
+					{
+						button->setFocus();
+						QTest::mouseClick(button, Qt::LeftButton);
+						return true;
+					}
+				}
+				return false;
+			};
+			if (*xphase == 0)
+			{
+				if (auto *edit = findEdit())
+				{
+					static int xformed = 0;
+					if (++xformed < 12)
+						return;
+					xformed = 0;
+					if (edit->text().isEmpty())
+						return;
+					edit->setFocus();
+					edit->selectAll();
+					QTest::keyClicks(edit, QStringLiteral("copyboth.foo"));
+					*xphase = 1;
+				}
+				return;
+			}
+			if (*xphase == 1)
+			{
+				static int xsettle = 0;
+				if (++xsettle < 6)
+					return;
+				xsettle = 0;
+				if (clickSave())
+					*xphase = 2;
+				return;
+			}
+			if (*xphase == 2)
+			{
+				// Decline the overwrite question — the repick re-entry.
+				for (auto *top : QApplication::topLevelWidgets())
+					if (auto *box = qobject_cast<QMessageBox *>(top))
+						if (box->objectName() == QStringLiteral("sessionOverwriteConfirm") && box->isVisible())
+						{
+							for (auto *button : box->findChildren<QPushButton *>())
+								if (box->buttonRole(button) == QMessageBox::RejectRole)
+								{
+									button->click();
+									*xphase = 3;
+									return;
+								}
+						}
+				return;
+			}
+			if (*xphase == 3)
+			{
+				// The new input of the user: EARLY — straight inside the
+				// deferred restoration window, LATE — only after it ended.
+				if (!kfile)
+					return;
+				static int xwait = 0;
+				const int need = early ? 10 : 56;
+				if (++xwait < need)
+					return;
+				xwait = 0;
+				if (auto *edit = findEdit())
+				{
+					// The re-shown dialog assembles asynchronously — the fast
+					// user input lands once the field actually carries text.
+					if (edit->text().isEmpty())
+						return;
+					edit->setFocus();
+					edit->selectAll();
+					QTest::keyClicks(edit, wanted);
+					std::fprintf(stderr, "FACT noclobber typed edit='%s'\n", qPrintable(edit->text()));
+					*typed = true;
+					*xphase = 4;
+				}
+				return;
+			}
+			if (*xphase == 4)
+			{
+				// Across the whole remaining restoration window the typed
+				// text must survive untouched — the pending restoration is
+				// cancelled by the real input, early or late.
+				static int xguard = 0;
+				if (++xguard < 60)
+				{
+					if (auto *edit = findEdit())
+					{
+						if (*typed && edit->text() != wanted)
+							qFatal("noclobber: the restoration replaced the user input '%s' with '%s'",
+								qPrintable(wanted), qPrintable(edit->text()));
+					}
+					return;
+				}
+				xguard = 0;
+				if (clickSave())
+				{
+					*xphase = 5;
+				}
+				return;
+			}
+		});
+		xdriver->start(25);
+		copyAs->trigger();
+		const auto expectName = wanted;
+		if (!spinUntil([&] { return QFile::exists(abs(expectName)); }, 600))
+			qFatal("noclobber: '%s' never written", qPrintable(expectName));
+		if (*xphase < 5)
+			qFatal("noclobber: round %d never reached the write (phase %d)", round, *xphase);
+		::unlink(abs(expectName).toLocal8Bit().constData());
+		std::fprintf(stderr, "FACT noclobber round %d clean\n", round);
+		xdriver->stop();
+		xdriver->deleteLater();
+	}
 	std::fprintf(stderr, "FACT repick scenario clean\n");
 
 	for (int c = 0; c < cases.size(); ++c)

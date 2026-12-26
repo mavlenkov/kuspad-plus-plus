@@ -9033,29 +9033,40 @@ protected:
 		if (type == QEvent::Show && obj == _host)
 		{
 			// The repick re-entry. KDE re-applies its extension logic
-			// ASYNCHRONOUSLY on the re-show and mangles even the edit content
-			// itself (the confirmed copy.foo resurfaced as copy.f) — the
-			// hand-typed confirmed name is therefore restored over the
-			// platform vandalism at several deferred points, and the manual
-			// flag with it, so a repeated Save without retyping confirms and
-			// writes exactly the same final target again. Any real input of
-			// the user after the re-show — a keystroke or a mouse press —
-			// cancels the restoration: from then on the edit content is
-			// genuinely theirs. The state snapshot itself is cleared as
-			// before — it must never substitute the new confirmation.
+			// ASYNCHRONOUSLY on the re-show — the extension replacement of the
+			// platform reaches even the edit content itself (the confirmed
+			// copy.foo resurfaced as copy.f). The hand-typed confirmed name is
+			// therefore restored over the platform rewrite at several deferred
+			// points of exactly this re-show cycle, and the manual flag with
+			// it, so a repeated Save without retyping confirms and writes
+			// exactly the same final target again. The substitution is never
+			// applied over genuine user input: any real input inside the
+			// window — any key (the arrow keys of the list navigation
+			// included), a mouse press, an input method commit — cancels the
+			// pending restoration, each deferred attempt only ever replaces
+			// text still bearing the recognized shape of the platform
+			// extension rewrite, and the whole cycle is reset by the next
+			// hide/show and consumed by the next confirming input. The state
+			// snapshot itself is cleared as before — it must never substitute
+			// the new confirmation.
 			if (_state.nativeConfirmedManual && !_state.nativeConfirmed.isEmpty())
 			{
 				_repickName = _state.nativeConfirmed;
 				_repickDirty = false;
+				const int generation = ++_repickGeneration;
 				for (const int delay : {100, 300, 500, 700, 900, 1200})
-					QTimer::singleShot(delay, this, [this] {
-						if (_repickName.isEmpty() || _repickDirty || !_edit)
+					QTimer::singleShot(delay, this, [this, generation] {
+						if (generation != _repickGeneration || _repickName.isEmpty() || _repickDirty || !_edit)
 							return;
-						if (_edit->text() == _repickName)
-						{
-							_repickName.clear();
+						const QString text = _edit->text();
+						if (text == _repickName)
 							return;
-						}
+						// Only the recognized shape of the platform rewrite
+						// is ever replaced: the stem of the confirmed name
+						// carrying a different extension tail (or nothing) —
+						// anything else in the edit is not ours to touch.
+						if (!text.isEmpty() && !isExtensionRewriteOf(text, _repickName))
+							return;
 						_edit->setText(_repickName);
 						// Programmatic restoration emits no textEdited —
 						// the manual provenance is re-declared directly, so
@@ -9068,11 +9079,24 @@ protected:
 			_state.nativeConfirmedManual = false;
 			return false;
 		}
-		if (type != QEvent::KeyPress && type != QEvent::MouseButtonPress && type != QEvent::MouseButtonDblClick)
+		if (type == QEvent::Hide && obj == _host)
+		{
+			// The pending restoration belongs to its re-show cycle exactly.
+			++_repickGeneration;
+			_repickName.clear();
+			return false;
+		}
+		if (type != QEvent::KeyPress && type != QEvent::MouseButtonPress && type != QEvent::MouseButtonDblClick
+			&& type != QEvent::InputMethod)
 			return false;
 		auto *w = qobject_cast<QWidget *>(obj);
 		if (!w || w->window() != _host)
 			return false;
+		if (type == QEvent::InputMethod)
+		{
+			_repickDirty = true;
+			return false;
+		}
 		if (type == QEvent::KeyPress)
 		{
 			auto *key = static_cast<QKeyEvent *>(event);
@@ -9083,9 +9107,13 @@ protected:
 					snap();
 				return false;
 			}
+			// Every other key anywhere inside the window is real user input —
+			// the arrows navigating the file list included; only the bare
+			// modifiers are not, they carry no input of their own.
+			if (k != Qt::Key_Shift && k != Qt::Key_Control && k != Qt::Key_Alt && k != Qt::Key_Meta)
+				_repickDirty = true;
 			if (obj == _edit && (!key->text().isEmpty() || k == Qt::Key_Backspace || k == Qt::Key_Delete))
 			{
-				_repickDirty = true;
 				_state.nativeConfirmed.clear();
 				_state.nativeConfirmedManual = false;
 			}
@@ -9116,14 +9144,45 @@ protected:
 private:
 	QString _repickName;
 	bool _repickDirty = true;
+	int _repickGeneration = 0;
 	void snap()
 	{
 		// The manual-input flag is frozen TOGETHER with the value: the KDE
 		// accept processing itself emits a fake textEdited with the mangled
 		// name without a single real keystroke, so the live comparison would
 		// be spoofed after this moment — the frozen pair is immune.
-		_state.nativeConfirmed = _edit->text();
-		_state.nativeConfirmedManual = !_edit->text().isEmpty() && _edit->text() == _state.nativeManualText;
+		QString text = _edit->text();
+		bool manual = !text.isEmpty() && text == _state.nativeManualText;
+		// A fast repeated confirmation can fire before the deferred
+		// restoration — the edit then still carries the platform rewrite.
+		// With no real input since the re-show the confirmed hand-typed name
+		// is what the user means, never the rewrite: copy.foo, not copy.f.
+		if (!_repickName.isEmpty() && !_repickDirty && isExtensionRewriteOf(text, _repickName))
+		{
+			text = _repickName;
+			manual = true;
+		}
+		// A new confirming input consumes the pending restoration exactly.
+		++_repickGeneration;
+		_repickName.clear();
+		_state.nativeConfirmed = text;
+		_state.nativeConfirmedManual = manual;
+	}
+
+	static bool isExtensionRewriteOf(const QString &text, const QString &name)
+	{
+		// The recognized shape of the platform extension replacement: the
+		// stem of the confirmed name (everything before its last dot)
+		// carrying a different extension tail — copy.foo → copy.f — never a
+		// different stem, never a path, never spaces.
+		if (text.isEmpty() || text == name)
+			return false;
+		const int dot = name.lastIndexOf(u'.');
+		const QString stem = dot > 0 ? name.left(dot) : name;
+		if (!text.startsWith(stem))
+			return false;
+		const QString tail = text.mid(stem.size());
+		return tail.startsWith(u'.') && !tail.contains(u'/') && !tail.contains(u'\\') && !tail.contains(u' ');
 	}
 
 	SaveTypeDialogState &_state;
