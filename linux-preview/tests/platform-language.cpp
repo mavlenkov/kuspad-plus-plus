@@ -631,7 +631,7 @@ void verifyMangling()
 	// navdir: the location-bar navigation into a subdirectory before typing —
 	// the bare name must land strictly inside the directory the platform
 	// actually accepts in, never back in the initial one.
-	struct Case { QString navdir; QString typed; QString tail; QString expect; bool uncheck; int accept; QString pretype; };
+	struct Case { QString navdir; QString typed; QString tail; QString expect; bool uncheck; int accept; QString pretype; QString decoy; };
 	const QList<Case> cases = {
 		{QString(), QStringLiteral("copyfoo.foo"), QString(), QStringLiteral("copyfoo.foo"), false, 0},
 		{QString(), QStringLiteral(".hidden"), QString(), QStringLiteral(".hidden"), false, 2},
@@ -640,6 +640,7 @@ void verifyMangling()
 		{QString(), QStringLiteral("cop"), QStringLiteral("y"), QStringLiteral("copy.txt"), false, 0},
 		{QString(), QStringLiteral("copy me"), QString(), QStringLiteral("copy me.txt"), false, 1},
 		{QString(), QStringLiteral("copyretype"), QString(), QStringLiteral("copyretype.txt"), false, 0, QStringLiteral("zzstale")},
+		{QString(), QStringLiteral("copyclash.foo"), QString(), QStringLiteral("copyclash.foo"), false, 1, QString(), QStringLiteral("copyclash.foo.f")},
 		{QStringLiteral("subdeep"), QStringLiteral("copydeep"), QString(), QStringLiteral("subdeep/copydeep.txt"), false, 0},
 	};
 	QDir::current().mkpath(QStringLiteral("subdeep"));
@@ -736,9 +737,12 @@ void verifyMangling()
 			edit->selectAll();
 			if (!current.pretype.isEmpty())
 			{
-				// The retype invalidation probe: a first name is typed and
-				// then REPLACED wholesale — the stale first text must never
-				// reach the final path, only the last typed one may.
+				// The retype probe: a first name is typed and then REPLACED
+				// wholesale — the select-all replacement keystroke must not
+				// confuse the manual-input tracking, only the last typed text
+				// may reach the final path. The truly STALE snapshot needs a
+				// confirming input in between — that is what navdir exercises
+				// (the navigation Return snapshots the directory text).
 				QTest::keyClicks(edit, current.pretype);
 				edit->selectAll();
 			}
@@ -803,6 +807,17 @@ void verifyMangling()
 	{
 		const auto &current = cases.at(c);
 		::unlink(abs(current.expect).toLocal8Bit().constData());
+		if (!current.decoy.isEmpty())
+		{
+			// The foreign mangled file of the confirmed report: it exists on
+			// disk BEFORE the user types the new name — the write must never
+			// be redirected into it and its bytes must survive untouched.
+			QFile decoyFile(abs(current.decoy));
+			if (!decoyFile.open(QIODevice::WriteOnly))
+				qFatal("mangling: cannot plant the decoy");
+			decoyFile.write("FOREIGN-BYTES-MUST-SURVIVE");
+			decoyFile.close();
+		}
 		const auto before = QDir(QDir::current()).entryList(QDir::Files | QDir::Hidden);
 		if (current.expect != current.typed)
 			::unlink(abs(current.typed).toLocal8Bit().constData());
@@ -821,6 +836,12 @@ void verifyMangling()
 		for (const auto &entry : after)
 			if (!before.contains(entry) && entry != current.expect)
 				qFatal("mangling: stray sibling '%s' beside '%s'", qPrintable(entry), qPrintable(current.expect));
+		if (!current.decoy.isEmpty())
+		{
+			QFile decoyFile(abs(current.decoy));
+			if (!decoyFile.open(QIODevice::ReadOnly) || decoyFile.readAll() != "FOREIGN-BYTES-MUST-SURVIVE")
+				qFatal("mangling: the foreign decoy '%s' was overwritten", qPrintable(current.decoy));
+		}
 		std::fprintf(stderr, "FACT mangling case '%s' clean\n", qPrintable(current.typed));
 	}
 	std::printf("PASS native KDE mangling: manual copyfoo.foo verbatim, dotfile .hidden verbatim, unchecked platform checkbox keeps copybare extension-less, no filter auto-switch corruption\n");

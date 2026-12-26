@@ -8919,6 +8919,7 @@ struct SaveTypeDialogState
 	// visibility, so the authoritative typed name and the real platform
 	// checkbox state are captured live by the watcher of the dialog.
 	QString nativeTyped;
+	QString nativeManualText;  // textEdited only — never the list sync
 	// The exact name at the moment the confirming INPUT begins — before the
 	// platform accept handling can rewrite the edit. Refreshed by every new
 	// confirming input, invalidated by further typing and by the re-show of
@@ -9116,6 +9117,15 @@ static void wireNativeSaveTypes(QFileDialog &dialog, SaveTypeDialogState &state)
 				// ever announced.
 				if (!text.isEmpty())
 					state.nativeTyped = text;
+			});
+			// textEdited fires ONLY for keystrokes of the user — never for
+			// the programmatic sync of a clicked list entry nor for the
+			// platform's own accept-time rewrite. The finalization trusts
+			// the recovered name unconditionally only when it is genuinely
+			// hand-typed; a list-synced text means the user picked a real
+			// existing target, which always wins.
+			QObject::connect(edit, &QLineEdit::textEdited, &dialog, [&state](const QString &text) {
+				state.nativeManualText = text;
 			});
 			// The exact pre-accept name is captured by the confirming-input
 			// sniffer — see the class comment.
@@ -9394,7 +9404,15 @@ static QString saveTypeFinalPath(const QString &path, QFileDialog &dialog, const
 			// a stale snapshot can never override it.
 			const QFileInfo acceptedInfo(base);
 			const QString acceptedName = acceptedInfo.fileName();
-			if (typed != acceptedName && acceptedName.startsWith(typed) && !acceptedInfo.exists())
+			// The hand-typed name is authoritative for the one mangling KDE
+			// performs on it — the concrete auto-appended extension — even
+			// when the WRONG mangled target happens to exist on disk already:
+			// the user never typed that target, so its existence must not
+			// redirect the write into it. Only a name NOT typed by hand (a
+			// list sync or a stale snapshot) still requires the target to be
+			// absent — a genuinely selected existing file always wins.
+			const bool manual = !typed.isEmpty() && typed == state.nativeManualText;
+			if (typed != acceptedName && acceptedName.startsWith(typed) && (manual || !acceptedInfo.exists()))
 			{
 				const QString suffix = acceptedName.mid(typed.size());
 				bool autoAppended = suffix.size() > 1 && suffix.startsWith(u'.')
