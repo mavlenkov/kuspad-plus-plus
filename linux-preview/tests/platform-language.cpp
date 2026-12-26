@@ -626,10 +626,12 @@ void verifyMangling()
 	// accept: 0 — physical Shift+Return on the Save button (the exact
 	// confirmed report), 1 — the plain button click, 2 — Return inside the
 	// location edit. All three confirming paths must deliver the typed name.
+	// navdir is LAST: the platform remembers the navigated directory across
+	// dialog instances — every case after it would land inside subdeep.
 	// navdir: the location-bar navigation into a subdirectory before typing —
 	// the bare name must land strictly inside the directory the platform
 	// actually accepts in, never back in the initial one.
-	struct Case { QString navdir; QString typed; QString tail; QString expect; bool uncheck; int accept; };
+	struct Case { QString navdir; QString typed; QString tail; QString expect; bool uncheck; int accept; QString pretype; };
 	const QList<Case> cases = {
 		{QString(), QStringLiteral("copyfoo.foo"), QString(), QStringLiteral("copyfoo.foo"), false, 0},
 		{QString(), QStringLiteral(".hidden"), QString(), QStringLiteral(".hidden"), false, 2},
@@ -637,6 +639,7 @@ void verifyMangling()
 		{QString(), QStringLiteral("copytxt"), QString(), QStringLiteral("copytxt.txt"), false, 2},
 		{QString(), QStringLiteral("cop"), QStringLiteral("y"), QStringLiteral("copy.txt"), false, 0},
 		{QString(), QStringLiteral("copy me"), QString(), QStringLiteral("copy me.txt"), false, 1},
+		{QString(), QStringLiteral("copyretype"), QString(), QStringLiteral("copyretype.txt"), false, 0, QStringLiteral("zzstale")},
 		{QStringLiteral("subdeep"), QStringLiteral("copydeep"), QString(), QStringLiteral("subdeep/copydeep.txt"), false, 0},
 	};
 	QDir::current().mkpath(QStringLiteral("subdeep"));
@@ -731,6 +734,14 @@ void verifyMangling()
 			}
 			edit->setFocus();
 			edit->selectAll();
+			if (!current.pretype.isEmpty())
+			{
+				// The retype invalidation probe: a first name is typed and
+				// then REPLACED wholesale — the stale first text must never
+				// reach the final path, only the last typed one may.
+				QTest::keyClicks(edit, current.pretype);
+				edit->selectAll();
+			}
 			QTest::keyClicks(edit, current.typed);
 			std::fprintf(stderr, "FACT mangling typed '%s' edit='%s'\n", qPrintable(current.typed), qPrintable(edit->text()));
 			*phase = 1;

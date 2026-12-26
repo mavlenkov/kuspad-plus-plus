@@ -9054,9 +9054,21 @@ protected:
 				_state.nativeConfirmed.clear();
 			return false;
 		}
-		if (type == QEvent::MouseButtonDblClick || qobject_cast<QAbstractButton *>(w))
+		if (type == QEvent::MouseButtonDblClick || qobject_cast<QPushButton *>(w))
+		{
 			if (!_edit->text().isEmpty())
 				_state.nativeConfirmed = _edit->text();
+			return false;
+		}
+		// A press anywhere else — the file list, the location edit itself —
+		// is the user moving on to a different target: the previous snapshot
+		// no longer describes what will be accepted. The context-menu accept
+		// of the platform is the one confirming path no input event announces;
+		// with the snapshot dropped here it falls back to the live capture,
+		// and the verified recovery in the finalization never lets even a
+		// surviving stale value override a genuinely selected existing file.
+		if (type == QEvent::MouseButtonPress)
+			_state.nativeConfirmed.clear();
 		return false;
 	}
 
@@ -9372,7 +9384,34 @@ static QString saveTypeFinalPath(const QString &path, QFileDialog &dialog, const
 		// already resolved by the platform itself.
 		if (!typed.isEmpty() && !typed.contains(u'/') && !typed.contains(u'\\')
 			&& !typed.contains(QLatin1String("://")))
-			base = QFileInfo(base).absolutePath() + QLatin1Char('/') + typed;
+		{
+			// The recovery is verified, never blind: the typed text replaces
+			// the platform-accepted name only when the accepted one is exactly
+			// the typed text plus the concrete extension KDE appended on its
+			// own — the very mangling this latch exists to undo. A target that
+			// exists on disk is the genuinely selected file (the list and the
+			// context menu only ever offer existing entries) and always wins;
+			// a stale snapshot can never override it.
+			const QFileInfo acceptedInfo(base);
+			const QString acceptedName = acceptedInfo.fileName();
+			if (typed != acceptedName && acceptedName.startsWith(typed) && !acceptedInfo.exists())
+			{
+				const QString suffix = acceptedName.mid(typed.size());
+				bool autoAppended = suffix.size() > 1 && suffix.startsWith(u'.')
+					&& !suffix.contains(u'/') && !suffix.contains(u' ');
+				if (autoAppended)
+				{
+					autoAppended = false;
+					const QString bareExt = suffix.mid(1);
+					for (const auto &entry : state.model.entries)
+						for (const auto &ext : entry.exts)
+							if (!bareExt.compare(ext, Qt::CaseInsensitive))
+								autoAppended = true;
+				}
+				if (autoAppended)
+					base = acceptedInfo.absolutePath() + QLatin1Char('/') + typed;
+			}
+		}
 	}
 	return NppSaveFilters::finalize(base, state.model, index, append);
 }
