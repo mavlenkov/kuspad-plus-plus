@@ -264,6 +264,11 @@ def scenario(root, tag, probe_so, grabber):
                 mx, my = int((x1 - x0) * 0.2), int((y1 - y0) * 0.2)
                 x0, y0, x1, y1 = x0 + mx, y0 + my, x1 - mx, y1 - my
             pt, po = it.load(), io.load()
+            # Clamp into the image — an out-of-capture clip must yield an
+            # empty measurement (p05/p50/p95 of 0.0, a loud FAIL downstream),
+            # never an IndexError traceback that hides the recorded failure.
+            x0, x1 = max(0, x0), min(it.size[0], x1)
+            y0, y1 = max(0, y0), min(it.size[1], y1)
             ratios = []
             for y in range(y0, y1, 2):
                 for x in range(x0, x1, 2):
@@ -344,10 +349,14 @@ def scenario(root, tag, probe_so, grabber):
             title_clip = (ox + 10, strip_top, ox + rx + cw2 - 10, max(strip_bottom, strip_top + 1))
             base_img = Image.open(captures["opaque"]).convert("L")
             iw, ih = base_img.size
-            check("%s udl regions inside capture bounds" % tag,
-                  0 <= body_clip[0] < body_clip[2] <= iw and 0 <= body_clip[1] < body_clip[3] <= ih
-                  and 0 <= title_clip[0] < title_clip[2] <= iw and 0 <= title_clip[1] < title_clip[3] <= ih,
+            inside = (0 <= body_clip[0] < body_clip[2] <= iw and 0 <= body_clip[1] < body_clip[3] <= ih
+                      and 0 <= title_clip[0] < title_clip[2] <= iw and 0 <= title_clip[1] < title_clip[3] <= ih)
+            check("%s udl regions inside capture bounds" % tag, inside,
                   "body %s title %s capture %dx%d" % (body_clip, title_clip, iw, ih))
+            if not inside:
+                # The FAIL is recorded — measuring outside the captured image
+                # would die in a PIL IndexError traceback and bury it.
+                return
             for region_label, clip in (("body", body_clip), ("title strip", title_clip)):
                 for phase_name, expected, label in (("transparent", expected_100, "100"),
                                                     ("weak", expected_20, "20"),
