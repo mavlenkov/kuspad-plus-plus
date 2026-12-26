@@ -18,6 +18,7 @@
 #include <QFileInfo>
 #include <QSettings>
 #include <QSet>
+#include <algorithm>
 #include <QString>
 #include <QStringList>
 
@@ -70,6 +71,13 @@ inline QStringList exts2list(const QString &exts, int maxLen)
 	}
 	if (!current.isEmpty())
 		out.append(current);
+	// A UDL or user extension is a bare suffix by contract: one carrying a
+	// path separator would turn the appended completion into a path of its
+	// own — filtered out here so neither the patterns nor firstExt can ever
+	// contain one.
+	out.erase(std::remove_if(out.begin(), out.end(), [](const QString &ext) {
+		return ext.contains(u'/') || ext.contains(u'\\');
+	}), out.end());
 	return out;
 }
 
@@ -130,7 +138,13 @@ struct Model
 	{
 		if (index <= 0 || index >= entries.size() || entries[index].exts.isEmpty())
 			return {};
-		return u'.' + entries[index].exts.constFirst();
+		const QString ext = u'.' + entries[index].exts.constFirst();
+		// CustomFileDialog.cpp:479/:777 of the original: an extension spec
+		// ending in ".*" is the wildcard — never appended or replaced into
+		// the name literally, however it entered the user or UDL list.
+		if (ext.endsWith(QStringLiteral(".*")))
+			return {};
+		return ext;
 	}
 
 	bool isWildcard(int index) const

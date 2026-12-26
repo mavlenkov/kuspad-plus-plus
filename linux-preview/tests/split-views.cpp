@@ -1714,6 +1714,76 @@ void saveFilters(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
 		check(written(abs(QString::fromUtf8("файлбез.txt"))), "a bare unicode name gains the extension");
 	}
 
+	// --- Phase F3 (этап 142a): the initial filter preselection never touches
+	// the seeded extension — a manual one (.md has no language here at all)
+	// and secondary language extensions (.htm of html, .hh of C++) all reach
+	// the dialog verbatim; and the append checkbox toggle forces the wildcard
+	// filter off / restores the concrete language filter back like
+	// OnCheckButtonToggled of the original CustomFileDialog.cpp:341-363.
+	for (const auto &seeding : {QStringLiteral("prefill.md"), QStringLiteral("prefill.htm"), QStringLiteral("prefill.hh")})
+	{
+		QFile seed(abs(seeding));
+		check(seed.open(QIODevice::WriteOnly) && seed.write("x\n") == 2, "prefill seeds");
+	}
+	for (const auto &name : {QStringLiteral("prefill.md"), QStringLiteral("prefill.htm"), QStringLiteral("prefill.hh")})
+	{
+		choose(window, IDM_FILE_OPEN, name);
+		spin(300);
+		auto probe = [name](QFileDialog &dialog, QLineEdit &edit, int step) {
+			if (step == 0)
+			{
+				if (edit.text() != name)
+					std::fprintf(stderr, "FACT prefill edit='%s' want='%s'\n", qPrintable(edit.text()), qPrintable(name));
+				check(edit.text() == name, "the initial preselection rewrites the seeded extension");
+				QMetaObject::invokeMethod(&dialog, "reject", Qt::DirectConnection);
+				return true;
+			}
+			return false;
+		};
+		driveSaveDialog("phase F3 prefill", 1, probe);
+		command(window, IDM_FILE_SAVEAS);
+		spin(600);
+		command(window, IDM_FILE_CLOSE);
+		spin(300);
+	}
+	// The checkbox toggle forces All types when cleared and restores the
+	// concrete language filter when set again — upstream OnCheckButtonToggled.
+	{
+		// Re-checking must persist first: the earlier phases left the
+		// preference checked, so this dialog starts checked on the language.
+		auto probe = [](QFileDialog &dialog, QLineEdit &edit, int step) {
+			auto *box = dialog.findChild<QCheckBox *>(QStringLiteral("saveAppendExtension"));
+			if (step == 0)
+			{
+				check(box->isChecked(), "the toggle phase starts checked");
+				check(dialog.selectedNameFilter().contains(QStringLiteral("Normal text file")), "the toggle phase starts on the language filter");
+				box->setChecked(false);
+				return true;
+			}
+			if (step == 1)
+			{
+				if (!dialog.selectedNameFilter().startsWith(QStringLiteral("All types")))
+					return false;
+				check(true, "unchecking the append box forces the All types filter");
+				box->setChecked(true);
+				return true;
+			}
+			if (step == 2)
+			{
+				if (!dialog.selectedNameFilter().contains(QStringLiteral("Normal text file")))
+					return false;
+				check(true, "re-checking restores the concrete language filter");
+				check(box->isChecked(), "the restored filter leaves the box checked");
+				QMetaObject::invokeMethod(&dialog, "reject", Qt::DirectConnection);
+				return true;
+			}
+			return false;
+		};
+		driveSaveDialog("phase F3 toggle", 3, probe);
+		command(window, IDM_FILE_SAVEAS);
+		spin(600);
+	}
+
 	// --- Phase G: exactly one overwrite question for the appended final
 	// path — decline keeps the bytes and reopens the picker, cancelled.
 	{

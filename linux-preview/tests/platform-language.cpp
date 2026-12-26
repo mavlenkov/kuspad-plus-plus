@@ -12,6 +12,7 @@
 #include <QLibraryInfo>
 #include <QMainWindow>
 #include <QMenuBar>
+#include <QCheckBox>
 #include <QMessageBox>
 #include <QPluginLoader>
 #include <QPointer>
@@ -596,6 +597,163 @@ void verifyCopyOpen()
 	::_exit(0);
 }
 
+// Этап 142a — the exact steps of the installed failure report: through the
+// REAL native KDE KFileWidget a manually typed extension must survive
+// verbatim (no filter auto-switch mangling), a dotfile must not grow a
+// spurious language extension, and the visible platform auto-extension
+// checkbox is the authoritative append state — unchecked, a bare name keeps
+// no extension. One dialog per case, plain Save click, file evidence only.
+void verifyMangling()
+{
+	auto *window = qobject_cast<QMainWindow *>(QApplication::activeWindow());
+	if (!window)
+		for (auto *w : QApplication::topLevelWidgets())
+			if (auto *candidate = qobject_cast<QMainWindow *>(w))
+				window = candidate;
+	if (!window)
+		qFatal("mangling: no main window");
+	QAction *copyAs = nullptr;
+	for (auto *action : window->findChildren<QAction *>())
+		if (action->data().toInt() == IDM_FILE_SAVECOPYAS && action->isEnabled())
+			copyAs = action;
+	if (!copyAs)
+		qFatal("mangling: no Save a Copy As action");
+
+	struct Case { QString typed; QString expect; bool uncheck; };
+	const QList<Case> cases = {
+		{QStringLiteral("copyfoo.foo"), QStringLiteral("copyfoo.foo"), false},
+		{QStringLiteral(".hidden"), QStringLiteral(".hidden"), false},
+		{QStringLiteral("copybare"), QStringLiteral("copybare"), true},
+		{QStringLiteral("copytxt"), QStringLiteral("copytxt.txt"), false},
+	};
+	auto *index = new int(-1);
+	auto *phase = new int(0);   // 0 wait dialog+type, 1 typed settle, 2 clicked
+	auto *driver = new QTimer(qApp);
+	QObject::connect(driver, &QTimer::timeout, [driver, index, phase, cases, copyAs] {
+		if (*index < 0 || *index >= cases.size())
+			return;
+		const Case &current = cases.at(*index);
+		QWidget *kfile = nullptr;
+		for (auto *top : QApplication::topLevelWidgets())
+		{
+			if (!top->isVisible())
+				continue;
+			for (auto *part : top->findChildren<QWidget *>())
+				if (part->inherits("KFileWidget") && part->isVisible())
+					kfile = part;
+		}
+		if (!kfile)
+			return;
+		QLineEdit *edit = nullptr;
+		for (auto *le : kfile->findChildren<QLineEdit *>())
+			if (le->isVisible() && le->parentWidget()
+				&& le->parentWidget()->inherits("KUrlComboBox")
+				&& !le->parentWidget()->inherits("KFileFilterCombo"))
+				edit = le;
+		if (!edit)
+			return;
+		if (*phase == 0)
+		{
+			// Wait for the dialog fully formed — the platform keeps rewriting
+			// the edit while it assembles (deferred preselection, prefill
+			// propagation, listing settle), so typing is only realistic once
+			// the dialog had its form time. Stability counting proved flaky
+			// against the reused platform widget — a fixed form window is what
+			// a user perceives as "the dialog is there".
+			static int formed = 0;
+			// No particular filter is awaited here: the persisted unchecked
+			// preference legitimately forces the wildcard (the case four dialog
+			// opens on All types exactly like the original) — the form time is
+			// purely about the platform finishing its own assembly.
+			if (edit->text().isEmpty())
+			{
+				formed = 0;
+				return;
+			}
+			if (++formed < 12)
+				return;
+			formed = 0;
+			// The checkbox is persisted across dialogs — exactly like the
+			// original preference — so every case first drives it to its own
+			// required state and waits for the platform to show it.
+			{
+				bool ready = false;
+				for (auto *cb : kfile->findChildren<QCheckBox *>())
+					if (cb->isVisible())
+					{
+						if (cb->isChecked() != !current.uncheck)
+							cb->setChecked(!current.uncheck);
+						else
+							ready = true;
+					}
+				if (!ready)
+					return;
+			}
+			edit->selectAll();
+			QTest::keyClicks(edit, current.typed);
+			std::fprintf(stderr, "FACT mangling typed '%s' edit='%s'\n", qPrintable(current.typed), qPrintable(edit->text()));
+			*phase = 1;
+			return;
+		}
+		if (*phase == 1)
+		{
+			// The user pause before the click — the platform digests input.
+			static int settle = 0;
+			if (++settle < 6)
+				return;
+			settle = 0;
+			std::fprintf(stderr, "FACT mangling accept edit='%s'\n", qPrintable(edit->text()));
+			for (auto *button : kfile->findChildren<QPushButton *>())
+			{
+				const auto label = NppUiLanguage::plainCaption(button->text());
+				if (button->isVisible() && (label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
+				{
+					button->setFocus();
+					QTest::keyClick(button, Qt::Key_Return, Qt::ShiftModifier);
+					*phase = 2;
+					return;
+				}
+			}
+			return;
+		}
+	});
+	driver->start(25);
+
+	const auto abs = [](const QString &n) { return QDir::current().absoluteFilePath(n); };
+	const auto spinUntil = [](const std::function<bool()> &pred, int spins) {
+		for (int t = 0; t < spins; ++t)
+		{
+			QApplication::processEvents();
+			QTest::qWait(20);
+			if (pred())
+				return true;
+		}
+		return pred();
+	};
+	for (int c = 0; c < cases.size(); ++c)
+	{
+		const auto &current = cases.at(c);
+		::unlink(abs(current.expect).toLocal8Bit().constData());
+		if (current.expect != current.typed)
+			::unlink(abs(current.typed).toLocal8Bit().constData());
+		*index = c;
+		*phase = 0;
+		copyAs->trigger();
+		if (!spinUntil([&] { return QFile::exists(abs(current.expect)); }, 400))
+			qFatal("mangling: typed '%s' did not produce exactly '%s'", qPrintable(current.typed), qPrintable(current.expect));
+		// No mangled sibling may exist: the platform append must never leak
+		// into the final path — copyfoo.foo.f, .hidden.h, copybare.txt.
+		QDir here(QDir::current());
+		for (const auto &entry : here.entryList(QDir::Files | QDir::Hidden))
+			if (entry.startsWith(current.typed) && entry != current.expect)
+				qFatal("mangling: mangled sibling '%s' beside '%s'", qPrintable(entry), qPrintable(current.expect));
+		std::fprintf(stderr, "FACT mangling case '%s' clean\n", qPrintable(current.typed));
+	}
+	std::printf("PASS native KDE mangling: manual copyfoo.foo verbatim, dotfile .hidden verbatim, unchecked platform checkbox keeps copybare extension-less, no filter auto-switch corruption\n");
+	std::fflush(stdout);
+	::_exit(0);
+}
+
 void verify()
 {
 	if (!hasKdeTranslations())
@@ -612,6 +770,11 @@ void verify()
 	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_COPYOPEN"))
 	{
 		verifyCopyOpen();
+		return;
+	}
+	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_MANGLING"))
+	{
+		verifyMangling();
 		return;
 	}
 	const bool ru = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian";

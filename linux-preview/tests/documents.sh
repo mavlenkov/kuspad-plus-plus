@@ -407,6 +407,16 @@ if [[ $probe == platform-language ]]; then
         timeout 25s env HOME="$case_dir/home" "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop" \
             NPP_UI_LANGUAGE="$language" PREVIEW_PLATFORM_COPYOPEN=1 "$preview/work/kuspad-plus-plus" -nosession second.txt
     done
+    # Stage 142a: a manually typed extension through the REAL native KDE
+    # KFileWidget survives verbatim — no filter auto-switch mangling — and
+    # the visible platform auto-extension checkbox is the authoritative
+    # append state.
+    for language in english russian; do
+        desktop=ru_RU
+        [[ $language == english ]] || desktop=en_US
+        timeout 70s env HOME="$case_dir/home" "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop" \
+            NPP_UI_LANGUAGE="$language" PREVIEW_PLATFORM_MANGLING=1 "$preview/work/kuspad-plus-plus" -nosession second.txt
+    done
     exit 0
 fi
 if [[ $probe == new-document ]]; then

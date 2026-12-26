@@ -8905,12 +8905,82 @@ struct SaveTypeDialogState
 	QCheckBox *appendBox = nullptr;
 	bool appendOn = true;
 	int initialIndex = 0;
+	// The deferred initial preselection is programmatic: the startup
+	// SetFileTypeIndex of the original never rewrites the seeded name (the
+	// startup OnTypeChange of Windows is a no-op on the then empty edit), so
+	// the extension replacement must stay silent for exactly that application
+	// — manual extensions and secondary language extensions survive intact.
+	bool applyingInitial = false;
+	// _lastSelectedType of the original: the last concrete filter the
+	// re-checking of the append box returns to.
+	int lastConcreteIndex = 0;
+	// The native KDE values are latched while the dialog is still open: after
+	// exec the platform top level is invisible and its line edits report no
+	// visibility, so the authoritative typed name and the real platform
+	// checkbox state are captured live by the watcher of the dialog.
+	QString nativeTyped;
+	int nativeAppend = -1;
+	int preselectWaits = 0;
+	bool nativeBoxWired = false;
 
 	bool appendActive() const
 	{
 		return appendBox ? appendBox->isChecked() : appendOn;
 	}
 };
+
+// The in-process native KDE KFileWidget exposes its parts by class name
+// only. The location edit is the visible line edit inside a KUrlComboBox
+// that is NOT the KFileFilterCombo of the filter row — its text is the
+// authoritative typed name: KDE appends the auto-extension only to the
+// accepted URL internally, never rewriting the edit at accept time, so the
+// mangling of the platform (the filter auto-switch plus its own append
+// turning copy.foo into copy.foo.f) never reaches the product when the
+// final path is computed from what the user actually sees and types.
+// The real KDEPlatformFileDialog is a SEPARATE top level widget — never a
+// child of the QFileDialog shell — exactly like the tooltip installer of the
+// copy dialog already treats it.
+static QWidget *nativeKdeWidget(QWidget &)
+{
+	// KDE KEEPS the platform dialogs of earlier picks alive behind the
+	// scenes — several top levels may carry a KFileWidget at once, the stale
+	// ones hidden with their last typed content. Only the VISIBLE host is the
+	// dialog of this pick; everything the dialog needs is latched while it is
+	// still open, so the post-exec invisibility never has to be worked around.
+	for (auto *top : QApplication::topLevelWidgets())
+	{
+		if (!top->isVisible())
+			continue;
+		for (auto *part : top->findChildren<QWidget *>())
+			if (part->inherits("KFileWidget"))
+				return part;
+	}
+	return nullptr;
+}
+
+static QLineEdit *nativeKdeLocationEdit(QWidget &dialog)
+{
+	if (auto *widget = nativeKdeWidget(dialog))
+		for (auto *edit : widget->findChildren<QLineEdit *>())
+			if (edit->isVisible() && edit->parentWidget()
+				&& edit->parentWidget()->inherits("KUrlComboBox")
+				&& !edit->parentWidget()->inherits("KFileFilterCombo"))
+				return edit;
+	return nullptr;
+}
+
+// The one visible checkbox of KFileWidget is the platform "Automatically
+// select filename extension" toggle — the native counterpart of the
+// file-save-assign-type checkbox of the original; no second checkbox is
+// ever added to the native dialog.
+static QCheckBox *nativeKdeAutoExtBox(QWidget &dialog)
+{
+	if (auto *widget = nativeKdeWidget(dialog))
+		for (auto *box : widget->findChildren<QCheckBox *>())
+			if (box->isVisible())
+				return box;
+	return nullptr;
+}
 
 static int saveFilterIndex(const NppSaveFilters::Model &model, const QString &qtFilter, int fallback)
 {
@@ -8934,6 +9004,10 @@ static SaveTypeDialogState saveTypeStateFor(int language, QSettings &prefs)
 static void prepareSaveTypeDialog(QFileDialog &dialog, SaveTypeDialogState &state)
 {
 	dialog.setNameFilters(state.model.qtFilters());
+	// _lastSelectedType of the original starts at the document language
+	// filter even when the unchecked preference forced the wildcard — needed
+	// by the native checkbox wiring as much as by the widget one.
+	state.lastConcreteIndex = state.model.languageIndex;
 	// The preselection must reach the dialog once it is already visible: on
 	// the in-process KDE platform dialog a pre-exec selectNameFilter makes
 	// KFileWidget drop the constructor-seeded suggested file name entirely,
@@ -8944,16 +9018,83 @@ static void prepareSaveTypeDialog(QFileDialog &dialog, SaveTypeDialogState &stat
 	{
 		auto *selectTimer = new QTimer(&dialog);
 		const QString wanted = state.model.entries.at(state.initialIndex).qtFilter;
-		QObject::connect(selectTimer, &QTimer::timeout, &dialog, [&dialog, selectTimer, wanted] {
-			if (!dialog.isVisible())
+		QObject::connect(selectTimer, &QTimer::timeout, &dialog, [&dialog, selectTimer, wanted, &state] {
+			// The shell isVisible of a platform-backed dialog lags far behind
+			// the moment the native widget is already accepting input — the
+			// application must land at the earliest visible moment so the
+			// formed state precedes any realistic typing.
+			if (!dialog.isVisible() && !nativeKdeWidget(dialog))
 				return;
+			// The native auto-extension checkbox of KFileWidget rewrites the
+			// edit on every filter change while checked — including this
+			// programmatic initial preselection, which the original performs
+			// silently. It is therefore forced off for exactly the application
+			// and then carries the persisted preference state. The checkbox may
+			// never become visible when the platform starts on the wildcard —
+			// the wait is bounded and the application proceeds without it.
+			QCheckBox *nativeBox = nativeKdeAutoExtBox(dialog);
+			const bool nativePresent = nativeKdeWidget(dialog) != nullptr;
+			if (nativePresent && !nativeBox && ++state.preselectWaits < 25)
+				return;
+			if (nativeBox)
+				nativeBox->setChecked(false);
+			// Both platforms rewrite the seeded extension inside the filter
+			// application itself — Qt in selectNameFilter, KFileWidget in its
+			// updateLocationEditExtension — while the initial SetFileTypeIndex
+			// of the original is silent. The preselection is therefore bracketed
+			// with the verbatim name: whatever the platform rewrote is put back
+			// exactly, before any user input could possibly exist. Applied once
+			// per dialog — the repick re-entry never resets what the user typed.
+			QLineEdit *nameEdit = dialog.findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+			if (!nameEdit)
+				nameEdit = nativeKdeLocationEdit(dialog);
+			const QString seeded = nameEdit ? nameEdit->text() : QString();
 			if (dialog.selectedNameFilter() != wanted)
+			{
+				state.applyingInitial = true;
 				dialog.selectNameFilter(wanted);
+				state.applyingInitial = false;
+			}
+			if (nameEdit && !seeded.isEmpty() && nameEdit->text() != seeded)
+				nameEdit->setText(seeded);
+			if (nativeBox)
+			{
+				nativeBox->setChecked(state.appendOn);
+				// OnCheckButtonToggled of the original CustomFileDialog.cpp:341-363
+				// for the REAL platform checkbox: clearing forces the wildcard,
+				// re-checking returns to the last concrete filter. Wired only
+				// after the programmatic application above — those never count
+				// as user input.
+				if (!state.nativeBoxWired)
+				{
+					state.nativeBoxWired = true;
+					QObject::connect(nativeBox, &QCheckBox::toggled, &dialog, [&dialog, &state](bool checked) {
+						const int target = checked ? state.lastConcreteIndex : 0;
+						if (target < state.model.entries.size())
+							dialog.selectNameFilter(state.model.entries.at(target).qtFilter);
+					});
+				}
+			}
 			selectTimer->stop();
 			selectTimer->deleteLater();
 		});
 		selectTimer->start(20);
 	}
+
+	// The native KDE platform widgets die for inspection with the close of
+	// the dialog — after exec the top level is invisible and its line edits
+	// report none — so the authoritative typed name and the real platform
+	// checkbox state are latched live for as long as the dialog exists. The
+	// empty intermediate states never overwrite a captured name.
+	auto *watchTimer = new QTimer(&dialog);
+	QObject::connect(watchTimer, &QTimer::timeout, &dialog, [&dialog, &state] {
+		if (auto *edit = nativeKdeLocationEdit(dialog))
+			if (!edit->text().isEmpty())
+				state.nativeTyped = edit->text();
+		if (auto *box = nativeKdeAutoExtBox(dialog))
+			state.nativeAppend = box->isChecked() ? 1 : 0;
+	});
+	watchTimer->start(30);
 
 	// The widget dialog exposes its fileNameEdit right from construction; a
 	// native handle never does — that presence is the reliable discriminator
@@ -8986,20 +9127,38 @@ static void prepareSaveTypeDialog(QFileDialog &dialog, SaveTypeDialogState &stat
 			// selectedNameFilter of the dialog lags behind it within the same
 			// event chain.
 			const int index = saveFilterIndex(state.model, combo->currentText(), state.initialIndex);
+			if (state.applyingInitial)
+				return;
 			if (state.model.isWildcard(index))
 				return;
+			state.lastConcreteIndex = index;
 			const QString ext = state.model.firstExt(index);
-			if (ext.isEmpty())
-				return;
-			if (auto *edit = dialog.findChild<QLineEdit *>(QStringLiteral("fileNameEdit")))
-			{
-				const QString replaced = NppSaveFilters::replaceExtension(edit->text(), ext);
-				if (!edit->text().isEmpty() && replaced != edit->text())
-					edit->setText(replaced);
-			}
+			if (!ext.isEmpty())
+				if (auto *edit = dialog.findChild<QLineEdit *>(QStringLiteral("fileNameEdit")))
+				{
+					const QString replaced = NppSaveFilters::replaceExtension(edit->text(), ext);
+					if (!edit->text().isEmpty() && replaced != edit->text())
+						edit->setText(replaced);
+				}
 			if (state.appendBox)
 				state.appendBox->setChecked(true);
 		});
+
+	// OnCheckButtonToggled of the original CustomFileDialog.cpp:341-363:
+	// unchecking the append box forces the wildcard filter, re-checking
+	// returns to the last concrete filter — and the state persists for the
+	// next launch through storeCheckboxState after the dialog closes.
+	if (state.appendBox)
+	{
+		// _lastSelectedType of the original starts at the document language
+		// filter even when the unchecked preference forced the wildcard.
+		state.lastConcreteIndex = state.model.languageIndex;
+		QObject::connect(state.appendBox, &QCheckBox::toggled, &dialog, [&dialog, &state](bool checked) {
+			const int target = checked ? state.lastConcreteIndex : 0;
+			if (target < state.model.entries.size())
+				dialog.selectNameFilter(state.model.entries.at(target).qtFilter);
+		});
+	}
 }
 
 // The upstream dialog initial completion: the suggested name gains the first
@@ -9016,11 +9175,40 @@ static QString saveTypeStartName(const QString &suggested, const SaveTypeDialogS
 
 // onPreFileOk of the original applied to the confirmed path: append the
 // first extension of the chosen filter exactly when the name still carries
-// no extension of its own and appending is on.
+// no extension of its own and appending is on. For the in-process native
+// KDE dialog the authoritative input is the location edit text — the
+// platform mangles the accepted URL internally (the filter auto-switch of
+// KFileWidget plus its own append turns copy.foo into copy.foo.f, .hidden
+// into .hidden.h) without ever rewriting the edit at accept time, so the
+// final path is recomputed from what the user actually sees. The append
+// state comes from the real platform checkbox then, synchronised with the
+// inverted preference of the original — never a second control.
 static QString saveTypeFinalPath(const QString &path, QFileDialog &dialog, const SaveTypeDialogState &state)
 {
-	const int index = saveFilterIndex(state.model, dialog.selectedNameFilter(), state.initialIndex);
-	return NppSaveFilters::finalize(path, state.model, index, state.appendActive());
+	int index = saveFilterIndex(state.model, dialog.selectedNameFilter(), state.initialIndex);
+	bool append = state.appendActive();
+	QString base = path;
+	if (!state.appendBox)
+	{
+		// The latched native values decide: the live platform widgets are
+		// already invisible here.
+		if (state.nativeAppend >= 0)
+			append = state.nativeAppend == 1;
+		const QString typed = state.nativeTyped.trimmed();
+		if (!typed.isEmpty())
+		{
+			QString recovered = typed;
+			if (!QFileInfo(recovered).isAbsolute() && !recovered.contains(QLatin1String("://")))
+				recovered = dialog.directory().absoluteFilePath(recovered);
+			// The recovered input wins whenever it still resolves to the same
+			// directory the platform accepted in — a clicked list entry lands
+			// in the edit as the very same name, so the recovery is transparent
+			// for every non-mangled acceptance.
+			if (QFileInfo(recovered).absolutePath() == QFileInfo(base).absolutePath())
+				base = recovered;
+		}
+	}
+	return NppSaveFilters::finalize(base, state.model, index, append);
 }
 
 bool PreviewWindow::saveAs(DocumentPage *page)
@@ -9055,6 +9243,10 @@ bool PreviewWindow::saveAs(DocumentPage *page)
 		// dialog close — the cancellation of the picker included.
 		if (saveTypes.appendBox)
 			NppSaveFilters::storeCheckboxState(_preferences, saveTypes.appendBox->isChecked());
+		// The native KDE platform checkbox is the same preference of the
+		// original — read back after every close, cancellation included.
+		else if (saveTypes.nativeAppend >= 0)
+			NppSaveFilters::storeCheckboxState(_preferences, saveTypes.nativeAppend == 1);
 		if (accepted)
 			path = saveTypeFinalPath(dialog.selectedFiles().constFirst(), dialog, saveTypes);
 		rememberUsedDir(!path.isEmpty() ? QFileInfo(path).absolutePath() : dialog.directory().absolutePath());
@@ -17058,6 +17250,8 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 			const bool accepted = dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty();
 			if (saveTypes.appendBox)
 				NppSaveFilters::storeCheckboxState(_preferences, saveTypes.appendBox->isChecked());
+			else if (saveTypes.nativeAppend >= 0)
+				NppSaveFilters::storeCheckboxState(_preferences, saveTypes.nativeAppend == 1);
 			if (accepted)
 				path = saveTypeFinalPath(dialog.selectedFiles().constFirst(), dialog, saveTypes);
 			// GetKeyState(VK_SHIFT) of the original is read right after the
