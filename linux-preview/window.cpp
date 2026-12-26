@@ -8922,6 +8922,8 @@ struct SaveTypeDialogState
 	int nativeAppend = -1;
 	int preselectWaits = 0;
 	bool nativeBoxWired = false;
+	bool nativeEditWired = false;
+	bool nativeFilterWired = false;
 
 	bool appendActive() const
 	{
@@ -8990,6 +8992,89 @@ static int saveFilterIndex(const NppSaveFilters::Model &model, const QString &qt
 	return fallback;
 }
 
+// The sibling location edit inside the same native host as the given combo —
+// the focus witness telling platform auto-switches from genuine filter picks.
+static QLineEdit *nativeKdeLocationEditFocusHost(QWidget *combo)
+{
+	if (auto *top = combo->window())
+		for (auto *part : top->findChildren<QWidget *>())
+			if (part->inherits("KFileWidget"))
+				for (auto *edit : part->findChildren<QLineEdit *>())
+					if (edit->isVisible() && edit->parentWidget()
+						&& edit->parentWidget()->inherits("KUrlComboBox")
+						&& !edit->parentWidget()->inherits("KFileFilterCombo"))
+						return edit;
+	return nullptr;
+}
+
+// The authoritative native values reach the product SYNCHRONOUSLY through
+// the widget signals — never through polling: the final keystroke lands in
+// the state inside the very same event processing that delivers it, so even
+// an immediate confirming click can no longer lose it, and no stale latched
+// text can ever replace what the platform accepted. The connections are
+// anchored to the QFileDialog — they die with it, while the reused platform
+// widgets never accumulate handlers of dead dialogs.
+static void wireNativeSaveTypes(QFileDialog &dialog, SaveTypeDialogState &state)
+{
+	if (!state.nativeEditWired)
+		if (auto *edit = nativeKdeLocationEdit(dialog))
+		{
+			state.nativeEditWired = true;
+			if (!edit->text().isEmpty())
+				state.nativeTyped = edit->text();
+			QObject::connect(edit, &QLineEdit::textChanged, &dialog, [&state](const QString &text) {
+				if (!text.isEmpty())
+					state.nativeTyped = text;
+			});
+		}
+	if (!state.nativeBoxWired)
+		if (auto *box = nativeKdeAutoExtBox(dialog))
+		{
+			state.nativeBoxWired = true;
+			state.nativeAppend = box->isChecked() ? 1 : 0;
+			QObject::connect(box, &QCheckBox::toggled, &dialog, [&dialog, &state](bool checked) {
+				state.nativeAppend = checked ? 1 : 0;
+				// OnCheckButtonToggled of the original CustomFileDialog.cpp:341-363
+				// for the REAL platform checkbox: clearing forces the wildcard,
+				// re-checking returns to the last concrete filter. The
+				// programmatic states of the initial application are shielded
+				// by applyingInitial and never count as user input.
+				if (state.applyingInitial)
+					return;
+				const int target = checked ? state.lastConcreteIndex : 0;
+				if (target < state.model.entries.size())
+					dialog.selectNameFilter(state.model.entries.at(target).qtFilter);
+			});
+		}
+	// The native filter combo drives _lastSelectedType of the original: every
+	// concrete filter the user actually picks — including the platform
+	// auto-switch — is what re-checking the append box returns to.
+	if (!state.nativeFilterWired)
+		if (auto *widget = nativeKdeWidget(dialog))
+			for (auto *combo : widget->findChildren<QComboBox *>())
+				if (combo->inherits("KFileFilterCombo"))
+				{
+					state.nativeFilterWired = true;
+					QObject::connect(combo, &QComboBox::currentIndexChanged, &dialog, [&state, combo] {
+						// The platform auto-switch is not a user pick: it fires
+						// inside the keystroke processing of the location edit
+						// — while that edit still has the focus — and must
+						// never become the filter the re-checked append box
+						// returns to. Only genuine combo picks land here.
+						if (auto *edit = nativeKdeLocationEditFocusHost(combo))
+							if (edit->hasFocus())
+								return;
+						for (int i = 1; i < state.model.entries.size(); ++i)
+							if (combo->currentText().startsWith(state.model.entries.at(i).label))
+							{
+								state.lastConcreteIndex = i;
+								return;
+							}
+					});
+					break;
+				}
+}
+
 static SaveTypeDialogState saveTypeStateFor(int language, QSettings &prefs)
 {
 	SaveTypeDialogState state;
@@ -9037,7 +9122,11 @@ static void prepareSaveTypeDialog(QFileDialog &dialog, SaveTypeDialogState &stat
 			if (nativePresent && !nativeBox && ++state.preselectWaits < 25)
 				return;
 			if (nativeBox)
+			{
+				state.applyingInitial = true;
 				nativeBox->setChecked(false);
+				state.applyingInitial = false;
+			}
 			// Both platforms rewrite the seeded extension inside the filter
 			// application itself — Qt in selectNameFilter, KFileWidget in its
 			// updateLocationEditExtension — while the initial SetFileTypeIndex
@@ -9059,42 +9148,35 @@ static void prepareSaveTypeDialog(QFileDialog &dialog, SaveTypeDialogState &stat
 				nameEdit->setText(seeded);
 			if (nativeBox)
 			{
+				state.applyingInitial = true;
 				nativeBox->setChecked(state.appendOn);
-				// OnCheckButtonToggled of the original CustomFileDialog.cpp:341-363
-				// for the REAL platform checkbox: clearing forces the wildcard,
-				// re-checking returns to the last concrete filter. Wired only
-				// after the programmatic application above — those never count
-				// as user input.
-				if (!state.nativeBoxWired)
-				{
-					state.nativeBoxWired = true;
-					QObject::connect(nativeBox, &QCheckBox::toggled, &dialog, [&dialog, &state](bool checked) {
-						const int target = checked ? state.lastConcreteIndex : 0;
-						if (target < state.model.entries.size())
-							dialog.selectNameFilter(state.model.entries.at(target).qtFilter);
-					});
-				}
+				state.applyingInitial = false;
 			}
+			// The just-found parts are wired right away — the discovery timer
+			// below only has to cover the parts appearing later.
+			wireNativeSaveTypes(dialog, state);
 			selectTimer->stop();
 			selectTimer->deleteLater();
 		});
 		selectTimer->start(20);
 	}
 
-	// The native KDE platform widgets die for inspection with the close of
-	// the dialog — after exec the top level is invisible and its line edits
-	// report none — so the authoritative typed name and the real platform
-	// checkbox state are latched live for as long as the dialog exists. The
-	// empty intermediate states never overwrite a captured name.
-	auto *watchTimer = new QTimer(&dialog);
-	QObject::connect(watchTimer, &QTimer::timeout, &dialog, [&dialog, &state] {
-		if (auto *edit = nativeKdeLocationEdit(dialog))
-			if (!edit->text().isEmpty())
-				state.nativeTyped = edit->text();
-		if (auto *box = nativeKdeAutoExtBox(dialog))
-			state.nativeAppend = box->isChecked() ? 1 : 0;
+	// The discovery of the native parts is the only polling left — the
+	// platform widgets do not exist before the dialog appears and the auto
+	// extension checkbox can surface late when the dialog starts on the
+	// wildcard; the VALUES never depend on it anymore: once a part is wired
+	// every change arrives through its own signal synchronously, across the
+	// repick re-entries exactly the same.
+	auto *wireTimer = new QTimer(&dialog);
+	QObject::connect(wireTimer, &QTimer::timeout, &dialog, [&dialog, &state, wireTimer] {
+		wireNativeSaveTypes(dialog, state);
+		if (state.nativeEditWired && state.nativeBoxWired && state.nativeFilterWired)
+		{
+			wireTimer->stop();
+			wireTimer->deleteLater();
+		}
 	});
-	watchTimer->start(30);
+	wireTimer->start(25);
 
 	// The widget dialog exposes its fileNameEdit right from construction; a
 	// native handle never does — that presence is the reliable discriminator

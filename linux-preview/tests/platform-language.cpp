@@ -619,12 +619,18 @@ void verifyMangling()
 	if (!copyAs)
 		qFatal("mangling: no Save a Copy As action");
 
-	struct Case { QString typed; QString expect; bool uncheck; };
+	// tail reproduces the exact confirmed race of этап 142b: the
+	// final keystroke lands and the confirm fires in the same event burst —
+	// the product must still write the FULL typed name, never the mid-typing
+	// prefix. spaced proves internal spaces of the typed name survive.
+	struct Case { QString typed; QString tail; QString expect; bool uncheck; };
 	const QList<Case> cases = {
-		{QStringLiteral("copyfoo.foo"), QStringLiteral("copyfoo.foo"), false},
-		{QStringLiteral(".hidden"), QStringLiteral(".hidden"), false},
-		{QStringLiteral("copybare"), QStringLiteral("copybare"), true},
-		{QStringLiteral("copytxt"), QStringLiteral("copytxt.txt"), false},
+		{QStringLiteral("copyfoo.foo"), QString(), QStringLiteral("copyfoo.foo"), false},
+		{QStringLiteral(".hidden"), QString(), QStringLiteral(".hidden"), false},
+		{QStringLiteral("copybare"), QString(), QStringLiteral("copybare"), true},
+		{QStringLiteral("copytxt"), QString(), QStringLiteral("copytxt.txt"), false},
+		{QStringLiteral("cop"), QStringLiteral("y"), QStringLiteral("copy.txt"), false},
+		{QStringLiteral("copy me"), QString(), QStringLiteral("copy me.txt"), false},
 	};
 	auto *index = new int(-1);
 	auto *phase = new int(0);   // 0 wait dialog+type, 1 typed settle, 2 clicked
@@ -698,10 +704,16 @@ void verifyMangling()
 		if (*phase == 1)
 		{
 			// The user pause before the click — the platform digests input.
+			// For the race cases the tail keystrokes land after the pause and
+			// the confirm follows INSIDE THE SAME event burst — exactly the
+			// confirmed lost-keystroke report of the stage.
 			static int settle = 0;
-			if (++settle < 6)
+			const int pause = current.tail.isEmpty() ? 6 : 4;
+			if (++settle < pause)
 				return;
 			settle = 0;
+			if (!current.tail.isEmpty())
+				QTest::keyClicks(edit, current.tail);
 			std::fprintf(stderr, "FACT mangling accept edit='%s'\n", qPrintable(edit->text()));
 			for (auto *button : kfile->findChildren<QPushButton *>())
 			{
@@ -734,6 +746,7 @@ void verifyMangling()
 	{
 		const auto &current = cases.at(c);
 		::unlink(abs(current.expect).toLocal8Bit().constData());
+		const auto before = QDir(QDir::current()).entryList(QDir::Files | QDir::Hidden);
 		if (current.expect != current.typed)
 			::unlink(abs(current.typed).toLocal8Bit().constData());
 		*index = c;
@@ -741,12 +754,15 @@ void verifyMangling()
 		copyAs->trigger();
 		if (!spinUntil([&] { return QFile::exists(abs(current.expect)); }, 400))
 			qFatal("mangling: typed '%s' did not produce exactly '%s'", qPrintable(current.typed), qPrintable(current.expect));
-		// No mangled sibling may exist: the platform append must never leak
-		// into the final path — copyfoo.foo.f, .hidden.h, copybare.txt.
+		// No stray file may appear: the platform append must never leak into
+		// the final path — copyfoo.foo.f, .hidden.h, cop.txt, copy me.txt.txt.
+		// Compared as a before/after delta so the earlier cases never confuse
+		// the prefix matching.
 		QDir here(QDir::current());
-		for (const auto &entry : here.entryList(QDir::Files | QDir::Hidden))
-			if (entry.startsWith(current.typed) && entry != current.expect)
-				qFatal("mangling: mangled sibling '%s' beside '%s'", qPrintable(entry), qPrintable(current.expect));
+		const auto after = here.entryList(QDir::Files | QDir::Hidden);
+		for (const auto &entry : after)
+			if (!before.contains(entry) && entry != current.expect)
+				qFatal("mangling: stray sibling '%s' beside '%s'", qPrintable(entry), qPrintable(current.expect));
 		std::fprintf(stderr, "FACT mangling case '%s' clean\n", qPrintable(current.typed));
 	}
 	std::printf("PASS native KDE mangling: manual copyfoo.foo verbatim, dotfile .hidden verbatim, unchecked platform checkbox keeps copybare extension-less, no filter auto-switch corruption\n");
