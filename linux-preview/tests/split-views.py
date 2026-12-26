@@ -95,6 +95,17 @@ def exercise(root, env):
         assert any(path.read_bytes() == b"SELF-ORIG\n" for path in backups), [str(p) for p in backups]
         assert (selfsave.directory / "original.txt").read_bytes() == b"SELF-FOREIGN\n"
         print("PASS same-path Save As: exactly one overwrite question, confirm writes with the usual backup, decline keeps bytes/dirty/undo, substitution refused, external change surfaces the warning, backup-failure substitution refused atomically", flush=True)
+        filters = profile_at(root, env, "save-filters")
+        filters.run("save-filters", "-nosession")
+        for written in ("barename.txt", "manual.xyz", "noext", "reext.txt", "prog.cpp",
+                "файл.tar.gz", "файлбез.txt", "copyext.txt"):
+            assert (filters.directory / written).exists(), written
+        assert not (filters.directory / "noext.txt").exists()
+        assert not (filters.directory / "manual.xyz.txt").exists()
+        assert not (filters.directory / "prog.txt").exists()
+        assert (filters.directory / "exists.txt").read_bytes() == b"SEED\n"
+        assert (filters.directory / "racext.txt").read_bytes() == b"RACE-FOREIGN\n"
+        print("PASS save filters: real type list, append extension checkbox persisted, manual/dotted/unicode names, filter-switch replacement, exactly one overwrite, decline/race guards, shift copy", flush=True)
         draft = profile_at(root, env, "copy-draft")
         draft.run("copy-draft", "-nosession")
         print("PASS empty source draft with redo history survives the shift-opened copy", flush=True)

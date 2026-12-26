@@ -1,4 +1,5 @@
 #include "../ui-language.h"
+#include <unistd.h>
 #include "menuCmdID.h"
 #include "ScintillaEditBase.h"
 #include <QAction>
@@ -262,8 +263,10 @@ void verifyCopyOpen()
 	auto *confirms = new int(0);
 	auto *errors = new QStringList();
 	auto *tooltipSeen = new bool(false);
+	auto *settle = new int(0);
 	const QString raceTarget = QDir::current().absoluteFilePath(QStringLiteral("kderace.txt"));
 	const QString copyTarget = QDir::current().absoluteFilePath(QStringLiteral("kde-copy.txt"));
+	const QString appendBare = QStringLiteral("kdeappend");
 	{
 		QFile seed(raceTarget);
 		if (!seed.open(QIODevice::WriteOnly) || seed.write("KEEP\n") != 5)
@@ -280,7 +283,32 @@ void verifyCopyOpen()
 	// through QSaveFile before answering in the race scenario — and records
 	// the refusal. The native dialog stays enabled throughout.
 	auto *driver = new QTimer(qApp);
-	QObject::connect(driver, &QTimer::timeout, [driver, state, confirms, errors, tooltipSeen, raceTarget, copyTarget, window, copyAs, ru] {
+	QObject::connect(driver, &QTimer::timeout, [driver, state, confirms, errors, tooltipSeen, settle, raceTarget, copyTarget, appendBare, window, copyAs, ru] {
+		static int tick = 0;
+		++tick;
+		bool anyKfile = false;
+		for (auto *top2 : QApplication::topLevelWidgets())
+			for (auto *part : top2->findChildren<QWidget *>())
+				if (part->inherits("KFileWidget"))
+					anyKfile = true;
+		if (tick % 12 == 1)
+		{
+			int fdialogs = 0, fvisible = 0;
+			for (auto *w : QApplication::topLevelWidgets())
+				if (qobject_cast<QFileDialog *>(w))
+				{
+					++fdialogs;
+					if (w->isVisible())
+						++fvisible;
+				}
+			QStringList tops;
+			for (auto *w : QApplication::topLevelWidgets())
+				if (w->isVisible())
+					tops.append(QString::number((quintptr)w, 16).right(6) + QLatin1Char('/') + QLatin1String(w->metaObject()->className()));
+			std::fprintf(stderr, "FACT kde tick state=%d anyKfile=%d modal=%s fdialogs=%d fvisible=%d tops=[%s]\n", *state, (int)anyKfile,
+				QApplication::activeModalWidget() ? QApplication::activeModalWidget()->metaObject()->className() : "none",
+				fdialogs, fvisible, qPrintable(tops.join(QStringLiteral(" ")).left(150)));
+		}
 		for (auto *top : QApplication::topLevelWidgets())
 		{
 			if (!top->isVisible())
@@ -291,6 +319,7 @@ void verifyCopyOpen()
 				if (box->objectName() == QStringLiteral("sessionOverwriteConfirm"))
 				{
 					++*confirms;
+					std::fprintf(stderr, "FACT kde confirm #%d state=%d\n", *confirms, *state);
 					if (*state == 0)
 					{
 						// The owner interleaving: substitute the target while
@@ -298,6 +327,9 @@ void verifyCopyOpen()
 						QSaveFile swap(raceTarget);
 						if (!swap.open(QIODevice::WriteOnly) || swap.write("CHANGED\n") != 8 || !swap.commit())
 							qFatal("copyopen: the race swap failed");
+						std::fprintf(stderr, "FACT kde swapped, bytes now '%s'\n", [raceTarget] {
+							QFile probe(raceTarget);
+							return probe.open(QIODevice::ReadOnly) ? QString::fromLatin1(probe.readAll().left(20)) : QStringLiteral("<unreadable>"); }().replace(QLatin1Char('\n'), QLatin1Char('|')).toLocal8Bit().constData());
 					}
 					for (auto *button : box->findChildren<QPushButton *>())
 						if (button->isVisible() && box->buttonRole(button) == QMessageBox::AcceptRole)
@@ -310,6 +342,7 @@ void verifyCopyOpen()
 				const auto text = box->text() + QLatin1Char(' ') + box->informativeText();
 				if (!errors->contains(text.left(160)))
 				{
+					std::fprintf(stderr, "FACT kde error box: '%s'\n", qPrintable(text.left(120)));
 					errors->append(text.left(160));
 					for (auto *button : box->findChildren<QPushButton *>())
 						if (button->isVisible() && (box->buttonRole(button) == QMessageBox::AcceptRole
@@ -336,20 +369,64 @@ void verifyCopyOpen()
 			// repetitive setText of the same name kept resetting the save
 			// button tooltip of KFileWidget faster than the product could
 			// annotate it.
-			const QString target = *state == 0 ? raceTarget : copyTarget;
+			const QString target = *state == 0 ? raceTarget : (*state == 1 ? copyTarget
+				: QDir::current().absoluteFilePath(appendBare));
 			const QString bare = QFileInfo(target).fileName();
 			const QString suggested = QFileInfo(window->windowFilePath()).fileName();
 			QLineEdit *edit = nullptr;
 			for (auto *le : top->findChildren<QLineEdit *>())
-				if (le->isVisible() && (le->text() == suggested || le->text() == bare))
+				if (le->isVisible() && (le->text() == suggested || le->text() == bare || le->text() == bare + QStringLiteral(".txt")))
 					edit = le;
 			if (!edit)
+			{
+				// The deferred filter preselection of the product lands within
+				// the first milliseconds after the dialog appears — the real
+				// user never types into a half-formed dialog, and KFileWidget
+				// rewrites the name field when the filter selection arrives.
+				// Typing is therefore gated on the filter combo carrying the
+				// preselected language filter already.
+			}
+			if (edit)
+			{
+				bool filterSettled = false;
+				for (auto *le : top->findChildren<QLineEdit *>())
+					if (le->isVisible() && le->text().contains(QStringLiteral("Normal text")))
+						filterSettled = true;
+				if (!filterSettled)
+				{
+					static int dbgFilter = 0;
+					if (++dbgFilter % 12 == 1)
+						std::fprintf(stderr, "FACT kde wait-filter state=%d\n", *state);
+					return;
+				}
+			}
+			if (!edit)
+			{
+				static int dbgEdit = 0;
+				if (++dbgEdit % 12 == 1)
+				{
+					QStringList seen;
+					for (auto *le : top->findChildren<QLineEdit *>())
+						seen.append((le->isVisible() ? QStringLiteral("V") : QStringLiteral("h")) + le->objectName() + QLatin1Char('/') + QLatin1String(le->metaObject()->className()) + QLatin1Char('=') + le->text().left(30));
+					std::fprintf(stderr, "FACT kde no-edit state=%d suggested='%s' bare='%s' edits=[%s]\n",
+						*state, qPrintable(suggested), qPrintable(bare), qPrintable(seen.join(QStringLiteral(" | "))));
+				}
 				return;
-			if (edit->text() != bare)
+			}
+			if (edit->text() != bare && !(edit->text() == bare + QStringLiteral(".txt") && *state == 2))
 			{
 				edit->setText(bare);
 				QApplication::processEvents();
+				*settle = 0;
+				return;
 			}
+			// Let the native widget digest the typed name the way it would
+			// for a user pausing before the click: KFileWidget synchronizes
+			// its list selection and completion state asynchronously, and an
+			// immediate programmatic click can resolve the stale highlighted
+			// entry instead of the edit content.
+			if (++*settle < 8)
+				return;
 			for (auto *button : top->findChildren<QPushButton *>())
 			{
 				const auto label = NppUiLanguage::plainCaption(button->text());
@@ -404,7 +481,8 @@ void verifyCopyOpen()
 						return;
 					}
 					*tooltipSeen = true;
-					QTest::mouseClick(button, Qt::LeftButton, Qt::ShiftModifier);
+					std::fprintf(stderr, "FACT kde click state=%d edit='%s'\n", *state, qPrintable(edit->text()));
+					QTest::mouseClick(button, Qt::LeftButton, *state == 2 ? Qt::NoModifier : Qt::ShiftModifier);
 					return;
 				}
 			}
@@ -452,6 +530,7 @@ void verifyCopyOpen()
 		QTest::qWait(15);
 	}
 	*state = 1;
+	std::fprintf(stderr, "FACT kde triggering scenario 2\n");
 	copyAs->trigger();
 	for (int spin = 0; spin < 400; ++spin)
 	{
@@ -477,6 +556,42 @@ void verifyCopyOpen()
 	if (!*tooltipSeen)
 		qFatal("copyopen: the KDE save button did not carry the localized Shift hint");
 	std::printf("PASS native KDE KFileWidget: Shift at confirm opens and activates the written copy, localized hint on the save button\n");
+
+	// Scenario 3 — the bare typed name through the native dialog: whether the
+	// KDE platform appends the filter extension itself or the finalization of
+	// the product does, the written copy carries exactly one extension — no
+	// bare file, no doubled extension, no second dialog.
+	for (int spin = 0; spin < 200; ++spin)
+	{
+		bool anyBox = false;
+		for (auto *top : QApplication::topLevelWidgets())
+			if (auto *box = qobject_cast<QMessageBox *>(top); box && box->isVisible())
+				anyBox = true;
+		if (!anyBox && !QApplication::activeModalWidget())
+			break;
+		QApplication::processEvents();
+		QTest::qWait(15);
+	}
+	// The append target must not pre-exist: the write then needs no question.
+	::unlink(QDir::current().absoluteFilePath(appendBare + QStringLiteral(".txt")).toLocal8Bit().constData());
+	*state = 2;
+	std::fprintf(stderr, "FACT kde triggering scenario 3\n");
+	copyAs->trigger();
+	const QString appended = QDir::current().absoluteFilePath(appendBare + QStringLiteral(".txt"));
+	for (int spin = 0; spin < 400 && !QFile::exists(appended); ++spin)
+	{
+		QApplication::processEvents();
+		QTest::qWait(20);
+	}
+	if (!QFile::exists(appended))
+		qFatal("copyopen: the bare typed name did not gain exactly the language extension");
+	if (QFile::exists(QDir::current().absoluteFilePath(appendBare)))
+		qFatal("copyopen: an extension-less duplicate was written beside the appended copy");
+	if (QFile::exists(QDir::current().absoluteFilePath(appendBare + QStringLiteral(".txt.txt"))))
+		qFatal("copyopen: DOUBLE EXTENSION through the native KDE dialog");
+	if (*confirms != 2)
+		qFatal("copyopen: the fresh appended target must not ask any overwrite question, got %d total", *confirms);
+	std::printf("PASS native KDE append extension: the bare typed name gains exactly one language extension, no second dialog\n");
 	std::fflush(stdout);
 	::_exit(0);
 }

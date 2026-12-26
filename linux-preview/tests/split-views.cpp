@@ -5,6 +5,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QCheckBox>
 #include <QDir>
 #include <QDockWidget>
 #include <QFileDialog>
@@ -857,6 +858,7 @@ void saveasSelf(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
 	check(disk(self) == QByteArray("SELF-CHANGED\n"), "same-path race: foreign bytes survive untouched");
 	check(page.send(SCI_GETMODIFY), "same-path race keeps the document dirty");
 	check(window.windowFilePath() == abs(self), "same-path race never rebinds the document");
+	check(main.count() + sub.count() == tabs0, "same-path race opens and closes no tab");
 	driver.mode = SelfSaveDriver::Mode::Approve;
 	driver.swapTarget.clear();
 
@@ -893,14 +895,23 @@ void saveasSelf(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
 	const int errorsE = driver.errors.size();
 	const int backupsE = driver.backupQuestions;
 	const int swapsE = driver.swaps;
+	const int confirmsE = driver.confirms;
+	const int warningsE = driver.warnings;
 	chooseTarget(IDM_FILE_SAVEAS, window, self, false);
 	for (int t = 0; t < 300 && driver.errors.size() == errorsE; ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
 	check(driver.backupQuestions == backupsE + 1, "the impossible backup asks FileBackupFailed exactly once");
 	check(driver.swaps > swapsE, "the target was swapped during the backup question");
 	check(driver.errors.size() > errorsE, "the write after the swapped backup question is refused");
+	// The order of the port is the order of the original: the plain same-path
+	// overwrite question is answered BEFORE the backup is even attempted —
+	// exactly one confirm precedes the backup failure, and no changed-on-disk
+	// warning belongs to this phase at all.
+	check(driver.confirms == confirmsE + 1, "exactly one plain same-path question precedes the backup failure");
+	check(driver.warnings == warningsE, "no changed-on-disk warning accompanies the backup failure");
 	check(disk(self) == QByteArray("SELF-FOREIGN\n"), "backup race: the foreign bytes written during FileBackupFailed survive untouched");
 	check(page.send(SCI_GETMODIFY), "backup race keeps the document dirty");
 	check(window.windowFilePath() == abs(self), "backup race never rebinds the document");
+	check(main.count() + sub.count() == tabs0, "backup race opens and closes no tab");
 	driver.swapOnBackup = false;
 
 	// Leave the document clean for the fixture close.
@@ -1387,6 +1398,451 @@ void manualSession(QMainWindow &window, QTabWidget &main, QTabWidget &sub, bool 
 	}
 }
 
+
+namespace {
+
+// findChild helper for the type combo of the widget save dialog: the one
+// listing the All types entry of the model.
+QComboBox *typeCombo(QFileDialog &dialog)
+{
+	for (auto *combo : dialog.findChildren<QComboBox *>())
+		for (int i = 0; i < combo->count(); ++i)
+			if (combo->itemText(i).startsWith(QStringLiteral("All types")))
+				return combo;
+	return nullptr;
+}
+
+// user-like activation of a filter row: the combo activated signal is what
+// the dialog machinery listens to, and programmatic setCurrentIndex does not
+// emit it.
+bool activateFilter(QFileDialog &dialog, const QString &needle)
+{
+	auto *combo = typeCombo(dialog);
+	if (!combo)
+		return false;
+	for (int i = 0; i < combo->count(); ++i)
+		if (combo->itemText(i).contains(needle))
+		{
+			combo->setCurrentIndex(i);
+			int index = i;
+			QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, index));
+			QApplication::processEvents();
+			return true;
+		}
+	return false;
+}
+
+void typeKeys(QLineEdit *field, const QString &name)
+{
+	field->selectAll();
+	QTest::keyClick(field, Qt::Key_Backspace);
+	for (const QChar ch : name)
+	{
+		QKeyEvent press(QEvent::KeyPress, 0, Qt::NoModifier, QString(ch));
+		QApplication::sendEvent(field, &press);
+		QKeyEvent release(QEvent::KeyRelease, 0, Qt::NoModifier, QString(ch));
+		QApplication::sendEvent(field, &release);
+	}
+	QApplication::processEvents();
+}
+
+// Drives one save dialog of the save-filters stage through a step list: each
+// step runs once per timer tick until it reports completion. totalSteps is
+// the number of steps after which the driver disarms itself — vital because
+// the phases chain dialogs and a stale driver would grab the next one. The
+// steps after a repick simply never fire when the flow ends terminally, so
+// the driver must ALSO disarm once the dialog is gone for good: repick-less
+// endings count steps completed before the close only.
+void driveSaveDialog(const char *what, int totalSteps, const std::function<bool(QFileDialog &, QLineEdit &, int)> &stepper)
+{
+	auto *state = new int(0);
+	auto *steps = new int(0);
+	auto *timer = new QTimer(qApp);
+	auto *done = new bool(false);
+	QObject::connect(timer, &QTimer::timeout, qApp, [timer, state, steps, done, what, totalSteps, stepper] {
+		if (*done)
+			return;
+		const int ticks = ++(*state);
+		if (ticks >= 400)
+			qFatal("save-filters driver: %s", what);
+		if (*steps >= totalSteps)
+		{
+			*done = true;
+			timer->stop();
+			timer->deleteLater();
+			delete state;
+			delete steps;
+			delete done;
+			return;
+		}
+		auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+		if (!dialog || !dialog->isVisible())
+			return;
+		auto *edit = dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+		if (!edit || edit->text().isEmpty())
+			return;
+		if (ticks < 8)
+			return;
+		if (stepper(*dialog, *edit, *steps))
+			++(*steps);
+		QApplication::processEvents();
+	});
+	timer->start(30);
+}
+
+} // namespace
+
+void saveFilters(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
+{
+	SelfSaveDriver driver;
+	driver.arm();
+	driver.mode = SelfSaveDriver::Mode::Approve;
+	const auto abs = [](const QString &n) { return QDir::current().absoluteFilePath(n); };
+	const auto spin = [](int ms) {
+		for (int t = 0; t < ms / 15; ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	};
+	const auto written = [](const QString &name) {
+		for (int t = 0; t < 200 && !QFile::exists(name); ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+		return QFile::exists(name);
+	};
+
+	// The fixture starts on one empty untitled draft with the Normal text
+	// language.
+	check(main.count() == 1 && sub.count() == 0, "save-filters fixture starts on a single draft");
+
+	// --- Phase A: bare typed name, append on — the first extension of the
+	// preselected language filter completes the final path. The widget dialog
+	// exposes the localized append checkbox (checked), the All types entry
+	// first and the document language preselected.
+	{
+		auto probe = [](QFileDialog &dialog, QLineEdit &edit, int step) {
+			auto *box = dialog.findChild<QCheckBox *>(QStringLiteral("saveAppendExtension"));
+			check(box, "the append checkbox rides the widget save dialog");
+			if (step == 0)
+			{
+				check(box->isChecked(), "the append checkbox starts checked on the stock preference");
+				auto *combo = typeCombo(dialog);
+				check(combo, "the type combo lists the model filters");
+				check(combo->itemText(0).startsWith(QStringLiteral("All types")), "All types is the first filter");
+				bool cpp = false;
+				for (int i = 0; i < combo->count(); ++i)
+					if (combo->itemText(i).contains(QStringLiteral("C++ source file")) && combo->itemText(i).contains(QStringLiteral("*.cpp")))
+						cpp = true;
+				check(cpp, "the real language types of the original fill the combo");
+				check(dialog.selectedNameFilter().contains(QStringLiteral("Normal text file")), "the document language filter is preselected");
+				check(edit.text().endsWith(QStringLiteral(".txt")), "the untitled suggestion carries the language extension");
+				typeKeys(&edit, QStringLiteral("barename"));
+				return true;
+			}
+			if (step == 1)
+			{
+				if (edit.text() != QStringLiteral("barename"))
+					return false;
+				check(dialog.selectedNameFilter().contains(QStringLiteral("Normal text file")), "the filter survives typing");
+				QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+				return true;
+			}
+			return false;
+		};
+		driveSaveDialog("phase A", 2, probe);
+		auto &draft = pageAt(main, 0);
+		append(draft, " bodyA");
+		xdo({"windowfocus", "--sync", QString::number(window.winId())});
+		command(window, IDM_FILE_SAVEAS);
+		for (int t = 0; t < 300 && !QFile::exists(abs(QStringLiteral("barename.txt"))); ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+		check(written(abs(QStringLiteral("barename.txt"))), "append on: the bare typed name gains the language extension");
+		check(!QFile::exists(abs(QStringLiteral("barename"))), "no extension-less duplicate is written");
+		check(disk(abs(QStringLiteral("barename.txt"))).endsWith(" bodyA"), "the appended save carries the document bytes");
+		check(driver.confirms == 0 && driver.errors.isEmpty(), "a fresh target asks no overwrite question");
+	}
+
+	// --- Phase B: a manual extension is never duplicated or replaced.
+	command(window, IDM_FILE_NEW);
+	spin(300);
+	{
+		auto probe = [](QFileDialog &dialog, QLineEdit &edit, int step) {
+			if (step == 0) { typeKeys(&edit, QStringLiteral("manual.xyz")); return true; }
+			if (step == 1)
+			{
+				if (edit.text() != QStringLiteral("manual.xyz"))
+					return false;
+				QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+				return true;
+			}
+			return false;
+		};
+		driveSaveDialog("phase B", 2, probe);
+		command(window, IDM_FILE_SAVEAS);
+		for (int t = 0; t < 300 && !QFile::exists(abs(QStringLiteral("manual.xyz"))); ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+		check(written(abs(QStringLiteral("manual.xyz"))), "a manual extension survives verbatim");
+		check(!QFile::exists(abs(QStringLiteral("manual.xyz.txt"))), "no second extension is appended to a manual one");
+	}
+
+	// --- Phase C: append unchecked — the bare name stays extension-less.
+	command(window, IDM_FILE_NEW);
+	spin(300);
+	{
+		auto probe = [](QFileDialog &dialog, QLineEdit &edit, int step) {
+			auto *box = dialog.findChild<QCheckBox *>(QStringLiteral("saveAppendExtension"));
+			if (step == 0)
+			{
+				box->setChecked(false);
+				typeKeys(&edit, QStringLiteral("noext"));
+				return true;
+			}
+			if (step == 1)
+			{
+				if (edit.text() != QStringLiteral("noext") || box->isChecked())
+					return false;
+				QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+				return true;
+			}
+			return false;
+		};
+		driveSaveDialog("phase C", 2, probe);
+		command(window, IDM_FILE_SAVEAS);
+		for (int t = 0; t < 300 && !QFile::exists(abs(QStringLiteral("noext"))); ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+		check(written(abs(QStringLiteral("noext"))), "append off: the bare name is written verbatim");
+		check(!QFile::exists(abs(QStringLiteral("noext.txt"))), "append off writes no extension");
+	}
+
+	// --- Phase D: the unchecked state persists into the next dialog with the
+	// All types filter forced — and switching back to the language filter
+	// re-checks the box like OnTypeChange of the original.
+	command(window, IDM_FILE_NEW);
+	spin(300);
+	{
+		auto probe = [](QFileDialog &dialog, QLineEdit &edit, int step) {
+			auto *box = dialog.findChild<QCheckBox *>(QStringLiteral("saveAppendExtension"));
+			if (step == 0)
+			{
+				check(!box->isChecked(), "the append checkbox remembers the unchecked state");
+				check(dialog.selectedNameFilter().startsWith(QStringLiteral("All types")), "the unchecked preference forces the All types filter");
+				if (!activateFilter(dialog, QStringLiteral("Normal text file")))
+					return false;
+				return true;
+			}
+			if (step == 1)
+			{
+				check(box->isChecked(), "switching to a concrete filter re-checks the append box like the original");
+				typeKeys(&edit, QStringLiteral("reext"));
+				return true;
+			}
+			if (step == 2)
+			{
+				if (edit.text() != QStringLiteral("reext"))
+					return false;
+				QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+				return true;
+			}
+			return false;
+		};
+		driveSaveDialog("phase D", 3, probe);
+		command(window, IDM_FILE_SAVEAS);
+		for (int t = 0; t < 300 && !QFile::exists(abs(QStringLiteral("reext.txt"))); ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+		check(written(abs(QStringLiteral("reext.txt"))), "the re-checked state appends again");
+	}
+
+	// --- Phase E: switching the filter replaces the typed extension in the
+	// name exactly like OnTypeChange of the original.
+	command(window, IDM_FILE_NEW);
+	spin(300);
+	{
+		auto probe = [](QFileDialog &dialog, QLineEdit &edit, int step) {
+			if (step == 0) { typeKeys(&edit, QStringLiteral("prog.txt")); return true; }
+			if (step == 1)
+			{
+				if (!activateFilter(dialog, QStringLiteral("C++ source file")))
+					return false;
+				return true;
+			}
+			if (step == 2)
+			{
+				if (edit.text() != QStringLiteral("prog.cpp"))
+					return false;
+				check(edit.text() == QStringLiteral("prog.cpp"), "the filter switch replaces the extension of the typed name");
+				QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+				return true;
+			}
+			return false;
+		};
+		driveSaveDialog("phase E", 3, probe);
+		command(window, IDM_FILE_SAVEAS);
+		for (int t = 0; t < 300 && !QFile::exists(abs(QStringLiteral("prog.cpp"))); ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+		check(written(abs(QStringLiteral("prog.cpp"))), "the replaced extension is the written path");
+		check(!QFile::exists(abs(QStringLiteral("prog.txt"))), "the replaced-away extension is never written");
+	}
+
+	// --- Phase F: unicode names and dotted names — a dot after the last
+	// separator is a real extension, unicode appends cleanly.
+	command(window, IDM_FILE_NEW);
+	spin(300);
+	{
+		auto probe = [](QFileDialog &dialog, QLineEdit &edit, int step) {
+			if (step == 0) { typeKeys(&edit, QString::fromUtf8("файл.tar.gz")); return true; }
+			if (step == 1)
+			{
+				if (!edit.text().contains(QStringLiteral("tar.gz")))
+					return false;
+				QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+				return true;
+			}
+			return false;
+		};
+		driveSaveDialog("phase F1", 2, probe);
+		command(window, IDM_FILE_SAVEAS);
+		for (int t = 0; t < 300 && !QFile::exists(abs(QString::fromUtf8("файл.tar.gz"))); ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+		check(written(abs(QString::fromUtf8("файл.tar.gz"))), "a dotted unicode name is never extended");
+	}
+	command(window, IDM_FILE_NEW);
+	spin(300);
+	{
+		auto probe = [](QFileDialog &dialog, QLineEdit &edit, int step) {
+			if (step == 0) { typeKeys(&edit, QString::fromUtf8("файлбез")); return true; }
+			if (step == 1)
+			{
+				if (edit.text() != QString::fromUtf8("файлбез"))
+					return false;
+				QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+				return true;
+			}
+			return false;
+		};
+		driveSaveDialog("phase F2", 2, probe);
+		command(window, IDM_FILE_SAVEAS);
+		for (int t = 0; t < 300 && !QFile::exists(abs(QString::fromUtf8("файлбез.txt"))); ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+		check(written(abs(QString::fromUtf8("файлбез.txt"))), "a bare unicode name gains the extension");
+	}
+
+	// --- Phase G: exactly one overwrite question for the appended final
+	// path — decline keeps the bytes and reopens the picker, cancelled.
+	{
+		QFile seed(abs(QStringLiteral("exists.txt")));
+		check(seed.open(QIODevice::WriteOnly) && seed.write("SEED\n") == 5, "overwrite target seeded");
+	}
+	command(window, IDM_FILE_NEW);
+	spin(300);
+	{
+		const int confirmsBefore = driver.confirms;
+		driver.mode = SelfSaveDriver::Mode::Decline;
+		bool cancelled = false;
+		auto probe = [&](QFileDialog &dialog, QLineEdit &edit, int step) {
+			if (step == 0) { typeKeys(&edit, QStringLiteral("exists")); return true; }
+			if (step == 1)
+			{
+				if (edit.text() != QStringLiteral("exists"))
+					return false;
+				QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+				return true;
+			}
+			// The repick after the decline: cancel it.
+			if (step == 2)
+			{
+				if (driver.confirms == confirmsBefore)
+					return false;
+				check(driver.confirms == confirmsBefore + 1, "exactly one overwrite question for the appended target");
+				QMetaObject::invokeMethod(&dialog, "reject", Qt::DirectConnection);
+				cancelled = true;
+				return true;
+			}
+			return false;
+		};
+		driveSaveDialog("phase G", 3, probe);
+		command(window, IDM_FILE_SAVEAS);
+		for (int t = 0; t < 400 && !cancelled; ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+		check(cancelled, "the declined overwrite of the appended path returns to the picker");
+		spin(300);
+		check(disk(abs(QStringLiteral("exists.txt"))) == QByteArray("SEED\n"), "the declined appended overwrite writes nothing");
+		driver.mode = SelfSaveDriver::Mode::Approve;
+	}
+
+	// --- Phase H: substitution during the overwrite question of the appended
+	// path — approval refuses without touching the foreign bytes.
+	{
+		QFile seed(abs(QStringLiteral("racext.txt")));
+		check(seed.open(QIODevice::WriteOnly) && seed.write("RACE-KEEP\n") == 10, "race target seeded");
+	}
+	command(window, IDM_FILE_NEW);
+	spin(300);
+	{
+		driver.mode = SelfSaveDriver::Mode::SwapApprove;
+		driver.swapTarget = abs(QStringLiteral("racext.txt"));
+		driver.swapBytes = QByteArray("RACE-FOREIGN\n");
+		const int errorsBefore = driver.errors.size();
+		auto probe = [](QFileDialog &dialog, QLineEdit &edit, int step) {
+			if (step == 0) { typeKeys(&edit, QStringLiteral("racext")); return true; }
+			if (step == 1)
+			{
+				if (edit.text() != QStringLiteral("racext"))
+					return false;
+				QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+				return true;
+			}
+			if (step == 2)
+			{
+				QMetaObject::invokeMethod(&dialog, "reject", Qt::DirectConnection);
+				return true;
+			}
+			return false;
+		};
+		driveSaveDialog("phase H", 2, probe);
+		auto &draft = pageAt(main, main.count() - 1);
+		append(draft, " bodyH");
+		command(window, IDM_FILE_SAVEAS);
+		for (int t = 0; t < 400 && driver.errors.size() == errorsBefore; ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+		check(driver.errors.size() > errorsBefore, "the substituted appended target is reported");
+		check(driver.swaps >= 1, "the substitution happened during the question");
+		check(disk(abs(QStringLiteral("racext.txt"))) == QByteArray("RACE-FOREIGN\n"), "the foreign bytes of the appended race survive");
+		driver.mode = SelfSaveDriver::Mode::Approve;
+		driver.swapTarget.clear();
+		// The repick was cancelled in step 2; nothing else may happen.
+		spin(300);
+		check(disk(abs(QStringLiteral("racext.txt"))) == QByteArray("RACE-FOREIGN\n"), "the cancelled repick writes nothing");
+		(void)draft;
+	}
+
+	// --- Phase I: Save a Copy As with Shift — the appended copy is written
+	// and opened, the source document untouched.
+	{
+		const int tabsBefore = main.count() + sub.count();
+		auto probe = [](QFileDialog &dialog, QLineEdit &edit, int step) {
+			if (step == 0) { typeKeys(&edit, QStringLiteral("copyext")); return true; }
+			if (step == 1)
+			{
+				if (edit.text() != QStringLiteral("copyext"))
+					return false;
+				auto *box = dialog.findChild<QDialogButtonBox *>();
+				for (auto *button : box->buttons())
+					if (box->buttonRole(button) == QDialogButtonBox::AcceptRole)
+					{
+						QTest::mouseClick(button, Qt::LeftButton, Qt::ShiftModifier);
+						return true;
+					}
+				return false;
+			}
+			return false;
+		};
+		driveSaveDialog("phase I", 2, probe);
+		command(window, IDM_FILE_SAVECOPYAS);
+		for (int t = 0; t < 400 && main.count() + sub.count() == tabsBefore; ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+		check(main.count() + sub.count() == tabsBefore + 1, "the shift-confirmed copy opens");
+		check(written(abs(QStringLiteral("copyext.txt"))), "the copy gains the extension");
+		check(name(main, main.count() - 1) == QStringLiteral("copyext.txt") || name(sub, sub.count() - 1) == QStringLiteral("copyext.txt"),
+			"the opened copy is the appended path");
+	}
+
+	// Clean up dirty documents for the fixture close: every written document
+	// is clean, the remaining drafts are empty.
+	for (int i = main.count() - 1; i >= 0; --i)
+	{
+		auto &page = pageAt(main, i);
+		for (int guard = 0; guard < 60 && page.send(SCI_GETMODIFY); ++guard)
+			page.send(SCI_UNDO);
+	}
+
+	std::puts("PASS save-filters: real type filters with All types and the document language, append extension checkbox persisted inverted, manual/dotted/unicode names, filter-switch replacement, exactly one overwrite of the appended path, decline/race guards, shift copy opens");
+}
+
 void verify()
 {
 	QMainWindow *window = nullptr;
@@ -1409,6 +1865,8 @@ void verify()
 		overwriteRace(*window, *main, *sub);
 	else if (stage == "saveas-self")
 		saveasSelf(*window, *main, *sub);
+	else if (stage == "save-filters")
+		saveFilters(*window, *main, *sub);
 	else if (stage == "copy-draft")
 		copyDraft(*window, *main, *sub);
 	else if (stage == "batch")

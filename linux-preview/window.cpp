@@ -161,6 +161,7 @@
 #include "language-menu-preferences.h"
 #include "folding.h"
 #include "languages.h"
+#include "save-filters.h"
 #include "user-defined-editor.h"
 #include "line-sort.h"
 #include "blank-operations.h"
@@ -8889,6 +8890,139 @@ void PreviewWindow::saveAll()
 	statusBar()->showMessage(NppUiLanguage::port("file.saved-count").arg(saved).arg(dirty.size()));
 }
 
+
+// fileSaveAs of the original NppIO.cpp:1994-2041 — see save-filters.h for the
+// shared model. The dialog carries the real type filters (All types first,
+// the document language preselected) and, for the widget dialog, the
+// localized file-save-assign-type checkbox whose inverted state persists as
+// the saveDlgExtFilterToAllTypes preference of the original. The native KDE
+// dialog exposes no custom checkbox — its own platform extension handling is
+// honoured instead and the shared finalization never duplicates an extension
+// either way.
+struct SaveTypeDialogState
+{
+	NppSaveFilters::Model model;
+	QCheckBox *appendBox = nullptr;
+	bool appendOn = true;
+	int initialIndex = 0;
+
+	bool appendActive() const
+	{
+		return appendBox ? appendBox->isChecked() : appendOn;
+	}
+};
+
+static int saveFilterIndex(const NppSaveFilters::Model &model, const QString &qtFilter, int fallback)
+{
+	for (int i = 0; i < model.entries.size(); ++i)
+		if (model.entries.at(i).qtFilter == qtFilter)
+			return i;
+	return fallback;
+}
+
+static SaveTypeDialogState saveTypeStateFor(int language, QSettings &prefs)
+{
+	SaveTypeDialogState state;
+	state.model = NppSaveFilters::build(language, NppLanguageMenu::excluded(prefs));
+	state.appendOn = !NppSaveFilters::allTypesPreferred(prefs);
+	// The initial filter of the original is the document language, forced to
+	// the wildcard when the append checkbox starts unchecked.
+	state.initialIndex = state.appendOn ? state.model.languageIndex : 0;
+	return state;
+}
+
+static void prepareSaveTypeDialog(QFileDialog &dialog, SaveTypeDialogState &state)
+{
+	dialog.setNameFilters(state.model.qtFilters());
+	// The preselection must reach the dialog once it is already visible: on
+	// the in-process KDE platform dialog a pre-exec selectNameFilter makes
+	// KFileWidget drop the constructor-seeded suggested file name entirely,
+	// while the visible dialog applies the same selection exactly like the
+	// initial SetFileTypeIndex of the original. The widget dialog is
+	// indifferent to the timing; the single deferred application covers both.
+	if (state.initialIndex < state.model.entries.size())
+	{
+		auto *selectTimer = new QTimer(&dialog);
+		const QString wanted = state.model.entries.at(state.initialIndex).qtFilter;
+		QObject::connect(selectTimer, &QTimer::timeout, &dialog, [&dialog, selectTimer, wanted] {
+			if (!dialog.isVisible())
+				return;
+			if (dialog.selectedNameFilter() != wanted)
+				dialog.selectNameFilter(wanted);
+			selectTimer->stop();
+			selectTimer->deleteLater();
+		});
+		selectTimer->start(20);
+	}
+
+	// The widget dialog exposes its fileNameEdit right from construction; a
+	// native handle never does — that presence is the reliable discriminator
+	// for the checkbox injection into the grid layout.
+	if (dialog.findChild<QLineEdit *>(QStringLiteral("fileNameEdit")))
+	{
+		state.appendBox = new QCheckBox(NppUiLanguage::misc("file-save-assign-type",
+			QStringLiteral("&Append extension")), &dialog);
+		state.appendBox->setObjectName(QStringLiteral("saveAppendExtension"));
+		state.appendBox->setChecked(state.appendOn);
+		if (auto *grid = qobject_cast<QGridLayout *>(dialog.layout()))
+			grid->addWidget(state.appendBox, grid->rowCount(), 0, 1, grid->columnCount());
+	}
+
+	// OnTypeChange of the original CustomFileDialog: switching the filter to
+	// a concrete type replaces the extension of the typed name with the first
+	// extension of that filter — even an explicitly typed one — and re-checks
+	// the append checkbox. The wildcard filter leaves the name untouched.
+	// Qt never emits QFileDialog::filterSelected for the widget dialog (the
+	// emission is missing up to at least Qt 6.x), so the type combo itself is
+	// what gets watched — exactly like the Windows event handler watches the
+	// common dialog control.
+	if (auto *combo = [&dialog]() -> QComboBox * {
+			for (auto *candidate : dialog.findChildren<QComboBox *>())
+				if (candidate->objectName() == QStringLiteral("fileTypeCombo"))
+					return candidate;
+			return nullptr; }())
+		QObject::connect(combo, &QComboBox::currentIndexChanged, &dialog, [combo, &dialog, &state] {
+			// The combo text is definitive at the index change itself — the
+			// selectedNameFilter of the dialog lags behind it within the same
+			// event chain.
+			const int index = saveFilterIndex(state.model, combo->currentText(), state.initialIndex);
+			if (state.model.isWildcard(index))
+				return;
+			const QString ext = state.model.firstExt(index);
+			if (ext.isEmpty())
+				return;
+			if (auto *edit = dialog.findChild<QLineEdit *>(QStringLiteral("fileNameEdit")))
+			{
+				const QString replaced = NppSaveFilters::replaceExtension(edit->text(), ext);
+				if (!edit->text().isEmpty() && replaced != edit->text())
+					edit->setText(replaced);
+			}
+			if (state.appendBox)
+				state.appendBox->setChecked(true);
+		});
+}
+
+// The upstream dialog initial completion: the suggested name gains the first
+// extension of the selected filter when it carries none (the wildcard choice
+// of an unchecked append preference never completes). Untitled suggestions
+// already bear the language extension through suggestedPath.
+static QString saveTypeStartName(const QString &suggested, const SaveTypeDialogState &state)
+{
+	QString name = QFileInfo(suggested).fileName();
+	if (!NppSaveFilters::hasExtension(name) && !state.model.isWildcard(state.initialIndex))
+		name += state.model.firstExt(state.initialIndex);
+	return name;
+}
+
+// onPreFileOk of the original applied to the confirmed path: append the
+// first extension of the chosen filter exactly when the name still carries
+// no extension of its own and appending is on.
+static QString saveTypeFinalPath(const QString &path, QFileDialog &dialog, const SaveTypeDialogState &state)
+{
+	const int index = saveFilterIndex(state.model, dialog.selectedNameFilter(), state.initialIndex);
+	return NppSaveFilters::finalize(path, state.model, index, state.appendActive());
+}
+
 bool PreviewWindow::saveAs(DocumentPage *page)
 {
 	if (page->doc->unavailable)
@@ -8899,8 +9033,13 @@ bool PreviewWindow::saveAs(DocumentPage *page)
 	const std::shared_ptr<DocumentState> invokingDoc = page->doc;
 	// setDefFileName of the original seeds only the file NAME: the folder
 	// comes from the Default Directory mode even for file-backed documents.
-	const QString start = QDir(initialDir()).filePath(QFileInfo(page->suggestedPath()).fileName());
+	SaveTypeDialogState saveTypes = saveTypeStateFor(page->doc->language, _preferences);
+	// The constructor seed is required exactly like before the filters: the
+	// native KDE dialog prefills only from the constructor path, selectFile
+	// before exec never reaches it.
+	const QString start = QDir(initialDir()).filePath(saveTypeStartName(page->suggestedPath(), saveTypes));
 	QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_SAVEAS), start);
+	prepareSaveTypeDialog(dialog, saveTypes);
 	dialog.setAcceptMode(QFileDialog::AcceptSave);
 	dialog.setFileMode(QFileDialog::AnyFile);
 	// The dialog confirmation is suppressed exactly like the session save:
@@ -8911,8 +9050,13 @@ bool PreviewWindow::saveAs(DocumentPage *page)
 	for (;;)
 	{
 		QString path;
-		if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
-			path = dialog.selectedFiles().constFirst();
+		const bool accepted = dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty();
+		// fileSaveAs of the original remembers the checkbox state after every
+		// dialog close — the cancellation of the picker included.
+		if (saveTypes.appendBox)
+			NppSaveFilters::storeCheckboxState(_preferences, saveTypes.appendBox->isChecked());
+		if (accepted)
+			path = saveTypeFinalPath(dialog.selectedFiles().constFirst(), dialog, saveTypes);
 		rememberUsedDir(!path.isEmpty() ? QFileInfo(path).absolutePath() : dialog.directory().absolutePath());
 		if (path.isEmpty() || !invoking || invoking->doc != invokingDoc || !tabsFor(page))
 			return false;
@@ -16863,8 +17007,10 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 		// inherited unchanged.
 		QPointer<DocumentPage> invoking(page);
 		const std::shared_ptr<DocumentState> invokingDoc = page->doc;
-		const QString start = QDir(initialDir()).filePath(QFileInfo(page->suggestedPath()).fileName());
+		SaveTypeDialogState saveTypes = saveTypeStateFor(page->doc->language, _preferences);
+		const QString start = QDir(initialDir()).filePath(saveTypeStartName(page->suggestedPath(), saveTypes));
 		QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_SAVECOPYAS), start);
+		prepareSaveTypeDialog(dialog, saveTypes);
 		dialog.setAcceptMode(QFileDialog::AcceptSave);
 		dialog.setFileMode(QFileDialog::AnyFile);
 		// The dialog confirmation is suppressed exactly like the session
@@ -16909,8 +17055,11 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 		for (;;)
 		{
 			QString path;
-			if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
-				path = dialog.selectedFiles().constFirst();
+			const bool accepted = dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty();
+			if (saveTypes.appendBox)
+				NppSaveFilters::storeCheckboxState(_preferences, saveTypes.appendBox->isChecked());
+			if (accepted)
+				path = saveTypeFinalPath(dialog.selectedFiles().constFirst(), dialog, saveTypes);
 			// GetKeyState(VK_SHIFT) of the original is read right after the
 			// dialog closes — the modifier state at the confirming click,
 			// latched BEFORE any overwrite question of our own (этап 141a).
