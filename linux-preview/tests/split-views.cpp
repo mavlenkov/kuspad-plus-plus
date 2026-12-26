@@ -668,9 +668,11 @@ struct SelfSaveDriver : QObject
 	Mode mode = Mode::Approve;
 	QString swapTarget;
 	QByteArray swapBytes{"SELF-CHANGED\n"};
+	bool swapOnBackup = false;
 	QStringList errors;
 	int confirms = 0;    // plain overwrite control
 	int warnings = 0;    // changed-on-disk warning question
+	int backupQuestions = 0;
 	int swaps = 0;
 	QSet<const QMessageBox *> seen;
 	void arm()
@@ -707,6 +709,30 @@ struct SelfSaveDriver : QObject
 					for (auto *button : box->findChildren<QPushButton *>())
 						if (button->isVisible() && (box->buttonRole(button) == QMessageBox::NoRole
 							|| box->buttonRole(button) == QMessageBox::RejectRole))
+						{
+							button->click();
+							break;
+						}
+					continue;
+				}
+				else if (yes && no && (box->text().contains(QStringLiteral("резервного копирования"))
+					|| box->text().contains(QStringLiteral("backup"))))
+				{
+					// FileBackupFailed of the original: the user may save
+					// anyway — upstream writes unconditionally here, while the
+					// port keeps the atomic revision check of commit_bytes as
+					// the final guard. The substitution during THIS question
+					// is the 141c regression: approving must refuse without
+					// losing the foreign bytes.
+					++backupQuestions;
+					if (swapOnBackup && !swapTarget.isEmpty())
+					{
+						QSaveFile swap(swapTarget);
+						if (swap.open(QIODevice::WriteOnly) && swap.write(swapBytes) == swapBytes.size() && swap.commit())
+							++swaps;
+					}
+					for (auto *button : box->findChildren<QPushButton *>())
+						if (button->isVisible() && box->buttonRole(button) == QMessageBox::YesRole)
 						{
 							button->click();
 							break;
@@ -777,7 +803,7 @@ void saveasSelf(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
 	chooseTarget(IDM_FILE_SAVEAS, window, self, false);
 	for (int t = 0; t < 300 && page.send(SCI_GETMODIFY); ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
 	check(!page.send(SCI_GETMODIFY), "confirmed same-path Save As writes and cleans the document");
-	for (const auto &e : driver.errors)
+	check(driver.errors.isEmpty(), "the clean same-path overwrite reports no errors");
 	check(driver.confirms == 1 && driver.warnings == 0, "exactly one plain overwrite question for the same path");
 	check(disk(self).endsWith(" editA"), "confirmed same-path Save As writes the edited bytes");
 	{
@@ -847,7 +873,42 @@ void saveasSelf(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
 	check(driver.confirms == confirmsBeforeD, "no second plain question about the same overwrite");
 	check(disk(self).endsWith(" editD"), "the warning-confirmed write carries the edited bytes");
 
-	std::puts("PASS saveas-self: same-path Save As asks exactly once, confirm writes with backup, decline keeps bytes/dirty/undo, race refused, external change surfaces the warning");
+	// --- Phase E: backup impossible + substitution during FileBackupFailed
+	// answered with Yes — upstream writes unconditionally there, the port
+	// keeps the atomic revision check of commit_bytes instead: the write is
+	// refused without losing the foreign bytes, no extra question or cycle.
+	append(page, " editE");
+	{
+		// The phase-A backup evidence is moved aside, not destroyed: the
+		// harness verifies the preserved bytes after the process exits.
+		if (QFile::exists(abs(QStringLiteral("nppBackup"))))
+			check(QFile::rename(abs(QStringLiteral("nppBackup")), abs(QStringLiteral("nppBackup-saved"))),
+				"the existing backup directory is moved aside");
+		QFile blocker(abs(QStringLiteral("nppBackup")));
+		check(blocker.open(QIODevice::WriteOnly) && blocker.write("x") == 1, "the backup path is blocked by a plain file");
+	}
+	driver.swapOnBackup = true;
+	driver.swapTarget = abs(self);
+	driver.swapBytes = QByteArray("SELF-FOREIGN\n");
+	const int errorsE = driver.errors.size();
+	const int backupsE = driver.backupQuestions;
+	const int swapsE = driver.swaps;
+	chooseTarget(IDM_FILE_SAVEAS, window, self, false);
+	for (int t = 0; t < 300 && driver.errors.size() == errorsE; ++t) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(driver.backupQuestions == backupsE + 1, "the impossible backup asks FileBackupFailed exactly once");
+	check(driver.swaps > swapsE, "the target was swapped during the backup question");
+	check(driver.errors.size() > errorsE, "the write after the swapped backup question is refused");
+	check(disk(self) == QByteArray("SELF-FOREIGN\n"), "backup race: the foreign bytes written during FileBackupFailed survive untouched");
+	check(page.send(SCI_GETMODIFY), "backup race keeps the document dirty");
+	check(window.windowFilePath() == abs(self), "backup race never rebinds the document");
+	driver.swapOnBackup = false;
+
+	// Leave the document clean for the fixture close.
+	for (int guard = 0; guard < 60 && page.send(SCI_GETMODIFY); ++guard)
+		page.send(SCI_UNDO);
+	check(!page.send(SCI_GETMODIFY), "the document is restored clean");
+
+	std::puts("PASS saveas-self: same-path Save As asks exactly once, confirm writes with backup, decline keeps bytes/dirty/undo, race refused, external change surfaces the warning, backup-failure substitution refused atomically");
 }
 
 void overwriteRace(QMainWindow &window, QTabWidget &main, QTabWidget &sub)

@@ -91,10 +91,10 @@ def exercise(root, env):
         ini.parent.mkdir(parents=True, exist_ok=True)
         ini.write_text("[Backup]\nOnSave=2\n")
         selfsave.run("saveas-self", "-nosession", "original.txt")
-        backups = list((selfsave.directory / "nppBackup").glob("original.txt.*.bak")) if (selfsave.directory / "nppBackup").exists() else []
+        backups = [p for d in ("nppBackup", "nppBackup-saved") for p in ((selfsave.directory / d).glob("original.txt.*.bak") if (selfsave.directory / d).exists() else [])]
         assert any(path.read_bytes() == b"SELF-ORIG\n" for path in backups), [str(p) for p in backups]
-        assert (selfsave.directory / "original.txt").read_bytes().endswith(b" editD")
-        print("PASS same-path Save As: exactly one overwrite question, confirm writes with the usual backup, decline keeps bytes/dirty/undo, substitution refused, external change surfaces the warning", flush=True)
+        assert (selfsave.directory / "original.txt").read_bytes() == b"SELF-FOREIGN\n"
+        print("PASS same-path Save As: exactly one overwrite question, confirm writes with the usual backup, decline keeps bytes/dirty/undo, substitution refused, external change surfaces the warning, backup-failure substitution refused atomically", flush=True)
         draft = profile_at(root, env, "copy-draft")
         draft.run("copy-draft", "-nosession")
         print("PASS empty source draft with redo history survives the shift-opened copy", flush=True)
