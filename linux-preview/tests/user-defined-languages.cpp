@@ -7,6 +7,7 @@
 #include "languages.h"
 #include "user-defined-languages.h"
 #include "ui-language.h"
+#include "user-defined-editor.h"
 
 #include <QAbstractButton>
 #include <QAction>
@@ -6136,6 +6137,7 @@ void targetingRestartStage()
 }
 
 void shellStage();
+void shellDesktopStage();
 
 void stage()
 {
@@ -6150,6 +6152,7 @@ void stage()
 	else if (mode == "targeting-restart") targetingRestartStage();
 	else if (mode == "editor") editorStage();
 	else if (mode == "shell") shellStage();
+	else if (mode == "shell-desktop") shellDesktopStage();
 	else if (mode == "workflow") workflowStage();
 	else if (mode == "workflow-restart") workflowRestartStage();
 	else if (mode == "workflow-transfer") workflowTransferStage();
@@ -6233,23 +6236,23 @@ void shellStage()
 	if (QGuiApplication::platformName() == QStringLiteral("xcb"))
 		need(qAbs(dock->windowOpacity() - 150.0 / 255.0) < 0.01, "xcb floating opacity is not the slider byte");
 	else
-		need(dialog->graphicsEffect() != nullptr, "non-xcb floating fade must use the content opacity effect");
+		need(dock->graphicsEffect() != nullptr, "non-xcb floating fade must use the dock-wide opacity effect");
 	need(qAbs(window->windowOpacity() - initialOpacity) < 0.001, "main window opacity must never move");
 	slider->setValue(100);
 	settle(60);
 	if (QGuiApplication::platformName() == QStringLiteral("xcb"))
 		need(qAbs(dock->windowOpacity() - 100.0 / 255.0) < 0.01, "xcb opacity must follow the slider");
-	else if (auto *effect = qobject_cast<QGraphicsOpacityEffect *>(dialog->graphicsEffect()))
+	else if (auto *effect = qobject_cast<QGraphicsOpacityEffect *>(dock->graphicsEffect()))
 		need(qAbs(effect->opacity() - 100.0 / 255.0) < 0.01, "effect opacity must follow the slider");
 	else
-		need(false, "content opacity effect missing after slider move");
+		need(false, "dock opacity effect missing after slider move");
 	check->setChecked(false);
 	settle(60);
 	need(!slider->isEnabled(), "slider must grey out with the unchecked box");
 	if (QGuiApplication::platformName() == QStringLiteral("xcb"))
 		need(qAbs(dock->windowOpacity() - 1.0) < 0.001, "unchecking must restore the opaque floating window");
 	else
-		need(dialog->graphicsEffect() == nullptr, "unchecking must remove the content opacity effect");
+		need(dock->graphicsEffect() == nullptr, "unchecking must remove the dock opacity effect");
 
 	// Re-dock: the pair hides again and no transparency state survives.
 	check->setChecked(true);
@@ -6257,8 +6260,38 @@ void shellStage()
 	dock->setFloating(false);
 	settle(120);
 	need(check->isHidden() && slider->isHidden(), "re-docked panel must hide the transparency pair");
-	need(dialog->graphicsEffect() == nullptr, "re-docked panel must not carry the opacity effect");
+	need(dock->graphicsEffect() == nullptr, "re-docked panel must not carry the opacity effect");
 	need(qAbs(window->windowOpacity() - initialOpacity) < 0.001, "main window opacity moved across the dock cycle");
+
+	// Dock then re-float: the reset at the dock transition must not leave the
+	// machinery dead — the checkbox still drives the fade after a full cycle.
+	dock->setFloating(true);
+	settle(120);
+	need(!check->isHidden(), "re-floated panel must show the transparency pair again");
+	need(check->isChecked(), "checkbox state survives the dock cycle like the original");
+	if (QGuiApplication::platformName() == QStringLiteral("xcb"))
+		need(dock->windowOpacity() < 0.99, "xcb opacity must re-apply after the dock cycle");
+	else
+		need(dock->graphicsEffect() != nullptr, "fade must re-apply after the dock cycle");
+	dock->setFloating(false);
+	settle(100);
+	need(qAbs(window->windowOpacity() - initialOpacity) < 0.001, "main window opacity moved across the second dock cycle");
+
+	// Live retranslate: the catalog walk must rewrap the online-help anchor in
+	// place, refresh the slider accessible name and tooltip with the checkbox
+	// caption, and lose nothing of the link target.
+	const QString beforeTip = slider->toolTip();
+	const QString beforeName = slider->accessibleName();
+	need(!beforeTip.isEmpty() && beforeTip == check->text(), "slider tooltip must mirror the checkbox caption");
+	need(!beforeName.isEmpty(), "slider accessible name must be set");
+	static_cast<UserDefineEditor *>(dialog)->retranslate();
+	settle(40);
+	need(link->text().contains(QStringLiteral("<a href=")), "retranslate must rewrap the online-help anchor");
+	need(link->text().contains(QStringLiteral("npp-user-manual.org/docs/user-defined-language-system/")),
+		"retranslate must keep the exact upstream URL in the anchor");
+	need(slider->toolTip() == check->text(), "retranslate must refresh the slider tooltip with the caption");
+	need(slider->accessibleName() == NppUiLanguage::plainCaption(check->text()),
+		"retranslate must refresh the slider accessible name");
 
 	// The online-help activation is a real mouse click on the anchor: the
 	// shell harness intercepts the desktop opener and verifies the exact URL.
@@ -6289,6 +6322,102 @@ void shellStage()
 	// the language XML — the harness checksums every byte across the run.
 	clickClose(dialog);
 	std::printf("PASS udl shell: transparency pair lifecycle, floating-only fade, draft neutrality, online-help link\n");
+	qApp->quit();
+}
+
+// Compositor-verification driving stage (the stage-139b twin of the style
+// transparency desktop probe): black backing painted over the editor, the UDL
+// panel floated, and the transparency pair driven through the same five
+// synchronised phases — an outside harness captures the real composited
+// pixels. Geometry is reported as the content widget rect relative to the
+// floating dock client origin plus the dock global rect: the rows above the
+// content are the internal title strip — the exact region the owner's
+// acceptance measurement caught opaque on Wayland.
+void shellDesktopStage()
+{
+	const QString sync = QString::fromUtf8(qgetenv("NPP_TRANS_SYNC"));
+	need(!sync.isEmpty(), "NPP_TRANS_SYNC sync directory given");
+	auto *window = mainWindow(); need(window, "window");
+	auto *backing = new QWidget(window);
+	backing->setObjectName(QStringLiteral("udlTransparencyTestBacking"));
+	QPalette blackPalette;
+	blackPalette.setColor(QPalette::Window, QColor(0, 0, 0));
+	backing->setPalette(blackPalette);
+	backing->setAutoFillBackground(true);
+	backing->resize(window->size());
+	backing->move(0, 0);
+	backing->show();
+	backing->raise();
+	auto *dialog = openUdlPanel(*window);
+	auto *check = dialog->findChild<QCheckBox *>(QStringLiteral("udlTransparency"));
+	auto *slider = dialog->findChild<QSlider *>(QStringLiteral("udlTransparencyPercent"));
+	need(check && slider, "transparency pair missing");
+	auto *dock = qobject_cast<QDockWidget *>(dialog->parentWidget());
+	need(dock, "panel is not inside its dock shell");
+	const auto writeSync = [&](const QString &name, const QByteArray &bytes) {
+		QFile f(sync + QLatin1Char('/') + name);
+		need(f.open(QIODevice::WriteOnly), "sync write");
+		f.write(bytes);
+	};
+	const auto waitFile = [&](const QString &name) {
+		for (int spin = 0; spin < 1000; ++spin)
+		{
+			if (QFileInfo::exists(sync + QLatin1Char('/') + name))
+				return;
+			QTest::qWait(30);
+		}
+		need(false, qPrintable(QStringLiteral("harness ack never arrived: ") + name));
+	};
+	const auto phase = [&](const QString &ready, const QString &ack, const std::function<void()> &action) {
+		action();
+		QApplication::processEvents();
+		writeSync(ready, "1");
+		waitFile(ack);
+	};
+	dock->setFloating(true);
+	QTest::qWait(700);
+	QApplication::processEvents();
+	// Diagnostic hierarchy dump — which widgets cover the dock surface and
+	// whether any of them fills the background (the hole analysis of 139b).
+	for (auto *c : dock->findChildren<QWidget *>())
+	{
+		const QPoint p = c->mapTo(dock, QPoint(0, 0));
+		std::fprintf(stderr, "DOCKTREE %s pos=%d,%d %dx%d autofill=%d opaque=%d visible=%d\n",
+			c->metaObject()->className(), p.x(), p.y(), c->width(), c->height(),
+			int(c->autoFillBackground()), int(c->testAttribute(Qt::WA_OpaquePaintEvent)), int(c->isVisible()));
+	}
+	std::fprintf(stderr, "DOCKTREE dock-self autofill=%d size=%dx%d\n",
+		int(dock->autoFillBackground()), dock->width(), dock->height());
+	// Report only now — the window must have reached its final compositor
+	// position; reporting earlier would bake in the pre-layout placement.
+	const QPoint contentRel = dialog->mapTo(dock, QPoint(0, 0));
+	writeSync(QStringLiteral("contentrel"), QByteArray::number(contentRel.x()) + ' '
+		+ QByteArray::number(contentRel.y()) + ' '
+		+ QByteArray::number(dialog->width()) + ' '
+		+ QByteArray::number(dialog->height()));
+	const QPoint dockGlobal = dock->mapToGlobal(QPoint(0, 0));
+	writeSync(QStringLiteral("dockrect-global"), QByteArray::number(dockGlobal.x()) + ' '
+		+ QByteArray::number(dockGlobal.y()) + ' '
+		+ QByteArray::number(dock->width()) + ' '
+		+ QByteArray::number(dock->height()));
+	phase(QStringLiteral("transparent-ready"), QStringLiteral("captured-transparent"), [&] {
+		slider->setValue(100);
+		check->setChecked(true);
+	});
+	phase(QStringLiteral("weak-ready"), QStringLiteral("captured-weak"), [&] {
+		slider->setValue(20);
+	});
+	phase(QStringLiteral("opaque-ready"), QStringLiteral("captured-opaque"), [&] {
+		check->setChecked(false);
+	});
+	phase(QStringLiteral("again-ready"), QStringLiteral("captured-again"), [&] {
+		check->setChecked(true);
+		slider->setValue(100);
+	});
+	phase(QStringLiteral("strong-ready"), QStringLiteral("captured-strong"), [&] {
+		slider->setValue(200);
+	});
+	std::printf("PASS udl transparency desktop sync sequence\n");
 	qApp->quit();
 }
 

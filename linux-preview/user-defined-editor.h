@@ -18,6 +18,7 @@
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
+#include <QPainter>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -414,6 +415,29 @@ public:
 		// mean anything, so the pair simply follows the floating state.
 		_transparency->hide();
 		_opacity->hide();
+		// Per-pixel translucency must be decided before the native float
+		// window exists — measured on real kwin_wayland: setting the
+		// attribute inside the topLevelChanged notification is already too
+		// late and corrupts the surface (black unrendered strips), while the
+		// docked rendering with the attribute present from construction is
+		// pixel-identical to the ordinary one (the main window behind fills
+		// the same window colour). xcb keeps the buffer opaque — the uniform
+		// fade there is the compositor-honoured window opacity property.
+		if (QGuiApplication::platformName() != QStringLiteral("xcb"))
+			if (auto *dock = qobject_cast<QDockWidget *>(parentWidget()))
+			{
+				dock->setAttribute(Qt::WA_TranslucentBackground);
+				// The translucent attribute stops the backing surface from
+				// being pre-filled — and a real panel is full of margins, gaps
+				// and a title zone no child widget paints (measured on
+				// kwin_wayland: black holes across the panel even with the
+				// checkbox OFF, and autoFillBackground changes nothing). One
+				// paint-filter fills the dock's whole rect with the uniform
+				// window colour BEFORE the frame, title and children paint —
+				// measured pixel-perfect: an opaque uniform surface exactly
+				// like the pre-filled one, including the painted title strip.
+				dock->installEventFilter(this);
+			}
 
 		_tabs = new QTabWidget(this);
 		_tabs->setObjectName(QStringLiteral("udlTabs"));
@@ -653,6 +677,14 @@ public:
 		// The generic walk rewrites the link caption as plain catalog text;
 		// wrap it back into its anchor whatever language it now carries.
 		relinkOnlineHelp();
+		// The slider has no visible caption of its own — its accessible name
+		// and tooltip mirror the checkbox caption and must follow the live
+		// language switch exactly like it.
+		if (_opacity && _transparency)
+		{
+			_opacity->setAccessibleName(NppUiLanguage::plainCaption(_transparency->text()));
+			_opacity->setToolTip(_transparency->text());
+		}
 		updateDockText();
 	}
 
@@ -918,9 +950,14 @@ private:
 
 	void clearTransparency()
 	{
+		// Unconditional: at the topLevelChanged(false) notification the dock
+		// is ALREADY not floating, so a floating guard here would never run —
+		// the opacity byte is a plain widget property, resetting it can never
+		// reach the main window because the dock widget is the target either
+		// way, and the xcb window of a re-docked panel must not keep the
+		// compositor property across the reparenting.
 		if (auto *dock = qobject_cast<QDockWidget *>(parentWidget()))
-			if (dock->isFloating())
-				dock->setWindowOpacity(1.0);
+			dock->setWindowOpacity(1.0);
 		if (_opacityEffect)
 		{
 			delete _opacityEffect;
@@ -929,10 +966,26 @@ private:
 		}
 	}
 
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		// Fills the floating dock backing before its own painting — see the
+		// constructor for why. Painting here and returning false lets the
+		// dock paint its frame, title strip and every child right on top.
+		if (event->type() == QEvent::Paint && watched == parentWidget())
+		{
+			auto *dock = static_cast<QWidget *>(watched);
+			QPainter filler(dock);
+			filler.fillRect(dock->rect(), dock->palette().color(QPalette::Window));
+		}
+		return QWidget::eventFilter(watched, event);
+	}
+
 	void damageTree()
 	{
-		update();
-		for (auto *child : findChildren<QWidget *>())
+		auto *dock = qobject_cast<QDockWidget *>(parentWidget());
+		QWidget *tree = dock ? static_cast<QWidget *>(dock) : this;
+		tree->update();
+		for (auto *child : tree->findChildren<QWidget *>())
 			child->update();
 	}
 
@@ -964,12 +1017,22 @@ private:
 		else
 		{
 			dock->setWindowOpacity(1.0);
+			// One effect on the DOCK itself — the only single container whose
+			// capture covers every pixel of the float window: the internal
+			// title bar, the content and the frame margins alike. Measured on
+			// real kwin_wayland over a magenta reference: the fade composites
+			// uniformly at the slider byte through the translucent backing,
+			// the docked appearance is pixel-identical, and live typing into
+			// the line edits stays inside the fade — Qt redirects descendant
+			// repaints through the effect-carrying ancestor. An effect on the
+			// content alone can never fade the title strip; per-widget fades
+			// are never uniform.
 			if (on)
 			{
 				if (!_opacityEffect)
 				{
-					_opacityEffect = new QGraphicsOpacityEffect(this);
-					setGraphicsEffect(_opacityEffect);
+					_opacityEffect = new QGraphicsOpacityEffect(dock);
+					dock->setGraphicsEffect(_opacityEffect);
 				}
 				_opacityEffect->setOpacity(alpha);
 			}
