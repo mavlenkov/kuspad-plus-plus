@@ -20,6 +20,7 @@
 #include <QTest>
 #include <QLineEdit>
 #include <QFile>
+#include <QSaveFile>
 #include <QDir>
 #include <cstdio>
 
@@ -243,14 +244,11 @@ void verifyCopyOpen()
 	if (!window || !window->windowFilePath().endsWith("/second.txt"))
 		qFatal("copyopen: the named source file is missing");
 	auto *tabs = window->findChild<QTabWidget *>("mainDocumentTabs");
-	const int tabsBefore = tabs->count();
 	auto *page = static_cast<ScintillaEditBase *>(tabs->currentWidget());
 	const QByteArray edit("kde copy shift\n");
 	page->sends(SCI_APPENDTEXT, edit.size(), edit.constData());
 	QApplication::processEvents();
 	const QByteArray modified(reinterpret_cast<const char *>(page->send(SCI_GETCHARACTERPOINTER)), page->send(SCI_GETLENGTH));
-	const QString target = QDir::current().absoluteFilePath(QStringLiteral("kde-copy.txt"));
-	QFile::remove(target);
 
 	QAction *copyAs = nullptr;
 	for (auto *action : window->findChildren<QAction *>())
@@ -259,41 +257,153 @@ void verifyCopyOpen()
 	if (!copyAs)
 		qFatal("copyopen: File > Save a Copy As unavailable");
 
-	// Armed before the trigger: the native dialog is modal. Once the
-	// KFileWidget is visible, type the target into its filename edit and
-	// click its Save button with Shift held — the exact user gesture.
+	const bool ru = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian";
+	auto *state = new int(0);           // 0: race-negative armed, 1: positive armed, 2: done
+	auto *confirms = new int(0);
+	auto *errors = new QStringList();
+	auto *tooltipSeen = new bool(false);
+	const QString raceTarget = QDir::current().absoluteFilePath(QStringLiteral("kderace.txt"));
+	const QString copyTarget = QDir::current().absoluteFilePath(QStringLiteral("kde-copy.txt"));
+	{
+		QFile seed(raceTarget);
+		if (!seed.open(QIODevice::WriteOnly) || seed.write("KEEP\n") != 5)
+			qFatal("copyopen: cannot seed the race target");
+	}
+	{
+		QFile seed(copyTarget);
+		if (!seed.open(QIODevice::WriteOnly) || seed.write("KEEP2\n") != 6)
+			qFatal("copyopen: cannot seed the copy target");
+	}
+
+	// One watcher for everything: drives the KFileWidget of each scenario,
+	// answers the ONE overwrite question of the product — swapping the target
+	// through QSaveFile before answering in the race scenario — and records
+	// the refusal. The native dialog stays enabled throughout.
 	auto *driver = new QTimer(qApp);
-	QObject::connect(driver, &QTimer::timeout, [driver, target, window] {
+	QObject::connect(driver, &QTimer::timeout, [driver, state, confirms, errors, tooltipSeen, raceTarget, copyTarget, window, copyAs, ru] {
 		for (auto *top : QApplication::topLevelWidgets())
 		{
 			if (!top->isVisible())
 				continue;
+			// The overwrite control of the product: one question, exactly.
+			if (auto *box = qobject_cast<QMessageBox *>(top))
+			{
+				if (box->objectName() == QStringLiteral("sessionOverwriteConfirm"))
+				{
+					++*confirms;
+					if (*state == 0)
+					{
+						// The owner interleaving: substitute the target while
+						// the question is displayed, then confirm.
+						QSaveFile swap(raceTarget);
+						if (!swap.open(QIODevice::WriteOnly) || swap.write("CHANGED\n") != 8 || !swap.commit())
+							qFatal("copyopen: the race swap failed");
+					}
+					for (auto *button : box->findChildren<QPushButton *>())
+						if (button->isVisible() && box->buttonRole(button) == QMessageBox::AcceptRole)
+						{
+							button->click();
+							break;
+						}
+					return;
+				}
+				const auto text = box->text() + QLatin1Char(' ') + box->informativeText();
+				if (!errors->contains(text.left(160)))
+				{
+					errors->append(text.left(160));
+					for (auto *button : box->findChildren<QPushButton *>())
+						if (button->isVisible() && (box->buttonRole(button) == QMessageBox::AcceptRole
+							|| box->buttonRole(button) == QMessageBox::YesRole))
+						{
+							button->click();
+							break;
+						}
+					return;
+				}
+				continue;
+			}
 			bool kfile = false;
 			for (auto *part : top->findChildren<QWidget *>())
 				if (part->inherits("KFileWidget"))
 					kfile = true;
 			if (!kfile)
 				continue;
-			// The KFileWidget carries several line edits: a hidden navigator
-			// path edit, the filter combo and the actual filename edit. The
-			// filename one is the visible editable field prefilled with the
-			// suggested name of the invoking document.
-			QLineEdit *edit = nullptr;
+			// The filename edit is the visible field prefilled with the
+			// suggested name of the invoking document; once typed it holds
+			// the bare target instead. Matching BOTH is what lets the driver
+			// reach the button scan on every tick — an early return after the
+			// retype used to strand the probe before the click, and the
+			// repetitive setText of the same name kept resetting the save
+			// button tooltip of KFileWidget faster than the product could
+			// annotate it.
+			const QString target = *state == 0 ? raceTarget : copyTarget;
+			const QString bare = QFileInfo(target).fileName();
 			const QString suggested = QFileInfo(window->windowFilePath()).fileName();
+			QLineEdit *edit = nullptr;
 			for (auto *le : top->findChildren<QLineEdit *>())
-				if (le->isVisible() && le->text() == suggested)
+				if (le->isVisible() && (le->text() == suggested || le->text() == bare))
 					edit = le;
 			if (!edit)
-				continue;
-			driver->stop();
-			driver->deleteLater();
-			edit->setText(QFileInfo(target).fileName());
-			QApplication::processEvents();
+				return;
+			if (edit->text() != bare)
+			{
+				edit->setText(bare);
+				QApplication::processEvents();
+			}
 			for (auto *button : top->findChildren<QPushButton *>())
 			{
 				const auto label = NppUiLanguage::plainCaption(button->text());
 				if (button->isVisible() && (label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
 				{
+					// The type-localized hint of the original replaces the
+					// stock KFileWidget "Save data" tooltip where identifiable.
+					// Click only once it landed: the product applies it from a
+					// short timer, and a user hovering the button would see it
+					// long before deciding.
+					const bool hinted = ru ? button->toolTip().contains(QStringLiteral("копи"))
+						: button->toolTip().contains(QStringLiteral("copy"));
+					if (!button->toolTip().contains(QStringLiteral("Shift")) || !hinted)
+					{
+						static int dbg = 0;
+						if (++dbg % 10 == 1)
+						{
+							int fdialogs = 0, ftimers = 0, factive = 0;
+							for (auto *w : QApplication::topLevelWidgets())
+								if (qobject_cast<QFileDialog *>(w))
+								{
+									++fdialogs;
+									for (auto *t : w->findChildren<QTimer *>())
+									{
+										++ftimers;
+										if (t->isActive())
+											++factive;
+									}
+								}
+							// Replicate the exact product scan: a visible top
+							// with a KFileWidget child and a visible save button.
+							int scanTops = 0, scanButtons = 0;
+							for (auto *t2 : QApplication::topLevelWidgets())
+							{
+								if (!t2->isVisible())
+									continue;
+								bool kf = false;
+								for (auto *part : t2->findChildren<QWidget *>())
+									if (part->inherits("KFileWidget"))
+										kf = true;
+								if (!kf)
+									continue;
+								++scanTops;
+								for (auto *b : t2->findChildren<QPushButton *>())
+									if (b->isVisible() && (b->toolTip() == QStringLiteral("Save data")
+										|| b->text() == QStringLiteral("Save") || b->text() == QStringLiteral("&Save")))
+									++scanButtons;
+							}
+							std::fprintf(stderr, "FACT kde wait-tip state=%d tip='%s' fdialogs=%d ftimers=%d factive=%d scanTops=%d scanButtons=%d\n",
+								*state, qPrintable(button->toolTip()), fdialogs, ftimers, factive, scanTops, scanButtons);
+						}
+						return;
+					}
+					*tooltipSeen = true;
 					QTest::mouseClick(button, Qt::LeftButton, Qt::ShiftModifier);
 					return;
 				}
@@ -302,32 +412,71 @@ void verifyCopyOpen()
 		}
 	});
 	driver->start(80);
-	copyAs->trigger();
 
-	for (int spin = 0; spin < 300; ++spin)
+	// Scenario 1 — the race negative: substitution during the question refuses.
+	copyAs->trigger();
+	for (int spin = 0; spin < 400 && errors->isEmpty(); ++spin)
 	{
 		QApplication::processEvents();
 		QTest::qWait(20);
-		if (QFile::exists(target) && tabs->count() == tabsBefore + 1)
+	}
+	if (errors->isEmpty())
+		qFatal("copyopen: the swapped overwrite was not refused through the native KDE dialog");
+	{
+		QFile written(raceTarget);
+		if (!written.open(QIODevice::ReadOnly) || written.readAll() != QByteArray("CHANGED\n"))
+			qFatal("copyopen: RACE DATA LOSS through the native KDE dialog — foreign bytes overwritten");
+	}
+	if (*confirms != 1)
+		qFatal("copyopen: expected exactly one overwrite question on the native KDE dialog, got %d", *confirms);
+	const int tabsAfterRace = tabs->count();
+	if (!window->windowFilePath().endsWith("/second.txt"))
+		qFatal("copyopen: the race rebound the source document");
+	std::printf("PASS native KDE race: substitution during the overwrite question refused without data loss, exactly one question\n");
+
+	// Scenario 2 — the positive latch: Shift at Save, the overwrite click
+	// itself carries no Shift — the written copy still opens and activates.
+	// The first scenario must be completely unwound first: triggering the
+	// action while the refusal box is still inside its own modal exec would
+	// nest the second picker inside it — the zero-delay tooltip timer of the
+	// product then races the nested loops and the probe can starve.
+	for (int spin = 0; spin < 200; ++spin)
+	{
+		bool anyBox = false;
+		for (auto *top : QApplication::topLevelWidgets())
+			if (auto *box = qobject_cast<QMessageBox *>(top); box && box->isVisible())
+				anyBox = true;
+		if (!anyBox && !QApplication::activeModalWidget())
+			break;
+		QApplication::processEvents();
+		QTest::qWait(15);
+	}
+	*state = 1;
+	copyAs->trigger();
+	for (int spin = 0; spin < 400; ++spin)
+	{
+		QApplication::processEvents();
+		QTest::qWait(20);
+		if (tabs->count() == tabsAfterRace + 1)
 			break;
 	}
-	if (!QFile::exists(target))
-		qFatal("copyopen: the copy was not written through the native KDE dialog");
-	QFile written(target);
-	if (!written.open(QIODevice::ReadOnly) || written.readAll() != modified)
-		qFatal("copyopen: written copy bytes differ");
-	if (tabs->count() != tabsBefore + 1)
-		qFatal("copyopen: Shift-confirmed copy did not open exactly one tab through the native KDE dialog");
+	if (*confirms != 2)
+		qFatal("copyopen: expected the second single overwrite question, got %d total", *confirms);
+	{
+		QFile written(copyTarget);
+		if (!written.open(QIODevice::ReadOnly) || written.readAll() != modified)
+			qFatal("copyopen: written copy bytes differ");
+	}
+	if (tabs->count() != tabsAfterRace + 1)
+		qFatal("copyopen: shift latched at Save did not open the copy through the native KDE dialog");
 	auto *opened = static_cast<ScintillaEditBase *>(tabs->currentWidget());
 	if (!window->windowFilePath().endsWith("/kde-copy.txt"))
 		qFatal("copyopen: the written copy is not the active document: %s", qPrintable(window->windowFilePath()));
 	if (opened->send(SCI_GETMODIFY))
 		qFatal("copyopen: the opened copy must be clean");
-	std::printf("PASS native KDE KFileWidget: Shift at confirm opens and activates the written copy\n");
-	// qApp->quit() does not survive the teardown of a native KDE dialog
-	// session here (the process lingers until the harness timeout); the
-	// verification is complete, so exit the probe process directly like
-	// tests/sessions.cpp does.
+	if (!*tooltipSeen)
+		qFatal("copyopen: the KDE save button did not carry the localized Shift hint");
+	std::printf("PASS native KDE KFileWidget: Shift at confirm opens and activates the written copy, localized hint on the save button\n");
 	std::fflush(stdout);
 	::_exit(0);
 }

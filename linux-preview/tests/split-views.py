@@ -79,6 +79,15 @@ def exercise(root, env):
         assert (copyopen.directory / "copy1.txt").read_bytes().startswith(original[:20])
         assert (copyopen.directory / "copy2.txt").read_bytes().endswith(b" edit2")
         print("PASS Save a Copy As: plain copy never redirects, Shift at confirm opens and activates the copy, cancel/collision/overwrite/write-failure guards", flush=True)
+        race = profile_at(root, env, "overwrite-race")
+        race.run("overwrite-race", "-nosession", keeper, shared)
+        assert (race.directory / "copyrace.txt").read_bytes() == b"CHANGED-RACE\n"
+        assert (race.directory / "sarace.txt").read_bytes() == b"CHANGED-RACE\n"
+        assert (race.directory / "newrace.txt").read_bytes() == b"CHANGED-RACE\n"
+        print("PASS overwrite race: substitution during the overwrite question refuses without data loss for copy, Save As and new document, shift latch and final cancel", flush=True)
+        draft = profile_at(root, env, "copy-draft")
+        draft.run("copy-draft", "-nosession")
+        print("PASS empty source draft with redo history survives the shift-opened copy", flush=True)
         batch = profile_at(root, env, "batch")
         (batch.directory / shared).write_bytes(b"needle shared\n")
         batch.run("batch", "-nosession", keeper, shared)

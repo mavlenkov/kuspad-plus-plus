@@ -1666,7 +1666,7 @@ class PreviewWindow final : public QMainWindow
 public:
 	PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocument forget, ExportSpellings exportSpellings, Load load, Restore restore, Save save, Search search, FindMatches matches, CollectStats stats, NppLineSort::Sort sort, FileLoader fileLoader);
 	bool addDocument(Source source, const QString &path = {}, DocumentPage *replaced = nullptr, const SessionStore::Entry *entry = nullptr, int requested = -1, bool unavailable = false);
-	void openPaths(const QStringList &paths, bool monitorExisting = false);
+	void openPaths(const QStringList &paths, bool monitorExisting = false, const DocumentPage *preserveDraft = nullptr);
 	void openWorkspace(const QStringList &directories, bool replace);
 	void finishStartup();
 	bool startSession(bool bypass, bool demo, bool monitorOnOpen);
@@ -2134,7 +2134,7 @@ private:
 	bool saveDocument(DocumentPage *page);
 	void saveAll();
 	bool saveAs(DocumentPage *page);
-	bool writeFile(DocumentPage *page, const QString &path, bool copy = false, bool saveAsFlow = false);
+	bool writeFile(DocumentPage *page, const QString &path, bool copy = false, bool saveAsFlow = false, bool *overwriteDeclined = nullptr);
 	void renameDocument();
 	void trashDocument();
 	void openContainingFolder(int command);
@@ -5169,7 +5169,7 @@ bool PreviewWindow::isWorkspaceFile(const QString &path) const
 	return !extension.isEmpty() && QFileInfo(path).suffix().compare(extension.mid(1), Qt::CaseInsensitive) == 0;
 }
 
-void PreviewWindow::openPaths(const QStringList &paths, bool monitorExisting)
+void PreviewWindow::openPaths(const QStringList &paths, bool monitorExisting, const DocumentPage *preserveDraft)
 {
 	for (const auto &argument : paths)
 	{
@@ -5212,7 +5212,7 @@ void PreviewWindow::openPaths(const QStringList &paths, bool monitorExisting)
 				if (!confirmFileChange(question, QMessageBox::Yes))
 					continue;
 			}
-			openPaths(files, monitorExisting);
+			openPaths(files, monitorExisting, preserveDraft);
 			continue;
 		}
 		_recentFiles->opened(path);
@@ -5224,7 +5224,11 @@ void PreviewWindow::openPaths(const QStringList &paths, bool monitorExisting)
 		}
 		else
 		{
-			addDocument(Source::File, path, singleEmptyDraft(_tabs));
+			// The invoking document of a shift-confirmed Save a Copy As is
+			// never the replaceable draft: an empty source draft keeps its
+			// tab, its undo and its redo history (этап 141a).
+			auto *draft = singleEmptyDraft(_tabs);
+			addDocument(Source::File, path, draft == preserveDraft ? nullptr : draft);
 		}
 	}
 }
@@ -8889,19 +8893,36 @@ bool PreviewWindow::saveAs(DocumentPage *page)
 {
 	if (page->doc->unavailable)
 		return false;
+	// The identity of the invoking document is pinned across the modal
+	// dialog and the overwrite question alike (этап 141a).
+	QPointer<DocumentPage> invoking(page);
+	const std::shared_ptr<DocumentState> invokingDoc = page->doc;
 	// setDefFileName of the original seeds only the file NAME: the folder
 	// comes from the Default Directory mode even for file-backed documents.
 	const QString start = QDir(initialDir()).filePath(QFileInfo(page->suggestedPath()).fileName());
 	QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_SAVEAS), start);
 	dialog.setAcceptMode(QFileDialog::AcceptSave);
 	dialog.setFileMode(QFileDialog::AnyFile);
-	QString path;
-	if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
-		path = dialog.selectedFiles().constFirst();
-	rememberUsedDir(!path.isEmpty() ? QFileInfo(path).absolutePath() : dialog.directory().absolutePath());
-	if (path.isEmpty())
-		return false;
-	return writeFile(page, path, false, true);
+	// The dialog confirmation is suppressed exactly like the session save:
+	// the final path is confirmed ourselves exactly once with the revision
+	// pinned before the prompt — the Windows common dialog behaviour of a
+	// declined overwrite returning to the picker is preserved by the loop.
+	dialog.setOption(QFileDialog::DontConfirmOverwrite, true);
+	for (;;)
+	{
+		QString path;
+		if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+			path = dialog.selectedFiles().constFirst();
+		rememberUsedDir(!path.isEmpty() ? QFileInfo(path).absolutePath() : dialog.directory().absolutePath());
+		if (path.isEmpty() || !invoking || invoking->doc != invokingDoc || !tabsFor(page))
+			return false;
+		bool repick = false;
+		if (writeFile(page, path, false, true, &repick))
+			return true;
+		if (!repick || !invoking || invoking->doc != invokingDoc || !tabsFor(page))
+			return false;
+		dialog.selectFile(path);
+	}
 }
 
 void PreviewWindow::renameDocument()
@@ -11445,7 +11466,7 @@ void PreviewWindow::trashDocument()
 }
 
 
-bool PreviewWindow::writeFile(DocumentPage *page, const QString &path, bool copy, bool saveAsFlow)
+bool PreviewWindow::writeFile(DocumentPage *page, const QString &path, bool copy, bool saveAsFlow, bool *overwriteDeclined)
 {
 	if (page->doc->unavailable)
 		return false;
@@ -11486,7 +11507,33 @@ bool PreviewWindow::writeFile(DocumentPage *page, const QString &path, bool copy
 		}
 		if (copy || !samePath)
 		{
-			approved = disk.state == NppFileStatus::State::Missing ? QStringLiteral("missing") : disk.stamp;
+			// One overwrite control strictly of the final path (этап 141a):
+			// the revision machinery of project-panel.h pins the target
+			// BEFORE the single prompt, and the pinned revision is verified
+			// again after the answer — a substitution, deletion or change
+			// during the question refuses the write without touching the
+			// bytes on disk, the tabs or the invoking document. The atomic
+			// re-check inside commit_bytes keeps guarding the target against
+			// the remaining post-prompt window, and a target appearing out of
+			// nowhere after a "missing" pin never gets overwritten silently.
+			approved = NppFileStatus::revision(path, disk);
+			if (disk.state == NppFileStatus::State::Present)
+			{
+				if (!confirmOverwrite(path))
+				{
+					if (overwriteDeclined)
+						*overwriteDeclined = true;
+					return false;
+				}
+				auto answered = NppFileStatus::inspect(path);
+				auto pinned = approved;
+				if (!NppFileStatus::matchesRevision(path, answered, pinned))
+				{
+					showFileError(NppUiLanguage::message("FileLockedWarning", "title"),
+						NppUiLanguage::port("file.changed-during-save"), path);
+					return false;
+				}
+			}
 			break;
 		}
 		if (!NppFileStatus::matchesRevision(path, disk, approved))
@@ -16730,43 +16777,84 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 		// is written without rebinding the document, and only when the user
 		// confirmed the dialog WITH SHIFT HELD does the written copy open and
 		// activate. The identity of the invoking document is pinned across
-		// the modal dialog — neither cancel, nor refusal, nor a failed write
-		// may open anything or touch the original; the collision protection
-		// of writeFile (both panes) is inherited unchanged.
+		// the modal dialog and the overwrite question alike — neither cancel,
+		// nor refusal, nor a failed write may open anything or touch the
+		// original; the collision protection of writeFile (both panes) is
+		// inherited unchanged.
 		QPointer<DocumentPage> invoking(page);
+		const std::shared_ptr<DocumentState> invokingDoc = page->doc;
 		const QString start = QDir(initialDir()).filePath(QFileInfo(page->suggestedPath()).fileName());
 		QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_SAVECOPYAS), start);
 		dialog.setAcceptMode(QFileDialog::AcceptSave);
 		dialog.setFileMode(QFileDialog::AnyFile);
+		// The dialog confirmation is suppressed exactly like the session
+		// save: the final path is confirmed ourselves exactly once with the
+		// revision pinned before the prompt (этап 141a). This also keeps the
+		// Shift of the confirming Save click intact — the in-dialog overwrite
+		// confirmation used to consume the modifier before exec returned.
+		dialog.setOption(QFileDialog::DontConfirmOverwrite, true);
 		// fileSaveAsCopySaveButton-tip of the original through the catalogs.
-		// The button is reachable only in the widget-based dialog — the
-		// native KDE dialog exposes no save button to annotate (native stays
-		// enabled regardless); the Shift behaviour itself does not depend on
-		// the annotation. Zero-delay so the button box exists by then.
+		// The widget dialog carries it on the accept button of its button
+		// box; the native KDE dialog is in-process and reachable through
+		// topLevelWidgets — its save button (untouched KFileWidget tooltip
+		// "Save data") gets the same localized hint where identifiable.
 		const QString tip = NppUiLanguage::misc("fileSaveAsCopySaveButton-tip",
 			QStringLiteral("Hold Shift while pressing Save to open the copy after saving."));
-		QTimer::singleShot(0, &dialog, [&dialog, tip] {
+		auto *tipTimer = new QTimer(&dialog);
+		QObject::connect(tipTimer, &QTimer::timeout, &dialog, [&dialog, tip] {
 			if (auto *box = dialog.findChild<QDialogButtonBox *>())
 				for (auto *button : box->buttons())
 					if (box->buttonRole(button) == QDialogButtonBox::AcceptRole)
 						button->setToolTip(tip);
+			for (auto *top : QApplication::topLevelWidgets())
+			{
+				if (!top->isVisible())
+					continue;
+				bool kfile = false;
+				for (auto *part : top->findChildren<QWidget *>())
+					if (part->inherits("KFileWidget"))
+						kfile = true;
+				if (!kfile)
+					continue;
+				for (auto *button : top->findChildren<QPushButton *>())
+				{
+					const auto label = NppUiLanguage::plainCaption(button->text());
+					if (button->isVisible() && (button->toolTip() == QStringLiteral("Save data")
+						|| label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
+						button->setToolTip(tip);
+				}
+			}
 		});
-		QString path;
-		if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
-			path = dialog.selectedFiles().constFirst();
-		// GetKeyState(VK_SHIFT) of the original is read right after the
-		// dialog closes — the modifier state at the confirming click.
-		const bool openCopy = !path.isEmpty()
-			&& QGuiApplication::keyboardModifiers().testFlag(Qt::ShiftModifier);
-		rememberUsedDir(!path.isEmpty() ? QFileInfo(path).absolutePath() : dialog.directory().absolutePath());
-		if (path.isEmpty() || !invoking)
+		tipTimer->start(30);
+		for (;;)
+		{
+			QString path;
+			if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+				path = dialog.selectedFiles().constFirst();
+			// GetKeyState(VK_SHIFT) of the original is read right after the
+			// dialog closes — the modifier state at the confirming click,
+			// latched BEFORE any overwrite question of our own (этап 141a).
+			const bool openCopy = !path.isEmpty()
+				&& QGuiApplication::keyboardModifiers().testFlag(Qt::ShiftModifier);
+			rememberUsedDir(!path.isEmpty() ? QFileInfo(path).absolutePath() : dialog.directory().absolutePath());
+			if (path.isEmpty() || !invoking || invoking->doc != invokingDoc || !tabsFor(page))
+				return;
+			bool repick = false;
+			if (!writeFile(page, path, true, false, &repick))
+			{
+				if (!repick || !invoking || invoking->doc != invokingDoc || !tabsFor(page))
+					return;
+				dialog.selectFile(path);
+				continue;
+			}
+			// doOpen + switchToFile of the original: only a successful write
+			// of a shift-confirmed copy opens and activates the written file.
+			// A final cancel or refusal opens nothing. The invoking document
+			// is never consumed as the replaceable single empty draft.
+			if (openCopy && invoking && invoking->doc == invokingDoc)
+				openPaths({path}, false, page);
 			return;
-		if (!writeFile(page, path, true))
-			return;
-		// doOpen + switchToFile of the original: only a successful write of a
-		// shift-confirmed copy opens and activates the written file.
-		if (openCopy)
-			openPaths({path});
+		}
 	});
 	addEncodingMenu();
 	for (auto [id, mode] : {std::pair{IDM_FORMAT_TODOS, SC_EOL_CRLF}, std::pair{IDM_FORMAT_TOUNIX, SC_EOL_LF},

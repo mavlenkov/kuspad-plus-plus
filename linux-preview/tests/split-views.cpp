@@ -16,6 +16,7 @@
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
@@ -397,7 +398,7 @@ struct CopyDialogAnswers : QObject
 
 // Types the target into the copy dialog and confirms — with or without Shift
 // held at the confirming click, exactly the user gesture the original reads.
-void chooseCopy(QMainWindow &window, const QString &name, bool shift, bool *used = nullptr)
+void chooseTarget(int commandId, QMainWindow &window, const QString &name, bool shift, bool *used = nullptr)
 {
 	bool answered = false;
 	driveFileDialog({}, true, "copy-open chooser", [&](QFileDialog &dialog, QLineEdit &) {
@@ -431,9 +432,10 @@ void chooseCopy(QMainWindow &window, const QString &name, bool shift, bool *used
 				if (box->buttonRole(button) == QDialogButtonBox::AcceptRole)
 				{
 					// The catalog tooltip of the original rides the very button.
-					check(button->toolTip().contains(QStringLiteral("Shift"))
-						&& button->toolTip().contains(QStringLiteral("копи")),
-						"save button of the copy dialog carries the localized Shift tip");
+					if (commandId == IDM_FILE_SAVECOPYAS)
+						check(button->toolTip().contains(QStringLiteral("Shift"))
+							&& button->toolTip().contains(QStringLiteral("копи")),
+							"save button of the copy dialog carries the localized Shift tip");
 					QTest::mouseClick(button, Qt::LeftButton, Qt::ShiftModifier);
 					answered = true;
 					return true;
@@ -447,12 +449,17 @@ void chooseCopy(QMainWindow &window, const QString &name, bool shift, bool *used
 		answered = true;
 		return true;
 	});
-	command(window, IDM_FILE_SAVECOPYAS);
+	command(window, commandId);
 	for (int spin = 0; spin < 200 && !answered; ++spin) { QCoreApplication::processEvents(); QTest::qWait(15); }
-	check(answered, "the copy dialog was driven");
+	check(answered, "the save dialog was driven");
 	if (used)
 		*used = answered;
 	xdo({"windowfocus", "--sync", QString::number(window.winId())});
+}
+
+void chooseCopy(QMainWindow &window, const QString &name, bool shift, bool *used = nullptr)
+{
+	chooseTarget(IDM_FILE_SAVECOPYAS, window, name, shift, used);
 }
 
 void cancelCopy(QMainWindow &window)
@@ -585,6 +592,242 @@ void copyOpen(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
 	check(!origin.send(SCI_GETMODIFY), "source returned clean for the fixture close");
 
 	std::puts("PASS copy-open: plain/shift/cancel/copy collision/one overwrite/write failure, dirty source, selection and undo preserved");
+	std::fflush(stdout);
+}
+
+
+// ---------- Stage 141a: the overwrite race loses foreign bytes no more ----------
+// Drives the one overwrite control of the final path: approves, declines or
+// swaps the target through QSaveFile WHILE the question is displayed — the
+// exact interleaving of the owner report — before answering it.
+struct OverwriteDriver : QObject
+{
+	enum class Mode { Approve, SwapApprove, Decline };
+	Mode mode = Mode::Approve;
+	QString swapTarget;
+	QByteArray swapBytes{"CHANGED-RACE\n"};
+	QStringList errors;
+	int confirms = 0;
+	int swaps = 0;
+	QSet<const QMessageBox *> seen;
+	void arm()
+	{
+		auto *timer = new QTimer(this);
+		connect(timer, &QTimer::timeout, this, [this] {
+			for (auto *widget : QApplication::topLevelWidgets())
+			{
+				auto *box = qobject_cast<QMessageBox *>(widget);
+				if (!box || !box->isVisible() || seen.contains(box))
+					continue;
+				seen.insert(box);
+				// Same ABA protection as the copy-open arm: the allocator reuses
+				// destroyed box addresses.
+				connect(box, &QObject::destroyed, this, [this, box] { seen.remove(box); });
+				if (box->objectName() == QStringLiteral("sessionOverwriteConfirm"))
+				{
+					++confirms;
+					if (mode == Mode::SwapApprove && !swapTarget.isEmpty())
+					{
+						QSaveFile swap(swapTarget);
+						if (swap.open(QIODevice::WriteOnly) && swap.write(swapBytes) == swapBytes.size() && swap.commit())
+							++swaps;
+					}
+					const auto role = mode == Mode::Decline ? QMessageBox::RejectRole : QMessageBox::AcceptRole;
+					for (auto *button : box->findChildren<QPushButton *>())
+						if (button->isVisible() && box->buttonRole(button) == role)
+						{
+							button->click();
+							break;
+						}
+					continue;
+				}
+				const auto text = box->text() + QLatin1Char(' ') + box->informativeText();
+				errors.append(text.left(200));
+				for (auto *button : box->findChildren<QPushButton *>())
+					if (button->isVisible() && (box->buttonRole(button) == QMessageBox::AcceptRole
+						|| box->buttonRole(button) == QMessageBox::YesRole))
+					{
+						button->click();
+						break;
+					}
+			}
+		});
+		timer->start(40);
+	}
+};
+
+void overwriteRace(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
+{
+	OverwriteDriver driver;
+	driver.arm();
+	const auto seed = [](const QString &name, const QByteArray &bytes) {
+		QFile file(name);
+		check(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "race target seeded");
+	};
+	const auto abs = [](const QString &name) { return QDir::current().absoluteFilePath(name); };
+	const auto tabTotal = [&] { return main.count() + sub.count(); };
+	const auto errorsAfter = [&driver](int before, const char *what) {
+		for (int spin = 0; spin < 300 && driver.errors.size() == before; ++spin) { QCoreApplication::processEvents(); QTest::qWait(15); }
+		check(driver.errors.size() > before, what);
+	};
+
+	// --- Phase A: copy race — substitution during the overwrite question.
+	seed(QStringLiteral("copyrace.txt"), "KEEP\n");
+	select(main, shared);
+	auto &origin = pageAt(main, indexOf(main, shared));
+	append(origin, " raceA");
+	const int tabsA = tabTotal();
+	const int errorsA = driver.errors.size();
+	driver.mode = OverwriteDriver::Mode::SwapApprove;
+	driver.swapTarget = abs(QStringLiteral("copyrace.txt"));
+	chooseTarget(IDM_FILE_SAVECOPYAS, window, QStringLiteral("copyrace.txt"), false);
+	errorsAfter(errorsA, "copy race reports the changed target");
+	check(driver.swaps == 1, "the target was swapped during the question");
+	check(disk(QStringLiteral("copyrace.txt")) == QByteArray("CHANGED-RACE\n"),
+		"copy race: foreign bytes written during the question survive untouched");
+	check(tabTotal() == tabsA, "copy race opens no tab");
+	check(window.windowFilePath() == abs(shared), "copy race never rebinds the source");
+	check(origin.send(SCI_GETMODIFY), "copy race leaves the source dirty");
+
+	// --- Phase B: shift latch — confirmed after releasing Shift still opens.
+	seed(QStringLiteral("copylatch.txt"), "LATCH\n");
+	driver.mode = OverwriteDriver::Mode::Approve;
+	driver.swapTarget.clear();
+	const int tabsB = tabTotal();
+	chooseTarget(IDM_FILE_SAVECOPYAS, window, QStringLiteral("copylatch.txt"), true);
+	for (int spin = 0; spin < 300 && tabTotal() == tabsB; ++spin) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(disk(QStringLiteral("copylatch.txt")) != QByteArray("LATCH\n"), "shift latch writes the copy bytes");
+	check(tabTotal() == tabsB + 1, "shift latched at the Save action opens the copy even though the overwrite click carried no Shift");
+	bool latchActive = false;
+	for (int i = 0; i < main.count(); ++i)
+		if (name(main, i) == QStringLiteral("copylatch.txt") && main.currentIndex() == i)
+			latchActive = true;
+	check(latchActive, "the latch-opened copy is activated");
+
+	// --- Phase C: declined overwrite reopens the picker; the final cancel
+	// writes nothing and opens nothing even though Shift was held at Save.
+	seed(QStringLiteral("copydecl.txt"), "DECL\n");
+	driver.mode = OverwriteDriver::Mode::Decline;
+	const int tabsC = tabTotal();
+	// The decline returns to the picker exactly like the Windows common
+	// dialog — cancel that final appearance. The watcher MUST be armed
+	// before the first picker even opens: the overwrite question, its
+	// decline and the re-exec of the picker all nest synchronously inside
+	// the very click that accepted the first picker, so a watcher armed
+	// after chooseTarget returns would come far too late — the reopened
+	// picker would wait forever with nobody left to dismiss it. The gate
+	// on the confirm count keeps the first picker for chooseTarget itself.
+	const int confirmsBeforeDecline = driver.confirms;
+	bool cancelled = false;
+	driveFileDialog({}, true, "copy-decline repick", [&](QFileDialog &dialog, QLineEdit &) {
+		if (driver.confirms == confirmsBeforeDecline)
+			return false;
+		QMetaObject::invokeMethod(&dialog, "reject", Qt::DirectConnection);
+		cancelled = true;
+		return true;
+	});
+	chooseTarget(IDM_FILE_SAVECOPYAS, window, QStringLiteral("copydecl.txt"), true);
+	for (int spin = 0; spin < 300 && !cancelled; ++spin) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(cancelled, "declining the overwrite returns to the picker");
+	for (int spin = 0; spin < 100; ++spin) { QCoreApplication::processEvents(); QTest::qWait(10); }
+	check(disk(QStringLiteral("copydecl.txt")) == QByteArray("DECL\n"), "final cancel writes nothing");
+	check(tabTotal() == tabsC, "final cancel opens nothing even with Shift held at Save");
+	driver.mode = OverwriteDriver::Mode::Approve;
+
+	// --- Phase D: Save As race — same protection, document never rebinds.
+	seed(QStringLiteral("sarace.txt"), "KEEP\n");
+	select(main, keeper);
+	auto &keeperPage = pageAt(main, indexOf(main, keeper));
+	append(keeperPage, " sark");
+	const QByteArray keeperBefore = contents(keeperPage);
+	const int errorsD = driver.errors.size();
+	driver.mode = OverwriteDriver::Mode::SwapApprove;
+	driver.swapTarget = abs(QStringLiteral("sarace.txt"));
+	chooseTarget(IDM_FILE_SAVEAS, window, QStringLiteral("sarace.txt"), false);
+	errorsAfter(errorsD, "save-as race reports the changed target");
+	check(disk(QStringLiteral("sarace.txt")) == QByteArray("CHANGED-RACE\n"),
+		"save-as race: foreign bytes survive untouched");
+	check(window.windowFilePath() == abs(keeper), "save-as race never rebinds the document");
+	check(contents(keeperPage) == keeperBefore, "save-as race keeps the document bytes");
+	driver.mode = OverwriteDriver::Mode::Approve;
+	driver.swapTarget.clear();
+	for (int guard = 0; guard < 20 && keeperPage.send(SCI_GETMODIFY); ++guard)
+		keeperPage.send(SCI_UNDO);
+	check(!keeperPage.send(SCI_GETMODIFY), "keeper restored clean");
+
+	// --- Phase E: saving a NEW document over a swapped target — refusal.
+	key(window, "ctrl+n");
+	QCoreApplication::processEvents();
+	auto &untitled = pageAt(main, main.currentIndex());
+	append(untitled, "fresh bytes");
+	seed(QStringLiteral("newrace.txt"), "KEEP\n");
+	const int errorsE = driver.errors.size();
+	driver.mode = OverwriteDriver::Mode::SwapApprove;
+	driver.swapTarget = abs(QStringLiteral("newrace.txt"));
+	chooseTarget(IDM_FILE_SAVE, window, QStringLiteral("newrace.txt"), false);
+	errorsAfter(errorsE, "new-document save race reports the changed target");
+	check(disk(QStringLiteral("newrace.txt")) == QByteArray("CHANGED-RACE\n"),
+		"new-document race: foreign bytes survive untouched");
+	check(window.windowFilePath().isEmpty() || !window.windowFilePath().endsWith("/newrace.txt"),
+		"new-document race never rebinds the untitled document");
+	for (int guard = 0; guard < 20 && untitled.send(SCI_GETMODIFY); ++guard)
+		untitled.send(SCI_UNDO);
+	driver.mode = OverwriteDriver::Mode::Approve;
+	driver.swapTarget.clear();
+
+	// --- Phase F: exactly one overwrite question for a normal confirmed copy.
+	seed(QStringLiteral("copyonce.txt"), "ONCE\n");
+	select(main, shared);
+	const int confirmsBefore = driver.confirms;
+	chooseTarget(IDM_FILE_SAVECOPYAS, window, QStringLiteral("copyonce.txt"), false);
+	for (int spin = 0; spin < 300 && disk(QStringLiteral("copyonce.txt")) == QByteArray("ONCE\n"); ++spin) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(driver.confirms - confirmsBefore == 1, "exactly one overwrite question for the final path");
+	check(disk(QStringLiteral("copyonce.txt")) != QByteArray("ONCE\n"), "the confirmed copy is written");
+
+	// Leave every document clean for the fixture close.
+	for (int guard = 0; guard < 40 && origin.send(SCI_GETMODIFY); ++guard)
+		origin.send(SCI_UNDO);
+	check(!origin.send(SCI_GETMODIFY), "origin restored clean");
+
+	std::puts("PASS overwrite-race: copy/save-as/new-document substitution refused without data loss, shift latch, decline+final cancel, exactly one question");
+	std::fflush(stdout);
+}
+
+void copyDraft(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
+{
+	OverwriteDriver driver;
+	driver.arm();
+	check(main.count() == 1, "the draft fixture starts with exactly one untitled tab");
+	auto &draft = pageAt(main, 0);
+	// Build an empty draft WITH redo history: type, then undo everything.
+	append(draft, "recoverable draft bytes");
+	for (int guard = 0; guard < 20 && draft.send(SCI_GETMODIFY); ++guard)
+		draft.send(SCI_UNDO);
+	check(draft.send(SCI_GETLENGTH) == 0, "the draft is empty again");
+	check(draft.send(SCI_CANREDO), "the draft carries redo history");
+	// Copy-save the empty draft with Shift: the written empty copy opens, but
+	// the invoking draft is never consumed as the replaceable single empty
+	// draft — its tab and its redo history survive.
+	const int tabsBefore = main.count() + sub.count();
+	chooseTarget(IDM_FILE_SAVECOPYAS, window, QStringLiteral("draftcopy.txt"), true);
+	for (int spin = 0; spin < 300 && !QFile::exists(QStringLiteral("draftcopy.txt")); ++spin) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(QFile::exists(QStringLiteral("draftcopy.txt")), "the empty copy is written");
+	check(main.count() + sub.count() == tabsBefore + 1, "the shift-confirmed copy opens beside the surviving draft");
+	bool draftAlive = false;
+	for (int i = 0; i < main.count(); ++i)
+		if (&pageAt(main, i) == &draft)
+			draftAlive = true;
+	for (int i = 0; i < sub.count(); ++i)
+		if (&pageAt(sub, i) == &draft)
+			draftAlive = true;
+	check(draftAlive, "the empty source draft survives the opening of its copy");
+	check(draft.send(SCI_CANREDO), "the surviving draft keeps its redo history");
+	draft.send(SCI_REDO);
+	check(contents(draft) == QByteArray("recoverable draft bytes"), "redo in the surviving draft restores the bytes");
+	for (int guard = 0; guard < 20 && draft.send(SCI_GETMODIFY); ++guard)
+		draft.send(SCI_UNDO);
+
+	std::puts("PASS copy-draft: shift-opened copy never consumes the empty source draft, redo history survives");
 	std::fflush(stdout);
 }
 
@@ -907,6 +1150,10 @@ void verify()
 		fileOperations(*window, *main, *sub);
 	else if (stage == "copy-open")
 		copyOpen(*window, *main, *sub);
+	else if (stage == "overwrite-race")
+		overwriteRace(*window, *main, *sub);
+	else if (stage == "copy-draft")
+		copyDraft(*window, *main, *sub);
 	else if (stage == "batch")
 		batch(*window, *main, *sub);
 	else if (stage == "session-prepare")
