@@ -16726,16 +16726,47 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 	connect(qobject_cast<QMenu *>(_menus.command(IDM_FILE_OPEN_FOLDER)->parent()), &QMenu::aboutToShow, this, [this] { refreshDiskActions(); });
 	onCommand(IDM_FILE_SAVECOPYAS, [this] {
 		auto *page = currentDocument();
+		// NppIO.cpp:2068 + CustomFileDialog.cpp:879 of the original: the copy
+		// is written without rebinding the document, and only when the user
+		// confirmed the dialog WITH SHIFT HELD does the written copy open and
+		// activate. The identity of the invoking document is pinned across
+		// the modal dialog — neither cancel, nor refusal, nor a failed write
+		// may open anything or touch the original; the collision protection
+		// of writeFile (both panes) is inherited unchanged.
+		QPointer<DocumentPage> invoking(page);
 		const QString start = QDir(initialDir()).filePath(QFileInfo(page->suggestedPath()).fileName());
 		QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_SAVECOPYAS), start);
 		dialog.setAcceptMode(QFileDialog::AcceptSave);
 		dialog.setFileMode(QFileDialog::AnyFile);
+		// fileSaveAsCopySaveButton-tip of the original through the catalogs.
+		// The button is reachable only in the widget-based dialog — the
+		// native KDE dialog exposes no save button to annotate (native stays
+		// enabled regardless); the Shift behaviour itself does not depend on
+		// the annotation. Zero-delay so the button box exists by then.
+		const QString tip = NppUiLanguage::misc("fileSaveAsCopySaveButton-tip",
+			QStringLiteral("Hold Shift while pressing Save to open the copy after saving."));
+		QTimer::singleShot(0, &dialog, [&dialog, tip] {
+			if (auto *box = dialog.findChild<QDialogButtonBox *>())
+				for (auto *button : box->buttons())
+					if (box->buttonRole(button) == QDialogButtonBox::AcceptRole)
+						button->setToolTip(tip);
+		});
 		QString path;
 		if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
 			path = dialog.selectedFiles().constFirst();
+		// GetKeyState(VK_SHIFT) of the original is read right after the
+		// dialog closes — the modifier state at the confirming click.
+		const bool openCopy = !path.isEmpty()
+			&& QGuiApplication::keyboardModifiers().testFlag(Qt::ShiftModifier);
 		rememberUsedDir(!path.isEmpty() ? QFileInfo(path).absolutePath() : dialog.directory().absolutePath());
-		if (!path.isEmpty())
-			writeFile(page, path, true);
+		if (path.isEmpty() || !invoking)
+			return;
+		if (!writeFile(page, path, true))
+			return;
+		// doOpen + switchToFile of the original: only a successful write of a
+		// shift-confirmed copy opens and activates the written file.
+		if (openCopy)
+			openPaths({path});
 	});
 	addEncodingMenu();
 	for (auto [id, mode] : {std::pair{IDM_FORMAT_TODOS, SC_EOL_CRLF}, std::pair{IDM_FORMAT_TOUNIX, SC_EOL_LF},

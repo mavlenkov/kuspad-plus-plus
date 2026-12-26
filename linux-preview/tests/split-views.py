@@ -74,6 +74,11 @@ def exercise(root, env):
         assert (io.directory / shared).read_bytes() == original
         assert (io.directory / "новое имя.txt").read_bytes() == b"externally replaced text\n"
         print("PASS read-only, independent and synchronized zoom, shared path, language, dirty captions, Save As, Ctrl+S, reload and original disk bytes", flush=True)
+        copyopen = profile_at(root, env, "copy-open")
+        copyopen.run("copy-open", "-nosession", keeper, shared)
+        assert (copyopen.directory / "copy1.txt").read_bytes().startswith(original[:20])
+        assert (copyopen.directory / "copy2.txt").read_bytes().endswith(b" edit2")
+        print("PASS Save a Copy As: plain copy never redirects, Shift at confirm opens and activates the copy, cancel/collision/overwrite/write-failure guards", flush=True)
         batch = profile_at(root, env, "batch")
         (batch.directory / shared).write_bytes(b"needle shared\n")
         batch.run("batch", "-nosession", keeper, shared)

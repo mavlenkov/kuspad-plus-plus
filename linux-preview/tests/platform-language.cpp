@@ -17,6 +17,10 @@
 #include <QPushButton>
 #include <QTabWidget>
 #include <QTimer>
+#include <QTest>
+#include <QLineEdit>
+#include <QFile>
+#include <QDir>
 #include <cstdio>
 
 namespace {
@@ -227,6 +231,107 @@ void verifyLiveSwitch()
 	preference->trigger();
 }
 
+// Stage 141 on the NATIVE KDE dialog: Shift at the confirming click of
+// Save a Copy As opens and activates the written copy — the same gesture
+// through the real KFileWidget, native dialogs stay enabled.
+void verifyCopyOpen()
+{
+	QMainWindow *window = nullptr;
+	for (auto *top : QApplication::topLevelWidgets())
+		if (auto *main = qobject_cast<QMainWindow *>(top))
+			window = main;
+	if (!window || !window->windowFilePath().endsWith("/second.txt"))
+		qFatal("copyopen: the named source file is missing");
+	auto *tabs = window->findChild<QTabWidget *>("mainDocumentTabs");
+	const int tabsBefore = tabs->count();
+	auto *page = static_cast<ScintillaEditBase *>(tabs->currentWidget());
+	const QByteArray edit("kde copy shift\n");
+	page->sends(SCI_APPENDTEXT, edit.size(), edit.constData());
+	QApplication::processEvents();
+	const QByteArray modified(reinterpret_cast<const char *>(page->send(SCI_GETCHARACTERPOINTER)), page->send(SCI_GETLENGTH));
+	const QString target = QDir::current().absoluteFilePath(QStringLiteral("kde-copy.txt"));
+	QFile::remove(target);
+
+	QAction *copyAs = nullptr;
+	for (auto *action : window->findChildren<QAction *>())
+		if (action->data().toInt() == IDM_FILE_SAVECOPYAS && action->isEnabled())
+			copyAs = action;
+	if (!copyAs)
+		qFatal("copyopen: File > Save a Copy As unavailable");
+
+	// Armed before the trigger: the native dialog is modal. Once the
+	// KFileWidget is visible, type the target into its filename edit and
+	// click its Save button with Shift held — the exact user gesture.
+	auto *driver = new QTimer(qApp);
+	QObject::connect(driver, &QTimer::timeout, [driver, target, window] {
+		for (auto *top : QApplication::topLevelWidgets())
+		{
+			if (!top->isVisible())
+				continue;
+			bool kfile = false;
+			for (auto *part : top->findChildren<QWidget *>())
+				if (part->inherits("KFileWidget"))
+					kfile = true;
+			if (!kfile)
+				continue;
+			// The KFileWidget carries several line edits: a hidden navigator
+			// path edit, the filter combo and the actual filename edit. The
+			// filename one is the visible editable field prefilled with the
+			// suggested name of the invoking document.
+			QLineEdit *edit = nullptr;
+			const QString suggested = QFileInfo(window->windowFilePath()).fileName();
+			for (auto *le : top->findChildren<QLineEdit *>())
+				if (le->isVisible() && le->text() == suggested)
+					edit = le;
+			if (!edit)
+				continue;
+			driver->stop();
+			driver->deleteLater();
+			edit->setText(QFileInfo(target).fileName());
+			QApplication::processEvents();
+			for (auto *button : top->findChildren<QPushButton *>())
+			{
+				const auto label = NppUiLanguage::plainCaption(button->text());
+				if (button->isVisible() && (label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
+				{
+					QTest::mouseClick(button, Qt::LeftButton, Qt::ShiftModifier);
+					return;
+				}
+			}
+			qFatal("copyopen: no Save button in the native KDE dialog");
+		}
+	});
+	driver->start(80);
+	copyAs->trigger();
+
+	for (int spin = 0; spin < 300; ++spin)
+	{
+		QApplication::processEvents();
+		QTest::qWait(20);
+		if (QFile::exists(target) && tabs->count() == tabsBefore + 1)
+			break;
+	}
+	if (!QFile::exists(target))
+		qFatal("copyopen: the copy was not written through the native KDE dialog");
+	QFile written(target);
+	if (!written.open(QIODevice::ReadOnly) || written.readAll() != modified)
+		qFatal("copyopen: written copy bytes differ");
+	if (tabs->count() != tabsBefore + 1)
+		qFatal("copyopen: Shift-confirmed copy did not open exactly one tab through the native KDE dialog");
+	auto *opened = static_cast<ScintillaEditBase *>(tabs->currentWidget());
+	if (!window->windowFilePath().endsWith("/kde-copy.txt"))
+		qFatal("copyopen: the written copy is not the active document: %s", qPrintable(window->windowFilePath()));
+	if (opened->send(SCI_GETMODIFY))
+		qFatal("copyopen: the opened copy must be clean");
+	std::printf("PASS native KDE KFileWidget: Shift at confirm opens and activates the written copy\n");
+	// qApp->quit() does not survive the teardown of a native KDE dialog
+	// session here (the process lingers until the harness timeout); the
+	// verification is complete, so exit the probe process directly like
+	// tests/sessions.cpp does.
+	std::fflush(stdout);
+	::_exit(0);
+}
+
 void verify()
 {
 	if (!hasKdeTranslations())
@@ -238,6 +343,11 @@ void verify()
 	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_LIVE"))
 	{
 		verifyLiveSwitch();
+		return;
+	}
+	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_COPYOPEN"))
+	{
+		verifyCopyOpen();
 		return;
 	}
 	const bool ru = qEnvironmentVariable("NPP_UI_LANGUAGE") == "russian";

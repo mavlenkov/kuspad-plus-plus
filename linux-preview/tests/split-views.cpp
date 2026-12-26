@@ -19,7 +19,9 @@
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
+#include <QTest>
 #include <QTimer>
+#include <QDialogButtonBox>
 #include <QTreeView>
 
 namespace {
@@ -343,6 +345,249 @@ void pinSelectedClone(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
 	check(focused(right), "F8 returns to the other clone");
 }
 
+// Stage 141 — Shift at the confirming click of Save a Copy As opens and
+// activates the written copy (NppIO.cpp:2068 + CustomFileDialog.cpp:879 of
+// the original); without Shift the copy never redirects anything.
+struct CopyDialogAnswers : QObject
+{
+	int overwriteCount = 0;
+	QStringList messageTexts;
+	QSet<const QMessageBox *> seen;
+	void arm()
+	{
+		auto *timer = new QTimer(this);
+		connect(timer, &QTimer::timeout, this, [this] {
+			for (auto *widget : QApplication::topLevelWidgets())
+			{
+				auto *box = qobject_cast<QMessageBox *>(widget);
+				if (!box || !box->isVisible() || seen.contains(box))
+					continue;
+				seen.insert(box);
+				// A raw pointer set alone is an ABA trap: the allocator reuses
+				// the address of a destroyed message box for the next one and
+				// the fresh dialog would never be answered.
+				connect(box, &QObject::destroyed, this, [this, box] { seen.remove(box); });
+				const auto text = box->text() + QLatin1Char(' ') + box->informativeText();
+				if (text.contains(QStringLiteral("already exists")) || text.contains(QStringLiteral("уже существует")))
+				{
+					++overwriteCount;
+					for (auto *button : box->findChildren<QPushButton *>())
+						if (button->isVisible() && (box->buttonRole(button) == QMessageBox::AcceptRole
+							|| box->buttonRole(button) == QMessageBox::YesRole))
+						{
+							button->click();
+							break;
+						}
+					continue;
+				}
+				// Refusals and write errors are acknowledged with their only button.
+				messageTexts.append(text.left(200));
+				for (auto *button : box->findChildren<QPushButton *>())
+					if (button->isVisible() && (box->buttonRole(button) == QMessageBox::AcceptRole
+						|| box->buttonRole(button) == QMessageBox::YesRole))
+					{
+						button->click();
+						break;
+					}
+			}
+		});
+		timer->start(50);
+	}
+};
+
+// Types the target into the copy dialog and confirms — with or without Shift
+// held at the confirming click, exactly the user gesture the original reads.
+void chooseCopy(QMainWindow &window, const QString &name, bool shift, bool *used = nullptr)
+{
+	bool answered = false;
+	driveFileDialog({}, true, "copy-open chooser", [&](QFileDialog &dialog, QLineEdit &) {
+		auto *field = dialog.findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+		if (!field)
+			return false;
+		// Type only the bare name: the dialog starts in the source
+		// directory and typing a full absolute path lets the completer
+		// auto-select a prefix-sharing existing file (keeper.txt here),
+		// mangling the edit. The written bytes are verified after accept.
+		field->selectAll();
+		QTest::keyClick(field, Qt::Key_Backspace);
+		for (const QChar ch : name)
+		{
+			QKeyEvent press(QEvent::KeyPress, 0, Qt::NoModifier, QString(ch));
+			QApplication::sendEvent(field, &press);
+			QKeyEvent release(QEvent::KeyRelease, 0, Qt::NoModifier, QString(ch));
+			QApplication::sendEvent(field, &release);
+			QApplication::processEvents();
+		}
+		if (field->text() != name)
+			return false;
+		const auto path = QDir::current().absoluteFilePath(name);
+		if (dialog.directory().absolutePath() != QDir::current().absolutePath())
+			return false;
+		if (shift)
+		{
+			auto *box = dialog.findChild<QDialogButtonBox *>();
+			check(box, "widget copy dialog exposes its button box");
+			for (auto *button : box->buttons())
+				if (box->buttonRole(button) == QDialogButtonBox::AcceptRole)
+				{
+					// The catalog tooltip of the original rides the very button.
+					check(button->toolTip().contains(QStringLiteral("Shift"))
+						&& button->toolTip().contains(QStringLiteral("копи")),
+						"save button of the copy dialog carries the localized Shift tip");
+					QTest::mouseClick(button, Qt::LeftButton, Qt::ShiftModifier);
+					answered = true;
+					return true;
+				}
+			qFatal("copy-open: no accept button in the copy dialog");
+		}
+		// The plain path must NOT carry Shift: any residue of an earlier
+		// shift-click would falsify the negative half of the proof.
+		QTest::keyClick(&dialog, Qt::Key_A, Qt::NoModifier);
+		QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+		answered = true;
+		return true;
+	});
+	command(window, IDM_FILE_SAVECOPYAS);
+	for (int spin = 0; spin < 200 && !answered; ++spin) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(answered, "the copy dialog was driven");
+	if (used)
+		*used = answered;
+	xdo({"windowfocus", "--sync", QString::number(window.winId())});
+}
+
+void cancelCopy(QMainWindow &window)
+{
+	bool answered = false;
+	driveFileDialog({}, true, "copy-cancel chooser", [&](QFileDialog &dialog, QLineEdit &) {
+		QMetaObject::invokeMethod(&dialog, "reject", Qt::DirectConnection);
+		answered = true;
+		return true;
+	});
+	command(window, IDM_FILE_SAVECOPYAS);
+	for (int spin = 0; spin < 200 && !answered; ++spin) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(answered, "the cancelled copy dialog was driven");
+	xdo({"windowfocus", "--sync", QString::number(window.winId())});
+}
+
+void copyOpen(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
+{
+	CopyDialogAnswers answers;
+	answers.arm();
+	const auto base = contents(pageAt(main, indexOf(main, shared)));
+	auto &origin = pageAt(main, indexOf(main, shared));
+	// Cross-pane collision target: keeper cloned into the SECOND pane, so the
+	// open document sits behind the other view exactly like the original's
+	// two-pane collision protection covers.
+	select(main, keeper);
+	command(window, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+	check(indexOf(sub, keeper) >= 0, "keeper cloned into the sub pane");
+	select(main, shared);
+
+	// --- Phase 1: plain copy without Shift — the original never redirects.
+	append(origin, " edit1");
+	const QByteArray edited1 = contents(origin);
+	origin.send(SCI_SETSEL, 2, 6);
+	const int tabsBefore = main.count() + sub.count();
+	chooseCopy(window, QStringLiteral("copy1.txt"), false);
+	for (int spin = 0; spin < 200 && !QFile::exists(QStringLiteral("copy1.txt")); ++spin) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(disk(QStringLiteral("copy1.txt")) == edited1, "plain copy bytes exact");
+	check(main.count() + sub.count() == tabsBefore, "plain copy opens no tab");
+	check(window.windowFilePath() == QDir::current().absoluteFilePath(shared), "plain copy keeps the document path");
+	check(origin.send(SCI_GETMODIFY), "plain copy never clears the dirty source");
+	check(origin.send(SCI_SELECTIONISRECTANGLE) == 0, "selection state untouched");
+	origin.send(SCI_UNDO);
+	check(contents(origin) == base, "undo of the source survives the plain copy");
+	append(origin, " edit1");
+	check(contents(origin) == edited1, "redo state restored for the next phase");
+
+	// --- Phase 2: Shift at the confirming click opens and activates the copy.
+	append(origin, " edit2");
+	const QByteArray edited2 = contents(origin);
+	chooseCopy(window, QStringLiteral("copy2.txt"), true);
+	for (int spin = 0; spin < 200 && !QFile::exists(QStringLiteral("copy2.txt")); ++spin) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(disk(QStringLiteral("copy2.txt")) == edited2, "shift copy bytes exact");
+	check(main.count() + sub.count() == tabsBefore + 1, "shift copy opens exactly one new tab");
+	bool copyActive = false;
+	for (int i = 0; i < main.count(); ++i)
+		if (name(main, i) == QStringLiteral("copy2.txt") && main.currentIndex() == i)
+			copyActive = true;
+	for (int i = 0; i < sub.count(); ++i)
+		if (name(sub, i) == QStringLiteral("copy2.txt"))
+			check(false, "the opened copy must land in the invoking pane, not the other one");
+	check(copyActive, "the written copy is open and activated");
+	auto &copyPage = pageAt(main, main.currentIndex());
+	check(!copyPage.send(SCI_GETMODIFY), "the opened copy is clean");
+	check(contents(copyPage) == edited2, "the opened copy carries the written bytes");
+	// The source document is untouched by the opening: edits, dirty, undo.
+	main.setCurrentIndex(indexOf(main, shared));
+	origin.setFocus();
+	QCoreApplication::processEvents();
+	check(origin.send(SCI_GETMODIFY), "source stays dirty after the shift copy");
+	origin.send(SCI_UNDO);
+	check(contents(origin) != edited2, "source undo history intact after the shift copy");
+	origin.send(SCI_REDO);
+	check(contents(origin) == edited2, "source redo restored");
+
+	// --- Phase 3: cancel writes nothing and opens nothing.
+	const int tabsNow = main.count() + sub.count();
+	cancelCopy(window);
+	check(!QFile::exists(QStringLiteral("copy-cancel.txt")), "cancel writes nothing");
+	check(main.count() + sub.count() == tabsNow, "cancel opens nothing");
+
+	// --- Phase 4: collision with a document open in the OTHER pane — refusal,
+	// no write, and the already-open document is activated instead.
+	const QByteArray keeperBytes = disk(keeper);
+	chooseCopy(window, keeper, true); // even WITH shift — must not open, must not write
+	for (int spin = 0; spin < 200 && answers.messageTexts.isEmpty(); ++spin) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(!answers.messageTexts.isEmpty(), "collision shows the already-open refusal");
+	check(disk(keeper) == keeperBytes, "collision never writes the open document bytes");
+	check(main.count() + sub.count() == tabsNow, "collision opens no copy even with Shift");
+	check(focused(pageAt(sub, indexOf(sub, keeper))) || window.windowFilePath() == QDir::current().absoluteFilePath(keeper),
+		"collision activates the already-open document");
+	main.setCurrentIndex(indexOf(main, shared));
+	origin.setFocus();
+	QCoreApplication::processEvents();
+
+	// --- Phase 5: copying over a pre-existing on-disk file — exactly one
+	// overwrite confirmation, then the bytes land.
+	QFile seed(QStringLiteral("copydup.txt"));
+	check(seed.open(QIODevice::WriteOnly) && seed.write("OLD\n") == 4, "seed pre-existing copy target");
+	seed.close();
+	const int before5 = answers.overwriteCount;
+	chooseCopy(window, QStringLiteral("copydup.txt"), false);
+	for (int spin = 0; spin < 300 && disk(QStringLiteral("copydup.txt")) == QByteArray("OLD\n"); ++spin) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(answers.overwriteCount - before5 == 1, "exactly one overwrite confirmation for the copy");
+	check(disk(QStringLiteral("copydup.txt")) == edited2, "confirmed overwrite writes the exact copy bytes");
+
+	// --- Phase 6: a failed write never opens anything even with Shift.
+	const int tabsBefore6 = main.count() + sub.count();
+	const int messagesBefore6 = answers.messageTexts.size();
+	// A read-only pre-existing target: the overwrite confirmation is granted,
+	// then the write itself fails — exactly the order of the original.
+	QFile failing(QStringLiteral("copyfail.txt"));
+	check(failing.open(QIODevice::WriteOnly) && failing.write("LOCKED\n") == 7, "seed failing copy target");
+	failing.close();
+	check(QFile::setPermissions(QStringLiteral("copyfail.txt"), QFileDevice::ReadOwner), "copy target turned read-only");
+	chooseCopy(window, QStringLiteral("copyfail.txt"), true);
+	for (int spin = 0; spin < 300 && answers.messageTexts.size() == messagesBefore6; ++spin) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(answers.messageTexts.size() > messagesBefore6, "failed write reports the error");
+	check(main.count() + sub.count() == tabsBefore6, "failed write opens nothing even with Shift");
+	check(disk(QStringLiteral("copyfail.txt")) == QByteArray("LOCKED\n"), "failed write never alters the target bytes");
+	check(QFile::setPermissions(QStringLiteral("copyfail.txt"), QFileDevice::ReadOwner | QFileDevice::WriteOwner), "copy target restorable");
+	check(window.windowFilePath() == QDir::current().absoluteFilePath(shared), "failed write never redirects the source");
+
+	// Leave every document clean so the fixture's plain window close stands.
+	main.setCurrentIndex(indexOf(main, shared));
+	origin.setFocus();
+	QCoreApplication::processEvents();
+	for (int guard = 0; guard < 40 && origin.send(SCI_GETMODIFY); ++guard)
+		origin.send(SCI_UNDO);
+	check(!origin.send(SCI_GETMODIFY), "source returned clean for the fixture close");
+
+	std::puts("PASS copy-open: plain/shift/cancel/copy collision/one overwrite/write failure, dirty source, selection and undo preserved");
+	std::fflush(stdout);
+}
+
 void fileOperations(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
 {
 	const auto original = disk(shared);
@@ -660,6 +905,8 @@ void verify()
 		transfer(*window, *main, *sub);
 	else if (stage == "file-io")
 		fileOperations(*window, *main, *sub);
+	else if (stage == "copy-open")
+		copyOpen(*window, *main, *sub);
 	else if (stage == "batch")
 		batch(*window, *main, *sub);
 	else if (stage == "session-prepare")

@@ -60,7 +60,7 @@ fi
 export QT_QPA_PLATFORMTHEME=generic
 unset NPP_PREVIEW_SNAPSHOT
 probe_flags=()
-if [[ $probe == binary-asis || $probe == data-safety || $probe == autocompletion || $probe == style-configurator || $probe == mute-sounds || $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == find-in-tabs || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == long-lines || $probe == editing1 || $probe == editing2 || $probe == margins || $probe == document-peeker || $probe == short-title || $probe == dark-mode ]]; then
+if [[ $probe == binary-asis || $probe == data-safety || $probe == autocompletion || $probe == style-configurator || $probe == mute-sounds || $probe == backup-on-save || $probe == run || $probe == document-list || $probe == windows-dialog || $probe == window-order-session || $probe == file-status || $probe == monitoring || $probe == new-document || $probe == hash-tools || $probe == about-tools || $probe == search-extras || $probe == find-in-tabs || $probe == macros || $probe == document-map || $probe == function-list || $probe == character-panel || $probe == user-defined-languages || $probe == shortcut-mapper || $probe == indentation || $probe == language-menu || $probe == auto-insert || $probe == delimiter || $probe == searching || $probe == recent-history || $probe == default-directory || $probe == smart-highlight || $probe == tag-match || $probe == clickable-link || $probe == performance || $probe == long-lines || $probe == editing1 || $probe == editing2 || $probe == margins || $probe == document-peeker || $probe == short-title || $probe == dark-mode || $probe == platform-language ]]; then
     pkg-config --cflags --libs Qt6Test > "$case_dir/qt-test.flags"
     probe_flags+=("@$case_dir/qt-test.flags")
 fi
@@ -399,6 +399,14 @@ if [[ $probe == platform-language ]]; then
     # is opened before and after the in-place language switch.
     timeout 25s env HOME="$case_dir/home" "${probe_env[@]}" LC_ALL=en_US.UTF-8 LANGUAGE=en_US         NPP_UI_LANGUAGE=english PREVIEW_PLATFORM_LIVE=first-use "$preview/work/kuspad-plus-plus" -nosession second.txt
     timeout 25s env HOME="$case_dir/home" "${probe_env[@]}" LC_ALL=en_US.UTF-8 LANGUAGE=en_US         NPP_UI_LANGUAGE=english PREVIEW_PLATFORM_LIVE=after-open "$preview/work/kuspad-plus-plus" -nosession second.txt
+    # Stage 141: Shift at the confirming click of Save a Copy As through the
+    # REAL native KDE KFileWidget opens and activates the written copy.
+    for language in english russian; do
+        desktop=ru_RU
+        [[ $language == english ]] || desktop=en_US
+        timeout 25s env HOME="$case_dir/home" "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop" \
+            NPP_UI_LANGUAGE="$language" PREVIEW_PLATFORM_COPYOPEN=1 "$preview/work/kuspad-plus-plus" -nosession second.txt
+    done
     exit 0
 fi
 if [[ $probe == new-document ]]; then
