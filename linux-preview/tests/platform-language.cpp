@@ -923,11 +923,11 @@ void verifyMangling()
 		{
 			if (!kfile)
 				return;
-			// The confirmed report waited 700 ms: the asynchronous extension
-			// rewrite of the platform re-show is over by then, the
-			// restoration must have won.
+			// The FAST repick of the confirmed report: the repeated click
+			// lands at the first visibility of the re-shown field — no
+			// retyping, no waiting for the platform to settle.
 			static int rwait = 0;
-			if (++rwait < 52)
+			if (++rwait < 2)
 				return;
 			QLineEdit *edit = nullptr;
 			for (auto *le : kfile->findChildren<QLineEdit *>())
@@ -935,7 +935,7 @@ void verifyMangling()
 					&& le->parentWidget()->inherits("KUrlComboBox")
 					&& !le->parentWidget()->inherits("KFileFilterCombo"))
 					edit = le;
-			if (!edit)
+			if (!edit || edit->text().isEmpty())
 				return;
 			std::fprintf(stderr, "FACT repick re-show edit='%s'\n", qPrintable(edit->text()));
 			if (edit->text() != QStringLiteral("copyboth.foo"))
@@ -1128,6 +1128,140 @@ void verifyMangling()
 		xdriver->stop();
 		xdriver->deleteLater();
 	}
+	// The checkbox/filter continuity of the confirmed report: copy typed
+	// with an existing copy.txt, overwrite declined — the fresh repick
+	// dialog must keep the append checkbox and the concrete filter, so a
+	// bare second lands exactly as second.txt.
+	{
+		QFile copyTxt(abs(QStringLiteral("copy.txt")));
+		if (!copyTxt.open(QIODevice::WriteOnly))
+			qFatal("noclobber: cannot plant copy.txt");
+		copyTxt.write("PLANTED-COPY-TXT");
+		copyTxt.close();
+	}
+	auto *cphase = new int(0);
+	auto *cdriver = new QTimer(qApp);
+	QObject::connect(cdriver, &QTimer::timeout, [cphase] {
+		QWidget *kfile = nullptr;
+		for (auto *top : QApplication::topLevelWidgets())
+		{
+			if (!top->isVisible())
+				continue;
+			for (auto *part : top->findChildren<QWidget *>())
+				if (part->inherits("KFileWidget") && part->isVisible())
+					kfile = part;
+		}
+		const auto findEdit = [kfile]() -> QLineEdit * {
+			if (!kfile)
+				return nullptr;
+			for (auto *le : kfile->findChildren<QLineEdit *>())
+				if (le->isVisible() && le->parentWidget()
+					&& le->parentWidget()->inherits("KUrlComboBox")
+					&& !le->parentWidget()->inherits("KFileFilterCombo"))
+					return le;
+			return nullptr;
+		};
+		const auto clickSave = [kfile]() -> bool {
+			for (auto *button : kfile->findChildren<QPushButton *>())
+			{
+				const auto label = NppUiLanguage::plainCaption(button->text());
+				if (button->isVisible() && (label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
+				{
+					button->setFocus();
+					QTest::mouseClick(button, Qt::LeftButton);
+					return true;
+				}
+			}
+			return false;
+		};
+		if (*cphase == 0)
+		{
+			if (auto *edit = findEdit())
+			{
+				static int cformed = 0;
+				if (++cformed < 12)
+					return;
+				if (edit->text().isEmpty())
+					return;
+				edit->setFocus();
+				edit->selectAll();
+				QTest::keyClicks(edit, QStringLiteral("copy"));
+				*cphase = 1;
+			}
+			return;
+		}
+		if (*cphase == 1)
+		{
+			static int csettle = 0;
+			if (++csettle < 6)
+				return;
+			csettle = 0;
+			if (clickSave())
+				*cphase = 2;
+			return;
+		}
+		if (*cphase == 2)
+		{
+			for (auto *top : QApplication::topLevelWidgets())
+				if (auto *box = qobject_cast<QMessageBox *>(top))
+					if (box->objectName() == QStringLiteral("sessionOverwriteConfirm") && box->isVisible())
+					{
+						for (auto *button : box->findChildren<QPushButton *>())
+							if (box->buttonRole(button) == QMessageBox::RejectRole)
+							{
+								button->click();
+								*cphase = 3;
+								return;
+							}
+					}
+			return;
+		}
+		if (*cphase == 3)
+		{
+			if (auto *edit = findEdit())
+			{
+				static int cwait = 0;
+				if (++cwait < 10)
+					return;
+				if (edit->text().isEmpty())
+					return;
+				// The state continuity check of the report: the append checkbox
+				// must still be checked in the fresh dialog.
+				bool boxChecked = false;
+				for (auto *cb : kfile->findChildren<QCheckBox *>())
+					if (cb->isVisible() && cb->isChecked())
+						boxChecked = true;
+				std::fprintf(stderr, "FACT continuity checkbox=%d edit='%s'\n", int(boxChecked), qPrintable(edit->text()));
+				if (!boxChecked)
+					qFatal("continuity: the append checkbox is clear in the repick dialog");
+				edit->setFocus();
+				edit->selectAll();
+				QTest::keyClicks(edit, QStringLiteral("secondcopy"));
+				*cphase = 4;
+			}
+			return;
+		}
+		if (*cphase == 4)
+		{
+			static int csettle2 = 0;
+			if (++csettle2 < 6)
+				return;
+			csettle2 = 0;
+			if (clickSave())
+				*cphase = 5;
+			return;
+		}
+	});
+	cdriver->start(25);
+	copyAs->trigger();
+	if (!spinUntil([&] { return QFile::exists(abs(QStringLiteral("secondcopy.txt"))); }, 600))
+		qFatal("continuity: bare secondcopy never landed as secondcopy.txt");
+	if (*cphase < 5)
+		qFatal("continuity: the scenario never reached the write (phase %d)", *cphase);
+	if (QFile::exists(abs(QStringLiteral("secondcopy"))))
+		qFatal("continuity: bare extension-less secondcopy written — the append state was lost");
+	::unlink(abs(QStringLiteral("secondcopy.txt")).toLocal8Bit().constData());
+	std::fprintf(stderr, "FACT continuity scenario clean\n");
 	std::fprintf(stderr, "FACT repick scenario clean\n");
 
 	for (int c = 0; c < cases.size(); ++c)

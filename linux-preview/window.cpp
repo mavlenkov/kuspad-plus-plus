@@ -9032,58 +9032,12 @@ protected:
 		const auto type = event->type();
 		if (type == QEvent::Show && obj == _host)
 		{
-			// The repick re-entry. KDE re-applies its extension logic
-			// ASYNCHRONOUSLY on the re-show — the extension replacement of the
-			// platform reaches even the edit content itself (the confirmed
-			// copy.foo resurfaced as copy.f). The hand-typed confirmed name is
-			// therefore restored over the platform rewrite at several deferred
-			// points of exactly this re-show cycle, and the manual flag with
-			// it, so a repeated Save without retyping confirms and writes
-			// exactly the same final target again. The substitution is never
-			// applied over genuine user input: any real input inside the
-			// window — any key (the arrow keys of the list navigation
-			// included), a mouse press, an input method commit — cancels the
-			// pending restoration, each deferred attempt only ever replaces
-			// text still bearing the recognized shape of the platform
-			// extension rewrite, and the whole cycle is reset by the next
-			// hide/show and consumed by the next confirming input. The state
-			// snapshot itself is cleared as before — it must never substitute
-			// the new confirmation.
-			if (_state.nativeConfirmedManual && !_state.nativeConfirmed.isEmpty())
-			{
-				_repickName = _state.nativeConfirmed;
-				_repickDirty = false;
-				const int generation = ++_repickGeneration;
-				for (const int delay : {100, 300, 500, 700, 900, 1200})
-					QTimer::singleShot(delay, this, [this, generation] {
-						if (generation != _repickGeneration || _repickName.isEmpty() || _repickDirty || !_edit)
-							return;
-						const QString text = _edit->text();
-						if (text == _repickName)
-							return;
-						// Only the recognized shape of the platform rewrite
-						// is ever replaced: the stem of the confirmed name
-						// carrying a different extension tail (or nothing) —
-						// anything else in the edit is not ours to touch.
-						if (!text.isEmpty() && !isExtensionRewriteOf(text, _repickName))
-							return;
-						_edit->setText(_repickName);
-						// Programmatic restoration emits no textEdited —
-						// the manual provenance is re-declared directly, so
-						// the next confirming snapshot freezes manual=true
-						// exactly as if the user had retyped the name.
-						_state.nativeManualText = _repickName;
-					});
-			}
+			// The repick re-entry. The dialog is RE-CREATED for every repick
+			// now — a fresh platform dialog never rewrites its seeded content
+			// asynchronously, so no deferred restoration exists at all; the
+			// previous snapshot still never substitutes a new confirmation.
 			_state.nativeConfirmed.clear();
 			_state.nativeConfirmedManual = false;
-			return false;
-		}
-		if (type == QEvent::Hide && obj == _host)
-		{
-			// The pending restoration belongs to its re-show cycle exactly.
-			++_repickGeneration;
-			_repickName.clear();
 			return false;
 		}
 		if (type != QEvent::KeyPress && type != QEvent::MouseButtonPress && type != QEvent::MouseButtonDblClick
@@ -9094,7 +9048,8 @@ protected:
 			return false;
 		if (type == QEvent::InputMethod)
 		{
-			_repickDirty = true;
+			_state.nativeConfirmed.clear();
+			_state.nativeConfirmedManual = false;
 			return false;
 		}
 		if (type == QEvent::KeyPress)
@@ -9108,11 +9063,12 @@ protected:
 				return false;
 			}
 			// Every other key anywhere inside the window is real user input —
-			// the arrows navigating the file list included; only the bare
-			// modifiers are not, they carry no input of their own.
+			// the arrows changing the list selection included; only the bare
+			// modifiers are not, they carry no input of their own. A selection
+			// change syncs the edit programmatically, so the previous snapshot
+			// no longer describes what will be accepted — the pair is dropped
+			// and the next confirming input captures the real value.
 			if (k != Qt::Key_Shift && k != Qt::Key_Control && k != Qt::Key_Alt && k != Qt::Key_Meta)
-				_repickDirty = true;
-			if (obj == _edit && (!key->text().isEmpty() || k == Qt::Key_Backspace || k == Qt::Key_Delete))
 			{
 				_state.nativeConfirmed.clear();
 				_state.nativeConfirmedManual = false;
@@ -9134,7 +9090,6 @@ protected:
 		// surviving stale value override a genuinely selected existing file.
 		if (type == QEvent::MouseButtonPress)
 		{
-			_repickDirty = true;
 			_state.nativeConfirmed.clear();
 			_state.nativeConfirmedManual = false;
 		}
@@ -9142,47 +9097,14 @@ protected:
 	}
 
 private:
-	QString _repickName;
-	bool _repickDirty = true;
-	int _repickGeneration = 0;
 	void snap()
 	{
 		// The manual-input flag is frozen TOGETHER with the value: the KDE
 		// accept processing itself emits a fake textEdited with the mangled
 		// name without a single real keystroke, so the live comparison would
 		// be spoofed after this moment — the frozen pair is immune.
-		QString text = _edit->text();
-		bool manual = !text.isEmpty() && text == _state.nativeManualText;
-		// A fast repeated confirmation can fire before the deferred
-		// restoration — the edit then still carries the platform rewrite.
-		// With no real input since the re-show the confirmed hand-typed name
-		// is what the user means, never the rewrite: copy.foo, not copy.f.
-		if (!_repickName.isEmpty() && !_repickDirty && isExtensionRewriteOf(text, _repickName))
-		{
-			text = _repickName;
-			manual = true;
-		}
-		// A new confirming input consumes the pending restoration exactly.
-		++_repickGeneration;
-		_repickName.clear();
-		_state.nativeConfirmed = text;
-		_state.nativeConfirmedManual = manual;
-	}
-
-	static bool isExtensionRewriteOf(const QString &text, const QString &name)
-	{
-		// The recognized shape of the platform extension replacement: the
-		// stem of the confirmed name (everything before its last dot)
-		// carrying a different extension tail — copy.foo → copy.f — never a
-		// different stem, never a path, never spaces.
-		if (text.isEmpty() || text == name)
-			return false;
-		const int dot = name.lastIndexOf(u'.');
-		const QString stem = dot > 0 ? name.left(dot) : name;
-		if (!text.startsWith(stem))
-			return false;
-		const QString tail = text.mid(stem.size());
-		return tail.startsWith(u'.') && !tail.contains(u'/') && !tail.contains(u'\\') && !tail.contains(u' ');
+		_state.nativeConfirmed = _edit->text();
+		_state.nativeConfirmedManual = !_edit->text().isEmpty() && _edit->text() == _state.nativeManualText;
 	}
 
 	SaveTypeDialogState &_state;
@@ -9555,24 +9477,31 @@ bool PreviewWindow::saveAs(DocumentPage *page)
 	// dialog and the overwrite question alike (этап 141a).
 	QPointer<DocumentPage> invoking(page);
 	const std::shared_ptr<DocumentState> invokingDoc = page->doc;
-	// setDefFileName of the original seeds only the file NAME: the folder
-	// comes from the Default Directory mode even for file-backed documents.
-	SaveTypeDialogState saveTypes = saveTypeStateFor(page->doc->language, _preferences);
-	// The constructor seed is required exactly like before the filters: the
-	// native KDE dialog prefills only from the constructor path, selectFile
-	// before exec never reaches it.
-	const QString start = QDir(initialDir()).filePath(saveTypeStartName(page->suggestedPath(), saveTypes));
-	QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_SAVEAS), start);
-	prepareSaveTypeDialog(dialog, saveTypes);
-	dialog.setAcceptMode(QFileDialog::AcceptSave);
-	dialog.setFileMode(QFileDialog::AnyFile);
-	// The dialog confirmation is suppressed exactly like the session save:
-	// the final path is confirmed ourselves exactly once with the revision
-	// pinned before the prompt — the Windows common dialog behaviour of a
-	// declined overwrite returning to the picker is preserved by the loop.
-	dialog.setOption(QFileDialog::DontConfirmOverwrite, true);
+	// The repick after a declined overwrite RE-CREATES the dialog instead of
+	// re-showing the same one — exactly like the copy-as flow: a re-shown
+	// reused dialog gets its edit content, filter and checkbox rewritten
+	// asynchronously by the platform, while a freshly constructed dialog is
+	// seeded through the constructor with the confirmed final path verbatim.
+	QString seed;
 	for (;;)
 	{
+		// setDefFileName of the original seeds only the file NAME: the folder
+		// comes from the Default Directory mode even for file-backed documents.
+		SaveTypeDialogState saveTypes = saveTypeStateFor(page->doc->language, _preferences);
+		if (seed.isEmpty())
+			// The constructor seed is required exactly like before the filters: the
+			// native KDE dialog prefills only from the constructor path, selectFile
+			// before exec never reaches it.
+			seed = QDir(initialDir()).filePath(saveTypeStartName(page->suggestedPath(), saveTypes));
+		QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_SAVEAS), seed);
+		prepareSaveTypeDialog(dialog, saveTypes);
+		dialog.setAcceptMode(QFileDialog::AcceptSave);
+		dialog.setFileMode(QFileDialog::AnyFile);
+		// The dialog confirmation is suppressed exactly like the session save:
+		// the final path is confirmed ourselves exactly once with the revision
+		// pinned before the prompt — the Windows common dialog behaviour of a
+		// declined overwrite returning to the picker is preserved by the loop.
+		dialog.setOption(QFileDialog::DontConfirmOverwrite, true);
 		QString path;
 		const bool accepted = dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty();
 		// fileSaveAs of the original remembers the checkbox state after every
@@ -9593,7 +9522,8 @@ bool PreviewWindow::saveAs(DocumentPage *page)
 			return true;
 		if (!repick || !invoking || invoking->doc != invokingDoc || !tabsFor(page))
 			return false;
-		dialog.selectFile(path);
+		// The confirmed final path seeds the fresh dialog verbatim.
+		seed = path;
 	}
 }
 
@@ -17535,18 +17465,6 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 		// inherited unchanged.
 		QPointer<DocumentPage> invoking(page);
 		const std::shared_ptr<DocumentState> invokingDoc = page->doc;
-		SaveTypeDialogState saveTypes = saveTypeStateFor(page->doc->language, _preferences);
-		const QString start = QDir(initialDir()).filePath(saveTypeStartName(page->suggestedPath(), saveTypes));
-		QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_SAVECOPYAS), start);
-		prepareSaveTypeDialog(dialog, saveTypes);
-		dialog.setAcceptMode(QFileDialog::AcceptSave);
-		dialog.setFileMode(QFileDialog::AnyFile);
-		// The dialog confirmation is suppressed exactly like the session
-		// save: the final path is confirmed ourselves exactly once with the
-		// revision pinned before the prompt (этап 141a). This also keeps the
-		// Shift of the confirming Save click intact — the in-dialog overwrite
-		// confirmation used to consume the modifier before exec returned.
-		dialog.setOption(QFileDialog::DontConfirmOverwrite, true);
 		// fileSaveAsCopySaveButton-tip of the original through the catalogs.
 		// The widget dialog carries it on the accept button of its button
 		// box; the native KDE dialog is in-process and reachable through
@@ -17554,34 +17472,55 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 		// "Save data") gets the same localized hint where identifiable.
 		const QString tip = NppUiLanguage::misc("fileSaveAsCopySaveButton-tip",
 			QStringLiteral("Hold Shift while pressing Save to open the copy after saving."));
-		auto *tipTimer = new QTimer(&dialog);
-		QObject::connect(tipTimer, &QTimer::timeout, &dialog, [&dialog, tip] {
-			if (auto *box = dialog.findChild<QDialogButtonBox *>())
-				for (auto *button : box->buttons())
-					if (box->buttonRole(button) == QDialogButtonBox::AcceptRole)
-						button->setToolTip(tip);
-			for (auto *top : QApplication::topLevelWidgets())
-			{
-				if (!top->isVisible())
-					continue;
-				bool kfile = false;
-				for (auto *part : top->findChildren<QWidget *>())
-					if (part->inherits("KFileWidget"))
-						kfile = true;
-				if (!kfile)
-					continue;
-				for (auto *button : top->findChildren<QPushButton *>())
-				{
-					const auto label = NppUiLanguage::plainCaption(button->text());
-					if (button->isVisible() && (button->toolTip() == QStringLiteral("Save data")
-						|| label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
-						button->setToolTip(tip);
-				}
-			}
-		});
-		tipTimer->start(30);
+		// The repick after a declined overwrite RE-CREATES the dialog instead
+		// of re-showing the same one: a re-shown reused dialog gets its edit
+		// content, filter and checkbox rewritten asynchronously by the
+		// platform (the confirmed copy.foo resurfaced as copy.f, the checkbox
+		// dropped), while a freshly constructed dialog is seeded through the
+		// constructor exactly like the first one — directory, confirmed name,
+		// filter and checkbox applied before any user input can exist.
+		QString seed;
 		for (;;)
 		{
+			SaveTypeDialogState saveTypes = saveTypeStateFor(page->doc->language, _preferences);
+			if (seed.isEmpty())
+				seed = QDir(initialDir()).filePath(saveTypeStartName(page->suggestedPath(), saveTypes));
+			QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_SAVECOPYAS), seed);
+			prepareSaveTypeDialog(dialog, saveTypes);
+			dialog.setAcceptMode(QFileDialog::AcceptSave);
+			dialog.setFileMode(QFileDialog::AnyFile);
+			// The dialog confirmation is suppressed exactly like the session
+			// save: the final path is confirmed ourselves exactly once with the
+			// revision pinned before the prompt (этап 141a). This also keeps the
+			// Shift of the confirming Save click intact — the in-dialog overwrite
+			// confirmation used to consume the modifier before exec returned.
+			dialog.setOption(QFileDialog::DontConfirmOverwrite, true);
+			auto *tipTimer = new QTimer(&dialog);
+			QObject::connect(tipTimer, &QTimer::timeout, &dialog, [&dialog, tip] {
+				if (auto *box = dialog.findChild<QDialogButtonBox *>())
+					for (auto *button : box->buttons())
+						if (box->buttonRole(button) == QDialogButtonBox::AcceptRole)
+							button->setToolTip(tip);
+				for (auto *top : QApplication::topLevelWidgets())
+				{
+					if (!top->isVisible())
+						continue;
+					bool kfile = false;
+					for (auto *part : top->findChildren<QWidget *>())
+						if (part->inherits("KFileWidget"))
+							kfile = true;
+					if (!kfile)
+						continue;
+					for (auto *button : top->findChildren<QPushButton *>())
+					{
+						const auto label = NppUiLanguage::plainCaption(button->text());
+						if (button->isVisible() && (button->toolTip() == QStringLiteral("Save data")
+							|| label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
+							button->setToolTip(tip);
+					}
+				}
+			});
+			tipTimer->start(30);
 			QString path;
 			const bool accepted = dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty();
 			if (saveTypes.appendBox)
@@ -17603,7 +17542,8 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 			{
 				if (!repick || !invoking || invoking->doc != invokingDoc || !tabsFor(page))
 					return;
-				dialog.selectFile(path);
+				// The confirmed final path seeds the fresh dialog verbatim.
+				seed = path;
 				continue;
 			}
 			// doOpen + switchToFile of the original: only a successful write
