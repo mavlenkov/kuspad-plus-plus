@@ -8931,6 +8931,23 @@ struct SaveTypeDialogState
 	bool nativeBoxWired = false;
 	bool nativeEditWired = false;
 	bool nativeFilterWired = false;
+	// The formation of the fresh dialog completes with the deferred initial
+	// preselection: until then the platform assembles asynchronously and the
+	// dialog does not accept input — an early keystroke or click would race
+	// the seeding and the filter application.
+	bool formed = false;
+	// The hand-typed input of the user is protected against the asynchronous
+	// initialization of the platform overwriting it: armed by genuine typing
+	// (textEdited), disarmed by input that can legitimately re-sync the edit
+	// — the list navigation or a click outside it.
+	bool manualProtect = false;
+	bool restoringManual = false;
+	// The evidence of genuine keystrokes in the location edit: the platform
+	// emits a textEdited of its own with the seeded content during the
+	// asynchronous initialization — without a single real key — so the
+	// protection of the hand-typed input arms only when real keys (or the
+	// input method) precede the edit signal.
+	qint64 typingEvidenceMs = 0;
 
 	bool appendActive() const
 	{
@@ -9046,10 +9063,28 @@ protected:
 		auto *w = qobject_cast<QWidget *>(obj);
 		if (!w || w->window() != _host)
 			return false;
+		// The dialog does not accept input before its formation completes:
+		// the platform assembles asynchronously and an early keystroke or
+		// click would race the seeding, the filter application and the
+		// checkbox state — the very loss of the confirmed report. The wait
+		// is bounded by construction (the preselection proceeds without the
+		// checkbox after a bounded number of tries).
+		if (!_state.formed)
+			return true;
+		// Input directed at the location edit itself — typing, cursor keys,
+		// pastes, clicks placing the caret — never disarms the protection of
+		// the hand-typed text; input anywhere else can re-sync the edit from
+		// the list or the combos and does.
+		const bool inEdit = w == _edit || (_edit && _edit->isAncestorOf(w));
+		if (!inEdit)
+			_state.manualProtect = false;
 		if (type == QEvent::InputMethod)
 		{
+			if (inEdit)
+				_state.typingEvidenceMs = QDateTime::currentMSecsSinceEpoch();
 			_state.nativeConfirmed.clear();
 			_state.nativeConfirmedManual = false;
+			_state.manualProtect = false;
 			return false;
 		}
 		if (type == QEvent::KeyPress)
@@ -9062,6 +9097,13 @@ protected:
 					snap();
 				return false;
 			}
+			// Genuine typing evidence — every non-modifier key in the edit
+			// except the confirming Return: the keystroke precedes its
+			// textEdited synchronously, the spoofed platform signal never
+			// has one. Return is excluded exactly because the accept-time
+			// spoof of the platform would otherwise ride on it.
+			if (inEdit && k != Qt::Key_Shift && k != Qt::Key_Control && k != Qt::Key_Alt && k != Qt::Key_Meta)
+				_state.typingEvidenceMs = QDateTime::currentMSecsSinceEpoch();
 			// Every other key anywhere inside the window is real user input —
 			// the arrows changing the list selection included; only the bare
 			// modifiers are not, they carry no input of their own. A selection
@@ -9105,6 +9147,10 @@ private:
 		// be spoofed after this moment — the frozen pair is immune.
 		_state.nativeConfirmed = _edit->text();
 		_state.nativeConfirmedManual = !_edit->text().isEmpty() && _edit->text() == _state.nativeManualText;
+		// The confirming input owns the edit from here on — the accept-time
+		// rewrites of the platform are the business of the verified recovery
+		// in the finalization, not of the pre-accept protection.
+		_state.manualProtect = false;
 	}
 
 	SaveTypeDialogState &_state;
@@ -9142,7 +9188,7 @@ static void wireNativeSaveTypes(QFileDialog &dialog, SaveTypeDialogState &state)
 			state.nativeEditWired = true;
 			if (!edit->text().isEmpty())
 				state.nativeTyped = edit->text();
-			QObject::connect(edit, &QLineEdit::textChanged, &dialog, [&state](const QString &text) {
+			QObject::connect(edit, &QLineEdit::textChanged, &dialog, [&state, edit](const QString &text) {
 				// Even the platform's own accept-time rewrite lands here —
 				// harmless now, because the confirming-input snapshot of the
 				// guard is the authoritative value for the final path; this
@@ -9150,15 +9196,42 @@ static void wireNativeSaveTypes(QFileDialog &dialog, SaveTypeDialogState &state)
 				// ever announced.
 				if (!text.isEmpty())
 					state.nativeTyped = text;
+				// The asynchronous initialization of the platform rewrites
+				// the edit with the seeded content even AFTER the user has
+				// typed — the data loss of the confirmed report. A genuine
+				// hand-typed text is therefore restored over any programmatic
+				// rewrite for as long as the protection is armed: input that
+				// can legitimately re-sync the edit (the list navigation, a
+				// click outside the edit) disarms it beforehand, so a real
+				// pick always wins. The restoration is atomic inside this
+				// very signal emission — the clobbered state never survives
+				// into the next event, however fast the confirming click is.
+				if (state.restoringManual || !state.manualProtect || state.nativeManualText.isEmpty()
+					|| text == state.nativeManualText)
+					return;
+				state.restoringManual = true;
+				edit->setText(state.nativeManualText);
+				state.restoringManual = false;
 			});
 			// textEdited fires ONLY for keystrokes of the user — never for
 			// the programmatic sync of a clicked list entry nor for the
 			// platform's own accept-time rewrite. The finalization trusts
 			// the recovered name unconditionally only when it is genuinely
 			// hand-typed; a list-synced text means the user picked a real
-			// existing target, which always wins.
+			// existing target, which always wins. The genuine typing also
+			// arms the protection of the typed text against the asynchronous
+			// initialization rewrites.
 			QObject::connect(edit, &QLineEdit::textEdited, &dialog, [&state](const QString &text) {
+				// The platform spoofs textEdited with the seeded content
+				// during its asynchronous initialization and again with the
+				// rewritten content inside its accept handling — neither
+				// carries real keystrokes. Only an edit signal riding on
+				// genuine typing evidence is the hand-typed input of the
+				// user; anything else leaves the manual tracking untouched.
+				if (QDateTime::currentMSecsSinceEpoch() - state.typingEvidenceMs > 500)
+					return;
 				state.nativeManualText = text;
+				state.manualProtect = true;
 			});
 			// The exact pre-accept name is captured by the confirming-input
 			// sniffer — see the class comment.
@@ -9220,6 +9293,9 @@ static SaveTypeDialogState saveTypeStateFor(int language, QSettings &prefs)
 	// The initial filter of the original is the document language, forced to
 	// the wildcard when the append checkbox starts unchecked.
 	state.initialIndex = state.appendOn ? state.model.languageIndex : 0;
+	// _lastSelectedType of the original starts at the document language
+	// filter even when the unchecked preference forced the wildcard.
+	state.lastConcreteIndex = state.model.languageIndex;
 	return state;
 }
 
@@ -9227,9 +9303,8 @@ static void prepareSaveTypeDialog(QFileDialog &dialog, SaveTypeDialogState &stat
 {
 	dialog.setNameFilters(state.model.qtFilters());
 	// _lastSelectedType of the original starts at the document language
-	// filter even when the unchecked preference forced the wildcard — needed
-	// by the native checkbox wiring as much as by the widget one.
-	state.lastConcreteIndex = state.model.languageIndex;
+	// filter — initialized by saveTypeStateFor and CARRIED across the repick
+	// recreation: the recreation never resets what the user picked.
 	// The preselection must reach the dialog once it is already visible: on
 	// the in-process KDE platform dialog a pre-exec selectNameFilter makes
 	// KFileWidget drop the constructor-seeded suggested file name entirely,
@@ -9292,6 +9367,9 @@ static void prepareSaveTypeDialog(QFileDialog &dialog, SaveTypeDialogState &stat
 			// The just-found parts are wired right away — the discovery timer
 			// below only has to cover the parts appearing later.
 			wireNativeSaveTypes(dialog, state);
+			// The formation is complete: the seed, the filter and the
+			// checkbox are all in place — the dialog accepts input now.
+			state.formed = true;
 			selectTimer->stop();
 			selectTimer->deleteLater();
 		});
@@ -9402,6 +9480,42 @@ static QString saveTypeStartName(const QString &suggested, const SaveTypeDialogS
 // final path is recomputed from what the user actually sees. The append
 // state comes from the real platform checkbox then, synchronised with the
 // inverted preference of the original — never a second control.
+// The repick recreation carries the user's dialog state forward: the
+// selected filter — the wildcard included — never resets to the language
+// one, the append state follows the just-closed checkbox, and the manual
+// status of the confirmed input transfers to the seeded name, so a fast
+// repeated confirmation without retyping keeps the authority of the
+// hand-typed origin. Everything per-dialog — the wiring flags, the live
+// captures, the formation — resets for the fresh dialog.
+static void saveTypeCarryState(SaveTypeDialogState &state, QFileDialog &dialog, const QString &confirmedPath)
+{
+	const int closedIndex = saveFilterIndex(state.model, dialog.selectedNameFilter(), state.initialIndex);
+	state.initialIndex = closedIndex;
+	if (closedIndex > 0)
+		state.lastConcreteIndex = closedIndex;
+	if (state.appendBox)
+		state.appendOn = state.appendBox->isChecked();
+	else if (state.nativeAppend >= 0)
+		state.appendOn = state.nativeAppend == 1;
+	const bool carryManual = state.nativeConfirmedManual;
+	const QString carryName = carryManual && !confirmedPath.isEmpty() ? QFileInfo(confirmedPath).fileName() : QString();
+	state.formed = false;
+	state.applyingInitial = false;
+	state.nativeTyped.clear();
+	state.nativeConfirmed.clear();
+	state.nativeConfirmedManual = false;
+	state.nativeManualText = carryName;
+	state.nativeAppend = -1;
+	state.preselectWaits = 0;
+	state.nativeBoxWired = false;
+	state.nativeEditWired = false;
+	state.nativeFilterWired = false;
+	state.manualProtect = false;
+	state.restoringManual = false;
+	state.typingEvidenceMs = 0;
+	state.appendBox = nullptr;
+}
+
 static QString saveTypeFinalPath(const QString &path, QFileDialog &dialog, const SaveTypeDialogState &state)
 {
 	int index = saveFilterIndex(state.model, dialog.selectedNameFilter(), state.initialIndex);
@@ -9483,11 +9597,15 @@ bool PreviewWindow::saveAs(DocumentPage *page)
 	// asynchronously by the platform, while a freshly constructed dialog is
 	// seeded through the constructor with the confirmed final path verbatim.
 	QString seed;
+	// The dialog state is created ONCE for the whole repick loop: the filter
+	// the user picked — the wildcard included — and the manual status of the
+	// confirmed input carry across the recreation instead of resetting to
+	// the language defaults.
+	SaveTypeDialogState saveTypes = saveTypeStateFor(page->doc->language, _preferences);
 	for (;;)
 	{
 		// setDefFileName of the original seeds only the file NAME: the folder
 		// comes from the Default Directory mode even for file-backed documents.
-		SaveTypeDialogState saveTypes = saveTypeStateFor(page->doc->language, _preferences);
 		if (seed.isEmpty())
 			// The constructor seed is required exactly like before the filters: the
 			// native KDE dialog prefills only from the constructor path, selectFile
@@ -9523,6 +9641,7 @@ bool PreviewWindow::saveAs(DocumentPage *page)
 		if (!repick || !invoking || invoking->doc != invokingDoc || !tabsFor(page))
 			return false;
 		// The confirmed final path seeds the fresh dialog verbatim.
+		saveTypeCarryState(saveTypes, dialog, path);
 		seed = path;
 	}
 }
@@ -17480,9 +17599,10 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 		// constructor exactly like the first one — directory, confirmed name,
 		// filter and checkbox applied before any user input can exist.
 		QString seed;
+		// One state for the whole repick loop — see saveAs.
+		SaveTypeDialogState saveTypes = saveTypeStateFor(page->doc->language, _preferences);
 		for (;;)
 		{
-			SaveTypeDialogState saveTypes = saveTypeStateFor(page->doc->language, _preferences);
 			if (seed.isEmpty())
 				seed = QDir(initialDir()).filePath(saveTypeStartName(page->suggestedPath(), saveTypes));
 			QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_SAVECOPYAS), seed);
@@ -17543,6 +17663,7 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 				if (!repick || !invoking || invoking->doc != invokingDoc || !tabsFor(page))
 					return;
 				// The confirmed final path seeds the fresh dialog verbatim.
+				saveTypeCarryState(saveTypes, dialog, path);
 				seed = path;
 				continue;
 			}

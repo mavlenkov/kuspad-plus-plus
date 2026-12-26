@@ -1050,6 +1050,61 @@ void overwriteRace(QMainWindow &window, QTabWidget &main, QTabWidget &sub)
 	check(driver.confirms - confirmsBefore == 1, "exactly one overwrite question for the final path");
 	check(disk(QStringLiteral("copyonce.txt")) != QByteArray("ONCE\n"), "the confirmed copy is written");
 
+	// --- Phase G: the repick recreation carries the user's filter pick —
+	// the wildcard included — instead of resetting to the language
+	// preselection of the document.
+	seed(QStringLiteral("carryfilt.txt"), "CARRYKEEP\n");
+	driver.mode = OverwriteDriver::Mode::Decline;
+	const int confirmsBeforeCarry = driver.confirms;
+	int carryPhase = 0;
+	int carryPolls = 0;
+	bool carryFilterHeld = false;
+	bool carryDone = false;
+	QString carryPicked;
+	driveFileDialog({}, true, "carry-filter repick", [&](QFileDialog &dialog, QLineEdit &) {
+		auto *field = dialog.findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+		if (!field)
+			return false;
+		if (carryPhase == 0)
+		{
+			if (driver.confirms != confirmsBeforeCarry)
+				return false;   // the question is already up — the first dialog is gone
+			if (dialog.nameFilters().isEmpty())
+				return false;
+			const QString wildcard = dialog.nameFilters().constFirst();
+			// The deferred language preselection must have landed before the
+			// switch, exactly like a user picking the filter after the dialog
+			// has formed.
+			if (dialog.selectedNameFilter() == wildcard)
+				return false;
+			dialog.selectNameFilter(wildcard);
+			typeFileNameKeys(field, QStringLiteral("carryfilt.txt"));
+			if (field->text() != QStringLiteral("carryfilt.txt"))
+				return false;
+			carryPicked = wildcard;
+			carryPhase = 1;
+			QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
+			return false;   // the driver must stay armed for the repick dialog
+		}
+		if (driver.confirms == confirmsBeforeCarry)
+			return false;   // the overwrite question is not through yet
+		// The repick dialog: judge only after the deferred filter application
+		// of the fresh dialog had its ticks — exactly the moment a user would
+		// read the combo.
+		if (++carryPolls < 8)
+			return false;
+		carryFilterHeld = dialog.selectedNameFilter() == carryPicked;
+		QMetaObject::invokeMethod(&dialog, "reject", Qt::DirectConnection);
+		carryDone = true;
+		return true;
+	});
+	command(window, IDM_FILE_SAVECOPYAS);
+	for (int spin = 0; spin < 300 && !carryDone; ++spin) { QCoreApplication::processEvents(); QTest::qWait(15); }
+	check(carryDone, "the filter-carry repick dialog was driven");
+	check(carryFilterHeld, "the repick recreation keeps the user-picked wildcard filter");
+	check(disk(QStringLiteral("carryfilt.txt")) == QByteArray("CARRYKEEP\n"), "the declined carry-filter overwrite writes nothing");
+	driver.mode = OverwriteDriver::Mode::Approve;
+
 	// Leave every document clean for the fixture close.
 	for (int guard = 0; guard < 40 && origin.send(SCI_GETMODIFY); ++guard)
 		origin.send(SCI_UNDO);

@@ -1261,6 +1261,170 @@ void verifyMangling()
 	if (QFile::exists(abs(QStringLiteral("secondcopy"))))
 		qFatal("continuity: bare extension-less secondcopy written — the append state was lost");
 	::unlink(abs(QStringLiteral("secondcopy.txt")).toLocal8Bit().constData());
+	// The fast retype of the confirmed report: at the FIRST visibility of the
+	// repick field the user replaces the seed with a new name — the asynchronous
+	// initialization of the platform must never erase it, however fast or late
+	// the confirming click follows; no second overwrite question about the
+	// declined target is owed.
+	{
+		QFile fastTxt(abs(QStringLiteral("fastcopy.txt")));
+		if (!fastTxt.open(QIODevice::WriteOnly))
+			qFatal("fasttype: cannot plant fastcopy.txt");
+		fastTxt.write("KEEP-FAST");
+		fastTxt.close();
+	}
+	for (int round = 0; round < 2; ++round)
+	{
+		const int saveDelay = round == 0 ? 4 : 60;   // 100 ms and 1500 ms
+		const QString wanted = QStringLiteral("fastsecond.foo");
+		auto *fphase = new int(0);
+		auto *landed = new bool(false);
+		auto *secondQuestion = new bool(false);
+		auto *fscan = new int(0);
+		auto *fdriver = new QTimer(qApp);
+		QObject::connect(fdriver, &QTimer::timeout, [fphase, landed, secondQuestion, fscan, wanted, saveDelay] {
+			QWidget *kfile = nullptr;
+			for (auto *top : QApplication::topLevelWidgets())
+			{
+				if (!top->isVisible())
+					continue;
+				for (auto *part : top->findChildren<QWidget *>())
+					if (part->inherits("KFileWidget") && part->isVisible())
+						kfile = part;
+			}
+			const auto findEdit = [kfile]() -> QLineEdit * {
+				if (!kfile)
+					return nullptr;
+				for (auto *le : kfile->findChildren<QLineEdit *>())
+					if (le->isVisible() && le->parentWidget()
+						&& le->parentWidget()->inherits("KUrlComboBox")
+						&& !le->parentWidget()->inherits("KFileFilterCombo"))
+						return le;
+				return nullptr;
+			};
+			const auto clickSave = [kfile]() -> bool {
+				for (auto *button : kfile->findChildren<QPushButton *>())
+				{
+					const auto label = NppUiLanguage::plainCaption(button->text());
+					if (button->isVisible() && (label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
+					{
+						button->setFocus();
+						QTest::mouseClick(button, Qt::LeftButton);
+						return true;
+					}
+				}
+				return false;
+			};
+			if (*fphase == 0)
+			{
+				if (auto *edit = findEdit())
+				{
+					static int fformed = 0;
+					if (++fformed < 12)
+						return;
+					fformed = 0;
+					if (edit->text().isEmpty())
+						return;
+					edit->setFocus();
+					edit->selectAll();
+					QTest::keyClicks(edit, QStringLiteral("fastcopy"));
+					*fphase = 1;
+				}
+				return;
+			}
+			if (*fphase == 1)
+			{
+				static int fsettle = 0;
+				if (++fsettle < 6)
+					return;
+				fsettle = 0;
+				if (clickSave())
+					*fphase = 2;
+				return;
+			}
+			if (*fphase == 2)
+			{
+				for (auto *top : QApplication::topLevelWidgets())
+					if (auto *box = qobject_cast<QMessageBox *>(top))
+						if (box->objectName() == QStringLiteral("sessionOverwriteConfirm") && box->isVisible())
+						{
+							if (!box->text().contains(QStringLiteral("fastcopy.txt")))
+								qFatal("fasttype: the first overwrite question is not about fastcopy.txt");
+							for (auto *button : box->findChildren<QPushButton *>())
+								if (box->buttonRole(button) == QMessageBox::RejectRole)
+								{
+									button->click();
+									*fphase = 3;
+									return;
+								}
+						}
+				return;
+			}
+			if (*fphase == 3)
+			{
+				// The input of the user at the FIRST visibility of the fresh field
+				// — no settle at all. A keystroke arriving before the formation is
+				// not accepted by design, so the typing repeats until it genuinely
+				// lands; once landed it must never be replaced again.
+				if (auto *edit = findEdit())
+				{
+					if (edit->text().isEmpty())
+						return;
+					if (!*landed)
+					{
+						edit->setFocus();
+						edit->selectAll();
+						QTest::keyClicks(edit, wanted);
+						if (edit->text() == wanted)
+						{
+							*landed = true;
+							std::fprintf(stderr, "FACT fasttype round input landed edit='%s'\n", qPrintable(edit->text()));
+						}
+						return;
+					}
+					if (edit->text() != wanted)
+						qFatal("fasttype: the asynchronous initialization replaced the user input '%s' with '%s'",
+							qPrintable(wanted), qPrintable(edit->text()));
+					static int fwait = 0;
+					if (++fwait < saveDelay)
+						return;
+					fwait = 0;
+					if (clickSave())
+						*fphase = 4;
+				}
+				return;
+			}
+			if (*fphase == 4)
+			{
+				// No second overwrite question about the declined target is owed:
+				// the scan runs well past the write.
+				for (auto *top : QApplication::topLevelWidgets())
+					if (auto *box = qobject_cast<QMessageBox *>(top))
+						if (box->objectName() == QStringLiteral("sessionOverwriteConfirm") && box->isVisible())
+							*secondQuestion = true;
+				if (++*fscan < 40)
+					return;
+				*fphase = 5;
+				return;
+			}
+		});
+		fdriver->start(25);
+		copyAs->trigger();
+		if (!spinUntil([&] { return QFile::exists(abs(wanted)); }, 600))
+			qFatal("fasttype: round %d never wrote '%s'", round, qPrintable(wanted));
+		if (*secondQuestion)
+			qFatal("fasttype: round %d raised a second overwrite question", round);
+		{
+			QFile check(abs(QStringLiteral("fastcopy.txt")));
+			if (!check.open(QIODevice::ReadOnly) || check.readAll() != "KEEP-FAST")
+				qFatal("fasttype: round %d touched the declined fastcopy.txt", round);
+		}
+		::unlink(abs(wanted).toLocal8Bit().constData());
+		std::fprintf(stderr, "FACT fasttype round %d clean\n", round);
+		fdriver->stop();
+		fdriver->deleteLater();
+	}
+
 	std::fprintf(stderr, "FACT continuity scenario clean\n");
 	std::fprintf(stderr, "FACT repick scenario clean\n");
 
