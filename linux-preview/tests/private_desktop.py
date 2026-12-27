@@ -418,6 +418,7 @@ def _cli():
         root = Path(sys.argv[2])
         envfile = Path(sys.argv[3])
         want_x11 = "--x11" in sys.argv[4:]
+        want_kwin = "--kwin" in sys.argv[4:]
         root.mkdir(parents=True, exist_ok=True)
         runtime = None
         owned = []
@@ -430,6 +431,25 @@ def _cli():
                 with (root / "xvfb.log").open("w+b") as log:
                     server, display = start_xvfb(env, log)
                 owned.append(server)
+            if want_kwin and display:
+                # A real minimal window manager of the user's actual desktop:
+                # without one the activation of a re-presented dialog is at
+                # the mercy of bare X11 focus semantics, and no click into a
+                # never-activated window reaches the platform — the proven
+                # stall of the immediate confirming input. KWin runs with the
+                # pristine profile of this test alone; its own bus is the
+                # private one already up.
+                kwin_env = dict(env)
+                kwin_env["DISPLAY"] = display
+                kwin_env["KWIN_COMPOSE"] = "N"
+                with (root / "kwin.log").open("w+b") as log:
+                    kwin = spawn(["kwin_x11", "--no-kactivities"], env=kwin_env,
+                                 stdout=log, stderr=subprocess.STDOUT)
+                owned.append(kwin)
+                # The window manager must be the one answering before any
+                # client appears — activation requests into a not yet managed
+                # screen are dropped silently.
+                time.sleep(3)
             # Only session pointers are unset here: LD_PRELOAD/LD_LIBRARY_PATH
             # and the NPP_* test assets are the harness's own deliberate
             # configuration, set after this fragment is sourced.

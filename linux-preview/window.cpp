@@ -64,6 +64,7 @@
 #include <QImageReader>
 #include <QInputDialog>
 #include <QElapsedTimer>
+#include <QAbstractEventDispatcher>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -117,6 +118,7 @@
 #include <QStatusBar>
 #include <QThread>
 #include <QTimer>
+#include <QAbstractItemView>
 #include <sys/file.h>
 #include <QUrl>
 #include <QUuid>
@@ -8942,12 +8944,45 @@ struct SaveTypeDialogState
 	// — the list navigation or a click outside it.
 	bool manualProtect = false;
 	bool restoringManual = false;
-	// The evidence of genuine keystrokes in the location edit: the platform
-	// emits a textEdited of its own with the seeded content during the
-	// asynchronous initialization — without a single real key — so the
-	// protection of the hand-typed input arms only when real keys (or the
-	// input method) precede the edit signal.
-	qint64 typingEvidenceMs = 0;
+	// The evidence of genuine user interaction with the location edit: the
+	// platform emits a textEdited of its own with the seeded content during
+	// the asynchronous initialization — without a single real input — so the
+	// protection of the hand-typed input arms only after the user has truly
+	// interacted with the edit — keys, mouse presses inside it (the context
+	// menu paste included, however long the menu navigation takes) or the
+	// input method. Sticky for the lifetime of the dialog, never a window.
+	bool editTouched = false;
+	// The synchronous witness of a genuine editing input: raised by the
+	// guard exactly for the duration of the event processing of a real key,
+	// mouse input or input-method commit inside the edit and lowered by a
+	// zero timer once that processing ends. The spoofed textEdited of the
+	// platform — the seed write of the asynchronous initialization, the
+	// accept-time rewrite — is emitted from its own event processing where
+	// the witness is always down; the genuine typed signal rides inside the
+	// very keystroke that caused it. No time window, no stickiness: a paste
+	// hours into the dialog is covered exactly like the first keystroke.
+	bool editInputLive = false;
+	// The verbatim seeded name is protected exactly like the hand-typed
+	// input: the asynchronous initialization of the platform rewrites the
+	// edit with extension-mangled forms of the seed (copy.foo surfacing as
+	// copy.f) even after the synchronous formation — before ANY user input
+	// the one correct content of the edit is the seed, so every programmatic
+	// deviation is restored atomically inside the very textChanged. Input
+	// that can legitimately re-sync the edit disarms the protection; the
+	// first real editing in the edit replaces it with the manual one.
+	QString seedName;
+	bool seedProtect = true;
+	// The hidden-until-ready presentation of the asynchronous platform: the
+	// location combo is concealed at formation, so neither the user nor a
+	// probe can input into a half-initialized dialog — the very first visible
+	// field IS the operational one. The platform state itself reports the
+	// readiness: its initialization is the only writer of the concealed edit,
+	// so the writes going quiet means it is done. No input can ever be
+	// swallowed or replaced — none exists before the reveal; Cancel/Escape of
+	// the dialog stay live the whole time.
+	qint64 locationHiddenAt = 0;
+	qint64 locationWriteAt = 0;
+	bool locationRevealed = false;
 
 	bool appendActive() const
 	{
@@ -9047,6 +9082,31 @@ protected:
 		if (!_edit || !_host)
 			return false;
 		const auto type = event->type();
+		// The witness of genuine editing input lives exactly one event
+		// processing: raised when this very event is real input the user edits
+		// with, lowered by any other event whatsoever. The spoofed textEdited
+		// of the platform is emitted from its own timer/posted processing
+		// where the witness is always down; the genuine one rides inside the
+		// keystroke or the paste click that caused it. Mouse input inside the
+		// edit or its context menu qualifies — the paste activation included —
+		// button activations never do: the accept-time spoof rides them.
+		bool witnessNow = false;
+		auto *wEv = qobject_cast<QWidget *>(obj);
+		const bool inEditEv = wEv && (wEv == _edit || (_edit && _edit->isAncestorOf(wEv)));
+		const bool inMenuEv = wEv && wEv->window() && wEv->window()->inherits("QMenu");
+		if (type == QEvent::KeyPress)
+		{
+			const int k = static_cast<QKeyEvent *>(event)->key();
+			if (inEditEv && k != Qt::Key_Return && k != Qt::Key_Enter
+				&& k != Qt::Key_Shift && k != Qt::Key_Control && k != Qt::Key_Alt && k != Qt::Key_Meta)
+				witnessNow = true;
+		}
+		else if (type == QEvent::InputMethod)
+			witnessNow = inEditEv;
+		else if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease
+			|| type == QEvent::MouseButtonDblClick)
+			witnessNow = (inEditEv || inMenuEv) && !qobject_cast<QPushButton *>(wEv);
+		_state.editInputLive = witnessNow;
 		if (type == QEvent::Show && obj == _host)
 		{
 			// The repick re-entry. The dialog is RE-CREATED for every repick
@@ -9063,25 +9123,23 @@ protected:
 		auto *w = qobject_cast<QWidget *>(obj);
 		if (!w || w->window() != _host)
 			return false;
-		// The dialog does not accept input before its formation completes:
-		// the platform assembles asynchronously and an early keystroke or
-		// click would race the seeding, the filter application and the
-		// checkbox state — the very loss of the confirmed report. The wait
-		// is bounded by construction (the preselection proceeds without the
-		// checkbox after a bounded number of tries).
-		if (!_state.formed)
-			return true;
 		// Input directed at the location edit itself — typing, cursor keys,
 		// pastes, clicks placing the caret — never disarms the protection of
 		// the hand-typed text; input anywhere else can re-sync the edit from
 		// the list or the combos and does.
 		const bool inEdit = w == _edit || (_edit && _edit->isAncestorOf(w));
 		if (!inEdit)
+		{
 			_state.manualProtect = false;
+			_state.seedProtect = false;
+		}
 		if (type == QEvent::InputMethod)
 		{
 			if (inEdit)
-				_state.typingEvidenceMs = QDateTime::currentMSecsSinceEpoch();
+			{
+				_state.editTouched = true;
+				_state.seedProtect = false;
+			}
 			_state.nativeConfirmed.clear();
 			_state.nativeConfirmedManual = false;
 			_state.manualProtect = false;
@@ -9097,13 +9155,16 @@ protected:
 					snap();
 				return false;
 			}
-			// Genuine typing evidence — every non-modifier key in the edit
-			// except the confirming Return: the keystroke precedes its
+			// Genuine interaction evidence — every non-modifier key in the
+			// edit except the confirming Return: the keystroke precedes its
 			// textEdited synchronously, the spoofed platform signal never
 			// has one. Return is excluded exactly because the accept-time
 			// spoof of the platform would otherwise ride on it.
 			if (inEdit && k != Qt::Key_Shift && k != Qt::Key_Control && k != Qt::Key_Alt && k != Qt::Key_Meta)
-				_state.typingEvidenceMs = QDateTime::currentMSecsSinceEpoch();
+			{
+				_state.editTouched = true;
+				_state.seedProtect = false;
+			}
 			// Every other key anywhere inside the window is real user input —
 			// the arrows changing the list selection included; only the bare
 			// modifiers are not, they carry no input of their own. A selection
@@ -9132,6 +9193,11 @@ protected:
 		// surviving stale value override a genuinely selected existing file.
 		if (type == QEvent::MouseButtonPress)
 		{
+			if (inEdit)
+			{
+				_state.editTouched = true;
+				_state.seedProtect = false;
+			}
 			_state.nativeConfirmed.clear();
 			_state.nativeConfirmedManual = false;
 		}
@@ -9151,6 +9217,7 @@ private:
 		// rewrites of the platform are the business of the verified recovery
 		// in the finalization, not of the pre-accept protection.
 		_state.manualProtect = false;
+		_state.seedProtect = false;
 	}
 
 	SaveTypeDialogState &_state;
@@ -9172,6 +9239,196 @@ static QLineEdit *nativeKdeLocationEditFocusHost(QWidget *combo)
 						return edit;
 	return nullptr;
 }
+
+static void wireNativeSaveTypes(QFileDialog &dialog, SaveTypeDialogState &state);
+
+// The structural finders inside one concrete native host: at formation time
+// nothing is visible yet, so the visibility filters of the live finders do
+// not apply — the host is known exactly.
+static QLineEdit *nativeKdeLocationEditIn(QWidget *host)
+{
+	for (auto *edit : host->findChildren<QLineEdit *>())
+		if (edit->parentWidget() && edit->parentWidget()->inherits("KUrlComboBox")
+			&& !edit->parentWidget()->inherits("KFileFilterCombo"))
+			return edit;
+	return nullptr;
+}
+
+static QCheckBox *nativeKdeAutoExtBoxIn(QWidget *host)
+{
+	for (auto *box : host->findChildren<QCheckBox *>())
+		return box;
+	return nullptr;
+}
+
+// The synchronous formation of the fresh native dialog at the very Show of
+// its platform widget — BEFORE the first user input can possibly exist: the
+// input events queue behind the show delivery, so the seeded name, the
+// preselected filter and the append checkbox are all in place whenever the
+// user first touches the dialog — neither input swallowing nor deferred
+// substitution of user input exists at all. The parts are found inside the
+// host being shown — never in the stale hidden platform dialogs KDE keeps
+// around — and the application happens once per host for this dialog.
+// The fresh save dialog owes the activation promptly: without a window
+// manager the first request right at the Show event lands before the window
+// is viewable and is dropped, leaving the window inactive for good — and a
+// click into an inactive window never reaches the platform buttons. The
+// retry runs only across the brief presentation window (well under a
+// second) and stops the moment the window is active, so it can never fight
+// the user for the focus afterwards.
+static void retrySaveDialogActivation(QWidget *part)
+{
+	if (!part)
+		return;
+	part->raise();
+	part->activateWindow();
+	auto *retry = new QTimer(part);
+	retry->setInterval(30);
+	auto *elapsed = new QElapsedTimer();
+	elapsed->start();
+	QObject::connect(retry, &QTimer::timeout, part, [part, retry, elapsed] {
+		if (!part->isVisible() || elapsed->elapsed() > 900)
+		{
+			retry->stop();
+			delete elapsed;
+			return;
+		}
+		if (part->isActiveWindow())
+		{
+			retry->stop();
+			delete elapsed;
+			return;
+		}
+		part->raise();
+		part->activateWindow();
+	});
+	retry->start();
+}
+
+class SaveTypeFormationWatcher : public QObject
+{
+public:
+	SaveTypeFormationWatcher(QFileDialog &dialog, SaveTypeDialogState &state)
+		: QObject(&dialog), _dialog(&dialog), _state(state)
+	{
+		qApp->installEventFilter(this);
+	}
+	~SaveTypeFormationWatcher() override
+	{
+		if (qApp)
+			qApp->removeEventFilter(this);
+	}
+
+protected:
+	bool eventFilter(QObject *obj, QEvent *event) override
+	{
+		if (event->type() != QEvent::Show && event->type() != QEvent::ChildAdded)
+			return false;
+		auto *part = qobject_cast<QWidget *>(obj);
+		if (!part)
+			return false;
+		// The trigger is the platform widget of THIS pick showing up: either
+		// a KFileWidget part itself or a window newly containing one.
+		QWidget *host = nullptr;
+		if (part->inherits("KFileWidget"))
+			host = part;
+		else if (event->type() == QEvent::Show && part->isWindow())
+			for (auto *child : part->findChildren<QWidget *>())
+				if (child->inherits("KFileWidget"))
+					host = child;
+		if (!host)
+			return false;
+		if (_formed.contains(host))
+		{
+			// The re-show of the same dialog after a declined overwrite: the
+			// confirmation box held the activation — without taking it back a
+			// click into the re-presented window never reaches the platform.
+			if (event->type() == QEvent::Show && part->isWindow())
+				retrySaveDialogActivation(part);
+			return false;
+		}
+		QLineEdit *edit = nativeKdeLocationEditIn(host);
+		if (!edit)
+			return false;   // the parts are not constructed yet — a later event retries
+		_formed.insert(host);
+		// The concealment precedes everything: from this moment to the proven
+		// readiness the field is not presentable at all — hiding the combo of
+		// the edit removes it from the layout order only transiently, the very
+		// same widget returns to its exact row at the reveal.
+		if (edit->parentWidget() && !_state.locationRevealed && !_state.locationHiddenAt)
+		{
+			_state.locationHiddenAt = QDateTime::currentMSecsSinceEpoch();
+			_state.locationWriteAt = _state.locationHiddenAt;
+			edit->parentWidget()->hide();
+		}
+		// The fresh window takes the activation promptly — without a window
+		// manager the re-created dialog of a repick otherwise stays inactive
+		// for hundreds of milliseconds, and a click into an inactive window
+		// never reaches the platform buttons.
+		if (part->isWindow())
+			retrySaveDialogActivation(part);
+		if (_state.initialIndex >= _state.model.entries.size())
+		{
+			_state.formed = true;
+			return false;
+		}
+		// Exactly the initial SetFileTypeIndex of the original — see the
+		// deferred application for the widget dialog: the auto-extension
+		// checkbox rewrite is shielded by forcing it off, the seeded name is
+		// bracketed verbatim around the filter application, the persisted
+		// append state lands last.
+		const QString wanted = _state.model.entries.at(_state.initialIndex).qtFilter;
+		QCheckBox *box = nativeKdeAutoExtBoxIn(host);
+		if (box)
+		{
+			_state.applyingInitial = true;
+			box->setChecked(false);
+			_state.applyingInitial = false;
+		}
+		const QString seeded = edit->text();
+		if (_dialog && _dialog->selectedNameFilter() != wanted)
+		{
+			_state.applyingInitial = true;
+			_dialog->selectNameFilter(wanted);
+			_state.applyingInitial = false;
+		}
+		if (!seeded.isEmpty() && edit->text() != seeded)
+			edit->setText(seeded);
+		if (box)
+		{
+			_state.applyingInitial = true;
+			box->setChecked(_state.appendOn);
+			_state.applyingInitial = false;
+		}
+		if (_dialog)
+			wireNativeSaveTypes(*_dialog, _state);
+		// The platform accept of a seeded-but-never-interacted edit silently
+		// returns — the proven stall of the immediate Save: only the genuine
+		// editing chain (textChanged of the combo reaching the location slot
+		// and committing the current items) makes the platform accept the
+		// seeded content. The commit is reproduced programmatically here —
+		// insert and erase of a single space inside the edit — while the
+		// field is still concealed, so no user ever sees or loses anything:
+		// the text before and after is exactly the seed, and the protection
+		// brackets the manipulation against itself.
+		if (!edit->text().isEmpty())
+		{
+			_state.restoringManual = true;
+			const int pos = edit->cursorPosition();
+			edit->insert(QStringLiteral(" "));
+			edit->backspace();
+			edit->setCursorPosition(pos);
+			_state.restoringManual = false;
+		}
+		_state.formed = true;
+		return false;
+	}
+
+private:
+	QPointer<QFileDialog> _dialog;
+	SaveTypeDialogState &_state;
+	QSet<QWidget *> _formed;
+};
 
 // The authoritative native values reach the product SYNCHRONOUSLY through
 // the widget signals — never through polling: the final keystroke lands in
@@ -9197,20 +9454,42 @@ static void wireNativeSaveTypes(QFileDialog &dialog, SaveTypeDialogState &state)
 				if (!text.isEmpty())
 					state.nativeTyped = text;
 				// The asynchronous initialization of the platform rewrites
-				// the edit with the seeded content even AFTER the user has
-				// typed — the data loss of the confirmed report. A genuine
-				// hand-typed text is therefore restored over any programmatic
-				// rewrite for as long as the protection is armed: input that
-				// can legitimately re-sync the edit (the list navigation, a
-				// click outside the edit) disarms it beforehand, so a real
-				// pick always wins. The restoration is atomic inside this
-				// very signal emission — the clobbered state never survives
-				// into the next event, however fast the confirming click is.
-				if (state.restoringManual || !state.manualProtect || state.nativeManualText.isEmpty()
-					|| text == state.nativeManualText)
+				// the edit — with extension-mangled forms of the seed before
+				// any input, with the seeded content even AFTER the user has
+				// typed — the data loss of the confirmed reports. The one
+				// correct content is therefore restored over any programmatic
+				// rewrite for as long as the protection is armed: the verbatim
+				// seed before input, the genuine hand-typed text after it.
+				// Input that can legitimately re-sync the edit (the list
+				// navigation, a click outside the edit) disarms the protection
+				// beforehand, so a real pick always wins. The restoration is
+				// atomic inside this very signal emission — the clobbered
+				// state never survives into the next event, however fast the
+				// confirming click is.
+				QString wantedText;
+				if (state.manualProtect)
+					wantedText = state.nativeManualText;
+				else if (state.seedProtect)
+				{
+					// Only the recognized mangling of the seed is restored:
+					// the stem shared with the seed plus a rewritten or
+					// stripped extension (copy.foo surfacing as copy.f). Any
+					// other content — a retyped name, a picked entry — is
+					// never the asynchronous initialization and always wins.
+					const int dot = state.seedName.lastIndexOf(u'.');
+					const QString stem = dot > 0 ? state.seedName.left(dot) : state.seedName;
+					const bool mangledSeed = !stem.isEmpty()
+						&& (text == stem || (text.startsWith(stem) && text.size() > stem.size()
+							&& text.at(stem.size()) == u'.'));
+					if (mangledSeed && text != state.seedName)
+						wantedText = state.seedName;
+				}
+				if (!state.restoringManual && !state.locationRevealed)
+					state.locationWriteAt = QDateTime::currentMSecsSinceEpoch();
+				if (state.restoringManual || wantedText.isEmpty() || text == wantedText)
 					return;
 				state.restoringManual = true;
-				edit->setText(state.nativeManualText);
+				edit->setText(wantedText);
 				state.restoringManual = false;
 			});
 			// textEdited fires ONLY for keystrokes of the user — never for
@@ -9225,10 +9504,11 @@ static void wireNativeSaveTypes(QFileDialog &dialog, SaveTypeDialogState &state)
 				// The platform spoofs textEdited with the seeded content
 				// during its asynchronous initialization and again with the
 				// rewritten content inside its accept handling — neither
-				// carries real keystrokes. Only an edit signal riding on
-				// genuine typing evidence is the hand-typed input of the
-				// user; anything else leaves the manual tracking untouched.
-				if (QDateTime::currentMSecsSinceEpoch() - state.typingEvidenceMs > 500)
+				// carries real user interaction with the edit. Only an edit
+				// signal after a genuine interaction — keys, mouse input in
+				// the edit or the input method — is the hand-typed input of
+				// the user; anything else leaves the manual tracking untouched.
+				if (!state.editInputLive)
 					return;
 				state.nativeManualText = text;
 				state.manualProtect = true;
@@ -9236,6 +9516,79 @@ static void wireNativeSaveTypes(QFileDialog &dialog, SaveTypeDialogState &state)
 			// The exact pre-accept name is captured by the confirming-input
 			// sniffer — see the class comment.
 			new SaveTypeNativeGuard(dialog, state, edit);
+			// The readiness poll of the concealed field: the platform writes
+			// of the initialization going quiet is the state signal of its
+			// completion — a minimum covers the directory-listing round, a
+			// hard cap bounds the concealment whatever the platform does. The
+			// timer only ever REVEALS — it never touches the content, so no
+			// input can be replaced by construction: none exists hidden, and
+			// the protection above covers the revealed one.
+			if (state.locationHiddenAt && !state.locationRevealed && edit->parentWidget())
+			{
+				auto *reveal = new QTimer(&dialog);
+				reveal->setInterval(40);
+				QObject::connect(reveal, &QTimer::timeout, &dialog, [&state, edit, reveal] {
+					if (state.locationRevealed || !edit->parentWidget())
+					{
+						reveal->stop();
+						return;
+					}
+					const qint64 now = QDateTime::currentMSecsSinceEpoch();
+					const bool quiet = now - state.locationWriteAt >= 120;
+					const bool minimum = now - state.locationHiddenAt >= 250;
+					const bool cap = now - state.locationHiddenAt >= 2500;
+					// The activation of the dialog window is part of the
+					// readiness — a click into a not yet active window never
+					// reaches the platform buttons, the proven report state —
+					// so the concealment holds while the window is inactive and
+					// the activation is re-requested on every poll: without a
+					// window manager the first request at the Show event lands
+					// before the window is viewable and is dropped.
+					if (edit->window() && !edit->window()->isActiveWindow() && !cap)
+					{
+						edit->window()->raise();
+						edit->window()->activateWindow();
+					}
+					// The activation of the dialog window is part of the
+					// readiness: a click into a not yet active window never
+					// reaches the platform buttons — the proven report state.
+					const bool active = edit->window() && edit->window()->isActiveWindow();
+					// The platform state of the completed initialization: the
+					// directory listing of the KDirOperator is populated. The
+					// text writes of the location edit go quiet long before
+					// the listing finishes in a directory of many entries,
+					// and a confirming click into a not yet listed platform
+					// silently returns from its accept — the proven stall of
+					// the immediate Save. An empty directory legitimately
+					// stays at zero rows, so the rows only ever EXTEND the
+					// concealment while the listing is visibly in progress:
+					// the view exists but has no model yet.
+					bool listingReady = true;
+					for (auto *view : edit->window()->findChildren<QAbstractItemView *>())
+						if (view->inherits("KDirOperatorDetailView") || view->inherits("KDirOperatorIconView"))
+						{
+							listingReady = view->model() && view->model()->rowCount() > 0;
+							break;
+						}
+					if ((quiet && minimum && active && listingReady) || cap)
+					{
+						state.locationRevealed = true;
+						// The concealment covered the whole asynchronous
+						// initialization — no rewrite of it can arrive after
+						// the quiet window that gated this reveal. Disarming
+						// both protections here is what makes the accept-time
+						// rewrite of the platform safe: the platform legitimately
+						// rewrites the edit INSIDE its own accept handling, and
+						// a restore firing in the middle of that state machine
+						// corrupts the accept — the proven stall of the report.
+						state.seedProtect = false;
+						state.manualProtect = false;
+						edit->parentWidget()->show();
+						reveal->stop();
+					}
+				});
+				reveal->start();
+			}
 		}
 	if (!state.nativeBoxWired)
 		if (auto *box = nativeKdeAutoExtBox(dialog))
@@ -9311,11 +9664,23 @@ static void prepareSaveTypeDialog(QFileDialog &dialog, SaveTypeDialogState &stat
 	// while the visible dialog applies the same selection exactly like the
 	// initial SetFileTypeIndex of the original. The widget dialog is
 	// indifferent to the timing; the single deferred application covers both.
+	// The synchronous formation of the native dialog happens at the very
+	// Show of its platform widget — before the first user input can exist.
+	new SaveTypeFormationWatcher(dialog, state);
 	if (state.initialIndex < state.model.entries.size())
 	{
 		auto *selectTimer = new QTimer(&dialog);
 		const QString wanted = state.model.entries.at(state.initialIndex).qtFilter;
 		QObject::connect(selectTimer, &QTimer::timeout, &dialog, [&dialog, selectTimer, wanted, &state] {
+			// The synchronous formation at Show wins whenever it happened —
+			// this deferred path remains only for the widget dialog and for
+			// a native host whose parts were not constructed at its Show.
+			if (state.formed)
+			{
+				selectTimer->stop();
+				selectTimer->deleteLater();
+				return;
+			}
 			// The shell isVisible of a platform-backed dialog lags far behind
 			// the moment the native widget is already accepting input — the
 			// application must land at the earliest visible moment so the
@@ -9512,7 +9877,13 @@ static void saveTypeCarryState(SaveTypeDialogState &state, QFileDialog &dialog, 
 	state.nativeFilterWired = false;
 	state.manualProtect = false;
 	state.restoringManual = false;
-	state.typingEvidenceMs = 0;
+	state.editTouched = false;
+	state.editInputLive = false;
+	state.seedName = QFileInfo(confirmedPath).fileName();
+	state.seedProtect = true;
+	state.locationHiddenAt = 0;
+	state.locationWriteAt = 0;
+	state.locationRevealed = false;
 	state.appendBox = nullptr;
 }
 
@@ -9611,6 +9982,7 @@ bool PreviewWindow::saveAs(DocumentPage *page)
 			// native KDE dialog prefills only from the constructor path, selectFile
 			// before exec never reaches it.
 			seed = QDir(initialDir()).filePath(saveTypeStartName(page->suggestedPath(), saveTypes));
+		saveTypes.seedName = QFileInfo(seed).fileName();
 		QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_SAVEAS), seed);
 		prepareSaveTypeDialog(dialog, saveTypes);
 		dialog.setAcceptMode(QFileDialog::AcceptSave);
@@ -9621,7 +9993,8 @@ bool PreviewWindow::saveAs(DocumentPage *page)
 		// declined overwrite returning to the picker is preserved by the loop.
 		dialog.setOption(QFileDialog::DontConfirmOverwrite, true);
 		QString path;
-		const bool accepted = dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty();
+		const int execResult = dialog.exec();
+		const bool accepted = execResult == QDialog::Accepted && !dialog.selectedFiles().isEmpty();
 		// fileSaveAs of the original remembers the checkbox state after every
 		// dialog close — the cancellation of the picker included.
 		if (saveTypes.appendBox)
@@ -17605,6 +17978,7 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 		{
 			if (seed.isEmpty())
 				seed = QDir(initialDir()).filePath(saveTypeStartName(page->suggestedPath(), saveTypes));
+			saveTypes.seedName = QFileInfo(seed).fileName();
 			QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_SAVECOPYAS), seed);
 			prepareSaveTypeDialog(dialog, saveTypes);
 			dialog.setAcceptMode(QFileDialog::AcceptSave);
@@ -17642,13 +18016,16 @@ PreviewWindow::PreviewWindow(TrackEdit track, EditorGone editorGone, ForgetDocum
 			});
 			tipTimer->start(30);
 			QString path;
-			const bool accepted = dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty();
+			const int copyExecResult = dialog.exec();
+			const bool accepted = copyExecResult == QDialog::Accepted && !dialog.selectedFiles().isEmpty();
 			if (saveTypes.appendBox)
 				NppSaveFilters::storeCheckboxState(_preferences, saveTypes.appendBox->isChecked());
 			else if (saveTypes.nativeAppend >= 0)
 				NppSaveFilters::storeCheckboxState(_preferences, saveTypes.nativeAppend == 1);
 			if (accepted)
+			{
 				path = saveTypeFinalPath(dialog.selectedFiles().constFirst(), dialog, saveTypes);
+			}
 			// GetKeyState(VK_SHIFT) of the original is read right after the
 			// dialog closes — the modifier state at the confirming click,
 			// latched BEFORE any overwrite question of our own (этап 141a).

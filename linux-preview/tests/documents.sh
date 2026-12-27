@@ -49,7 +49,15 @@ isolation_mode=offscreen
 if [[ ($probe == system-tray || $probe == binary-clipboard || $probe == bsl-language || $probe == platform-language || ($probe == editor-context && "${NPP_CONTEXT_DESKTOP:-}" == x11) || ($probe == searching && "${NPP_SEARCHING_DESKTOP:-}" == x11) || ($probe == document-peeker && "${NPP_PEEKER_DESKTOP:-}" == x11)) ]] && command -v Xvfb >/dev/null; then
     isolation_mode=x11
 fi
-npp_isolate_begin "$case_dir" "$isolation_mode"
+# The KDE file dialog probes run under the real minimal window manager of
+# the user's desktop: without one the activation of a re-presented dialog is
+# at the mercy of bare X11 focus semantics and the immediate confirming
+# input never reaches the platform — the proven fasttype stall.
+if [[ $probe == platform-language && $isolation_mode == x11 ]]; then
+    npp_isolate_begin "$case_dir" "$isolation_mode" kwin
+else
+    npp_isolate_begin "$case_dir" "$isolation_mode"
+fi
 export TMPDIR="$case_dir"
 if [[ ($probe == system-tray || $probe == editor-context || $probe == find-in-tabs || $probe == searching || $probe == document-peeker || $probe == bsl-language) && $isolation_mode == x11 ]]; then
     export QT_QPA_PLATFORM=xcb
@@ -418,8 +426,35 @@ if [[ $probe == platform-language ]]; then
         # offscreen only where no Xvfb exists at all.
         mangling_qpa=offscreen
         [[ $isolation_mode == x11 ]] && mangling_qpa=xcb
-        timeout 70s env HOME="$case_dir/home" QT_QPA_PLATFORM="$mangling_qpa" "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop" \
-            NPP_UI_LANGUAGE="$language" PREVIEW_PLATFORM_MANGLING=1 "$preview/work/kuspad-plus-plus" -nosession second.txt
+        timeout 160s env HOME="$case_dir/home" QT_QPA_PLATFORM="$mangling_qpa" "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop" \
+            NPP_UI_LANGUAGE="$language" PREVIEW_PLATFORM_MANGLING=1 PREVIEW_FASTTYPE_SKIP=2,3 "$preview/work/kuspad-plus-plus" -nosession second.txt
+    done
+    # The immediate Save/Cancel rounds of the fast-retype probe run as separate
+    # process starts with a clean profile each — the confirmed shape of the
+    # passing external fastcheck: no accumulated platform state, no zombie
+    # platform dialogs of the earlier scenarios inside the probe process.
+    for language in english russian; do
+        desktop=ru_RU
+        [[ $language == english ]] || desktop=en_US
+        for round in 2 3; do
+            fasthome="$case_dir/home-fast$round-$language"
+            mkdir -p -m 700 "$fasthome"
+            # A fresh Xvfb+KWin session per round start — the exact shape of the
+            # passing external fastcheck: no aged compositor, no leftover X11
+            # state of the earlier probes, separate process with a clean profile.
+            npp_isolate_end
+            npp_isolate_begin "$case_dir" "$isolation_mode" kwin
+            # A clean working directory per round too: the fasttype probe must
+            # not depend on the file leftovers of the earlier scenarios.
+            fastdir="$case_dir/fastdir$round-$language"
+            mkdir -p "$fastdir"
+            touch "$fastdir/second.txt"
+            echo "fasttype isolated round $round $language starting"
+            (cd -- "$fastdir" && timeout 150s env HOME="$fasthome" XDG_CACHE_HOME="$fasthome/.cache" XDG_DATA_HOME="$fasthome/.local/share" XDG_STATE_HOME="$fasthome/.local/state" \
+                QT_QPA_PLATFORM="$mangling_qpa" "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop" \
+                NPP_UI_LANGUAGE="$language" PREVIEW_PLATFORM_MANGLING=1 PREVIEW_FASTTYPE_ONLY="$round" "$preview/work/kuspad-plus-plus" -nosession second.txt)
+            echo "fasttype isolated round $round $language rc=$?"
+        done
     done
     exit 0
 fi

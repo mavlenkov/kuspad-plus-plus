@@ -23,12 +23,13 @@ npp_isolate_root=
 npp_isolate_dir=
 
 npp_isolate_begin() {
-    local root=$1 mode=${2:-offscreen}
+    local root=$1 mode=${2:-offscreen} extra=${3:-}
     npp_isolate_root=$root
     local module
     module="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/private_desktop.py"
     local args=()
     [[ $mode == x11 ]] && args+=(--x11)
+    [[ $extra == kwin ]] && args+=(--kwin)
     mkdir -p -- "$root"
     # Every invocation gets its own service directory and readiness fragment:
     # the case directory is routinely reused (test.sh keeps one across the
