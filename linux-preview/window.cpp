@@ -5082,6 +5082,186 @@ void PreviewWindow::rememberUsedDir(const QString &path)
 		_preferences.setValue(QLatin1String(NppDefaultDir::lastUsedDirKey), dir);
 }
 
+// onPreFileOk of the original CustomFileDialog.cpp:519-556 — and it DOES
+// apply to the open dialog: init() is shared by initOpen/initSave, the
+// FileDialogEventHandler constructor installHooks()s for both, and the
+// KbdProcHook (VK_RETURN in the name edit) plus the CallProcHook (BN_CLICKED
+// of the Open/Save button) fire onPreFileOk with no save-only guard anywhere.
+// The effect owed to fileOpen: a typed single name without an extension is
+// completed with the first extension of the currently selected filter BEFORE
+// the file-must-exist validation — alpha with the Python filter opens the
+// existing alpha.py — while the All types wildcard (a spec ending in ".*")
+// never appends, an explicit extension, an existing directory and the quoted
+// multi-pick stay verbatim. The key itself is never swallowed or modified —
+// the composition Enter of an IME never reaches this filter as a plain
+// Return keypress, exactly like the hook of the original passing the key on.
+class OpenTypeConfirmCompletion : public QObject
+{
+public:
+	OpenTypeConfirmCompletion(QFileDialog &dialog, const NppSaveFilters::Model &model)
+		: QObject(&dialog), _dialog(&dialog), _model(model)
+	{
+		qApp->installEventFilter(this);
+	}
+	~OpenTypeConfirmCompletion() override
+	{
+		if (qApp)
+			qApp->removeEventFilter(this);
+	}
+
+protected:
+	bool eventFilter(QObject *obj, QEvent *event) override
+	{
+		const auto type = event->type();
+		if (type == QEvent::KeyPress || type == QEvent::KeyRelease)
+		{
+			auto *key = static_cast<QKeyEvent *>(event);
+			const bool isReturn = key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter;
+			if (qobject_cast<QWidget *>(obj) == findEdit())
+			{
+				if (type == QEvent::KeyPress && isReturn && key->modifiers() == Qt::NoModifier)
+				{
+					// KbdProcHook of the original: the edit-focused Return only.
+					complete();
+				}
+				else if (!isReturn)
+				{
+					// The Windows common dialog of the original NEVER disables
+					// its Open button — the click always reaches onPreFileOk and
+					// the validation afterwards. The Qt generic button box
+					// disables Open while the typed name does not resolve to an
+					// existing file — before the completion could ever fire —
+					// so the accept-role button is restored right after the
+					// keystroke processing that disabled it. The file-must-exist
+					// validation of the accept itself is untouched.
+					QTimer::singleShot(0, this, [this] {
+						if (auto *edit = findEdit())
+							for (auto *box : edit->window()->findChildren<QDialogButtonBox *>())
+								if (auto *accept = box->button(QDialogButtonBox::Open))
+									accept->setEnabled(true);
+								else
+									for (auto *button : box->buttons())
+										if (box->buttonRole(button) == QDialogButtonBox::AcceptRole)
+											button->setEnabled(true);
+					});
+				}
+			}
+			return false;
+		}
+		if (type == QEvent::MouseButtonPress)
+		{
+			// CallProcHook BN_CLICKED of the original, widened to every press
+			// inside the dialog window except the name edit itself: the exact
+			// accept button of the platform is not identifiable across the KDE
+			// and the generic shapes, and the completion is a strict no-op
+			// unless the edit holds one bare extension-less name — a press that
+			// selects in the list is overwritten by the selection right after,
+			// a press on Cancel never validates.
+			auto *widget = qobject_cast<QWidget *>(obj);
+			QLineEdit *edit = findEdit();
+			const bool hit = widget && edit && widget != edit && widget->window() == edit->window();
+			if (hit)
+				complete();
+		}
+		return false;
+	}
+
+private:
+	QLineEdit *findEdit() const
+	{
+		// The KDE location bar is the editable line of the KUrlComboBox that is
+		// NOT the filter row; the Qt generic name edit carries fileNameEdit.
+		// Both are found inside the visible dialog window only — never in the
+		// editor window behind the modal dialog.
+		for (auto *top : QApplication::topLevelWidgets())
+		{
+			if (!top->isVisible())
+				continue;
+			QLineEdit *generic = nullptr;
+			for (auto *edit : top->findChildren<QLineEdit *>())
+			{
+				if (!edit->isVisible())
+					continue;
+				bool filterRow = false;
+				for (auto *p = edit->parentWidget(); p; p = p->parentWidget())
+					if (p->inherits("KFileFilterCombo") || p->objectName() == QLatin1String("fileTypeCombo"))
+					{
+						filterRow = true;
+						break;
+					}
+				if (filterRow)
+					continue;
+				if (edit->parentWidget() && edit->parentWidget()->inherits("KUrlComboBox"))
+					return edit;
+				if (edit->objectName() == QLatin1String("fileNameEdit"))
+					generic = edit;
+			}
+			if (generic)
+				return generic;
+		}
+		return nullptr;
+	}
+
+	void complete()
+	{
+		QLineEdit *edit = findEdit();
+		if (!edit)
+			return;
+		const QString typed = edit->text();
+		// Empty input navigates or accepts the list selection; the quoted
+		// multi-file pick of the open dialog is never one name.
+		if (typed.isEmpty() || typed.contains(u'"'))
+			return;
+		// hasExt of the original: a dot after the last path separator —
+		// explicit extensions and dotfiles like .hidden are already complete.
+		if (NppSaveFilters::hasExtension(typed))
+			return;
+		// doesDirectoryExist(getAbsPath) of the original: a typed directory
+		// path is navigation, never a file name to complete.
+		QString absolute = typed;
+		if (QDir::isRelativePath(absolute))
+			absolute = _dialog->directory().absoluteFilePath(typed);
+		if (QFileInfo(absolute).isDir())
+			return;
+		// The first extension of the CURRENT filter — the live combo text of
+		// the platform for KDE, selectedNameFilter for the generic dialog.
+		QString filterText = _dialog->selectedNameFilter();
+		if (auto *window = edit->window())
+			for (auto *combo : window->findChildren<QComboBox *>())
+				if (combo->inherits("KFileFilterCombo"))
+				{
+					filterText = combo->currentText();
+					break;
+				}
+		// The exact qtFilter text of the generic dialog first; the KDE filter
+		// combo displays the bare label without the patterns — matched by the
+		// label prefix exactly like the save-side native filter tracking.
+		QString ext;
+		int index = -1;
+		for (int i = 0; i < _model.entries.size(); ++i)
+			if (_model.entries.at(i).qtFilter == filterText)
+			{
+				index = i;
+				break;
+			}
+		if (index < 0)
+			for (int i = 1; i < _model.entries.size(); ++i)
+				if (filterText.startsWith(_model.entries.at(i).label))
+				{
+					index = i;
+					break;
+				}
+		if (index >= 0)
+			ext = _model.firstExt(index);
+		if (ext.isEmpty())
+			return;
+		edit->setText(typed + ext);
+	}
+
+	QFileDialog *_dialog;
+	const NppSaveFilters::Model &_model;
+};
+
 void PreviewWindow::openFiles()
 {
 	// OnFolderChanging of the original CustomFileDialog tracks the visited
@@ -5093,8 +5273,10 @@ void PreviewWindow::openFiles()
 	// fileOpen of the original NppIO.cpp:2391-2411: All types first, then
 	// every non-excluded language and every user defined language with the
 	// UNTRUNCATED extension lists (showAllExt=true) — the open dialog never
-	// preselects a language filter and never modifies the typed names.
-	dialog.setNameFilters(NppSaveFilters::build(-1, NppLanguageMenu::excluded(_preferences), -1).qtFilters());
+	// preselects a language filter.
+	const auto model = NppSaveFilters::build(-1, NppLanguageMenu::excluded(_preferences), -1);
+	dialog.setNameFilters(model.qtFilters());
+	OpenTypeConfirmCompletion completion(dialog, model);
 	QStringList paths;
 	if (dialog.exec() == QDialog::Accepted)
 		paths = dialog.selectedFiles();

@@ -501,6 +501,31 @@ UDLMINI
                 NPP_UI_LANGUAGE="$language" PREVIEW_PLATFORM_OPENFILTERS=1 "$preview/work/kuspad-plus-plus" -nosession second.txt)
             echo "openfilters $shape $language rc=$?"
         done
+        # Stage 143a: the onPreFileOk typed-name completion of fileOpen — bare
+        # name + filter opens the existing file by Return and by the Open
+        # button, All types literal, explicit extension and navigation
+        # verbatim. Same isolation shape as the filter contract above.
+        for language in english russian; do
+            [[ $shape-$language != kde-russian && $language == russian ]] && continue
+            desktop=ru_RU
+            [[ $language == english ]] || desktop=en_US
+            appendcfg="$case_dir/appendcfg-$shape-$language"
+            mkdir -p -m 700 "$appendcfg/kuspad-plus-plus"
+            appendhome="$case_dir/home-append-$shape-$language"
+            mkdir -p -m 700 "$appendhome"
+            npp_isolate_end
+            npp_isolate_begin "$case_dir" "$isolation_mode" kwin
+            appenddir="$case_dir/appenddir-$shape-$language"
+            mkdir -p "$appenddir"
+            touch "$appenddir/second.txt"
+            appendtheme=kde
+            [[ $shape == kde ]] || appendtheme=
+            appendqpa="$mangling_qpa"
+            [[ $shape == kde ]] || appendqpa=offscreen
+            echo "openappend $shape $language starting"
+            (cd -- "$appenddir" && timeout 150s env HOME="$appendhome" XDG_CONFIG_HOME="$appendcfg" XDG_CACHE_HOME="$appendhome/.cache" XDG_DATA_HOME="$appendhome/.local/share" XDG_STATE_HOME="$appendhome/.local/state"                 QT_QPA_PLATFORM="$appendqpa" QT_QPA_PLATFORMTHEME="$appendtheme" "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop"                 NPP_UI_LANGUAGE="$language" PREVIEW_PLATFORM_OPENAPPEND=1 "$preview/work/kuspad-plus-plus" -nosession second.txt)
+            echo "openappend $shape $language rc=$?"
+        done
     done
     exit 0
 fi

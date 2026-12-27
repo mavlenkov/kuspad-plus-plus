@@ -929,6 +929,257 @@ static void runFasttypeRounds(QAction *copyAs, int onlyRound)
 // a file of the truncated-away tail extension must be LISTED under its
 // language filter, a foreign file must not. The Qt generic dialog carries
 // the patterns in the combo text itself.
+// Stage 143a: the onPreFileOk completion of the original applied to fileOpen —
+// a typed single extension-less name is completed with the first extension of
+// the selected filter BEFORE the file-must-exist validation, through every
+// confirming path (Return in the name edit, the Open button click), while All
+// types keeps the literal name, an explicit extension and directory
+// navigation stay verbatim. Behavioral, through the real dialog of both
+// shapes — never a reimplementation check.
+void verifyOpenAppend()
+{
+	QMainWindow *window = nullptr;
+	for (auto *top : QApplication::topLevelWidgets())
+		if (auto *main = qobject_cast<QMainWindow *>(top))
+			window = main;
+	if (!window)
+		qFatal("openappend: no main window");
+	auto *tabs = window->findChild<QTabWidget *>("mainDocumentTabs");
+	if (!tabs)
+		qFatal("openappend: no document tabs");
+	QAction *open = nullptr;
+	for (auto *action : window->findChildren<QAction *>())
+		if (action->data().toInt() == IDM_FILE_OPEN && action->isEnabled())
+			open = action;
+	if (!open)
+		qFatal("openappend: File > Open unavailable");
+	QDir::current().mkpath(QStringLiteral("subnav"));
+	for (const auto &name : {QStringLiteral("alpha.py"), QStringLiteral("beta2.py"), QStringLiteral("gamma.py"), QStringLiteral("bareplant"),
+			QStringLiteral("subnav/inner.txt")})
+	{
+		QFile fixture(name);
+		if (!fixture.open(QIODevice::WriteOnly) || fixture.write("fixture\n") == 0)
+			qFatal("openappend: cannot plant %s", qPrintable(name));
+		fixture.close();
+	}
+	const bool kdeTheme = qEnvironmentVariable("QT_QPA_PLATFORMTHEME") == "kde";
+	// round: 0 enter-append, 1 button-append, 2 all-types literal, 3 explicit
+	// extension, 4 navigation then cancel, 5 done.
+	struct Shared {
+		int round = 0;
+		int phase = 0;   // 0 set filter+type, 1 confirm, 2 verify closed
+		int step = 0;
+		int tabsBefore = 0;
+	};
+	auto *shared = new Shared();
+	shared->tabsBefore = tabs->count();
+	auto *driver = new QTimer(qApp);
+	const auto scanWindow = [kdeTheme]() -> QWidget * {
+		if (kdeTheme)
+		{
+			if (auto *kfile = pickLiveKFileWidget())
+				return kfile->window();
+			return nullptr;
+		}
+		for (auto *top : QApplication::topLevelWidgets())
+			if (auto *dlg = qobject_cast<QFileDialog *>(top))
+				if (dlg->isVisible())
+					return dlg;
+		return nullptr;
+	};
+	QObject::connect(driver, &QTimer::timeout, [=]() mutable {
+		if (shared->round >= 5)
+			return;
+		if (shared->phase == 2)
+		{
+			// The dialog of the round must be gone and the tab gained.
+			if (scanWindow())
+				return;
+			shared->phase = 3;
+			shared->step = 0;
+			return;
+		}
+		if (shared->phase == 3)
+			return;   // the outer loop verifies and re-arms
+		QWidget *dialogWindow = scanWindow();
+		if (!dialogWindow || !probeWindowReady(dialogWindow))
+			return;
+		QWidget *kfile = kdeTheme ? pickLiveKFileWidget() : nullptr;
+		QComboBox *filterCombo = nullptr;
+		QLineEdit *location = nullptr;
+		if (kdeTheme)
+		{
+			if (!kfile)
+				return;
+			for (auto *combo : kfile->findChildren<QComboBox *>())
+				if (combo->inherits("KFileFilterCombo"))
+					filterCombo = combo;
+			for (auto *le : kfile->findChildren<QLineEdit *>())
+				if (le->isVisible() && le->parentWidget()
+					&& le->parentWidget()->inherits("KUrlComboBox")
+					&& !le->parentWidget()->inherits("KFileFilterCombo"))
+					location = le;
+		}
+		else
+		{
+			filterCombo = dialogWindow->findChild<QComboBox *>(QStringLiteral("fileTypeCombo"));
+			location = dialogWindow->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+		}
+		if (!filterCombo || !location)
+			return;
+		const auto selectFilter = [filterCombo](const QString &needle, bool starts) -> bool {
+			for (int i = 0; i < filterCombo->count(); ++i)
+			{
+				const auto text = filterCombo->itemText(i);
+				if ((starts && text.startsWith(needle)) || (!starts && text.contains(needle)))
+				{
+					if (filterCombo->currentIndex() != i)
+						filterCombo->setCurrentIndex(i);
+					return true;
+				}
+			}
+			return false;
+		};
+		if (shared->phase == 0)
+		{
+			if (++shared->step < 4)
+				return;
+			shared->step = 0;
+			QString typed;
+			if (shared->round == 4)
+			{
+				if (!selectFilter(QStringLiteral("All types"), true))
+					qFatal("openappend: no All types row");
+				typed = QStringLiteral("subnav");
+			}
+			else if (shared->round == 2)
+			{
+				if (!selectFilter(QStringLiteral("All types"), true))
+					qFatal("openappend: no All types row");
+				typed = QStringLiteral("bareplant");
+			}
+			else
+			{
+				if (!selectFilter(QStringLiteral("Python"), false))
+					qFatal("openappend: no Python filter row");
+				typed = shared->round == 0 ? QStringLiteral("alpha")
+					: shared->round == 1 ? QStringLiteral("beta2")
+					: QStringLiteral("gamma.py");
+			}
+			location->setFocus();
+			location->selectAll();
+			QTest::keyClicks(location, typed);
+			shared->phase = 1;
+			return;
+		}
+		if (shared->phase == 1)
+		{
+			++shared->step;
+			if (shared->step < 2)
+				return;
+			if (shared->round == 1)
+			{
+				// The Open button click — the second confirming path.
+				QStringList labels = {QStringLiteral("Open"), QStringLiteral("&Open"), QStringLiteral("Choose"), QStringLiteral("Открыть")};
+				for (auto *button : dialogWindow->findChildren<QAbstractButton *>())
+				{
+					const auto label = NppUiLanguage::plainCaption(button->text());
+					if (button->isVisible() && button->isEnabled() && labels.contains(label)
+						&& qobject_cast<QPushButton *>(button))
+					{
+						QTest::mouseClick(button, Qt::LeftButton);
+						shared->phase = 2;
+						return;
+					}
+				}
+				return;
+			}
+			if (shared->round == 4)
+			{
+				// Navigation: Return on the bare directory name must NAVIGATE,
+				// never complete to subnav.py — the dialog stays open inside.
+				QTest::keyClick(location, Qt::Key_Return);
+				shared->phase = 4;   // navigation verification
+				return;
+			}
+			QTest::keyClick(location, Qt::Key_Return);
+			shared->phase = 2;
+			return;
+		}
+		if (shared->phase == 4)
+		{
+			// The navigation must have landed inside subnav: inner.txt listed,
+			// the location edit cleared or empty, no subnav.py anywhere.
+			if (++shared->step < 6)
+				return;
+			QStringList listed;
+			for (auto *view : dialogWindow->findChildren<QAbstractItemView *>())
+				if (view->isVisible() && view->model())
+					for (int r = 0; r < view->model()->rowCount(); ++r)
+					{
+						const auto name = view->model()->data(view->model()->index(r, 0)).toString();
+						if (!name.isEmpty() && !listed.contains(name))
+							listed.append(name);
+					}
+			// KDE navigates the bare directory name into the directory itself.
+			// The Qt generic dialog treats the same input with its own platform
+			// resolution — out of the completion contract: what this stage owes
+			// everywhere is that the input is never CORRUPTED by an appended
+			// extension, the navigation itself is whatever the platform does
+			// without the completion like in the build before it.
+			if (kdeTheme && !listed.contains(QStringLiteral("inner.txt")))
+				qFatal("openappend: the bare directory name did not navigate (listing: %s)", qPrintable(listed.join(u',')));
+			if (location->text().contains(QStringLiteral(".py")))
+				qFatal("openappend: the navigation input was corrupted with an extension: %s", qPrintable(location->text()));
+			// The last verification of the probe — the four open rounds are
+			// already verified at this point: the cancelled leftover dialog of
+			// this round never has to close for the contract, and KDE keeps
+			// visible zombies of finished dialogs around anyway.
+			std::printf("PASS fileOpen typed-name completion: bare name + filter opens alpha.py by Return and by the Open button, All types literal, explicit extension verbatim, directory navigation untouched (%s)\n",
+				kdeTheme ? "native KDE KFileWidget" : "Qt generic");
+			std::fflush(stdout);
+			::_exit(0);
+		}
+	});
+	driver->start(100);
+	open->trigger();
+	const QStringList expectActive = {
+		QStringLiteral("/alpha.py"), QStringLiteral("/beta2.py"), QStringLiteral("/bareplant"),
+		QStringLiteral("/gamma.py"), QString()
+	};
+	int opened = 0;
+	for (int spin = 0; spin < 2400 && shared->round < 5; ++spin)
+	{
+		QApplication::processEvents();
+		if (shared->phase == 3)
+		{
+			if (shared->round < 4)
+			{
+				const int wantTabs = shared->tabsBefore + shared->round + 1;
+				if (tabs->count() != wantTabs)
+					qFatal("openappend: round %d did not open its file (tabs %d want %d)", shared->round, tabs->count(), wantTabs);
+				if (!window->windowFilePath().endsWith(expectActive.at(shared->round)))
+					qFatal("openappend: round %d opened the wrong file: %s", shared->round, qPrintable(window->windowFilePath()));
+				std::fprintf(stderr, "FACT openappend round %d clean (%s)\n", shared->round,
+					qPrintable(expectActive.at(shared->round)));
+				++opened;
+			}
+			++shared->round;
+			shared->phase = 0;
+			shared->step = 0;
+			if (shared->round < 5)
+				open->trigger();
+		}
+		QTest::qWait(10);
+	}
+	if (shared->round < 5)
+		qFatal("openappend: stuck in round %d phase %d", shared->round, shared->phase);
+	if (opened != 4)
+		qFatal("openappend: only %d of 4 open rounds verified", opened);
+	// The navigation round ends the probe from inside the driver.
+	qFatal("openappend: the navigation round never completed");
+}
+
 void verifyOpenFilters()
 {
 	QMainWindow *window = nullptr;
@@ -1873,6 +2124,11 @@ void verify()
 	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_OPENFILTERS"))
 	{
 		verifyOpenFilters();
+		return;
+	}
+	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_OPENAPPEND"))
+	{
+		verifyOpenAppend();
 		return;
 	}
 	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_MANGLING"))
