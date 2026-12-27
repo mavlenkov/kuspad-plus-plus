@@ -634,6 +634,24 @@ UDLPFXG
         echo "pathsave $language starting"
         (cd -- "$pathsavedir" && timeout 150s env XDG_CURRENT_DESKTOP=KDE HOME="$pathhome" XDG_CONFIG_HOME="$case_dir/home/.config" XDG_CACHE_HOME="$pathhome/.cache" XDG_DATA_HOME="$pathhome/.local/share" XDG_STATE_HOME="$pathhome/.local/state"             QT_QPA_PLATFORM="$mangling_qpa" QT_QPA_PLATFORMTHEME=kde "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop"             NPP_UI_LANGUAGE="$language" PREVIEW_PATHSAVE_ABSDIR="$pathsave_area" PREVIEW_PLATFORM_PATHSAVE=1 "$preview/work/kuspad-plus-plus" -nosession second.txt)
         echo "pathsave $language rc=$?"
+        # Stage 145b: the verbatim standalone blocker — the FIRST dialog of a
+        # pristine process, typed sub.dir/copy.pdf, only the foreign decoy
+        # present, dirty buffer, confirmed by Space on the focused Save
+        # button and by its Alt accelerator. Both SIGSEGVed the platform
+        # before the confirming-path coverage (proven rc=139 on the pre-fix
+        # library) — the multi-round state never reproduces the shape.
+        for single_method in space alt; do
+            singlehome="$case_dir/home-pathsingle-$single_method-$language"
+            mkdir -p -m 700 "$singlehome"
+            npp_isolate_end
+            npp_isolate_begin "$case_dir" "$isolation_mode" kwin
+            singledir="$case_dir/pathsingledir-$single_method-$language"
+            mkdir -p "$singledir/sub.dir"
+            printf 'SOURCE-BYTES-LINE-one\nLINE-two\n' > "$singledir/second.txt"
+            echo "pathsave-single $single_method $language starting"
+            (cd -- "$singledir" && timeout 150s env XDG_CURRENT_DESKTOP=KDE HOME="$singlehome" XDG_CONFIG_HOME="$case_dir/home/.config" XDG_CACHE_HOME="$singlehome/.cache" XDG_DATA_HOME="$singlehome/.local/share" XDG_STATE_HOME="$singlehome/.local/state"             QT_QPA_PLATFORM="$mangling_qpa" QT_QPA_PLATFORMTHEME=kde "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop"             NPP_UI_LANGUAGE="$language" PREVIEW_PATHSAVE_ABSDIR="$pathsave_area" PREVIEW_PATHSAVE_SINGLE="$single_method" PREVIEW_PLATFORM_PATHSAVE=1 "$preview/work/kuspad-plus-plus" -nosession second.txt)
+            echo "pathsave-single $single_method $language rc=$?"
+        done
     done
     # The navigation fidelity of the snap-time normalization: after navigating
     # inside the dialog the relative input must resolve against the REAL

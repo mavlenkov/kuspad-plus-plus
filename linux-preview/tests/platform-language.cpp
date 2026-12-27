@@ -2273,6 +2273,17 @@ void verifyPathsave()
 	}
 	if (sourceBytes.isEmpty())
 		qFatal("pathsave: the launched source is empty");
+	// The dirty buffer of the confirmed report: the document is modified
+	// before the very first dialog — every round then copies exactly these
+	// bytes, never the clean disk content.
+	for (auto *view : window->findChildren<QTabWidget *>())
+		if (view->count() > 0)
+			if (auto *page = qobject_cast<ScintillaEditBase *>(view->widget(0)))
+			{
+				page->send(SCI_APPENDTEXT, 4, reinterpret_cast<sptr_t>("DIRT"));
+				break;
+			}
+	sourceBytes += "DIRT";
 
 	struct Round {
 		QString typed;      // what the user types — absolute or relative-with-dir
@@ -2281,10 +2292,23 @@ void verifyPathsave()
 		bool overwrite;     // the target pre-exists — exactly one question for the final path
 		bool cancel = false; // cancel the dialog instead — nothing may be written anywhere
 		int settleTicks = 6;   // the pause before the click — 4 reproduces the confirmed 100ms
+		int accept = 0;     // 0 mouse click, 1 Space on the focused button, 2 its Alt accelerator
 	};
 	const QString copyabs = area + QStringLiteral("/copyabs.pdf");
 	const QString copyexist = area + QStringLiteral("/copyexist.pdf");
-	const QList<Round> rounds = {
+	// PREVIEW_PATHSAVE_SINGLE=mouse|space|alt — the verbatim standalone
+	// report: the FIRST and ONLY dialog of the process, nothing typed
+	// before, the location history of the platform pristine — the crash
+	// shape of the confirmed report never survives the multi-round state.
+	const QByteArray single = qgetenv("PREVIEW_PATHSAVE_SINGLE");
+	const int singleMethod = single == "space" ? 1 : single == "alt" ? 2 : 0;
+	const QList<Round> rounds = !single.isEmpty()
+		? QList<Round>{
+			{QStringLiteral("sub.dir/copy.pdf"),
+				QDir::current().absoluteFilePath(QStringLiteral("sub.dir/copy.pdf")),
+				QDir::current().absoluteFilePath(QStringLiteral("sub.dir/copy.pdf.p")), false, false, 4, singleMethod},
+		}
+		: QList<Round>{
 		{copyabs, copyabs, area + QStringLiteral("/copyabs.pdf.p"), false},
 		{copyexist, copyexist, area + QStringLiteral("/copyexist.pdf.p"), true},
 		{QStringLiteral("subdeep/copyrel.foo"),
@@ -2297,6 +2321,18 @@ void verifyPathsave()
 		{QStringLiteral("sub.dir/copy.pdf"),
 			QDir::current().absoluteFilePath(QStringLiteral("sub.dir/copy.pdf")),
 			QDir::current().absoluteFilePath(QStringLiteral("sub.dir/copy.pdf.p")), false, false, 4},
+		// The exact second blocker: the SAME shape confirmed by Space on the
+		// focused Save button — the activation on key release never carried a
+		// Return and crashed before the confirming-path coverage. The decoy
+		// is mandatory, the buffer is dirty — the verbatim report.
+		{QStringLiteral("sub.dir/space.pdf"),
+			QDir::current().absoluteFilePath(QStringLiteral("sub.dir/space.pdf")),
+			QDir::current().absoluteFilePath(QStringLiteral("sub.dir/space.pdf.p")), false, false, 4, 1},
+		// The third confirming keyboard path: the Alt accelerator of the
+		// button caption.
+		{QStringLiteral("sub.dir/accel.pdf"),
+			QDir::current().absoluteFilePath(QStringLiteral("sub.dir/accel.pdf")),
+			QDir::current().absoluteFilePath(QStringLiteral("sub.dir/accel.pdf.p")), false, false, 4, 2},
 		// The cancel symmetry: a typed relative path cancelled away writes
 		// nothing — neither the target nor anything else.
 		{QStringLiteral("sub.dir/cancelme.pdf"),
@@ -2315,6 +2351,14 @@ void verifyPathsave()
 				qFatal("pathsave: cannot plant the decoy");
 			decoyFile.write("FOREIGN-BYTES-MUST-SURVIVE");
 			decoyFile.close();
+			// The decoy of the blocker rounds is MANDATORY — the crash shape
+			// exists only with the foreign neighbour present — the planting
+			// is verified byte-exact before any dialog ever opens, a silent
+			// plant failure can never degrade the regression into a pass
+			// without the very condition it exists for.
+			QFile verifyFile(round.decoy);
+			if (!verifyFile.open(QIODevice::ReadOnly) || verifyFile.readAll() != "FOREIGN-BYTES-MUST-SURVIVE")
+				qFatal("pathsave: the mandatory decoy '%s' never landed on disk", qPrintable(round.decoy));
 		}
 		if (round.overwrite)
 		{
@@ -2351,7 +2395,7 @@ void verifyPathsave()
 					return box;
 		return nullptr;
 	};
-	QObject::connect(driver, &QTimer::timeout, [driver, shared, copyAs, findEdit, overwriteBox, rounds, sourceBytes] {
+	QObject::connect(driver, &QTimer::timeout, [driver, shared, copyAs, findEdit, overwriteBox, rounds, sourceBytes, single] {
 		if (shared->round >= rounds.size())
 			return;
 		const Round &current = rounds.at(shared->round);
@@ -2404,7 +2448,35 @@ void verifyPathsave()
 				if (button->isVisible() && wanted.contains(label))
 				{
 					button->setFocus();
-					QTest::mouseClick(button, Qt::LeftButton);
+					if (current.accept == 1)
+					{
+						// The exact confirmed report: focus the button, then
+						// the plain Space key — the activation rides the key
+						// release without any Return anywhere.
+						QTest::keyClick(button, Qt::Key_Space);
+					}
+					else if (current.accept == 2)
+					{
+						// The Alt accelerator of the caption — the letter is
+						// the one the platform marked, never assumed.
+						const QString text = button->text();
+						const int amp = text.indexOf(u'&');
+						if (amp < 0 || amp + 1 >= text.size())
+							qFatal("pathsave round %d: the button caption carries no accelerator", shared->round);
+						const ushort uni = text.at(amp + 1).unicode();
+						int key = Qt::Key_unknown;
+						if (uni >= 'a' && uni <= 'z')
+							key = Qt::Key_A + (uni - 'a');
+						else if (uni >= 'A' && uni <= 'Z')
+							key = Qt::Key_A + (uni - 'A');
+						else if (uni >= '0' && uni <= '9')
+							key = Qt::Key_0 + (uni - '0');
+						else
+							key = (int)uni;   // the unicode key codes of every alphabet
+						QTest::keyClick(button, (Qt::Key)key, Qt::AltModifier);
+					}
+					else
+						QTest::mouseClick(button, Qt::LeftButton);
 					shared->phase = 2;
 					return;
 				}
@@ -2487,7 +2559,13 @@ void verifyPathsave()
 			if (shared->round >= rounds.size())
 			{
 				driver->stop();
-				std::printf("PASS pathsave: absolute typed path written verbatim byte-exact in its own directory, foreign mangled-name decoys never overwritten, overwrite target asks exactly once for the FINAL recovered path, relative-with-directory input verbatim incl. the sub.dir blocker shape at the confirmed 100ms click, cancel writes nothing (native KDE KFileWidget)\n");
+				if (!single.isEmpty())
+				{
+					std::printf("PASS pathsave-single: the verbatim standalone blocker confirmed by %s — target byte-exact, foreign decoy intact, dirty buffer copied\n", single.constData());
+					std::fflush(stdout);
+					::_exit(0);
+				}
+				std::printf("PASS pathsave: absolute typed path written verbatim byte-exact in its own directory, foreign mangled-name decoys never overwritten, overwrite target asks exactly once for the FINAL recovered path, relative-with-directory input verbatim incl. the sub.dir blocker shape at the confirmed 100ms click, Space and Alt accelerator confirmations, cancel writes nothing, dirty buffer byte-exact (native KDE KFileWidget)\n");
 				std::fflush(stdout);
 				::_exit(0);
 			}

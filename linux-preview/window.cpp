@@ -9483,6 +9483,26 @@ protected:
 			_state.nativeConfirmedManual = false;
 			return false;
 		}
+		// The Alt+letter accelerators of the dialog buttons are a confirming
+		// keyboard path of their own: the shortcut fires from whatever widget
+		// holds the focus, so the snapshot cannot key on the target — it is
+		// taken at the ShortcutOverride, the earliest point of the shortcut
+		// processing, still ahead of the activation itself. The letters of
+		// every alphabet are the unicode range of the key codes; arrows and
+		// the bare modifiers never carry one. A non-accelerator combination
+		// costs nothing — the normalization inside the snapshot is the exact
+		// equivalent path of the typed input, and the snapshot itself is
+		// refreshed by the next input either way.
+		if (type == QEvent::ShortcutOverride)
+		{
+			auto *key = static_cast<QKeyEvent *>(event);
+			const int k = key->key();
+			const bool letter = (k >= Qt::Key_A && k <= Qt::Key_Z) || (k >= Qt::Key_0 && k <= Qt::Key_9)
+				|| (k >= 0x100 && k < 0x01000000);
+			if ((key->modifiers() & Qt::AltModifier) && letter && wInHost(obj) && !_edit->text().isEmpty())
+				snap();
+			return false;
+		}
 		if (type != QEvent::KeyPress && type != QEvent::MouseButtonPress && type != QEvent::MouseButtonDblClick
 			&& type != QEvent::InputMethod)
 			return false;
@@ -9575,6 +9595,18 @@ protected:
 					snap();
 				return false;
 			}
+			// Space activates a push button on the key RELEASE — the confirmed
+			// SIGSEGV path that never carries a Return at all. The snapshot at
+			// the press still precedes the activation. Space inside the
+			// location edit is typing — the edit is no push button — and the
+			// checkbox toggle is not a confirm either: only the push buttons
+			// of the dialog activate the accept.
+			if (k == Qt::Key_Space)
+			{
+				if (qobject_cast<QPushButton *>(w) && wInHost(obj) && !_edit->text().isEmpty())
+					snap();
+				return false;
+			}
 			// Genuine interaction evidence — every non-modifier key in the
 			// edit except the confirming Return: the keystroke precedes its
 			// textEdited synchronously, the spoofed platform signal never
@@ -9625,6 +9657,14 @@ protected:
 	}
 
 private:
+	// The object is a widget of the very dialog host this guard serves — the
+	// reused platform windows of earlier dialogs never count.
+	bool wInHost(QObject *obj) const
+	{
+		auto *w = qobject_cast<QWidget *>(obj);
+		return w && _host && (w == _host || _host->isAncestorOf(w) || w->window() == _host);
+	}
+
 	void snap()
 	{
 		// The platform SIGSEGV of the confirmed blocker: KDE accept of a
