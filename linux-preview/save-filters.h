@@ -153,14 +153,15 @@ struct Model
 	}
 };
 
-// setFileOpenSaveDlgFilters(fDlg, false, langType) of the original: All types
-// first, then every non-excluded language with its default plus user
-// extension list (save-dialog truncation at 40 input characters), then every
-// user defined language. languageCommand is the IDM_LANG_* command of the
-// document; the index of its filter is reported like the langTypeIndex+1 of
-// the original — 0 (All types) when the language carries no extensions or is
-// excluded.
-inline Model build(int languageCommand, const QSet<int> &excludedIds)
+// setFileOpenSaveDlgFilters of the original: All types first, then every
+// non-excluded language with its default plus user extension list, then
+// every user defined language. maxLen is the exts2Filters truncation of the
+// input position — 40 of the SAVE dialog, -1 (never) of fileOpen: the open
+// dialog of the original shows every extension untruncated. languageCommand
+// is the IDM_LANG_* command of the document; the index of its filter is
+// reported like the langTypeIndex+1 of the original — 0 (All types) when the
+// language carries no extensions or is excluded.
+inline Model build(int languageCommand, const QSet<int> &excludedIds, int maxLen = 40)
 {
 	Model model;
 	// "All types" is a hardcoded English-only string of the original
@@ -181,7 +182,7 @@ inline Model build(int languageCommand, const QSet<int> &excludedIds)
 		const QString user = NppStyleTheme::Store::instance().lexerUserExt(QString::fromLatin1(language.name));
 		if (!user.isEmpty())
 			merged += u' ' + user;
-		const QStringList exts = exts2list(merged, 40);
+		const QStringList exts = exts2list(merged, maxLen);
 		if (exts.isEmpty())
 			continue;
 		++index;
@@ -206,7 +207,7 @@ inline Model build(int languageCommand, const QSet<int> &excludedIds)
 		const auto *def = udlStore.at(u);
 		if (!def)
 			break;
-		const QStringList exts = exts2list(def->extensions, 40);
+		const QStringList exts = exts2list(def->extensions, maxLen);
 		if (exts.isEmpty())
 			continue;
 		++index;

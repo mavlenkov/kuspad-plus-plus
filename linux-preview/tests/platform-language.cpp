@@ -238,6 +238,55 @@ void verifyLiveSwitch()
 
 // Stage 141 on the NATIVE KDE dialog: Shift at the confirming click of
 // Save a Copy As opens and activates the written copy — the same gesture
+// The one live-host picker of every scenario of this probe: KDE keeps the
+// platform dialogs of earlier picks around — even VISIBLE ones — so a blind
+// first-visible scan can land in a finished zombie whose buttons click into
+// nothing. The dialog of the current pick is the active modal host first,
+// the active window second, any visible host only last.
+static QWidget *pickLiveKFileWidget()
+{
+	QWidget *visible = nullptr;
+	QWidget *active = nullptr;
+	QWidget *modal = nullptr;
+	for (auto *top : QApplication::topLevelWidgets())
+	{
+		if (!top->isVisible())
+			continue;
+		for (auto *part : top->findChildren<QWidget *>())
+			if (part->inherits("KFileWidget") && part->isVisible())
+			{
+				if (!visible)
+					visible = part;
+				if (top->isActiveWindow() && !active)
+					active = part;
+				if (top == QApplication::activeModalWidget())
+					modal = part;
+			}
+	}
+	if (modal)
+		return modal;
+	if (active)
+		return active;
+	return visible;
+}
+
+// The one real-presentation readiness of a clickable dialog window: every
+// proven silent-loss click landed while the window handle was not exposed
+// yet and no active modal widget existed at all — the success state is an
+// exposed window that is the active modal widget; the active-window flag
+// itself is irrelevant. Offscreen knows no exposure at all.
+static bool probeWindowReady(QWidget *w)
+{
+	if (!w)
+		return false;
+	if (qApp->platformName() == QStringLiteral("offscreen"))
+		return true;
+	auto *handle = w->windowHandle();
+	if (!handle || !handle->isExposed())
+		return false;
+	return QApplication::activeModalWidget() == w;
+}
+
 // through the real KFileWidget, native dialogs stay enabled.
 void verifyCopyOpen()
 {
@@ -663,22 +712,7 @@ static void runFasttypeRounds(QAction *copyAs, int onlyRound)
 			// earlier rounds still visible a blind pick can land in a finished
 			// zombie dialog whose buttons click into nothing. The live dialog
 			// is the active modal one — prefer it strictly.
-			QWidget *kfile = nullptr;
-			QWidget *kfileActive = nullptr;
-			for (auto *top : QApplication::topLevelWidgets())
-			{
-				if (!top->isVisible())
-					continue;
-				for (auto *part : top->findChildren<QWidget *>())
-					if (part->inherits("KFileWidget") && part->isVisible())
-					{
-						kfile = part;
-						if (top->isActiveWindow())
-							kfileActive = part;
-					}
-			}
-			if (kfileActive)
-				kfile = kfileActive;
+			QWidget *kfile = pickLiveKFileWidget();
 			const auto findEdit = [kfile]() -> QLineEdit * {
 				if (!kfile)
 					return nullptr;
@@ -691,21 +725,7 @@ static void runFasttypeRounds(QAction *copyAs, int onlyRound)
 			};
 			// The buttons of the platform dialog live on the WINDOW, not
 			// necessarily inside the KFileWidget — Cancel among them.
-			// A click is owed only into the REALLY presented window: every
-			// proven silent-loss failure landed while the window handle was
-			// not exposed yet and no active modal widget existed at all, the
-			// success state is an exposed window that is the active modal
-			// widget — the active-window flag itself is irrelevant.
-			const auto windowReady = [](QWidget *w) -> bool {
-				if (!w)
-					return false;
-				if (qApp->platformName() == QStringLiteral("offscreen"))
-					return true;
-				auto *handle = w->windowHandle();
-				if (!handle || !handle->isExposed())
-					return false;
-				return QApplication::activeModalWidget() == w;
-			};
+			const auto windowReady = probeWindowReady;
 			const auto clickButton = [kfile, windowReady](const QStringList &labels) -> bool {
 				if (!windowReady(kfile->window()))
 					return false;
@@ -900,6 +920,262 @@ static void runFasttypeRounds(QAction *copyAs, int onlyRound)
 	}
 }
 
+
+// fileOpen of the original through the real dialog of the running platform:
+// All types first, every language filter UNTRUNCATED, user extensions merged,
+// the user defined languages present, several files in one pick, typed names
+// verbatim. The KDE filter combo displays only the descriptions — the
+// patterns are verified BEHAVIORALLY through the real listing of the dialog:
+// a file of the truncated-away tail extension must be LISTED under its
+// language filter, a foreign file must not. The Qt generic dialog carries
+// the patterns in the combo text itself.
+void verifyOpenFilters()
+{
+	QMainWindow *window = nullptr;
+	for (auto *top : QApplication::topLevelWidgets())
+		if (auto *main = qobject_cast<QMainWindow *>(top))
+			window = main;
+	if (!window)
+		qFatal("openfilters: no main window");
+	auto *tabs = window->findChild<QTabWidget *>("mainDocumentTabs");
+	if (!tabs)
+		qFatal("openfilters: no document tabs");
+	QAction *open = nullptr;
+	for (auto *action : window->findChildren<QAction *>())
+		if (action->data().toInt() == IDM_FILE_OPEN && action->isEnabled())
+			open = action;
+	if (!open)
+		qFatal("openfilters: File > Open unavailable");
+	for (const auto &name : {QStringLiteral("alpha.txt"), QStringLiteral("beta.txt"), QStringLiteral("fx.xml"),
+			QStringLiteral("fx.ilproj"), QStringLiteral("fx.zzopenx"), QStringLiteral("fx.mini"), QStringLiteral("fx.c")})
+	{
+		QFile fixture(name);
+		if (!fixture.open(QIODevice::WriteOnly) || fixture.write("fixture\n") == 0)
+			qFatal("openfilters: cannot plant %s", qPrintable(name));
+		fixture.close();
+	}
+	const int tabsBefore = tabs->count();
+	const bool kdeTheme = qEnvironmentVariable("QT_QPA_PLATFORMTHEME") == "kde";
+	auto *phase = new int(0);   // 0 inspect combo, 1..3 listing checks, 4 type, 5 click Open, 6 clicked
+	auto *step = new int(0);
+	auto *driver = new QTimer(qApp);
+	const auto scanDialog = [kdeTheme]() -> QWidget * {
+		if (kdeTheme)
+		{
+			if (auto *kfile = pickLiveKFileWidget())
+				return kfile->window();
+			return nullptr;
+		}
+		for (auto *top : QApplication::topLevelWidgets())
+			if (auto *dlg = qobject_cast<QFileDialog *>(top))
+				if (dlg->isVisible())
+					return dlg;
+		return nullptr;
+	};
+	QObject::connect(driver, &QTimer::timeout, [=]() mutable {
+		QWidget *dialogWindow = scanDialog();
+		if (!dialogWindow || !probeWindowReady(dialogWindow))
+			return;
+		QWidget *kfile = kdeTheme ? pickLiveKFileWidget() : nullptr;
+		QComboBox *filterCombo = nullptr;
+		QLineEdit *location = nullptr;
+		if (kdeTheme)
+		{
+			if (!kfile)
+				return;
+			for (auto *combo : kfile->findChildren<QComboBox *>())
+				if (combo->inherits("KFileFilterCombo"))
+					filterCombo = combo;
+			for (auto *le : kfile->findChildren<QLineEdit *>())
+				if (le->isVisible() && le->parentWidget()
+					&& le->parentWidget()->inherits("KUrlComboBox")
+					&& !le->parentWidget()->inherits("KFileFilterCombo"))
+					location = le;
+		}
+		else
+		{
+			filterCombo = dialogWindow->findChild<QComboBox *>(QStringLiteral("fileTypeCombo"));
+			location = dialogWindow->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+		}
+		if (!filterCombo || !location)
+			return;
+		const auto entries = [filterCombo]() -> QStringList {
+			QStringList out;
+			for (int i = 0; i < filterCombo->count(); ++i)
+				out.append(filterCombo->itemText(i));
+			return out;
+		};
+		const auto listed = [dialogWindow]() -> QStringList {
+			QStringList out;
+			for (auto *view : dialogWindow->findChildren<QAbstractItemView *>())
+				if (view->isVisible() && view->model())
+					for (int r = 0; r < view->model()->rowCount(); ++r)
+					{
+						const auto name = view->model()->data(view->model()->index(r, 0)).toString();
+						if (!name.isEmpty() && !out.contains(name))
+							out.append(name);
+					}
+			return out;
+		};
+		if (*phase == 0)
+		{
+			const auto all = entries();
+			if (all.isEmpty() || !all.first().startsWith(QStringLiteral("All types")))
+				qFatal("openfilters: the first filter is not All types: %s", qPrintable(all.value(0)));
+			const auto hasEntry = [&all](const QString &needle) -> bool {
+				for (const auto &entry : all)
+					if (entry.contains(needle))
+						return true;
+				return false;
+			};
+			if (!kdeTheme)
+			{
+				// The Qt generic combo carries the patterns in the text itself:
+				// ilproj is the LAST extension of the xml row — truncated away in
+				// the SAVE dialog at 40 input characters, always full in fileOpen.
+				if (!hasEntry(QStringLiteral("*.ilproj")))
+					qFatal("openfilters: the xml filter is truncated — *.ilproj missing");
+				if (!hasEntry(QStringLiteral("*.profile")))
+					qFatal("openfilters: the bash filter misses its last extension *.profile");
+				if (!hasEntry(QStringLiteral("*.zzopenx")))
+					qFatal("openfilters: the user extension zzopenx of the cpp lexer is not merged");
+				if (!hasEntry(QStringLiteral("*.mini")))
+					qFatal("openfilters: the user defined language mini is missing");
+				std::fprintf(stderr, "FACT openfilters combo contract clean (%d entries)\n", static_cast<int>(all.size()));
+				*phase = 4;
+				return;
+			}
+			// KDE: the behavioral proof — pick the xml filter by its description.
+			int xmlIndex = -1;
+			for (int i = 0; i < filterCombo->count(); ++i)
+				if (filterCombo->itemText(i).contains(QStringLiteral("eXtensible Markup Language")))
+					xmlIndex = i;
+			if (xmlIndex < 0)
+				qFatal("openfilters: the xml filter row is missing entirely");
+			if (!hasEntry(QStringLiteral("C++ source file")))
+				qFatal("openfilters: the C++ filter row is missing");
+			if (!hasEntry(QStringLiteral("mini")))
+				qFatal("openfilters: the user defined language mini row is missing");
+			filterCombo->setCurrentIndex(xmlIndex);
+			*phase = 1;
+			*step = 0;
+			return;
+		}
+		if (*phase >= 1 && *phase <= 3)
+		{
+			// The listing of the dialog re-filters asynchronously after the
+			// combo switch — the owed evidence is the final state only.
+			const auto files = listed();
+			if (files.isEmpty())
+				return;
+			if (++*step < 8)
+				return;
+			if (*phase == 1)
+			{
+				// xml filter: the tail extension ilproj is listed — the list was
+				// never truncated — the foreign zzopenx is filtered out.
+				if (!files.contains(QStringLiteral("fx.ilproj")) && !files.contains(QStringLiteral("x.ilproj")))
+					qFatal("openfilters: the xml filter does not list fx.ilproj — the extension list is truncated: %s",
+						qPrintable(files.join(u',')));
+				if (!files.contains(QStringLiteral("fx.xml")))
+					qFatal("openfilters: the xml filter does not list fx.xml");
+				if (files.contains(QStringLiteral("fx.zzopenx")) || files.contains(QStringLiteral("fx.c")))
+					qFatal("openfilters: the xml filter leaks foreign files: %s", qPrintable(files.join(u',')));
+				std::fprintf(stderr, "FACT openfilters xml behavioral clean\n");
+				int cppIndex = -1;
+				for (int i = 0; i < filterCombo->count(); ++i)
+					if (filterCombo->itemText(i).startsWith(QStringLiteral("C++ source file")))
+						cppIndex = i;
+				filterCombo->setCurrentIndex(cppIndex);
+				*phase = 2;
+				*step = 0;
+				return;
+			}
+			if (*phase == 2)
+			{
+				// cpp filter with the merged user extension: zzopenx listed.
+				if (!files.contains(QStringLiteral("fx.zzopenx")))
+					qFatal("openfilters: the cpp filter does not list the user extension zzopenx: %s", qPrintable(files.join(u',')));
+				if (files.contains(QStringLiteral("fx.xml")))
+					qFatal("openfilters: the cpp filter leaks xml files");
+				std::fprintf(stderr, "FACT openfilters cpp+user behavioral clean\n");
+				int miniIndex = -1;
+				for (int i = 0; i < filterCombo->count(); ++i)
+					if (filterCombo->itemText(i).startsWith(QStringLiteral("mini")))
+						miniIndex = i;
+				if (miniIndex < 0)
+					qFatal("openfilters: the mini UDL row missing at behavioral stage");
+				filterCombo->setCurrentIndex(miniIndex);
+				*phase = 3;
+				*step = 0;
+				return;
+			}
+			// mini UDL filter: exactly the udl extension.
+			if (!files.contains(QStringLiteral("fx.mini")))
+				qFatal("openfilters: the mini UDL filter does not list fx.mini: %s", qPrintable(files.join(u',')));
+			if (files.contains(QStringLiteral("fx.xml")) || files.contains(QStringLiteral("fx.c")))
+				qFatal("openfilters: the mini UDL filter leaks foreign files");
+			std::fprintf(stderr, "FACT openfilters udl behavioral clean\n");
+			filterCombo->setCurrentIndex(0);   // All types — the pick of real files
+			*phase = 4;
+			*step = 0;
+			return;
+		}
+		if (*phase == 4)
+		{
+			if (++*step < 4)
+				return;
+			// The multi-file pick through the location bar: both names quoted —
+			// the verbatim typed input of a user, never modified by the dialog.
+			location->setFocus();
+			location->selectAll();
+			QTest::keyClicks(location, QStringLiteral("\"alpha.txt\" \"beta.txt\""));
+			*phase = 5;
+			return;
+		}
+		if (*phase == 5)
+		{
+			QStringList labels;
+			if (kdeTheme)
+				labels = {QStringLiteral("Open"), QStringLiteral("Открыть")};
+			else
+				labels = {QStringLiteral("Open"), QStringLiteral("&Open"), QStringLiteral("Choose"), QStringLiteral("Открыть")};
+			for (auto *button : dialogWindow->findChildren<QAbstractButton *>())
+			{
+				const auto label = NppUiLanguage::plainCaption(button->text());
+				if (button->isVisible() && button->isEnabled() && labels.contains(label)
+					&& qobject_cast<QPushButton *>(button))
+				{
+					QTest::mouseClick(button, Qt::LeftButton);
+					*phase = 6;
+					return;
+				}
+			}
+			return;
+		}
+	});
+	driver->start(100);
+	open->trigger();
+	for (int spin = 0; spin < 800; ++spin)
+	{
+		QApplication::processEvents();
+		if (*phase == 6 && tabs->count() == tabsBefore + 2)
+			break;
+		QTest::qWait(10);
+	}
+	if (*phase != 6)
+		qFatal("openfilters: the Open click never happened (phase %d)", *phase);
+	if (tabs->count() != tabsBefore + 2)
+		qFatal("openfilters: the multi-file pick did not open both files (tabs %d -> %d)", tabsBefore, tabs->count());
+	// The original activates the LAST opened buffer of the pick.
+	if (!window->windowFilePath().endsWith(QStringLiteral("/beta.txt")))
+		qFatal("openfilters: the last file of the pick is not active: %s", qPrintable(window->windowFilePath()));
+	std::printf("PASS fileOpen filters: All types first, untruncated language and user extensions, UDL rows, multi-file pick verbatim (%s)\n",
+		kdeTheme ? "native KDE KFileWidget" : "Qt generic");
+	std::fflush(stdout);
+	::_exit(0);
+}
+
 void verifyMangling()
 {
 	auto *window = qobject_cast<QMainWindow *>(QApplication::activeWindow());
@@ -956,15 +1232,7 @@ void verifyMangling()
 		if (*index < 0 || *index >= cases.size())
 			return;
 		const Case &current = cases.at(*index);
-		QWidget *kfile = nullptr;
-		for (auto *top : QApplication::topLevelWidgets())
-		{
-			if (!top->isVisible())
-				continue;
-			for (auto *part : top->findChildren<QWidget *>())
-				if (part->inherits("KFileWidget") && part->isVisible())
-					kfile = part;
-		}
+		QWidget *kfile = pickLiveKFileWidget();
 		if (!kfile)
 			return;
 		QLineEdit *edit = nullptr;
@@ -1138,15 +1406,7 @@ void verifyMangling()
 	auto *rphase = new int(0);
 	auto *rdriver = new QTimer(qApp);
 	QObject::connect(rdriver, &QTimer::timeout, [rphase, copyAs] {
-		QWidget *kfile = nullptr;
-		for (auto *top : QApplication::topLevelWidgets())
-		{
-			if (!top->isVisible())
-				continue;
-			for (auto *part : top->findChildren<QWidget *>())
-				if (part->inherits("KFileWidget") && part->isVisible())
-					kfile = part;
-		}
+		QWidget *kfile = pickLiveKFileWidget();
 		const auto overwriteBox = []() -> QMessageBox * {
 			for (auto *top : QApplication::topLevelWidgets())
 				if (auto *box = qobject_cast<QMessageBox *>(top))
@@ -1298,23 +1558,7 @@ void verifyMangling()
 			// earlier rounds still visible a blind pick can land in a finished
 			// zombie dialog whose buttons click into nothing. The live dialog
 			// is the active modal one — prefer it strictly.
-			QWidget *kfile = nullptr;
-			QWidget *kfileActive = nullptr;
-			for (auto *top : QApplication::topLevelWidgets())
-			{
-				if (!top->isVisible())
-					continue;
-				for (auto *part : top->findChildren<QWidget *>())
-					if (part->inherits("KFileWidget") && part->isVisible())
-					{
-
-						kfile = part;
-						if (top->isActiveWindow())
-							kfileActive = part;
-					}
-			}
-			if (kfileActive)
-				kfile = kfileActive;
+			QWidget *kfile = pickLiveKFileWidget();
 			const auto findEdit = [kfile]() -> QLineEdit * {
 				if (!kfile)
 					return nullptr;
@@ -1457,15 +1701,7 @@ void verifyMangling()
 	auto *cphase = new int(0);
 	auto *cdriver = new QTimer(qApp);
 	QObject::connect(cdriver, &QTimer::timeout, [cphase] {
-		QWidget *kfile = nullptr;
-		for (auto *top : QApplication::topLevelWidgets())
-		{
-			if (!top->isVisible())
-				continue;
-			for (auto *part : top->findChildren<QWidget *>())
-				if (part->inherits("KFileWidget") && part->isVisible())
-					kfile = part;
-		}
+		QWidget *kfile = pickLiveKFileWidget();
 		const auto findEdit = [kfile]() -> QLineEdit * {
 			if (!kfile)
 				return nullptr;
@@ -1632,6 +1868,11 @@ void verify()
 	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_COPYOPEN"))
 	{
 		verifyCopyOpen();
+		return;
+	}
+	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_OPENFILTERS"))
+	{
+		verifyOpenFilters();
 		return;
 	}
 	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_MANGLING"))

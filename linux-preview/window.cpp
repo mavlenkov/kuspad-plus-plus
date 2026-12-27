@@ -5090,6 +5090,11 @@ void PreviewWindow::openFiles()
 	QFileDialog dialog(this, NppUiLanguage::commandCaption(IDM_FILE_OPEN), initialDir());
 	dialog.setAcceptMode(QFileDialog::AcceptOpen);
 	dialog.setFileMode(QFileDialog::ExistingFiles);
+	// fileOpen of the original NppIO.cpp:2391-2411: All types first, then
+	// every non-excluded language and every user defined language with the
+	// UNTRUNCATED extension lists (showAllExt=true) — the open dialog never
+	// preselects a language filter and never modifies the typed names.
+	dialog.setNameFilters(NppSaveFilters::build(-1, NppLanguageMenu::excluded(_preferences), -1).qtFilters());
 	QStringList paths;
 	if (dialog.exec() == QDialog::Accepted)
 		paths = dialog.selectedFiles();
@@ -8934,9 +8939,8 @@ struct SaveTypeDialogState
 	bool nativeEditWired = false;
 	bool nativeFilterWired = false;
 	// The formation of the fresh dialog completes with the deferred initial
-	// preselection: until then the platform assembles asynchronously and the
-	// dialog does not accept input — an early keystroke or click would race
-	// the seeding and the filter application.
+	// preselection — the synchronous witness that the seeding and the filter
+	// application of this host already landed.
 	bool formed = false;
 	// The hand-typed input of the user is protected against the asynchronous
 	// initialization of the platform overwriting it: armed by genuine typing
@@ -8993,18 +8997,35 @@ static QWidget *nativeKdeWidget(QWidget &)
 {
 	// KDE KEEPS the platform dialogs of earlier picks alive behind the
 	// scenes — several top levels may carry a KFileWidget at once, the stale
-	// ones hidden with their last typed content. Only the VISIBLE host is the
-	// dialog of this pick; everything the dialog needs is latched while it is
-	// still open, so the post-exec invisibility never has to be worked around.
+	// ones hidden with their last typed content, and even VISIBLE zombies of
+	// the sequential picks of one probing session. The dialog of THIS pick is
+	// the active modal host first, the active window second, and only then
+	// any visible one — a random first visible host is never the answer.
+	// Everything the dialog needs is latched while it is still open, so the
+	// post-exec invisibility never has to be worked around.
+	QWidget *visible = nullptr;
+	QWidget *active = nullptr;
+	QWidget *modal = nullptr;
 	for (auto *top : QApplication::topLevelWidgets())
 	{
 		if (!top->isVisible())
 			continue;
 		for (auto *part : top->findChildren<QWidget *>())
 			if (part->inherits("KFileWidget"))
-				return part;
+			{
+				if (!visible)
+					visible = part;
+				if (top->isActiveWindow() && !active)
+					active = part;
+				if (top == QApplication::activeModalWidget())
+					modal = part;
+			}
 	}
-	return nullptr;
+	if (modal)
+		return modal;
+	if (active)
+		return active;
+	return visible;
 }
 
 static QLineEdit *nativeKdeLocationEdit(QWidget &dialog)
@@ -9257,13 +9278,6 @@ static QCheckBox *nativeKdeAutoExtBoxIn(QWidget *host)
 // substitution of user input exists at all. The parts are found inside the
 // host being shown — never in the stale hidden platform dialogs KDE keeps
 // around — and the application happens once per host for this dialog.
-// The fresh save dialog owes the activation promptly: without a window
-// manager the first request right at the Show event lands before the window
-// is viewable and is dropped, leaving the window inactive for good — and a
-// click into an inactive window never reaches the platform buttons. The
-// retry runs only across the brief presentation window (well under a
-// second) and stops the moment the window is active, so it can never fight
-// the user for the focus afterwards.
 class SaveTypeFormationWatcher : public QObject
 {
 public:

@@ -456,6 +456,52 @@ if [[ $probe == platform-language ]]; then
             echo "fasttype isolated round $round $language rc=$?"
         done
     done
+    # Stage 143: fileOpen of the original through the real dialog of both
+    # platform shapes — the fixture profile carries the cpp user extension
+    # zzopenx in stylers.xml and the mini user defined language.
+    for shape in kde generic; do
+        for language in english russian; do
+            # The filter contract is language-independent — the localized
+            # shapes of the Open button are covered once each.
+            [[ $shape-$language != kde-russian && $language == russian ]] && continue
+            desktop=ru_RU
+            [[ $language == english ]] || desktop=en_US
+            opencfg="$case_dir/opencfg-$shape-$language"
+            mkdir -p -m 700 "$opencfg/kuspad-plus-plus/userDefineLangs"
+            cp -- "$preview/work/stylers.xml" "$opencfg/kuspad-plus-plus/stylers.xml"
+            python3 - "$opencfg/kuspad-plus-plus/stylers.xml" <<'PYOPENEXT'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+data = path.read_text(encoding="utf-8")
+data = data.replace('<LexerType name="cpp" desc="C++" ext=""', '<LexerType name="cpp" desc="C++" ext="zzopenx"', 1)
+path.write_text(data, encoding="utf-8")
+PYOPENEXT
+            cat > "$opencfg/kuspad-plus-plus/userDefineLangs/mini.xml" <<'UDLMINI'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><UserLang name="mini" ext="mini" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">alpha</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /><WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" colorStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+UDLMINI
+            openhome="$case_dir/home-open-$shape-$language"
+            mkdir -p -m 700 "$openhome"
+            npp_isolate_end
+            npp_isolate_begin "$case_dir" "$isolation_mode" kwin
+            opendir="$case_dir/opendir-$shape-$language"
+            mkdir -p "$opendir"
+            touch "$opendir/second.txt"
+            opentheme=kde
+            [[ $shape == kde ]] || opentheme=
+            # The Qt generic shape runs offscreen: on bare xcb without the kde
+            # theme the portal/gtk fallback is environment-dependent, while the
+            # widget dialog under test is the identical Qt code either way.
+            openqpa="$mangling_qpa"
+            [[ $shape == kde ]] || openqpa=offscreen
+            echo "openfilters $shape $language starting"
+            (cd -- "$opendir" && timeout 90s env HOME="$openhome" XDG_CONFIG_HOME="$opencfg" XDG_CACHE_HOME="$openhome/.cache" XDG_DATA_HOME="$openhome/.local/share" XDG_STATE_HOME="$openhome/.local/state" \
+                QT_QPA_PLATFORM="$openqpa" QT_QPA_PLATFORMTHEME="$opentheme" "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop" \
+                NPP_UI_LANGUAGE="$language" PREVIEW_PLATFORM_OPENFILTERS=1 "$preview/work/kuspad-plus-plus" -nosession second.txt)
+            echo "openfilters $shape $language rc=$?"
+        done
+    done
     exit 0
 fi
 if [[ $probe == new-document ]]; then
