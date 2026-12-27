@@ -1622,13 +1622,26 @@ void verifyPickUdl()
 		QString pretype;     // typed BEFORE the pick — empty: type after the pick
 		QString typed;       // typed after the pick (or the confirm name)
 		bool pickLast;       // the UDL row — otherwise the All types wildcard
+		bool clearFirst = false;    // the edit is emptied before the pick
+		bool uncheckFirst = false;  // the auto-extension box is driven off before the pick
+		int expectBox = -1;  // the checkbox state after the pick — -1: unchecked by the round
+		bool cancel = false; // cancel instead of confirming — nothing is written
 		QString expectEdit;  // the edit content right before the confirm
 		QString written;     // the file that must exist afterwards
 	};
 	const QList<Round> rounds = {
-		{QString(), QStringLiteral("copy"), true, QStringLiteral("copy"), QStringLiteral("copy.pfx")},
-		{QStringLiteral("manual.md"), QString(), true, QStringLiteral("manual.pfx"), QStringLiteral("manual.pfx")},
-		{QStringLiteral("keep.md"), QString(), false, QStringLiteral("keep.md"), QStringLiteral("keep.md")},
+		{QString(), QStringLiteral("copy"), true, false, false, -1, false, QStringLiteral("copy"), QStringLiteral("copy.pfx")},
+		{QStringLiteral("manual.md"), QString(), true, false, false, -1, false, QStringLiteral("manual.pfx"), QStringLiteral("manual.pfx")},
+		{QStringLiteral("keep.md"), QString(), false, false, false, -1, false, QStringLiteral("keep.md"), QStringLiteral("keep.md")},
+		// The non-empty name does re-check: driven-off box, typed name, the
+		// UDL pick replaces the extension AND re-checks the box exactly like
+		// the SetCheckButtonState(TRUE) of the original. The empty-name half
+		// of the contract is unverifiable here: the KDE platform re-checks
+		// its own auto-extension box inside the pick cascade no matter what
+		// the product does (proven by the evaluation-time trace — the product
+		// saw the empty name and correctly did nothing) — the widget form,
+		// where the product owns the box, is verified in verifyPickUdlGeneric.
+		{QStringLiteral("rebox.md"), QString(), true, false, true, 1, false, QStringLiteral("rebox.pfx"), QStringLiteral("rebox.pfx")},
 	};
 	struct Shared {
 		int round = 0;
@@ -1672,12 +1685,23 @@ void verifyPickUdl()
 			if (++formed < 12)
 				return;
 			formed = 0;
+			std::fprintf(stderr, "FACT pickudl round %d initial edit='%s'\n", shared->round, qPrintable(edit->text()));
 			if (!current.pretype.isEmpty())
 			{
 				edit->setFocus();
 				edit->selectAll();
 				QTest::keyClicks(edit, current.pretype);
 			}
+			if (current.clearFirst)
+			{
+				edit->setFocus();
+				edit->selectAll();
+				QTest::keyClick(edit, Qt::Key_Delete);
+			}
+			if (current.uncheckFirst)
+				for (auto *cb : kfile->findChildren<QCheckBox *>())
+					if (cb->isVisible() && cb->isChecked())
+						cb->setChecked(false);
 			// The exact confirmed keyboard pick: the combo takes the focus,
 			// the popup opens, End or Home move to the row, Return picks it.
 			combo->setFocus();
@@ -1706,9 +1730,23 @@ void verifyPickUdl()
 			QComboBox *combo = findCombo(kfile);
 			if (!edit || !combo)
 				return;
+			// The empty-name round does not pin the edit content: the platform
+			// back-fills its own last-confirmed name memory inside the pick
+			// cascade — the checkbox state below is the exact pin of the
+			// original divergence (no re-check for the empty name).
 			if (!current.pretype.isEmpty() && edit->text() != current.expectEdit)
 				qFatal("pickudl round %d: the pick did not replace the hand-typed extension — edit '%s', expected '%s'",
 					shared->round, qPrintable(edit->text()), qPrintable(current.expectEdit));
+			if (current.expectBox >= 0)
+			{
+				bool boxChecked = false;
+				for (auto *cb : kfile->findChildren<QCheckBox *>())
+					if (cb->isVisible())
+						boxChecked = cb->isChecked();
+				if (boxChecked != (current.expectBox == 1))
+					qFatal("pickudl round %d: the append box state after the pick is %d, expected %d — the original re-checks only a replaced non-empty name",
+						shared->round, boxChecked ? 1 : 0, current.expectBox);
+			}
 			if (current.pickLast && combo->currentIndex() != combo->count() - 1)
 				qFatal("pickudl round %d: the picked UDL row reverted to index %d — the confirmed bug",
 					shared->round, combo->currentIndex());
@@ -1736,10 +1774,13 @@ void verifyPickUdl()
 			if (edit->text() != current.expectEdit)
 				qFatal("pickudl round %d: pre-accept edit '%s', expected '%s'",
 					shared->round, qPrintable(edit->text()), qPrintable(current.expectEdit));
+			const QStringList wanted = current.cancel
+				? QStringList{QStringLiteral("Cancel"), QStringLiteral("Отмена")}
+				: QStringList{QStringLiteral("Save"), QStringLiteral("Сохранить")};
 			for (auto *button : kfile->findChildren<QPushButton *>())
 			{
 				const auto label = NppUiLanguage::plainCaption(button->text());
-				if (button->isVisible() && (label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
+				if (button->isVisible() && wanted.contains(label))
 				{
 					QTest::mouseClick(button, Qt::LeftButton);
 					shared->phase = 3;
@@ -1756,15 +1797,16 @@ void verifyPickUdl()
 			if (++gone < 8)
 				return;
 			gone = 0;
-			if (!QFile::exists(current.written))
+			if (!current.cancel && !QFile::exists(current.written))
 				qFatal("pickudl round %d: '%s' was not written", shared->round, qPrintable(current.written));
-			std::fprintf(stderr, "FACT pickudl round %d clean (%s)\n", shared->round, qPrintable(current.written));
+			std::fprintf(stderr, "FACT pickudl round %d clean (%s)\n", shared->round,
+				qPrintable(current.cancel ? QStringLiteral("cancelled") : current.written));
 			++shared->round;
 			shared->phase = 0;
 			if (shared->round >= rounds.size())
 			{
 				driver->stop();
-				std::printf("PASS pickudl: keyboard filter pick sticks, OnTypeChange replaces the hand-typed extension, All types verbatim, bare retype written with the picked first extension (native KDE KFileWidget)\n");
+				std::printf("PASS pickudl: keyboard filter pick sticks, OnTypeChange replaces the hand-typed extension, All types verbatim, replaced name re-checks the append box, bare retype written with the picked first extension (native KDE KFileWidget)\n");
 				std::fflush(stdout);
 				::_exit(0);
 			}
@@ -1780,6 +1822,176 @@ void verifyPickUdl()
 	// The confirming pattern of the working native probes: the action is
 	// triggered from the probe mainline — the modal exec of the dialog parks
 	// it — and the timer drives every step from inside that nested loop.
+	copyAs->trigger();
+	for (;;)
+	{
+		QApplication::processEvents();
+		QTest::qWait(20);
+		if (shared->needTrigger)
+		{
+			shared->needTrigger = false;
+			copyAs->trigger();
+		}
+	}
+}
+
+// The empty-name half of the OnTypeChange checkbox contract in the WIDGET
+// save dialog — the only form where the product owns the append checkbox:
+// the original re-checks the box on a type change exactly when replaceExt
+// succeeded, and replaceExt fails for the empty name. Round A: driven-off
+// box, emptied edit, the UDL pick — the box stays off and nothing is
+// written into the empty edit. Round B: typed name, driven-off box, the
+// same pick — the extension is replaced AND the box re-checks.
+void verifyPickUdlGeneric()
+{
+	QMainWindow *window = nullptr;
+	for (auto *top : QApplication::topLevelWidgets())
+		if (auto *main = qobject_cast<QMainWindow *>(top))
+			window = main;
+	if (!window)
+		qFatal("pickudl-generic: no main window");
+	QAction *copyAs = nullptr;
+	for (auto *action : window->findChildren<QAction *>())
+		if (action->data().toInt() == IDM_FILE_SAVECOPYAS && action->isEnabled())
+			copyAs = action;
+	if (!copyAs)
+		qFatal("pickudl-generic: no Save a Copy As action");
+
+	struct Shared {
+		int round = 0;   // 0 empty-name no-recheck + cancel, 1 non-empty recheck + write
+		int phase = 0;   // 0 formed+drive+pick, 1 verify, 2 confirm/cancel, 3 closed
+		bool needTrigger = false;
+	};
+	auto *shared = new Shared();
+	auto *driver = new QTimer(qApp);
+	const auto scanDialog = []() -> QFileDialog * {
+		for (auto *top : QApplication::topLevelWidgets())
+			if (auto *dlg = qobject_cast<QFileDialog *>(top))
+				if (dlg->isVisible())
+					return dlg;
+		return nullptr;
+	};
+	QObject::connect(driver, &QTimer::timeout, [driver, shared, copyAs, scanDialog] {
+		if (shared->round >= 2)
+			return;
+		const bool emptyRound = shared->round == 0;
+		QFileDialog *dlg = scanDialog();
+		if (shared->phase == 0)
+		{
+			if (!dlg)
+				return;
+			auto *edit = dlg->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+			auto *combo = dlg->findChild<QComboBox *>(QStringLiteral("fileTypeCombo"));
+			auto *box = dlg->findChild<QCheckBox *>(QStringLiteral("saveAppendExtension"));
+			if (!edit || !combo || !box || edit->text().isEmpty())
+				return;
+			static int formed = 0;
+			if (++formed < 10)
+				return;
+			formed = 0;
+			if (!emptyRound)
+			{
+				edit->setFocus();
+				edit->selectAll();
+				QTest::keyClicks(edit, QStringLiteral("wbox.md"));
+			}
+			if (box->isChecked())
+				box->click();
+			if (emptyRound)
+			{
+				edit->setFocus();
+				edit->selectAll();
+				QTest::keyClick(edit, Qt::Key_Delete);
+			}
+			combo->setFocus();
+			combo->showPopup();
+			QTest::keyClick(combo->view(), Qt::Key_End);
+			QTest::keyClick(combo->view(), Qt::Key_Return);
+			shared->phase = 1;
+			return;
+		}
+		if (shared->phase == 1)
+		{
+			static int settle = 0;
+			if (++settle < 16)
+				return;
+			settle = 0;
+			auto *edit = dlg->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+			auto *box = dlg->findChild<QCheckBox *>(QStringLiteral("saveAppendExtension"));
+			if (!edit || !box)
+				return;
+			if (emptyRound)
+			{
+				if (!edit->text().isEmpty())
+					qFatal("pickudl-generic round A: the empty edit gained '%s' at the pick — nothing may replace into an empty name",
+						qPrintable(edit->text()));
+				if (box->isChecked())
+					qFatal("pickudl-generic round A: the append box re-checked for the EMPTY name — the original returns false there");
+				std::fprintf(stderr, "FACT pickudl-generic round A clean (empty name: box stays off, edit stays empty)\n");
+			}
+			else
+			{
+				if (edit->text() != QStringLiteral("wbox.pfx"))
+					qFatal("pickudl-generic round B: edit '%s', expected wbox.pfx", qPrintable(edit->text()));
+				if (!box->isChecked())
+					qFatal("pickudl-generic round B: the append box did not re-check for the replaced non-empty name");
+				std::fprintf(stderr, "FACT pickudl-generic round B clean (wbox.pfx replaced, box re-checked)\n");
+			}
+			shared->phase = 2;
+			return;
+		}
+		if (shared->phase == 2)
+		{
+			if (emptyRound)
+			{
+				for (auto *button : dlg->findChildren<QPushButton *>())
+				{
+					const auto label = NppUiLanguage::plainCaption(button->text());
+					if (button->isVisible() && (label == QStringLiteral("Cancel") || label == QStringLiteral("Отмена")))
+					{
+						button->click();
+						shared->phase = 3;
+						return;
+					}
+				}
+				return;
+			}
+			for (auto *button : dlg->findChildren<QPushButton *>())
+			{
+				const auto label = NppUiLanguage::plainCaption(button->text());
+				if (button->isVisible() && (label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
+				{
+					button->click();
+					shared->phase = 3;
+					return;
+				}
+			}
+			return;
+		}
+		if (shared->phase == 3)
+		{
+			if (scanDialog())
+				return;
+			static int gone = 0;
+			if (++gone < 6)
+				return;
+			gone = 0;
+			++shared->round;
+			shared->phase = 0;
+			if (shared->round >= 2)
+			{
+				driver->stop();
+				if (!QFile::exists(QStringLiteral("wbox.pfx")))
+					qFatal("pickudl-generic: wbox.pfx was not written");
+				std::printf("PASS pickudl-generic: empty name never re-checks the append box and stays unreplaced, non-empty name replaces and re-checks (Qt widget dialog)\n");
+				std::fflush(stdout);
+				::_exit(0);
+			}
+			shared->needTrigger = true;
+			return;
+		}
+	});
+	driver->start(25);
 	copyAs->trigger();
 	for (;;)
 	{
@@ -2500,6 +2712,11 @@ void verify()
 	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_PICKUDL"))
 	{
 		verifyPickUdl();
+		return;
+	}
+	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_PICKUDL_GENERIC"))
+	{
+		verifyPickUdlGeneric();
 		return;
 	}
 	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_MANGLING"))

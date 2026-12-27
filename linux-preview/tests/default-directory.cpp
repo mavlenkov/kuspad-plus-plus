@@ -235,8 +235,13 @@ void navigateAndCancel(const QString &navDir, const char *what, const QString &t
 	timer->start(25);
 }
 
-// Watches overwrite confirmations: counts them and answers Yes. Exactly one
+// Watches overwrite confirmations: counts them and approves. Exactly one
 // confirmation per existing target is the contract of the original dialog.
+// The single overwrite control of the save flow is the localized own box of
+// stage 141a — Overwrite/Перезаписать in the AcceptRole, never a Yes label —
+// so the answer is by role, and any other overwrite box still counts and is
+// answered: a second question fails the exactly-one check loudly instead of
+// hanging the probe.
 struct OverwriteWatch : QObject
 {
 	int count = 0;
@@ -252,13 +257,18 @@ struct OverwriteWatch : QObject
 				if (!box || !box->isVisible() || answered.contains(box))
 					continue;
 				const auto text = box->text() + box->informativeText();
-				if (!text.contains(QStringLiteral("already exists")) && !text.contains(QStringLiteral("уже существует")))
+				if (box->objectName() != QStringLiteral("sessionOverwriteConfirm")
+					&& !text.contains(QStringLiteral("already exists")) && !text.contains(QStringLiteral("уже существует")))
 					continue;
 				answered.insert(box);
+				// The allocator reuses destroyed box addresses — a fresh box
+				// must never be skipped as already answered.
+				connect(box, &QObject::destroyed, this, [this, box] { answered.remove(box); });
 				++count;
 				std::printf("FACT overwrite-confirm #%d: '%s'\n", count, qPrintable(text.left(160)));
 				for (auto *button : box->findChildren<QPushButton *>())
-					if (button->isVisible() && (button->text().contains(QStringLiteral("Yes")) || button->text().contains(QStringLiteral("Да"))))
+					if (button->isVisible() && (box->buttonRole(button) == QMessageBox::AcceptRole
+						|| box->buttonRole(button) == QMessageBox::YesRole))
 					{
 						button->click();
 						break;

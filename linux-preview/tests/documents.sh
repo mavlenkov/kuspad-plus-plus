@@ -591,6 +591,28 @@ UDLPFX
             done
         fi
     done
+    # The widget dialog is the only form where the product owns the append
+    # checkbox — the empty-name half of the OnTypeChange contract (the box
+    # stays off when nothing was replaced) is observable only there. The
+    # native KDE box re-checks itself inside the pick cascade whatever the
+    # product does — proven by the evaluation-time trace.
+    genpickcfg="$case_dir/pickcfg-generic"
+    mkdir -p -m 700 "$genpickcfg/kuspad-plus-plus/userDefineLangs"
+    cp -- "$preview/work/stylers.xml" "$genpickcfg/kuspad-plus-plus/stylers.xml"
+    cat > "$genpickcfg/kuspad-plus-plus/userDefineLangs/pfx.xml" <<'UDLPFXG'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><UserLang name="Python file extra" ext="pfx" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">alpha</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /><WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" colorStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+UDLPFXG
+    genpickhome="$case_dir/home-pick-generic"
+    mkdir -p -m 700 "$genpickhome"
+    npp_isolate_end
+    npp_isolate_begin "$case_dir" "$isolation_mode" kwin
+    genpickdir="$case_dir/pickdir-generic"
+    mkdir -p "$genpickdir"
+    touch "$genpickdir/original.txt"
+    echo "pickudl generic starting"
+    (cd -- "$genpickdir" && timeout 150s env XDG_CURRENT_DESKTOP=generic HOME="$genpickhome" XDG_CONFIG_HOME="$genpickcfg" XDG_CACHE_HOME="$genpickhome/.cache" XDG_DATA_HOME="$genpickhome/.local/share" XDG_STATE_HOME="$genpickhome/.local/state"                     QT_QPA_PLATFORM="$mangling_qpa" QT_QPA_PLATFORMTHEME= "${probe_env[@]}" LC_ALL=en_US.UTF-8 LANGUAGE=en_US                     NPP_UI_LANGUAGE=english PREVIEW_PLATFORM_PICKUDL_GENERIC=1 "$preview/work/kuspad-plus-plus" -nosession original.txt)
+    echo "pickudl generic rc=$?"
     exit 0
 fi
 if [[ $probe == new-document ]]; then

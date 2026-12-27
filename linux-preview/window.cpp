@@ -9937,24 +9937,36 @@ static void wireNativeSaveTypes(QFileDialog &dialog, SaveTypeDialogState &state)
 						if (picked >= 1 && !state.model.isWildcard(picked))
 						{
 							const QString ext = state.model.firstExt(picked);
+							// replaceExt of the original succeeds exactly when both
+							// the name and the extension are non-empty — even when
+							// the text comes back identical — and only then does
+							// OnTypeChange re-check the append checkbox: the empty
+							// name leaves the box state untouched, and the recheck
+							// never fires for it.
+							bool replaced = false;
 							if (!ext.isEmpty())
 								if (auto *edit = nativeKdeLocationEditFocusHost(combo))
 								{
-									const QString replaced = NppSaveFilters::replaceExtension(edit->text(), ext);
-									if (!edit->text().isEmpty() && replaced != edit->text())
-										edit->setText(replaced);
+									if (!edit->text().isEmpty())
+									{
+										replaced = true;
+										const QString rewritten = NppSaveFilters::replaceExtension(edit->text(), ext);
+										if (rewritten != edit->text())
+											edit->setText(rewritten);
+									}
 								}
 							// The original re-checks the append checkbox on every
-							// concrete type change — the platform box alike. The
-							// programmatic write is shielded from the toggled
-							// feedback exactly like the initial application.
-							if (auto *box = nativeKdeAutoExtBoxIn(combo->window()))
-								if (!box->isChecked())
-								{
-									state.applyingInitial = true;
-									box->setChecked(true);
-									state.applyingInitial = false;
-								}
+							// concrete type change that replaced — the platform box
+							// alike. The programmatic write is shielded from the
+							// toggled feedback exactly like the initial application.
+							if (replaced)
+								if (auto *box = nativeKdeAutoExtBoxIn(combo->window()))
+									if (!box->isChecked())
+									{
+										state.applyingInitial = true;
+										box->setChecked(true);
+										state.applyingInitial = false;
+									}
 						}
 					});
 					break;
@@ -10123,14 +10135,19 @@ static void prepareSaveTypeDialog(QFileDialog &dialog, SaveTypeDialogState &stat
 				return;
 			state.lastConcreteIndex = index;
 			const QString ext = state.model.firstExt(index);
+			// The recheck follows the replaceExt success of the original exactly:
+			// name and extension both non-empty — the empty name re-checks nothing.
+			bool replaced = false;
 			if (!ext.isEmpty())
 				if (auto *edit = dialog.findChild<QLineEdit *>(QStringLiteral("fileNameEdit")))
-				{
-					const QString replaced = NppSaveFilters::replaceExtension(edit->text(), ext);
-					if (!edit->text().isEmpty() && replaced != edit->text())
-						edit->setText(replaced);
-				}
-			if (state.appendBox)
+					if (!edit->text().isEmpty())
+					{
+						replaced = true;
+						const QString rewritten = NppSaveFilters::replaceExtension(edit->text(), ext);
+						if (rewritten != edit->text())
+							edit->setText(rewritten);
+					}
+			if (replaced && state.appendBox)
 				state.appendBox->setChecked(true);
 		});
 
