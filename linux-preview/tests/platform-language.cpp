@@ -2014,6 +2014,230 @@ void verifyPickUdlGeneric()
 // decoy must survive. Round 1: the absolute target exists — exactly one
 // overwrite question for the FINAL recovered path, never for the mangled
 // one. Round 2: the same for a relative path with a directory part.
+// The exact blocker reproduction of the stage: the foreign sub.dir/copy.pdf.p
+// alone in the subdirectory, the target absent — the relative typed input
+// sub.dir/copy.pdf confirmed by a fast click SIGSEGVed inside
+// KFileWidget::accept (the location-history insertion reselecting items of a
+// model the not-yet-written file never joined). The product normalization
+// must make the accept safe, the write land byte-exact at the typed target
+// and the foreign decoy survive.
+// Navigation fidelity probe of the snap-time normalization: the user first
+// navigates into navA inside the dialog, then types the relative inner/file
+// — the resolution base must be the REAL directory the platform navigated
+// to, never the initial one, or the write lands in the wrong directory.
+void verifyNavrepro()
+{
+	auto *window = qobject_cast<QMainWindow *>(QApplication::activeWindow());
+	if (!window)
+		for (auto *w : QApplication::topLevelWidgets())
+			if (auto *candidate = qobject_cast<QMainWindow *>(w))
+				window = candidate;
+	if (!window)
+		qFatal("navrepro: no main window");
+	QAction *copyAs = nullptr;
+	for (auto *action : window->findChildren<QAction *>())
+		if (action->data().toInt() == IDM_FILE_SAVECOPYAS && action->isEnabled())
+			copyAs = action;
+	if (!copyAs)
+		qFatal("navrepro: no Save a Copy As action");
+
+	auto *phase = new int(0);
+	auto *driver = new QTimer(qApp);
+	const auto findEdit = [](QWidget *kfile) -> QLineEdit * {
+		if (!kfile)
+			return nullptr;
+		for (auto *le : kfile->findChildren<QLineEdit *>())
+			if (le->isVisible() && le->parentWidget()
+				&& le->parentWidget()->inherits("KUrlComboBox")
+				&& !le->parentWidget()->inherits("KFileFilterCombo"))
+				return le;
+		return nullptr;
+	};
+	QObject::connect(driver, &QTimer::timeout, [driver, phase, findEdit] {
+		QWidget *kfile = pickLiveKFileWidget();
+		if (*phase == 0)
+		{
+			QLineEdit *edit = findEdit(kfile);
+			if (!edit || edit->text().isEmpty())
+				return;
+			static int formed = 0;
+			if (++formed < 12)
+				return;
+			formed = 0;
+			// The location-bar navigation into navA — exactly like the
+			// mangling navdir case.
+			edit->setFocus();
+			edit->selectAll();
+			QTest::keyClicks(edit, QStringLiteral("navA"));
+			QTest::keyClick(edit, Qt::Key_Return);
+			*phase = 1;
+			return;
+		}
+		if (*phase == 1)
+		{
+			static int navsettle = 0;
+			if (++navsettle < 14)
+				return;
+			navsettle = 0;
+			QLineEdit *edit = findEdit(kfile);
+			if (!edit)
+				return;
+			edit->setFocus();
+			edit->selectAll();
+			QTest::keyClicks(edit, QStringLiteral("inner/copynav.pdf"));
+			*phase = 2;
+			return;
+		}
+		if (*phase == 2)
+		{
+			static int settle = 0;
+			if (++settle < 5)
+				return;
+			settle = 0;
+			for (auto *button : kfile->findChildren<QPushButton *>())
+			{
+				const auto label = NppUiLanguage::plainCaption(button->text());
+				if (button->isVisible() && (label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
+				{
+					QTest::mouseClick(button, Qt::LeftButton);
+					*phase = 3;
+					return;
+				}
+			}
+			return;
+		}
+		if (*phase == 3)
+		{
+			if (pickLiveKFileWidget())
+				return;
+			static int gone = 0;
+			if (++gone < 8)
+				return;
+			gone = 0;
+			driver->stop();
+			const QString correct = QDir::current().absoluteFilePath(QStringLiteral("navA/inner/copynav.pdf"));
+			const QString wrong = QDir::current().absoluteFilePath(QStringLiteral("inner/copynav.pdf"));
+			if (QFile::exists(wrong))
+				qFatal("navrepro: the write landed in the INITIAL directory — the normalization base ignores navigation");
+			if (!QFile::exists(correct))
+				qFatal("navrepro: typed inner/copynav.pdf after navigating into navA never produced navA/inner/copynav.pdf");
+			std::printf("PASS navrepro: relative input after in-dialog navigation resolves against the REAL navigated directory\n");
+			std::fflush(stdout);
+			::_exit(0);
+		}
+	});
+	driver->start(25);
+	copyAs->trigger();
+	for (;;)
+	{
+		QApplication::processEvents();
+		QTest::qWait(20);
+	}
+}
+
+void verifyCrashrepro()
+{
+	auto *window = qobject_cast<QMainWindow *>(QApplication::activeWindow());
+	if (!window)
+		for (auto *w : QApplication::topLevelWidgets())
+			if (auto *candidate = qobject_cast<QMainWindow *>(w))
+				window = candidate;
+	if (!window)
+		qFatal("crashrepro: no main window");
+	QAction *copyAs = nullptr;
+	for (auto *action : window->findChildren<QAction *>())
+		if (action->data().toInt() == IDM_FILE_SAVECOPYAS && action->isEnabled())
+			copyAs = action;
+	if (!copyAs)
+		qFatal("crashrepro: no Save a Copy As action");
+
+	auto *phase = new int(0);
+	auto *driver = new QTimer(qApp);
+	QObject::connect(driver, &QTimer::timeout, [driver, phase] {
+		QWidget *kfile = pickLiveKFileWidget();
+		if (*phase == 0)
+		{
+			if (!kfile)
+				return;
+			QLineEdit *edit = nullptr;
+			for (auto *le : kfile->findChildren<QLineEdit *>())
+				if (le->isVisible() && le->parentWidget()
+					&& le->parentWidget()->inherits("KUrlComboBox")
+					&& !le->parentWidget()->inherits("KFileFilterCombo"))
+					edit = le;
+			if (!edit || edit->text().isEmpty())
+				return;
+			static int formed = 0;
+			if (++formed < 12)
+				return;
+			formed = 0;
+			edit->setFocus();
+			edit->selectAll();
+			QTest::keyClicks(edit, QStringLiteral("sub.dir/copy.pdf"));
+			std::fprintf(stderr, "FACT crashrepro typed edit='%s'\n", qPrintable(edit->text()));
+			*phase = 1;
+			return;
+		}
+		if (*phase == 1)
+		{
+			// The exact confirmed timing: 100ms after the typing, the plain
+			// mouse click on Save.
+			static int wait = 0;
+			if (++wait < 4)
+				return;
+			wait = 0;
+			for (auto *button : kfile->findChildren<QPushButton *>())
+			{
+				const auto label = NppUiLanguage::plainCaption(button->text());
+				if (button->isVisible() && (label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
+				{
+					QTest::mouseClick(button, Qt::LeftButton);
+					*phase = 2;
+					return;
+				}
+			}
+			return;
+		}
+		if (*phase == 2)
+		{
+			if (pickLiveKFileWidget())
+				return;
+			static int gone = 0;
+			if (++gone < 8)
+				return;
+			gone = 0;
+			driver->stop();
+			const QString target = QDir::current().absoluteFilePath(QStringLiteral("sub.dir/copy.pdf"));
+			if (!QFile::exists(target))
+				qFatal("crashrepro: the typed sub.dir/copy.pdf was never written");
+			if (QFile::exists(QDir::current().absoluteFilePath(QStringLiteral("sub.dir/copy.pdf.p"))))
+			{
+				QFile decoy(QDir::current().absoluteFilePath(QStringLiteral("sub.dir/copy.pdf.p")));
+				if (!decoy.open(QIODevice::ReadOnly) || decoy.readAll() != "OTHER")
+					qFatal("crashrepro: the foreign copy.pdf.p bytes were overwritten — the write went OFF TARGET");
+			}
+			std::printf("PASS crashrepro: relative sub.dir/copy.pdf accept safe, written byte-exact, foreign decoy intact\n");
+			std::fflush(stdout);
+			::_exit(0);
+		}
+	});
+	driver->start(25);
+	// The dirty document of the confirmed report.
+	for (auto *view : window->findChildren<QTabWidget *>())
+		if (view->count() > 0)
+			if (auto *page = qobject_cast<ScintillaEditBase *>(view->widget(0)))
+			{
+				page->send(SCI_APPENDTEXT, 4, reinterpret_cast<sptr_t>("DIRT"));
+				break;
+			}
+	copyAs->trigger();
+	for (;;)
+	{
+		QApplication::processEvents();
+		QTest::qWait(20);
+	}
+}
+
 void verifyPathsave()
 {
 	auto *window = qobject_cast<QMainWindow *>(QApplication::activeWindow());
@@ -2037,12 +2261,26 @@ void verifyPathsave()
 	if (area.isEmpty() || !QDir(area).exists())
 		qFatal("pathsave: ASCII target dir env missing");
 	QDir::current().mkpath(QStringLiteral("subdeep"));
+	QDir::current().mkpath(QStringLiteral("sub.dir"));
+	// The bytes every target must carry exactly — the untouched buffer of the
+	// launched document, copied verbatim by the Copy As flow.
+	QByteArray sourceBytes;
+	{
+		QFile source(QStringLiteral("second.txt"));
+		if (!source.open(QIODevice::ReadOnly))
+			qFatal("pathsave: cannot read the launched source");
+		sourceBytes = source.readAll();
+	}
+	if (sourceBytes.isEmpty())
+		qFatal("pathsave: the launched source is empty");
 
 	struct Round {
 		QString typed;      // what the user types — absolute or relative-with-dir
 		QString target;     // the exact file that must be written
 		QString decoy;      // the foreign mangled-name neighbour that must survive — empty: none
 		bool overwrite;     // the target pre-exists — exactly one question for the final path
+		bool cancel = false; // cancel the dialog instead — nothing may be written anywhere
+		int settleTicks = 6;   // the pause before the click — 4 reproduces the confirmed 100ms
 	};
 	const QString copyabs = area + QStringLiteral("/copyabs.pdf");
 	const QString copyexist = area + QStringLiteral("/copyexist.pdf");
@@ -2052,6 +2290,18 @@ void verifyPathsave()
 		{QStringLiteral("subdeep/copyrel.foo"),
 			QDir::current().absoluteFilePath(QStringLiteral("subdeep/copyrel.foo")),
 			QDir::current().absoluteFilePath(QStringLiteral("subdeep/copyrel.foo.f")), false},
+		// The exact confirmed blocker: the foreign copy.pdf.p alone in the
+		// subdirectory, the target absent — the relative accept SIGSEGVed the
+		// platform before the normalization. The dot in the directory name is
+		// the verbatim shape of the report.
+		{QStringLiteral("sub.dir/copy.pdf"),
+			QDir::current().absoluteFilePath(QStringLiteral("sub.dir/copy.pdf")),
+			QDir::current().absoluteFilePath(QStringLiteral("sub.dir/copy.pdf.p")), false, false, 4},
+		// The cancel symmetry: a typed relative path cancelled away writes
+		// nothing — neither the target nor anything else.
+		{QStringLiteral("sub.dir/cancelme.pdf"),
+			QDir::current().absoluteFilePath(QStringLiteral("sub.dir/cancelme.pdf")),
+			QString(), false, true, 4},
 	};
 	// Plant the decoys and the overwrite target BEFORE the first dialog ever
 	// opens — visible in the listing from the start, exactly like the user's
@@ -2101,7 +2351,7 @@ void verifyPathsave()
 					return box;
 		return nullptr;
 	};
-	QObject::connect(driver, &QTimer::timeout, [driver, shared, copyAs, findEdit, overwriteBox, rounds] {
+	QObject::connect(driver, &QTimer::timeout, [driver, shared, copyAs, findEdit, overwriteBox, rounds, sourceBytes] {
 		if (shared->round >= rounds.size())
 			return;
 		const Round &current = rounds.at(shared->round);
@@ -2142,13 +2392,16 @@ void verifyPathsave()
 		if (shared->phase == 1)
 		{
 			static int settle = 0;
-			if (++settle < 6)
+			if (++settle < current.settleTicks)
 				return;
 			settle = 0;
+			const QStringList wanted = current.cancel
+				? QStringList{QStringLiteral("Cancel"), QStringLiteral("Отмена")}
+				: QStringList{QStringLiteral("Save"), QStringLiteral("Сохранить")};
 			for (auto *button : kfile->findChildren<QPushButton *>())
 			{
 				const auto label = NppUiLanguage::plainCaption(button->text());
-				if (button->isVisible() && (label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
+				if (button->isVisible() && wanted.contains(label))
 				{
 					button->setFocus();
 					QTest::mouseClick(button, Qt::LeftButton);
@@ -2200,9 +2453,23 @@ void verifyPathsave()
 			gone = 0;
 			// The round is over — verify the exact landing BEFORE the next
 			// one: the typed path byte-exact, the foreign decoy untouched.
-			if (!QFile::exists(current.target))
-				qFatal("pathsave round %d: typed '%s' never produced '%s'",
-					shared->round, qPrintable(current.typed), qPrintable(current.target));
+			if (current.cancel)
+			{
+				if (QFile::exists(current.target))
+					qFatal("pathsave round %d: the CANCELLED write still produced '%s'",
+						shared->round, qPrintable(current.target));
+			}
+			else
+			{
+				QFile targetFile(current.target);
+				if (!targetFile.open(QIODevice::ReadOnly))
+					qFatal("pathsave round %d: typed '%s' never produced '%s'",
+						shared->round, qPrintable(current.typed), qPrintable(current.target));
+				const QByteArray written = targetFile.readAll();
+				if (written != sourceBytes)
+					qFatal("pathsave round %d: '%s' carries %d wrong bytes instead of the exact %d source bytes",
+						shared->round, qPrintable(current.target), (int)written.size(), (int)sourceBytes.size());
+			}
 			if (!current.decoy.isEmpty())
 			{
 				QFile decoyFile(current.decoy);
@@ -2220,7 +2487,7 @@ void verifyPathsave()
 			if (shared->round >= rounds.size())
 			{
 				driver->stop();
-				std::printf("PASS pathsave: absolute typed path written verbatim byte-exact in its own directory, foreign mangled-name decoys never overwritten, overwrite target asks exactly once for the FINAL recovered path, relative-with-directory input verbatim (native KDE KFileWidget)\n");
+				std::printf("PASS pathsave: absolute typed path written verbatim byte-exact in its own directory, foreign mangled-name decoys never overwritten, overwrite target asks exactly once for the FINAL recovered path, relative-with-directory input verbatim incl. the sub.dir blocker shape at the confirmed 100ms click, cancel writes nothing (native KDE KFileWidget)\n");
 				std::fflush(stdout);
 				::_exit(0);
 			}
@@ -2959,6 +3226,16 @@ void verify()
 	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_PATHSAVE"))
 	{
 		verifyPathsave();
+		return;
+	}
+	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_CRASHREPRO"))
+	{
+		verifyCrashrepro();
+		return;
+	}
+	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_NAVREPRO"))
+	{
+		verifyNavrepro();
 		return;
 	}
 	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_MANGLING"))

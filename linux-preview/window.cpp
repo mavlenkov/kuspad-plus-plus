@@ -9432,7 +9432,7 @@ class SaveTypeNativeGuard : public QObject
 {
 public:
 	SaveTypeNativeGuard(QFileDialog &dialog, SaveTypeDialogState &state, QLineEdit *edit)
-		: QObject(&dialog), _state(state), _edit(edit), _host(edit->window())
+		: QObject(&dialog), _state(state), _dialog(&dialog), _edit(edit), _host(edit->window())
 	{
 		qApp->installEventFilter(this);
 	}
@@ -9627,6 +9627,44 @@ protected:
 private:
 	void snap()
 	{
+		// The platform SIGSEGV of the confirmed blocker: KDE accept of a
+		// RELATIVE path carrying a directory part crashes inside the
+		// location-history insertion of KFileWidget::accept when the listing
+		// never carried the target — the very same case with an absolute path
+		// is handled correctly by the same platform. The accept therefore only
+		// ever sees the absolute equivalent: normalized here — the last moment
+		// before the accept processing — against the real current directory of
+		// the platform widget, so the typed bytes stay exactly the user's
+		// input and nothing is processed twice. Bare names, absolute input,
+		// tilde forms and urls are already in the shape the platform handles.
+		const QString beforeSnap = _edit->text();
+		if (!beforeSnap.isEmpty() && !beforeSnap.startsWith(u'/') && !beforeSnap.startsWith(u'~')
+			&& beforeSnap.contains(u'/') && !beforeSnap.contains(QLatin1String("://")))
+		{
+			QString base;
+			if (_dialog)
+				base = _dialog->directory().absolutePath();
+			if (!base.isEmpty())
+			{
+				const QString absolute = QDir(base).absoluteFilePath(beforeSnap);
+				if (absolute != beforeSnap)
+				{
+					// The protection bracket of the programmatic rewrite —
+					// exactly like the formation commit — the armed manual
+					// protection must not restore the pre-normalization text
+					// over this one inside the very signal emission.
+					_state.restoringManual = true;
+					_edit->setText(absolute);
+					_state.restoringManual = false;
+					// The manual-input tracking follows the normalization: the
+					// absolute form IS the hand-typed input now — without this
+					// the frozen pair below loses the manual flag and the
+					// verified recovery degrades to the strict non-manual path.
+					if (_state.nativeManualText == beforeSnap)
+						_state.nativeManualText = absolute;
+				}
+			}
+		}
 		// The manual-input flag is frozen TOGETHER with the value: the KDE
 		// accept processing itself emits a fake textEdited with the mangled
 		// name without a single real keystroke, so the live comparison would
@@ -9641,6 +9679,7 @@ private:
 	}
 
 	SaveTypeDialogState &_state;
+	QPointer<QFileDialog> _dialog;
 	QPointer<QLineEdit> _edit;
 	QPointer<QWidget> _host;
 	QPointer<QComboBox> _combo;

@@ -630,11 +630,25 @@ UDLPFXG
         npp_isolate_begin "$case_dir" "$isolation_mode" kwin
         pathsavedir="$case_dir/pathsavedir-$language"
         mkdir -p "$pathsavedir"
-        touch "$pathsavedir/second.txt"
+        printf 'SOURCE-BYTES-LINE-one\nLINE-two\n' > "$pathsavedir/second.txt"
         echo "pathsave $language starting"
         (cd -- "$pathsavedir" && timeout 150s env XDG_CURRENT_DESKTOP=KDE HOME="$pathhome" XDG_CONFIG_HOME="$case_dir/home/.config" XDG_CACHE_HOME="$pathhome/.cache" XDG_DATA_HOME="$pathhome/.local/share" XDG_STATE_HOME="$pathhome/.local/state"             QT_QPA_PLATFORM="$mangling_qpa" QT_QPA_PLATFORMTHEME=kde "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop"             NPP_UI_LANGUAGE="$language" PREVIEW_PATHSAVE_ABSDIR="$pathsave_area" PREVIEW_PLATFORM_PATHSAVE=1 "$preview/work/kuspad-plus-plus" -nosession second.txt)
         echo "pathsave $language rc=$?"
     done
+    # The navigation fidelity of the snap-time normalization: after navigating
+    # inside the dialog the relative input must resolve against the REAL
+    # navigated directory — a wrong base would silently write into the initial
+    # one. No localization surface — the probe never meets a captioned question.
+    navhome="$case_dir/home-navrepro"
+    mkdir -p -m 700 "$navhome"
+    npp_isolate_end
+    npp_isolate_begin "$case_dir" "$isolation_mode" kwin
+    navdir="$case_dir/navdir"
+    mkdir -p "$navdir/navA/inner"
+    touch "$navdir/original.txt"
+    echo "navrepro english starting"
+    (cd -- "$navdir" && timeout 150s env XDG_CURRENT_DESKTOP=KDE HOME="$navhome" XDG_CACHE_HOME="$navhome/.cache" XDG_DATA_HOME="$navhome/.local/share" XDG_STATE_HOME="$navhome/.local/state"         QT_QPA_PLATFORM="$mangling_qpa" QT_QPA_PLATFORMTHEME=kde "${probe_env[@]}" LC_ALL=en_US.UTF-8 LANGUAGE=en_US         NPP_UI_LANGUAGE=english PREVIEW_PLATFORM_NAVREPRO=1 "$preview/work/kuspad-plus-plus" -nosession original.txt)
+    echo "navrepro english rc=$?"
     rm -rf -- "$pathsave_area"
     exit 0
 fi
