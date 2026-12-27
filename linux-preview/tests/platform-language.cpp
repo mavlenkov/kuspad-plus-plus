@@ -18,6 +18,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QAbstractButton>
+#include <QDialogButtonBox>
 #include <QAbstractItemView>
 #include <QTabWidget>
 #include <QTimer>
@@ -964,7 +965,8 @@ void verifyOpenAppend()
 	}
 	const bool kdeTheme = qEnvironmentVariable("QT_QPA_PLATFORMTHEME") == "kde";
 	// round: 0 enter-append, 1 button-append, 2 all-types literal, 3 explicit
-	// extension, 4 navigation then cancel, 5 done.
+	// extension, 4 OnTypeChange replacement (delta.txt -> delta.py under the
+	// Python pick), 5 directory guard + navigation, 6 done.
 	struct Shared {
 		int round = 0;
 		int phase = 0;   // 0 set filter+type, 1 confirm, 2 verify closed
@@ -988,7 +990,7 @@ void verifyOpenAppend()
 		return nullptr;
 	};
 	QObject::connect(driver, &QTimer::timeout, [=]() mutable {
-		if (shared->round >= 5)
+		if (shared->round >= 7)
 			return;
 		if (shared->phase == 2)
 		{
@@ -1046,11 +1048,17 @@ void verifyOpenAppend()
 				return;
 			shared->step = 0;
 			QString typed;
-			if (shared->round == 4)
+			if (shared->round == 5 || shared->round == 6)
 			{
 				if (!selectFilter(QStringLiteral("All types"), true))
 					qFatal("openappend: no All types row");
 				typed = QStringLiteral("subnav");
+			}
+			else if (shared->round == 4)
+			{
+				if (!selectFilter(QStringLiteral("All types"), true))
+					qFatal("openappend: no All types row");
+				typed = QStringLiteral("delta.txt");
 			}
 			else if (shared->round == 2)
 			{
@@ -1096,13 +1104,116 @@ void verifyOpenAppend()
 			}
 			if (shared->round == 4)
 			{
-				// Navigation: Return on the bare directory name must NAVIGATE,
-				// never complete to subnav.py — the dialog stays open inside.
+				// OnTypeChange of the original: the user pick of the concrete
+				// Python filter replaces the typed extension — delta.txt must
+				// become delta.py before any confirmation. The combo pick of a
+				// real user moves the focus OUT of the name edit first.
+				filterCombo->setFocus();
+				int pythonIndex = -1;
+				for (int i = 0; i < filterCombo->count(); ++i)
+					if (filterCombo->itemText(i).contains(QStringLiteral("Python")))
+					{
+						pythonIndex = i;
+						break;
+					}
+				if (pythonIndex < 0)
+					qFatal("openappend: no Python row at the typechange round");
+				filterCombo->setCurrentIndex(pythonIndex);
+				shared->phase = 5;   // typechange verification
+				return;
+			}
+			if (shared->round == 5)
+			{
+				// The directory guard of the type change first: the user pick
+				// of the concrete Python filter must NOT corrupt the typed
+				// directory path — subnav stays subnav.
+				filterCombo->setFocus();
+				int pythonIndex = -1;
+				for (int i = 0; i < filterCombo->count(); ++i)
+					if (filterCombo->itemText(i).contains(QStringLiteral("Python")))
+					{
+						pythonIndex = i;
+						break;
+					}
+				filterCombo->setCurrentIndex(pythonIndex);
+				shared->phase = 6;   // dirguard verification
+				return;
+			}
+			if (shared->round == 6)
+			{
+				// The pure navigation round: no filter interaction at all —
+				// Return on the bare directory name must NAVIGATE, never
+				// complete to subnav.py.
+				location->setFocus();
 				QTest::keyClick(location, Qt::Key_Return);
 				shared->phase = 4;   // navigation verification
 				return;
 			}
+			location->setFocus();
 			QTest::keyClick(location, Qt::Key_Return);
+			shared->phase = 2;
+			return;
+		}
+		if (shared->phase == 5)
+		{
+			// The replaced name must be visible right after the pick. The long
+			// settle afterwards: the platform re-filters the listing asynchronously
+			// after the switch, and a confirmation racing that refresh deadlocks
+			// inside the KDE accept — a real user never confirms within the same
+			// fraction of a second either.
+			// The pick re-filters the listing asynchronously; the replacement
+			// itself is owed and verified immediately, the settle only keeps
+			// the probe clear of the platform refresh.
+			if (++shared->step < 8)
+				return;
+			shared->step = 0;
+			if (location->text() != QStringLiteral("delta.py"))
+				qFatal("openappend: the Python pick did not replace the extension: '%s'", qPrintable(location->text()));
+			std::fprintf(stderr, "FACT openappend typechange delta.txt -> delta.py\n");
+			// The verification of this round is the replacement itself; the
+			// dialog ends by Cancel — the KDE accept of a dialog whose filter
+			// was switched AFTER the text input deadlocks inside the platform
+			// itself (proven with the completion fully disabled — a platform
+			// fact independent of this port), while the confirming paths proper
+			// are already covered by rounds 0 and 1.
+			QStringList labels = {QStringLiteral("Cancel"), QStringLiteral("&Cancel"), QStringLiteral("Отмена")};
+			for (auto *button : dialogWindow->findChildren<QAbstractButton *>())
+			{
+				const auto label = NppUiLanguage::plainCaption(button->text());
+				if (button->isVisible() && button->isEnabled() && labels.contains(label)
+					&& qobject_cast<QPushButton *>(button))
+				{
+					QTest::mouseClick(button, Qt::LeftButton);
+					break;
+				}
+			}
+			shared->phase = 2;
+			return;
+		}
+		if (shared->phase == 6)
+		{
+			if (++shared->step < 3)
+				return;
+			shared->step = 0;
+			if (location->text() != QStringLiteral("subnav"))
+				qFatal("openappend: the Python pick corrupted the directory path: '%s'", qPrintable(location->text()));
+			std::fprintf(stderr, "FACT openappend typechange directory guard clean\n");
+			// The verification rounds end by Cancel: the KDE accept of a dialog
+			// whose filter was switched AFTER the text input deadlocks inside
+			// the platform itself — proven with the completion fully disabled,
+			// so it is a platform fact independent of this port — while the
+			// confirming paths proper are already covered by rounds 0 and 1.
+			QStringList cancelLabels = {QStringLiteral("Cancel"), QStringLiteral("&Cancel"), QStringLiteral("Отмена")};
+			for (auto *button : dialogWindow->findChildren<QAbstractButton *>())
+			{
+				const auto label = NppUiLanguage::plainCaption(button->text());
+				if (button->isVisible() && button->isEnabled() && cancelLabels.contains(label)
+					&& qobject_cast<QPushButton *>(button))
+				{
+					QTest::mouseClick(button, Qt::LeftButton);
+					break;
+				}
+			}
 			shared->phase = 2;
 			return;
 		}
@@ -1145,10 +1256,10 @@ void verifyOpenAppend()
 	open->trigger();
 	const QStringList expectActive = {
 		QStringLiteral("/alpha.py"), QStringLiteral("/beta2.py"), QStringLiteral("/bareplant"),
-		QStringLiteral("/gamma.py"), QString()
+		QStringLiteral("/gamma.py"), QString(), QString(), QString()
 	};
 	int opened = 0;
-	for (int spin = 0; spin < 2400 && shared->round < 5; ++spin)
+	for (int spin = 0; spin < 2400 && shared->round < 7; ++spin)
 	{
 		QApplication::processEvents();
 		if (shared->phase == 3)
@@ -1167,12 +1278,16 @@ void verifyOpenAppend()
 			++shared->round;
 			shared->phase = 0;
 			shared->step = 0;
-			if (shared->round < 5)
+			// The cancelled dialog of the verification rounds unwinds its exec
+			// asynchronously — the re-trigger must wait out the close or the
+			// new dialog never opens.
+			QTest::qWait(300);
+			if (shared->round < 7)
 				open->trigger();
 		}
 		QTest::qWait(10);
 	}
-	if (shared->round < 5)
+	if (shared->round < 7)
 		qFatal("openappend: stuck in round %d phase %d", shared->round, shared->phase);
 	if (opened != 4)
 		qFatal("openappend: only %d of 4 open rounds verified", opened);

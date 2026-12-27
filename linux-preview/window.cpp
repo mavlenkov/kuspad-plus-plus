@@ -5113,15 +5113,33 @@ protected:
 	bool eventFilter(QObject *obj, QEvent *event) override
 	{
 		const auto type = event->type();
+		if (!_wiredCombo)
+			wireTypeChange();
 		if (type == QEvent::KeyPress || type == QEvent::KeyRelease)
 		{
 			auto *key = static_cast<QKeyEvent *>(event);
 			const bool isReturn = key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter;
+			if (isReturn && type == QEvent::KeyPress && key->modifiers() == Qt::NoModifier)
+			{
+				// The keyboard activation of the Open button — Space/Return on
+				// the focused accept button is the same confirming path of the
+				// original CallProcHook as the mouse click.
+				if (auto *button = qobject_cast<QAbstractButton *>(obj))
+					if (isAcceptButton(button))
+						complete();
+			}
+			if ((key->key() == Qt::Key_Space) && type == QEvent::KeyPress)
+				if (auto *button = qobject_cast<QAbstractButton *>(obj))
+					if (isAcceptButton(button))
+						complete();
 			if (qobject_cast<QWidget *>(obj) == findEdit())
 			{
-				if (type == QEvent::KeyPress && isReturn && key->modifiers() == Qt::NoModifier)
+				if (type == QEvent::KeyPress && isReturn)
 				{
-					// KbdProcHook of the original: the edit-focused Return only.
+					// KbdProcHook of the original: the edit-focused Return only,
+					// modifiers unexamined exactly like the wParam == VK_RETURN
+					// of the hook. The composition Enter of an IME never arrives
+					// here as a plain key press — the input method consumes it.
 					complete();
 				}
 				else if (!isReturn)
@@ -5150,56 +5168,178 @@ protected:
 		}
 		if (type == QEvent::MouseButtonPress)
 		{
-			// CallProcHook BN_CLICKED of the original, widened to every press
-			// inside the dialog window except the name edit itself: the exact
-			// accept button of the platform is not identifiable across the KDE
-			// and the generic shapes, and the completion is a strict no-op
-			// unless the edit holds one bare extension-less name — a press that
-			// selects in the list is overwritten by the selection right after,
-			// a press on Cancel never validates.
-			auto *widget = qobject_cast<QWidget *>(obj);
-			QLineEdit *edit = findEdit();
-			const bool hit = widget && edit && widget != edit && widget->window() == edit->window();
-			if (hit)
-				complete();
+			// CallProcHook BN_CLICKED of the original: the Open button press
+			// ONLY — never a click into the filter row, the list or the
+			// navigation, so the completion can no longer pin the name of one
+			// filter onto the accept of another.
+			if (auto *button = qobject_cast<QAbstractButton *>(obj))
+				if (isAcceptButton(button))
+					complete();
 		}
 		return false;
 	}
 
 private:
+	// The accept button of the dialog by SEMANTICS, never by the label: the
+	// Qt generic shell parents it into the QDialogButtonBox with the accept
+	// role; the KDE platform widget carries no button box at all (probed:
+	// Open/Cancel sit in a plain QWidget), where the Open button is the
+	// default push button and the toolbar, navigator and in-edit tool buttons
+	// are excluded by their ancestry. A misidentified Cancel press is
+	// harmless by construction — the completion never validates anything and
+	// the cancel discards the rewritten text with the dialog.
+	bool isAcceptButton(QAbstractButton *button) const
+	{
+		if (!button || !button->isVisible())
+			return false;
+		QLineEdit *edit = findEdit();
+		if (!edit || button->window() != edit->window())
+			return false;
+		for (auto *p = button->parentWidget(); p && p != button->window(); p = p->parentWidget())
+		{
+			if (auto *box = qobject_cast<QDialogButtonBox *>(p))
+				return box->buttonRole(button) == QDialogButtonBox::AcceptRole;
+			if (p->inherits("QToolBar") || p->inherits("KUrlNavigator") || p->inherits("KLineEdit"))
+				return false;
+		}
+		if (auto *push = qobject_cast<QPushButton *>(button))
+			return push->isDefault();
+		return false;
+	}
+
+	QLineEdit *editInHost(QWidget *top) const
+	{
+		if (!top || !top->isVisible())
+			return nullptr;
+		QLineEdit *generic = nullptr;
+		for (auto *edit : top->findChildren<QLineEdit *>())
+		{
+			if (!edit->isVisible())
+				continue;
+			bool filterRow = false;
+			for (auto *p = edit->parentWidget(); p; p = p->parentWidget())
+				if (p->inherits("KFileFilterCombo") || p->objectName() == QLatin1String("fileTypeCombo"))
+				{
+					filterRow = true;
+					break;
+				}
+			if (filterRow)
+				continue;
+			if (edit->parentWidget() && edit->parentWidget()->inherits("KUrlComboBox"))
+				return edit;
+			if (edit->objectName() == QLatin1String("fileNameEdit"))
+				generic = edit;
+		}
+		return generic;
+	}
+
 	QLineEdit *findEdit() const
 	{
 		// The KDE location bar is the editable line of the KUrlComboBox that is
 		// NOT the filter row; the Qt generic name edit carries fileNameEdit.
-		// Both are found inside the visible dialog window only — never in the
-		// editor window behind the modal dialog.
+		// The live dialog of THIS pick first: the active modal host, then the
+		// active window — KDE keeps visible zombies of the earlier picks, and
+		// a random first visible host is never the answer.
+		if (auto *modal = QApplication::activeModalWidget())
+			if (auto *edit = editInHost(modal))
+				return edit;
+		if (auto *active = QApplication::activeWindow())
+			if (auto *edit = editInHost(active))
+				return edit;
 		for (auto *top : QApplication::topLevelWidgets())
-		{
-			if (!top->isVisible())
-				continue;
-			QLineEdit *generic = nullptr;
-			for (auto *edit : top->findChildren<QLineEdit *>())
-			{
-				if (!edit->isVisible())
-					continue;
-				bool filterRow = false;
-				for (auto *p = edit->parentWidget(); p; p = p->parentWidget())
-					if (p->inherits("KFileFilterCombo") || p->objectName() == QLatin1String("fileTypeCombo"))
-					{
-						filterRow = true;
-						break;
-					}
-				if (filterRow)
-					continue;
-				if (edit->parentWidget() && edit->parentWidget()->inherits("KUrlComboBox"))
-					return edit;
-				if (edit->objectName() == QLatin1String("fileNameEdit"))
-					generic = edit;
-			}
-			if (generic)
-				return generic;
-		}
+			if (auto *edit = editInHost(top))
+				return edit;
 		return nullptr;
+	}
+
+	// OnTypeChange of the original CustomFileDialog.cpp:301-330: a user pick
+	// of a concrete filter replaces the extension of the typed name with the
+	// first extension of that filter — alpha.txt becomes alpha.py under the
+	// Python filter. The pick is wired once the filter combo of the live
+	// dialog exists.
+	void wireTypeChange()
+	{
+		QLineEdit *edit = findEdit();
+		if (!edit)
+			return;
+		QComboBox *combo = nullptr;
+		for (auto *candidate : edit->window()->findChildren<QComboBox *>())
+			if (candidate->inherits("KFileFilterCombo") || candidate->objectName() == QLatin1String("fileTypeCombo"))
+			{
+				combo = candidate;
+				break;
+			}
+		if (!combo)
+			return;
+		_wiredCombo = combo;
+		// The replacement is deferred out of the combo signal processing:
+		// rewriting the location edit reentrantly inside the platform's own
+		// index-change handling corrupts the KDE widget state — the later
+		// accept of the dialog never returns. The original applies the same
+		// replacement inside its event callback, but Windows does not reenter
+		// the control there; the next-turn application is the same user-visible
+		// behavior here.
+		QObject::connect(combo, &QComboBox::currentIndexChanged, this, [this] {
+			QTimer::singleShot(0, this, [this] { typeChanged(); });
+		});
+	}
+
+	void typeChanged()
+	{
+		QLineEdit *edit = findEdit();
+		if (!edit || !_wiredCombo)
+			return;
+		// The platform auto-switch of the filter is not a user pick: it fires
+		// inside the keystroke processing of the location edit — while that
+		// edit still has the focus — and must never rewrite the name being
+		// typed. Only genuine combo picks land past this guard.
+		if (edit->hasFocus())
+			return;
+		const QString typed = edit->text();
+		// Empty input and the quoted multi-file pick are never one name.
+		if (typed.isEmpty() || typed.contains(u'"'))
+			return;
+		// A typed directory path is navigation — stricter than the original,
+		// which has no directory guard here, because corrupting a navigation
+		// path with a file extension never serves the user of the open dialog.
+		QString absolute = typed;
+		if (QDir::isRelativePath(absolute))
+			absolute = _dialog->directory().absoluteFilePath(typed);
+		if (QFileInfo(absolute).isDir())
+			return;
+		QString ext;
+		const QString filterText = _wiredCombo->currentText();
+		int index = -1;
+		for (int i = 0; i < _model.entries.size(); ++i)
+			if (_model.entries.at(i).qtFilter == filterText)
+			{
+				index = i;
+				break;
+			}
+		if (index < 0)
+			for (int i = 1; i < _model.entries.size(); ++i)
+				if (filterText.startsWith(_model.entries.at(i).label))
+				{
+					index = i;
+					break;
+				}
+		if (index >= 0)
+			ext = _model.firstExt(index);
+		// The All types wildcard ends in ".*" — firstExt is empty there and the
+		// typed name keeps its extension, exactly like the original.
+		if (ext.isEmpty())
+			return;
+		// replaceExt of the original: erase the existing extension of the file
+		// name — never of a directory part — and append the new one. Through
+		// the combo of the location bar where it exists: rewriting the bare
+		// line edit inside the KDE KUrlComboBox desynchronizes the platform
+		// bookkeeping and the later accept of the dialog never returns.
+		const QString replaced = NppSaveFilters::replaceExtension(typed, ext);
+		auto *comboBox = edit ? qobject_cast<QComboBox *>(edit->parentWidget()) : nullptr;
+		if (comboBox)
+			comboBox->setCurrentText(replaced);
+		else if (edit)
+			edit->setText(replaced);
 	}
 
 	void complete()
@@ -5260,6 +5400,7 @@ private:
 
 	QFileDialog *_dialog;
 	const NppSaveFilters::Model &_model;
+	QPointer<QComboBox> _wiredCombo;
 };
 
 void PreviewWindow::openFiles()
