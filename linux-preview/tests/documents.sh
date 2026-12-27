@@ -560,6 +560,36 @@ UDLPYDUP
             (cd -- "$appenddir" && timeout 280s env XDG_CURRENT_DESKTOP="$appenddesktop" HOME="$appendhome" XDG_CONFIG_HOME="$appendcfg" XDG_CACHE_HOME="$appendhome/.cache" XDG_DATA_HOME="$appendhome/.local/share" XDG_STATE_HOME="$appendhome/.local/state"                 QT_QPA_PLATFORM="$appendqpa" QT_QPA_PLATFORMTHEME="$appendtheme" "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop"                 NPP_UI_LANGUAGE="$language" PREVIEW_PLATFORM_OPENAPPEND=1 "$preview/work/kuspad-plus-plus" -nosession second.txt)
             echo "openappend $shape $language rc=$?"
         done
+        # Stage 143d: the keyboard filter pick of the native KDE save dialog —
+        # the exact confirmed reproduction (combo focus, popup, End, Return on
+        # the single user defined language row): the pick must stick, the
+        # OnTypeChange of the original replaces the hand-typed extension, the
+        # wildcard leaves the name untouched, and the bare retyped name lands
+        # with the first extension of the PICKED filter. The bug was native
+        # KDE only — the generic shape passes inherently — so kde shape only.
+        if [[ $shape == kde ]]; then
+            for language in english russian; do
+                desktop=ru_RU
+                [[ $language == english ]] || desktop=en_US
+                pickcfg="$case_dir/pickcfg-$language"
+                mkdir -p -m 700 "$pickcfg/kuspad-plus-plus/userDefineLangs"
+                cp -- "$preview/work/stylers.xml" "$pickcfg/kuspad-plus-plus/stylers.xml"
+                cat > "$pickcfg/kuspad-plus-plus/userDefineLangs/pfx.xml" <<'UDLPFX'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><UserLang name="Python file extra" ext="pfx" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">alpha</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /><WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" colorStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+UDLPFX
+                pickhome="$case_dir/home-pick-$language"
+                mkdir -p -m 700 "$pickhome"
+                npp_isolate_end
+                npp_isolate_begin "$case_dir" "$isolation_mode" kwin
+                pickdir="$case_dir/pickdir-$language"
+                mkdir -p "$pickdir"
+                touch "$pickdir/original.txt"
+                echo "pickudl $language starting"
+                (cd -- "$pickdir" && timeout 150s env XDG_CURRENT_DESKTOP=KDE HOME="$pickhome" XDG_CONFIG_HOME="$pickcfg" XDG_CACHE_HOME="$pickhome/.cache" XDG_DATA_HOME="$pickhome/.local/share" XDG_STATE_HOME="$pickhome/.local/state"                     QT_QPA_PLATFORM="$mangling_qpa" QT_QPA_PLATFORMTHEME=kde "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop"                     NPP_UI_LANGUAGE="$language" PREVIEW_PLATFORM_PICKUDL=1 "$preview/work/kuspad-plus-plus" -nosession original.txt)
+                echo "pickudl $language rc=$?"
+            done
+        fi
     done
     exit 0
 fi

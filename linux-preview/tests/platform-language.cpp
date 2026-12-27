@@ -1587,6 +1587,212 @@ void verifyOpenFilters()
 	::_exit(0);
 }
 
+// Stage 143d regression of the user-reported save-side filter pick through
+// the REAL native KDE KFileWidget: a single user defined language
+// "Python file extra" (ext pfx) on the last row, original.txt Save a Copy
+// As — the exact confirmed steps of the keyboard pick (combo focus, popup,
+// End, Return). Before the fix the pick reverted instantly: the legitimate
+// extension rewrite of the filter switch was restored away by the seed
+// protection (the popup keys never disarmed it — the popup is a separate
+// top level) and the platform re-resolved the filter of the restored .txt
+// — the retyped bare name landed as copy.txt instead of copy.pfx.
+// round 0 — the exact reproduction: pick the UDL row, retype a bare name,
+//   the write lands with the FIRST EXTENSION OF THE PICKED FILTER (copy.pfx);
+// round 1 — OnTypeChange on the hand-typed name: manual.md typed first, the
+//   UDL pick replaces the extension in place (manual.pfx) exactly like the
+//   replaceExt of the original;
+// round 2 — the wildcard leaves the typed name untouched: keep.md typed,
+//   the All types pick rewrites nothing and the write stays verbatim.
+void verifyPickUdl()
+{
+	QMainWindow *window = nullptr;
+	for (auto *top : QApplication::topLevelWidgets())
+		if (auto *main = qobject_cast<QMainWindow *>(top))
+			window = main;
+	if (!window)
+		qFatal("pickudl: no main window");
+	QAction *copyAs = nullptr;
+	for (auto *action : window->findChildren<QAction *>())
+		if (action->data().toInt() == IDM_FILE_SAVECOPYAS && action->isEnabled())
+			copyAs = action;
+	if (!copyAs)
+		qFatal("pickudl: no Save a Copy As action");
+
+	struct Round {
+		QString pretype;     // typed BEFORE the pick — empty: type after the pick
+		QString typed;       // typed after the pick (or the confirm name)
+		bool pickLast;       // the UDL row — otherwise the All types wildcard
+		QString expectEdit;  // the edit content right before the confirm
+		QString written;     // the file that must exist afterwards
+	};
+	const QList<Round> rounds = {
+		{QString(), QStringLiteral("copy"), true, QStringLiteral("copy"), QStringLiteral("copy.pfx")},
+		{QStringLiteral("manual.md"), QString(), true, QStringLiteral("manual.pfx"), QStringLiteral("manual.pfx")},
+		{QStringLiteral("keep.md"), QString(), false, QStringLiteral("keep.md"), QStringLiteral("keep.md")},
+	};
+	struct Shared {
+		int round = 0;
+		int phase = 0;   // 0 formed+pretype+pick, 1 observe+type, 2 confirm, 3 closed
+		bool needTrigger = false;
+	};
+	auto *shared = new Shared();
+	auto *driver = new QTimer(qApp);
+	const auto findEdit = [](QWidget *kfile) -> QLineEdit * {
+		if (!kfile)
+			return nullptr;
+		for (auto *le : kfile->findChildren<QLineEdit *>())
+			if (le->isVisible() && le->parentWidget()
+				&& le->parentWidget()->inherits("KUrlComboBox")
+				&& !le->parentWidget()->inherits("KFileFilterCombo"))
+				return le;
+		return nullptr;
+	};
+	const auto findCombo = [](QWidget *kfile) -> QComboBox * {
+		if (!kfile)
+			return nullptr;
+		for (auto *combo : kfile->findChildren<QComboBox *>())
+			if (combo->inherits("KFileFilterCombo"))
+				return combo;
+		return nullptr;
+	};
+	QObject::connect(driver, &QTimer::timeout, [driver, shared, copyAs, findEdit, findCombo, rounds] {
+		if (shared->round >= rounds.size())
+			return;
+		const Round &current = rounds.at(shared->round);
+		QWidget *kfile = pickLiveKFileWidget();
+		if (shared->phase == 0)
+		{
+			if (!kfile)
+				return;
+			QLineEdit *edit = findEdit(kfile);
+			QComboBox *combo = findCombo(kfile);
+			if (!edit || !combo || edit->text().isEmpty())
+				return;
+			static int formed = 0;
+			if (++formed < 12)
+				return;
+			formed = 0;
+			if (!current.pretype.isEmpty())
+			{
+				edit->setFocus();
+				edit->selectAll();
+				QTest::keyClicks(edit, current.pretype);
+			}
+			// The exact confirmed keyboard pick: the combo takes the focus,
+			// the popup opens, End or Home move to the row, Return picks it.
+			combo->setFocus();
+			combo->showPopup();
+			QTest::keyClick(combo->view(), current.pickLast ? Qt::Key_End : Qt::Key_Home);
+			QTest::keyClick(combo->view(), Qt::Key_Return);
+			if (current.pretype.isEmpty())
+				shared->phase = 1;
+			else
+			{
+				// The replacement of the hand-typed extension lands inside
+				// the pick cascade — the next tick verifies it in place.
+				shared->phase = 1;
+			}
+			return;
+		}
+		if (shared->phase == 1)
+		{
+			// The 600ms observation window of the confirmed steps: the picked
+			// filter must STICK — the reverted row was the bug.
+			static int observed = 0;
+			if (++observed < 24)
+				return;
+			observed = 0;
+			QLineEdit *edit = findEdit(kfile);
+			QComboBox *combo = findCombo(kfile);
+			if (!edit || !combo)
+				return;
+			if (!current.pretype.isEmpty() && edit->text() != current.expectEdit)
+				qFatal("pickudl round %d: the pick did not replace the hand-typed extension — edit '%s', expected '%s'",
+					shared->round, qPrintable(edit->text()), qPrintable(current.expectEdit));
+			if (current.pickLast && combo->currentIndex() != combo->count() - 1)
+				qFatal("pickudl round %d: the picked UDL row reverted to index %d — the confirmed bug",
+					shared->round, combo->currentIndex());
+			if (!current.pickLast && combo->currentIndex() != 0)
+				qFatal("pickudl round %d: the All types pick did not land on row 0 (index %d)",
+					shared->round, combo->currentIndex());
+			if (!current.typed.isEmpty())
+			{
+				edit->setFocus();
+				edit->selectAll();
+				QTest::keyClicks(edit, current.typed);
+			}
+			shared->phase = 2;
+			return;
+		}
+		if (shared->phase == 2)
+		{
+			static int settle = 0;
+			if (++settle < 6)
+				return;
+			settle = 0;
+			QLineEdit *edit = findEdit(kfile);
+			if (!edit)
+				return;
+			if (edit->text() != current.expectEdit)
+				qFatal("pickudl round %d: pre-accept edit '%s', expected '%s'",
+					shared->round, qPrintable(edit->text()), qPrintable(current.expectEdit));
+			for (auto *button : kfile->findChildren<QPushButton *>())
+			{
+				const auto label = NppUiLanguage::plainCaption(button->text());
+				if (button->isVisible() && (label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
+				{
+					QTest::mouseClick(button, Qt::LeftButton);
+					shared->phase = 3;
+					return;
+				}
+			}
+			return;
+		}
+		if (shared->phase == 3)
+		{
+			if (pickLiveKFileWidget())
+				return;
+			static int gone = 0;
+			if (++gone < 8)
+				return;
+			gone = 0;
+			if (!QFile::exists(current.written))
+				qFatal("pickudl round %d: '%s' was not written", shared->round, qPrintable(current.written));
+			std::fprintf(stderr, "FACT pickudl round %d clean (%s)\n", shared->round, qPrintable(current.written));
+			++shared->round;
+			shared->phase = 0;
+			if (shared->round >= rounds.size())
+			{
+				driver->stop();
+				std::printf("PASS pickudl: keyboard filter pick sticks, OnTypeChange replaces the hand-typed extension, All types verbatim, bare retype written with the picked first extension (native KDE KFileWidget)\n");
+				std::fflush(stdout);
+				::_exit(0);
+			}
+			// The re-open of the next round belongs to the probe mainline:
+			// trigger() parks inside the modal exec of the fresh dialog and
+			// a trigger issued from within the timer slot itself starves the
+			// very timer that drives the rounds.
+			shared->needTrigger = true;
+			return;
+		}
+	});
+	driver->start(25);
+	// The confirming pattern of the working native probes: the action is
+	// triggered from the probe mainline — the modal exec of the dialog parks
+	// it — and the timer drives every step from inside that nested loop.
+	copyAs->trigger();
+	for (;;)
+	{
+		QApplication::processEvents();
+		QTest::qWait(20);
+		if (shared->needTrigger)
+		{
+			shared->needTrigger = false;
+			copyAs->trigger();
+		}
+	}
+}
+
 void verifyMangling()
 {
 	auto *window = qobject_cast<QMainWindow *>(QApplication::activeWindow());
@@ -2289,6 +2495,11 @@ void verify()
 	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_OPENAPPEND"))
 	{
 		verifyOpenAppend();
+		return;
+	}
+	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_PICKUDL"))
+	{
+		verifyPickUdl();
 		return;
 	}
 	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_MANGLING"))

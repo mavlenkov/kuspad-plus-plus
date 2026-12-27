@@ -9487,8 +9487,62 @@ protected:
 			&& type != QEvent::InputMethod)
 			return false;
 		auto *w = qobject_cast<QWidget *>(obj);
-		if (!w || w->window() != _host)
+		if (!w)
 			return false;
+		// The filter combo popup is a SEPARATE top level — its keys and clicks
+		// never carry the host window, so they used to pass unnoticed and the
+		// seed/manual protection stayed armed into the pick cascade: the
+		// legitimate extension rewrite of the filter switch was then restored
+		// away as a false "mangling" and the platform re-resolved the filter
+		// of the restored extension — the confirmed reverted pick. Input in
+		// the combo or anywhere inside its popup is dialog input outside the
+		// edit: it disarms the protections exactly like the list navigation,
+		// because a genuine filter pick redefines the correct edit content by
+		// the OnTypeChange of the original itself.
+		bool comboInput = false;
+		if (w->window() != _host)
+		{
+			if (!_combo)
+				for (auto *candidate : _host->findChildren<QComboBox *>())
+					if (candidate->inherits("KFileFilterCombo"))
+					{
+						_combo = candidate;
+						break;
+					}
+			if (_combo)
+			{
+				if (w == _combo || _combo->isAncestorOf(w))
+					comboInput = true;
+				else if (auto *view = _combo->view())
+				{
+					QWidget *popup = view->window();
+					if (popup && popup != _host
+						&& (w == view || view->isAncestorOf(w) || w->window() == popup))
+						comboInput = true;
+				}
+			}
+			if (!comboInput)
+				return false;
+			// The combo interaction is never a confirming input — the pick
+			// activation does not accept the dialog — so it must not take the
+			// pre-accept snapshot of the confirming paths; it only disarms the
+			// protections (the pick redefines the correct edit content) and
+			// drops the stale snapshot exactly like the list navigation.
+			_state.manualProtect = false;
+			_state.seedProtect = false;
+			bool snapshotDrop = type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick;
+			if (type == QEvent::KeyPress)
+			{
+				const int k = static_cast<QKeyEvent *>(event)->key();
+				snapshotDrop = k != Qt::Key_Shift && k != Qt::Key_Control && k != Qt::Key_Alt && k != Qt::Key_Meta;
+			}
+			if (snapshotDrop)
+			{
+				_state.nativeConfirmed.clear();
+				_state.nativeConfirmedManual = false;
+			}
+			return false;
+		}
 		// Input directed at the location edit itself — typing, cursor keys,
 		// pastes, clicks placing the caret — never disarms the protection of
 		// the hand-typed text; input anywhere else can re-sync the edit from
@@ -9589,6 +9643,7 @@ private:
 	SaveTypeDialogState &_state;
 	QPointer<QLineEdit> _edit;
 	QPointer<QWidget> _host;
+	QPointer<QComboBox> _combo;
 };
 
 // The sibling location edit inside the same native host as the given combo —
@@ -9869,6 +9924,38 @@ static void wireNativeSaveTypes(QFileDialog &dialog, SaveTypeDialogState &state)
 							picked = filterIndexExact(state.model, combo->currentText());
 						if (picked >= 1)
 							state.lastConcreteIndex = picked;
+						// OnTypeChange of the original CustomFileDialog.cpp:301-321
+						// for the REAL native pick: a concrete filter replaces the
+						// extension of the current name with its own first one —
+						// even an explicitly typed one — while the wildcard leaves
+						// the name untouched. The platform may rewrite the edit on
+						// its own inside this very cascade; the replacement is
+						// idempotent against it, and it must land BEFORE the
+						// extension-based filter re-resolution of the platform so
+						// that the re-resolution keeps the just-picked row instead
+						// of reverting to the filter of the old extension.
+						if (picked >= 1 && !state.model.isWildcard(picked))
+						{
+							const QString ext = state.model.firstExt(picked);
+							if (!ext.isEmpty())
+								if (auto *edit = nativeKdeLocationEditFocusHost(combo))
+								{
+									const QString replaced = NppSaveFilters::replaceExtension(edit->text(), ext);
+									if (!edit->text().isEmpty() && replaced != edit->text())
+										edit->setText(replaced);
+								}
+							// The original re-checks the append checkbox on every
+							// concrete type change — the platform box alike. The
+							// programmatic write is shielded from the toggled
+							// feedback exactly like the initial application.
+							if (auto *box = nativeKdeAutoExtBoxIn(combo->window()))
+								if (!box->isChecked())
+								{
+									state.applyingInitial = true;
+									box->setChecked(true);
+									state.applyingInitial = false;
+								}
+						}
 					});
 					break;
 				}
