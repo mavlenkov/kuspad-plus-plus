@@ -691,7 +691,24 @@ static void runFasttypeRounds(QAction *copyAs, int onlyRound)
 			};
 			// The buttons of the platform dialog live on the WINDOW, not
 			// necessarily inside the KFileWidget — Cancel among them.
-			const auto clickButton = [kfile](const QStringList &labels) -> bool {
+			// A click is owed only into the REALLY presented window: every
+			// proven silent-loss failure landed while the window handle was
+			// not exposed yet and no active modal widget existed at all, the
+			// success state is an exposed window that is the active modal
+			// widget — the active-window flag itself is irrelevant.
+			const auto windowReady = [](QWidget *w) -> bool {
+				if (!w)
+					return false;
+				if (qApp->platformName() == QStringLiteral("offscreen"))
+					return true;
+				auto *handle = w->windowHandle();
+				if (!handle || !handle->isExposed())
+					return false;
+				return QApplication::activeModalWidget() == w;
+			};
+			const auto clickButton = [kfile, windowReady](const QStringList &labels) -> bool {
+				if (!windowReady(kfile->window()))
+					return false;
 				for (auto *button : kfile->window()->findChildren<QAbstractButton *>())
 				{
 					const auto label = NppUiLanguage::plainCaption(button->text());
@@ -713,10 +730,8 @@ static void runFasttypeRounds(QAction *copyAs, int onlyRound)
 			{
 				if (auto *edit = findEdit())
 				{
-					static int fformed = 0;
-					if (++fformed < 3)
+					if (!windowReady(edit->window()))
 						return;
-					fformed = 0;
 					if (edit->text().isEmpty())
 						return;
 					edit->setFocus();
@@ -728,10 +743,6 @@ static void runFasttypeRounds(QAction *copyAs, int onlyRound)
 			}
 			if (*fphase == 1)
 			{
-				static int fsettle = 0;
-				if (++fsettle < 2)
-					return;
-				fsettle = 0;
 				if (clickSave())
 					*fphase = 2;
 				return;
@@ -762,18 +773,16 @@ static void runFasttypeRounds(QAction *copyAs, int onlyRound)
 				{
 										if (round == 3)
 					{
-						// The immediate Cancel of the report — the first tick only
-						// notices the freshly revealed field, the click follows on
-						// the next one: the visibility switch of the concealment
-						// lands inside the platform's own event burst, and a click
-						// in that very same pass can precede the end of the
-						// platform initialization it unblocked.
-						*fphase = 7;
+						// The immediate Cancel of the report.
+						if (clickCancel())
+							*fphase = 8;
 						return;
 					}
 					if (round == 2)
 					{
-						*fphase = 5;
+						// The immediate Save without retyping of the report.
+						if (clickSave())
+							*fphase = 6;
 						return;
 					}
 					if (!*landed)
@@ -800,21 +809,6 @@ static void runFasttypeRounds(QAction *copyAs, int onlyRound)
 					if (clickSave())
 						*fphase = 4;
 				}
-				return;
-			}
-			if (*fphase == 5)
-			{
-				// Round 2: the immediate Save without retyping of the report —
-				// one tick after the first visibility of the fresh field.
-				if (clickSave())
-					*fphase = 6;
-				return;
-			}
-			if (*fphase == 7)
-			{
-				// Round 3: the immediate Cancel, one tick after first visibility.
-				if (clickCancel())
-					*fphase = 8;
 				return;
 			}
 			if (*fphase == 6)
@@ -1313,7 +1307,7 @@ void verifyMangling()
 				for (auto *part : top->findChildren<QWidget *>())
 					if (part->inherits("KFileWidget") && part->isVisible())
 					{
-						
+
 						kfile = part;
 						if (top->isActiveWindow())
 							kfileActive = part;

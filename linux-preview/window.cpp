@@ -8972,18 +8972,6 @@ struct SaveTypeDialogState
 	// first real editing in the edit replaces it with the manual one.
 	QString seedName;
 	bool seedProtect = true;
-	// The hidden-until-ready presentation of the asynchronous platform: the
-	// location combo is concealed at formation, so neither the user nor a
-	// probe can input into a half-initialized dialog — the very first visible
-	// field IS the operational one. The platform state itself reports the
-	// readiness: its initialization is the only writer of the concealed edit,
-	// so the writes going quiet means it is done. No input can ever be
-	// swallowed or replaced — none exists before the reveal; Cancel/Escape of
-	// the dialog stay live the whole time.
-	qint64 locationHiddenAt = 0;
-	qint64 locationWriteAt = 0;
-	bool locationRevealed = false;
-
 	bool appendActive() const
 	{
 		return appendBox ? appendBox->isChecked() : appendOn;
@@ -9276,35 +9264,6 @@ static QCheckBox *nativeKdeAutoExtBoxIn(QWidget *host)
 // retry runs only across the brief presentation window (well under a
 // second) and stops the moment the window is active, so it can never fight
 // the user for the focus afterwards.
-static void retrySaveDialogActivation(QWidget *part)
-{
-	if (!part)
-		return;
-	part->raise();
-	part->activateWindow();
-	auto *retry = new QTimer(part);
-	retry->setInterval(30);
-	auto *elapsed = new QElapsedTimer();
-	elapsed->start();
-	QObject::connect(retry, &QTimer::timeout, part, [part, retry, elapsed] {
-		if (!part->isVisible() || elapsed->elapsed() > 900)
-		{
-			retry->stop();
-			delete elapsed;
-			return;
-		}
-		if (part->isActiveWindow())
-		{
-			retry->stop();
-			delete elapsed;
-			return;
-		}
-		part->raise();
-		part->activateWindow();
-	});
-	retry->start();
-}
-
 class SaveTypeFormationWatcher : public QObject
 {
 public:
@@ -9339,34 +9298,11 @@ protected:
 		if (!host)
 			return false;
 		if (_formed.contains(host))
-		{
-			// The re-show of the same dialog after a declined overwrite: the
-			// confirmation box held the activation — without taking it back a
-			// click into the re-presented window never reaches the platform.
-			if (event->type() == QEvent::Show && part->isWindow())
-				retrySaveDialogActivation(part);
 			return false;
-		}
 		QLineEdit *edit = nativeKdeLocationEditIn(host);
 		if (!edit)
 			return false;   // the parts are not constructed yet — a later event retries
 		_formed.insert(host);
-		// The concealment precedes everything: from this moment to the proven
-		// readiness the field is not presentable at all — hiding the combo of
-		// the edit removes it from the layout order only transiently, the very
-		// same widget returns to its exact row at the reveal.
-		if (edit->parentWidget() && !_state.locationRevealed && !_state.locationHiddenAt)
-		{
-			_state.locationHiddenAt = QDateTime::currentMSecsSinceEpoch();
-			_state.locationWriteAt = _state.locationHiddenAt;
-			edit->parentWidget()->hide();
-		}
-		// The fresh window takes the activation promptly — without a window
-		// manager the re-created dialog of a repick otherwise stays inactive
-		// for hundreds of milliseconds, and a click into an inactive window
-		// never reaches the platform buttons.
-		if (part->isWindow())
-			retrySaveDialogActivation(part);
 		if (_state.initialIndex >= _state.model.entries.size())
 		{
 			_state.formed = true;
@@ -9407,10 +9343,11 @@ protected:
 		// editing chain (textChanged of the combo reaching the location slot
 		// and committing the current items) makes the platform accept the
 		// seeded content. The commit is reproduced programmatically here —
-		// insert and erase of a single space inside the edit — while the
-		// field is still concealed, so no user ever sees or loses anything:
-		// the text before and after is exactly the seed, and the protection
-		// brackets the manipulation against itself.
+		// insert and erase of a single space inside the edit — synchronously
+		// inside the formation at the Show event, long before the window is
+		// presented, so no user ever sees or loses anything: the text before
+		// and after is exactly the seed, and the protection brackets the
+		// manipulation against itself.
 		if (!edit->text().isEmpty())
 		{
 			_state.restoringManual = true;
@@ -9484,8 +9421,6 @@ static void wireNativeSaveTypes(QFileDialog &dialog, SaveTypeDialogState &state)
 					if (mangledSeed && text != state.seedName)
 						wantedText = state.seedName;
 				}
-				if (!state.restoringManual && !state.locationRevealed)
-					state.locationWriteAt = QDateTime::currentMSecsSinceEpoch();
 				if (state.restoringManual || wantedText.isEmpty() || text == wantedText)
 					return;
 				state.restoringManual = true;
@@ -9516,79 +9451,6 @@ static void wireNativeSaveTypes(QFileDialog &dialog, SaveTypeDialogState &state)
 			// The exact pre-accept name is captured by the confirming-input
 			// sniffer — see the class comment.
 			new SaveTypeNativeGuard(dialog, state, edit);
-			// The readiness poll of the concealed field: the platform writes
-			// of the initialization going quiet is the state signal of its
-			// completion — a minimum covers the directory-listing round, a
-			// hard cap bounds the concealment whatever the platform does. The
-			// timer only ever REVEALS — it never touches the content, so no
-			// input can be replaced by construction: none exists hidden, and
-			// the protection above covers the revealed one.
-			if (state.locationHiddenAt && !state.locationRevealed && edit->parentWidget())
-			{
-				auto *reveal = new QTimer(&dialog);
-				reveal->setInterval(40);
-				QObject::connect(reveal, &QTimer::timeout, &dialog, [&state, edit, reveal] {
-					if (state.locationRevealed || !edit->parentWidget())
-					{
-						reveal->stop();
-						return;
-					}
-					const qint64 now = QDateTime::currentMSecsSinceEpoch();
-					const bool quiet = now - state.locationWriteAt >= 120;
-					const bool minimum = now - state.locationHiddenAt >= 250;
-					const bool cap = now - state.locationHiddenAt >= 2500;
-					// The activation of the dialog window is part of the
-					// readiness — a click into a not yet active window never
-					// reaches the platform buttons, the proven report state —
-					// so the concealment holds while the window is inactive and
-					// the activation is re-requested on every poll: without a
-					// window manager the first request at the Show event lands
-					// before the window is viewable and is dropped.
-					if (edit->window() && !edit->window()->isActiveWindow() && !cap)
-					{
-						edit->window()->raise();
-						edit->window()->activateWindow();
-					}
-					// The activation of the dialog window is part of the
-					// readiness: a click into a not yet active window never
-					// reaches the platform buttons — the proven report state.
-					const bool active = edit->window() && edit->window()->isActiveWindow();
-					// The platform state of the completed initialization: the
-					// directory listing of the KDirOperator is populated. The
-					// text writes of the location edit go quiet long before
-					// the listing finishes in a directory of many entries,
-					// and a confirming click into a not yet listed platform
-					// silently returns from its accept — the proven stall of
-					// the immediate Save. An empty directory legitimately
-					// stays at zero rows, so the rows only ever EXTEND the
-					// concealment while the listing is visibly in progress:
-					// the view exists but has no model yet.
-					bool listingReady = true;
-					for (auto *view : edit->window()->findChildren<QAbstractItemView *>())
-						if (view->inherits("KDirOperatorDetailView") || view->inherits("KDirOperatorIconView"))
-						{
-							listingReady = view->model() && view->model()->rowCount() > 0;
-							break;
-						}
-					if ((quiet && minimum && active && listingReady) || cap)
-					{
-						state.locationRevealed = true;
-						// The concealment covered the whole asynchronous
-						// initialization — no rewrite of it can arrive after
-						// the quiet window that gated this reveal. Disarming
-						// both protections here is what makes the accept-time
-						// rewrite of the platform safe: the platform legitimately
-						// rewrites the edit INSIDE its own accept handling, and
-						// a restore firing in the middle of that state machine
-						// corrupts the accept — the proven stall of the report.
-						state.seedProtect = false;
-						state.manualProtect = false;
-						edit->parentWidget()->show();
-						reveal->stop();
-					}
-				});
-				reveal->start();
-			}
 		}
 	if (!state.nativeBoxWired)
 		if (auto *box = nativeKdeAutoExtBox(dialog))
@@ -9881,9 +9743,6 @@ static void saveTypeCarryState(SaveTypeDialogState &state, QFileDialog &dialog, 
 	state.editInputLive = false;
 	state.seedName = QFileInfo(confirmedPath).fileName();
 	state.seedProtect = true;
-	state.locationHiddenAt = 0;
-	state.locationWriteAt = 0;
-	state.locationRevealed = false;
 	state.appendBox = nullptr;
 }
 
