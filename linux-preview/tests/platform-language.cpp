@@ -937,6 +937,12 @@ static void runFasttypeRounds(QAction *copyAs, int onlyRound)
 // types keeps the literal name, an explicit extension and directory
 // navigation stay verbatim. Behavioral, through the real dialog of both
 // shapes — never a reimplementation check.
+// Stage 143c: the filter rows are resolved POSITIONALLY — a user defined
+// language whose name starts with the whole label of a builtin language
+// ("Python file extra") or duplicates it exactly ("Python file") completes
+// with its OWN first extension, the typechange confirmation really opens the
+// replaced file once the listing refresh of the filter switch is visible,
+// and a file opened after navigating directories lands in that directory.
 void verifyOpenAppend()
 {
 	QMainWindow *window = nullptr;
@@ -956,7 +962,8 @@ void verifyOpenAppend()
 		qFatal("openappend: File > Open unavailable");
 	QDir::current().mkpath(QStringLiteral("subnav"));
 	for (const auto &name : {QStringLiteral("alpha.py"), QStringLiteral("beta2.py"), QStringLiteral("gamma.py"), QStringLiteral("bareplant"),
-			QStringLiteral("subnav/inner.txt")})
+			QStringLiteral("delta.py"), QStringLiteral("epsilon.pyu"), QStringLiteral("zeta.pdup"),
+			QStringLiteral("subnav/inner.txt"), QStringLiteral("subnav/local.py")})
 	{
 		QFile fixture(name);
 		if (!fixture.open(QIODevice::WriteOnly) || fixture.write("fixture\n") == 0)
@@ -965,12 +972,14 @@ void verifyOpenAppend()
 	}
 	const bool kdeTheme = qEnvironmentVariable("QT_QPA_PLATFORMTHEME") == "kde";
 	// round: 0 enter-append, 1 button-append, 2 all-types literal, 3 explicit
-	// extension, 4 OnTypeChange replacement (delta.txt -> delta.py under the
-	// Python pick), 5 directory guard + navigation, 6 done.
+	// extension, 4 OnTypeChange replacement + REAL open of the replaced name,
+	// 5 directory guard, 6 prefix-sharing user defined language, 7 exact
+	// duplicate user defined language, 8 navigation + correct-directory open.
 	struct Shared {
 		int round = 0;
-		int phase = 0;   // 0 set filter+type, 1 confirm, 2 verify closed
+		int phase = 0;   // 0 set filter+type, 1 confirm, 2 verify closed, 3 idle
 		int step = 0;
+		int settle = 0;
 		int tabsBefore = 0;
 	};
 	auto *shared = new Shared();
@@ -990,7 +999,7 @@ void verifyOpenAppend()
 		return nullptr;
 	};
 	QObject::connect(driver, &QTimer::timeout, [=]() mutable {
-		if (shared->round >= 7)
+		if (shared->round >= 9)
 			return;
 		if (shared->phase == 2)
 		{
@@ -1029,18 +1038,93 @@ void verifyOpenAppend()
 		}
 		if (!filterCombo || !location)
 			return;
-		const auto selectFilter = [filterCombo](const QString &needle, bool starts) -> bool {
+		const auto listingNames = [dialogWindow]() -> QStringList {
+			QStringList listed;
+			for (auto *view : dialogWindow->findChildren<QAbstractItemView *>())
+				if (view->isVisible() && view->model())
+				{
+					// The generic dialog file view is a TREE model — the files
+					// of the current directory sit under the root index of the
+					// view, never at the invalid parent.
+					const auto root = view->rootIndex();
+					for (int r = 0; r < view->model()->rowCount(root); ++r)
+					{
+						const auto name = view->model()->data(view->model()->index(r, 0, root)).toString();
+						if (!name.isEmpty() && !listed.contains(name))
+							listed.append(name);
+					}
+				}
+			return listed;
+		};
+		// The first row whose displayed text starts with the needle — the
+		// builtin rows precede the user defined rows in the model order, so
+		// "Python file" lands on the builtin even with the duplicates around.
+		const auto selectRowStarts = [filterCombo](const QString &needle) -> bool {
 			for (int i = 0; i < filterCombo->count(); ++i)
-			{
-				const auto text = filterCombo->itemText(i);
-				if ((starts && text.startsWith(needle)) || (!starts && text.contains(needle)))
+				if (filterCombo->itemText(i).startsWith(needle))
 				{
 					if (filterCombo->currentIndex() != i)
 						filterCombo->setCurrentIndex(i);
 					return true;
 				}
+			return false;
+		};
+		// The LAST row of the exact duplicate label — the user defined
+		// "Python file" sits behind the builtin one. The KDE rows show the
+		// parenthesised duplicate form, the generic rows expose the pdup
+		// pattern inside the full filter text.
+		const auto selectLastDuplicate = [filterCombo, kdeTheme]() -> bool {
+			int found = -1;
+			for (int i = 0; i < filterCombo->count(); ++i)
+			{
+				const auto text = filterCombo->itemText(i);
+				const bool match = kdeTheme
+					? (text == QStringLiteral("Python file") || text == QStringLiteral("Python file ()"))
+					: text.contains(QStringLiteral("*.pdup"));
+				if (match)
+					found = i;
+			}
+			if (found < 0)
+				return false;
+			if (filterCombo->currentIndex() != found)
+				filterCombo->setCurrentIndex(found);
+			return true;
+		};
+		const auto clickButton = [dialogWindow](const QStringList &labels) -> bool {
+			for (auto *button : dialogWindow->findChildren<QAbstractButton *>())
+			{
+				const auto label = NppUiLanguage::plainCaption(button->text());
+				if (button->isVisible() && button->isEnabled() && labels.contains(label)
+					&& qobject_cast<QPushButton *>(button))
+				{
+					QTest::mouseClick(button, Qt::LeftButton);
+					return true;
+				}
 			}
 			return false;
+		};
+		// The genuine user pick evidence of the filter row: the combo takes
+		// the focus exactly like when a real user clicks or tabs into it —
+		// the typed text is never touched by the pick itself. Both shapes run
+		// on a real windowing path of the isolation (xcb), where the focus
+		// transfer is the genuine one.
+		const auto userPickRow = [filterCombo](const QString &needle) -> bool {
+			int row = -1;
+			for (int i = 0; i < filterCombo->count(); ++i)
+				if (filterCombo->itemText(i).startsWith(needle))
+				{
+					row = i;
+					break;
+				}
+			if (row < 0)
+				return false;
+			filterCombo->setFocus();
+			if (filterCombo->currentIndex() != row)
+				filterCombo->setCurrentIndex(row);
+			return true;
+		};
+		const auto pickPython = [userPickRow]() -> bool {
+			return userPickRow(QStringLiteral("Python file"));
 		};
 		if (shared->phase == 0)
 		{
@@ -1048,32 +1132,21 @@ void verifyOpenAppend()
 				return;
 			shared->step = 0;
 			QString typed;
-			if (shared->round == 5 || shared->round == 6)
+			bool filterReady = false;
+			switch (shared->round)
 			{
-				if (!selectFilter(QStringLiteral("All types"), true))
-					qFatal("openappend: no All types row");
-				typed = QStringLiteral("subnav");
+			case 0: filterReady = selectRowStarts(QStringLiteral("Python file")); typed = QStringLiteral("alpha"); break;
+			case 1: filterReady = selectRowStarts(QStringLiteral("Python file")); typed = QStringLiteral("beta2"); break;
+			case 2: filterReady = selectRowStarts(QStringLiteral("All types")); typed = QStringLiteral("bareplant"); break;
+			case 3: filterReady = selectRowStarts(QStringLiteral("Python file")); typed = QStringLiteral("gamma.py"); break;
+			case 4: filterReady = selectRowStarts(QStringLiteral("All types")); typed = QStringLiteral("delta.txt"); break;
+			case 5: filterReady = selectRowStarts(QStringLiteral("All types")); typed = QStringLiteral("subnav"); break;
+			case 6: filterReady = selectRowStarts(QStringLiteral("Python file extra")); typed = QStringLiteral("epsilon"); break;
+			case 7: filterReady = selectLastDuplicate(); typed = QStringLiteral("zeta"); break;
+			case 8: filterReady = selectRowStarts(QStringLiteral("All types")); typed = QStringLiteral("subnav"); break;
 			}
-			else if (shared->round == 4)
-			{
-				if (!selectFilter(QStringLiteral("All types"), true))
-					qFatal("openappend: no All types row");
-				typed = QStringLiteral("delta.txt");
-			}
-			else if (shared->round == 2)
-			{
-				if (!selectFilter(QStringLiteral("All types"), true))
-					qFatal("openappend: no All types row");
-				typed = QStringLiteral("bareplant");
-			}
-			else
-			{
-				if (!selectFilter(QStringLiteral("Python"), false))
-					qFatal("openappend: no Python filter row");
-				typed = shared->round == 0 ? QStringLiteral("alpha")
-					: shared->round == 1 ? QStringLiteral("beta2")
-					: QStringLiteral("gamma.py");
-			}
+			if (!filterReady)
+				qFatal("openappend: round %d filter row missing", shared->round);
 			location->setFocus();
 			location->selectAll();
 			QTest::keyClicks(location, typed);
@@ -1088,18 +1161,8 @@ void verifyOpenAppend()
 			if (shared->round == 1)
 			{
 				// The Open button click — the second confirming path.
-				QStringList labels = {QStringLiteral("Open"), QStringLiteral("&Open"), QStringLiteral("Choose"), QStringLiteral("Открыть")};
-				for (auto *button : dialogWindow->findChildren<QAbstractButton *>())
-				{
-					const auto label = NppUiLanguage::plainCaption(button->text());
-					if (button->isVisible() && button->isEnabled() && labels.contains(label)
-						&& qobject_cast<QPushButton *>(button))
-					{
-						QTest::mouseClick(button, Qt::LeftButton);
-						shared->phase = 2;
-						return;
-					}
-				}
+				if (clickButton({QStringLiteral("Open"), QStringLiteral("&Open"), QStringLiteral("Choose"), QStringLiteral("Открыть")}))
+					shared->phase = 2;
 				return;
 			}
 			if (shared->round == 4)
@@ -1108,45 +1171,32 @@ void verifyOpenAppend()
 				// Python filter replaces the typed extension — delta.txt must
 				// become delta.py before any confirmation. The combo pick of a
 				// real user moves the focus OUT of the name edit first.
-				filterCombo->setFocus();
-				int pythonIndex = -1;
-				for (int i = 0; i < filterCombo->count(); ++i)
-					if (filterCombo->itemText(i).contains(QStringLiteral("Python")))
-					{
-						pythonIndex = i;
-						break;
-					}
-				if (pythonIndex < 0)
+				if (!pickPython())
 					qFatal("openappend: no Python row at the typechange round");
-				filterCombo->setCurrentIndex(pythonIndex);
-				shared->phase = 5;   // typechange verification
+				shared->phase = 5;   // typechange verification + real open
+				shared->step = 0;
+				shared->settle = 0;
 				return;
 			}
 			if (shared->round == 5)
 			{
-				// The directory guard of the type change first: the user pick
-				// of the concrete Python filter must NOT corrupt the typed
-				// directory path — subnav stays subnav.
-				filterCombo->setFocus();
-				int pythonIndex = -1;
-				for (int i = 0; i < filterCombo->count(); ++i)
-					if (filterCombo->itemText(i).contains(QStringLiteral("Python")))
-					{
-						pythonIndex = i;
-						break;
-					}
-				filterCombo->setCurrentIndex(pythonIndex);
+				// The directory guard of the type change: the user pick of the
+				// concrete Python filter must NOT corrupt the typed directory
+				// path — subnav stays subnav.
+				if (!pickPython())
+					qFatal("openappend: no Python row at the directory guard round");
 				shared->phase = 6;   // dirguard verification
+				shared->step = 0;
 				return;
 			}
-			if (shared->round == 6)
+			if (shared->round == 8)
 			{
-				// The pure navigation round: no filter interaction at all —
-				// Return on the bare directory name must NAVIGATE, never
-				// complete to subnav.py.
+				// The navigation step: Return on the bare directory name must
+				// NAVIGATE, never complete to subnav.py.
 				location->setFocus();
 				QTest::keyClick(location, Qt::Key_Return);
-				shared->phase = 4;   // navigation verification
+				shared->phase = 4;   // navigation verification + in-directory open
+				shared->step = 0;
 				return;
 			}
 			location->setFocus();
@@ -1156,37 +1206,36 @@ void verifyOpenAppend()
 		}
 		if (shared->phase == 5)
 		{
-			// The replaced name must be visible right after the pick. The long
-			// settle afterwards: the platform re-filters the listing asynchronously
-			// after the switch, and a confirmation racing that refresh deadlocks
-			// inside the KDE accept — a real user never confirms within the same
-			// fraction of a second either.
-			// The pick re-filters the listing asynchronously; the replacement
-			// itself is owed and verified immediately, the settle only keeps
-			// the probe clear of the platform refresh.
-			if (++shared->step < 8)
-				return;
-			shared->step = 0;
+			// Round 4: the replaced name must be visible right after the pick.
+			if (++shared->step > 60)
+				qFatal("openappend: the listing never refreshed after the filter switch");
 			if (location->text() != QStringLiteral("delta.py"))
 				qFatal("openappend: the Python pick did not replace the extension: '%s'", qPrintable(location->text()));
-			std::fprintf(stderr, "FACT openappend typechange delta.txt -> delta.py\n");
-			// The verification of this round is the replacement itself; the
-			// dialog ends by Cancel — the KDE accept of a dialog whose filter
-			// was switched AFTER the text input deadlocks inside the platform
-			// itself (proven with the completion fully disabled — a platform
-			// fact independent of this port), while the confirming paths proper
-			// are already covered by rounds 0 and 1.
-			QStringList labels = {QStringLiteral("Cancel"), QStringLiteral("&Cancel"), QStringLiteral("Отмена")};
-			for (auto *button : dialogWindow->findChildren<QAbstractButton *>())
+			if (shared->step < 4)
+				return;
+			if (kdeTheme && shared->settle == 0)
 			{
-				const auto label = NppUiLanguage::plainCaption(button->text());
-				if (button->isVisible() && button->isEnabled() && labels.contains(label)
-					&& qobject_cast<QPushButton *>(button))
-				{
-					QTest::mouseClick(button, Qt::LeftButton);
-					break;
-				}
+				// The KDE accept racing the asynchronous relisting of the
+				// filter switch deadlocks inside the platform — the behavioral
+				// wait of the probe is the visible refresh of the listing
+				// itself: the python files of the directory present, the
+				// foreign bareplant filtered out. Not a product delay. The Qt
+				// generic shape owes no such wait — its accept never
+				// deadlocks — the real opening of the replaced name is
+				// verified unconditionally there.
+				const auto listed = listingNames();
+				if (!listed.contains(QStringLiteral("delta.py")) || listed.contains(QStringLiteral("bareplant")))
+					return;
+				shared->settle = 1;
+				return;
 			}
+			if (++shared->settle < 4)
+				return;
+			std::fprintf(stderr, "FACT openappend typechange delta.txt -> delta.py%s\n",
+				kdeTheme ? ", listing refreshed" : "");
+			// The confirmation of the REPLACED name really opens delta.py.
+			location->setFocus();
+			QTest::keyClick(location, Qt::Key_Return);
 			shared->phase = 2;
 			return;
 		}
@@ -1198,101 +1247,97 @@ void verifyOpenAppend()
 			if (location->text() != QStringLiteral("subnav"))
 				qFatal("openappend: the Python pick corrupted the directory path: '%s'", qPrintable(location->text()));
 			std::fprintf(stderr, "FACT openappend typechange directory guard clean\n");
-			// The verification rounds end by Cancel: the KDE accept of a dialog
-			// whose filter was switched AFTER the text input deadlocks inside
-			// the platform itself — proven with the completion fully disabled,
-			// so it is a platform fact independent of this port — while the
-			// confirming paths proper are already covered by rounds 0 and 1.
-			QStringList cancelLabels = {QStringLiteral("Cancel"), QStringLiteral("&Cancel"), QStringLiteral("Отмена")};
-			for (auto *button : dialogWindow->findChildren<QAbstractButton *>())
-			{
-				const auto label = NppUiLanguage::plainCaption(button->text());
-				if (button->isVisible() && button->isEnabled() && cancelLabels.contains(label)
-					&& qobject_cast<QPushButton *>(button))
-				{
-					QTest::mouseClick(button, Qt::LeftButton);
-					break;
-				}
-			}
+			clickButton({QStringLiteral("Cancel"), QStringLiteral("&Cancel"), QStringLiteral("Отмена")});
 			shared->phase = 2;
 			return;
 		}
 		if (shared->phase == 4)
 		{
-			// The navigation must have landed inside subnav: inner.txt listed,
-			// the location edit cleared or empty, no subnav.py anywhere.
-			if (++shared->step < 6)
+			// Round 8: the navigation must have landed inside subnav — then a
+			// file opened through the completion must land in THIS directory.
+			++shared->step;
+			if (shared->step == 6)
+			{
+				const auto listed = listingNames();
+				if (kdeTheme && !listed.contains(QStringLiteral("inner.txt")))
+					qFatal("openappend: the bare directory name did not navigate (listing: %s)", qPrintable(listed.join(u',')));
+				if (location->text().contains(QStringLiteral(".py")))
+					qFatal("openappend: the navigation input was corrupted with an extension: %s", qPrintable(location->text()));
+				std::fprintf(stderr, "FACT openappend navigation into subnav clean\n");
+				// The concrete filter pick inside the navigated directory —
+				// the edit is empty after the navigation, so the type change
+				// has nothing to replace — then the bare name is typed and
+				// completed against the CURRENT directory.
+				if (!pickPython())
+					qFatal("openappend: no Python row inside the navigated directory");
 				return;
-			QStringList listed;
-			for (auto *view : dialogWindow->findChildren<QAbstractItemView *>())
-				if (view->isVisible() && view->model())
-					for (int r = 0; r < view->model()->rowCount(); ++r)
-					{
-						const auto name = view->model()->data(view->model()->index(r, 0)).toString();
-						if (!name.isEmpty() && !listed.contains(name))
-							listed.append(name);
-					}
-			// KDE navigates the bare directory name into the directory itself.
-			// The Qt generic dialog treats the same input with its own platform
-			// resolution — out of the completion contract: what this stage owes
-			// everywhere is that the input is never CORRUPTED by an appended
-			// extension, the navigation itself is whatever the platform does
-			// without the completion like in the build before it.
-			if (kdeTheme && !listed.contains(QStringLiteral("inner.txt")))
-				qFatal("openappend: the bare directory name did not navigate (listing: %s)", qPrintable(listed.join(u',')));
-			if (location->text().contains(QStringLiteral(".py")))
-				qFatal("openappend: the navigation input was corrupted with an extension: %s", qPrintable(location->text()));
-			// The last verification of the probe — the four open rounds are
-			// already verified at this point: the cancelled leftover dialog of
-			// this round never has to close for the contract, and KDE keeps
-			// visible zombies of finished dialogs around anyway.
-			std::printf("PASS fileOpen typed-name completion: bare name + filter opens alpha.py by Return and by the Open button, All types literal, explicit extension verbatim, directory navigation untouched (%s)\n",
-				kdeTheme ? "native KDE KFileWidget" : "Qt generic");
-			std::fflush(stdout);
-			::_exit(0);
+			}
+			if (shared->step == 9)
+			{
+				location->setFocus();
+				location->selectAll();
+				QTest::keyClicks(location, QStringLiteral("local"));
+				return;
+			}
+			if (shared->step >= 12)
+			{
+				location->setFocus();
+				QTest::keyClick(location, Qt::Key_Return);
+				shared->phase = 2;
+				shared->step = 0;
+			}
+			return;
 		}
 	});
 	driver->start(100);
 	open->trigger();
+	// The file a round must open — empty for the cancelled guard round.
 	const QStringList expectActive = {
 		QStringLiteral("/alpha.py"), QStringLiteral("/beta2.py"), QStringLiteral("/bareplant"),
-		QStringLiteral("/gamma.py"), QString(), QString(), QString()
+		QStringLiteral("/gamma.py"), QStringLiteral("/delta.py"), QString(),
+		QStringLiteral("/epsilon.pyu"), QStringLiteral("/zeta.pdup"), QStringLiteral("/subnav/local.py")
 	};
 	int opened = 0;
-	for (int spin = 0; spin < 2400 && shared->round < 7; ++spin)
+	for (int spin = 0; spin < 9000 && shared->round < 9; ++spin)
 	{
 		QApplication::processEvents();
 		if (shared->phase == 3)
 		{
-			if (shared->round < 4)
+			const QString expected = expectActive.at(shared->round);
+			if (!expected.isEmpty())
 			{
-				const int wantTabs = shared->tabsBefore + shared->round + 1;
+				++opened;
+				const int wantTabs = shared->tabsBefore + opened;
 				if (tabs->count() != wantTabs)
 					qFatal("openappend: round %d did not open its file (tabs %d want %d)", shared->round, tabs->count(), wantTabs);
-				if (!window->windowFilePath().endsWith(expectActive.at(shared->round)))
-					qFatal("openappend: round %d opened the wrong file: %s", shared->round, qPrintable(window->windowFilePath()));
+				if (!window->windowFilePath().endsWith(expected))
+					qFatal("openappend: round %d opened the wrong file: %s (want %s)", shared->round, qPrintable(window->windowFilePath()), qPrintable(expected));
 				std::fprintf(stderr, "FACT openappend round %d clean (%s)\n", shared->round,
-					qPrintable(expectActive.at(shared->round)));
-				++opened;
+					qPrintable(expected));
 			}
+			const bool lastRound = shared->round == 8;
 			++shared->round;
 			shared->phase = 0;
 			shared->step = 0;
+			shared->settle = 0;
+			if (lastRound)
+			{
+				std::printf("PASS fileOpen typed-name completion: bare name + filter opens by Return and by the Open button, All types literal, explicit extension verbatim, typechange replacement really opens, prefix-sharing and exact duplicate user defined languages keep their own extensions, directory navigation and in-directory open correct (%s)\n",
+					kdeTheme ? "native KDE KFileWidget" : "Qt generic");
+				std::fflush(stdout);
+				::_exit(0);
+			}
 			// The cancelled dialog of the verification rounds unwinds its exec
 			// asynchronously — the re-trigger must wait out the close or the
 			// new dialog never opens.
 			QTest::qWait(300);
-			if (shared->round < 7)
-				open->trigger();
+			open->trigger();
 		}
 		QTest::qWait(10);
 	}
-	if (shared->round < 7)
+	if (shared->round < 9)
 		qFatal("openappend: stuck in round %d phase %d", shared->round, shared->phase);
-	if (opened != 4)
-		qFatal("openappend: only %d of 4 open rounds verified", opened);
-	// The navigation round ends the probe from inside the driver.
-	qFatal("openappend: the navigation round never completed");
+	qFatal("openappend: the final round never completed");
 }
 
 void verifyOpenFilters()

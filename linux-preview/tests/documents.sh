@@ -419,6 +419,20 @@ if [[ $probe == platform-language ]]; then
     # KFileWidget survives verbatim — no filter auto-switch mangling — and
     # the visible platform auto-extension checkbox is the authoritative
     # append state.
+    # Stage 143c: the profile carries the collision user defined languages —
+    # "Python file extra" extends the builtin label, "Python file" duplicates
+    # it exactly — so every save case runs with the ambiguous rows present,
+    # and the copyudl case picks the duplicate row itself.
+    mangleudl="$case_dir/home/.config/kuspad-plus-plus/userDefineLangs"
+    mkdir -p -m 700 "$mangleudl"
+    cat > "$mangleudl/pyprefix.xml" <<'UDLPYPREFIX'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><UserLang name="Python file extra" ext="pyu" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">alpha</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /><WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" colorStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+UDLPYPREFIX
+    cat > "$mangleudl/pydup.xml" <<'UDLPYDUP'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><UserLang name="Python file" ext="pdup" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">alpha</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /><WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" colorStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+UDLPYDUP
     for language in english russian; do
         desktop=ru_RU
         [[ $language == english ]] || desktop=en_US
@@ -510,7 +524,19 @@ UDLMINI
             desktop=ru_RU
             [[ $language == english ]] || desktop=en_US
             appendcfg="$case_dir/appendcfg-$shape-$language"
-            mkdir -p -m 700 "$appendcfg/kuspad-plus-plus"
+            mkdir -p -m 700 "$appendcfg/kuspad-plus-plus/userDefineLangs"
+            # Stage 143c: user defined languages whose names collide with the
+            # builtin Python filter label — one extends it ("Python file
+            # extra"), one duplicates it exactly ("Python file"). Their rows
+            # must resolve to their OWN first extension positionally.
+            cat > "$appendcfg/kuspad-plus-plus/userDefineLangs/pyprefix.xml" <<'UDLPYPREFIX'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><UserLang name="Python file extra" ext="pyu" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">alpha</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /><WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" colorStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+UDLPYPREFIX
+            cat > "$appendcfg/kuspad-plus-plus/userDefineLangs/pydup.xml" <<'UDLPYDUP'
+<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus><UserLang name="Python file" ext="pdup" udlVersion="2.1"><Settings><Global caseIgnored="no" /></Settings><KeywordLists><Keywords name="Keywords1">alpha</Keywords></KeywordLists><Styles><WordsStyle name="DEFAULT" fgColor="000000" bgColor="FFFFFF" fontStyle="0" nesting="0" /><WordsStyle name="KEYWORDS1" fgColor="FF0000" bgColor="FFFFFF" fontStyle="1" colorStyle="0" nesting="0" /></Styles></UserLang></NotepadPlus>
+UDLPYDUP
             appendhome="$case_dir/home-append-$shape-$language"
             mkdir -p -m 700 "$appendhome"
             npp_isolate_end
@@ -520,10 +546,18 @@ UDLMINI
             touch "$appenddir/second.txt"
             appendtheme=kde
             [[ $shape == kde ]] || appendtheme=
+            # Stage 143c: both shapes run on the real xcb windowing path of
+            # the isolation — the typechange verification needs the genuine
+            # focus transfer of the combo pick, which the offscreen platform
+            # cannot perform (its completion popup hangs as the active window
+            # and blocks every synthetic focus move). The widget dialog under
+            # test is the identical Qt code; the desktop identity is neutral
+            # so no platform theme is auto-loaded.
             appendqpa="$mangling_qpa"
-            [[ $shape == kde ]] || appendqpa=offscreen
+            appenddesktop=KDE
+            [[ $shape == kde ]] || appenddesktop=generic
             echo "openappend $shape $language starting"
-            (cd -- "$appenddir" && timeout 150s env HOME="$appendhome" XDG_CONFIG_HOME="$appendcfg" XDG_CACHE_HOME="$appendhome/.cache" XDG_DATA_HOME="$appendhome/.local/share" XDG_STATE_HOME="$appendhome/.local/state"                 QT_QPA_PLATFORM="$appendqpa" QT_QPA_PLATFORMTHEME="$appendtheme" "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop"                 NPP_UI_LANGUAGE="$language" PREVIEW_PLATFORM_OPENAPPEND=1 "$preview/work/kuspad-plus-plus" -nosession second.txt)
+            (cd -- "$appenddir" && timeout 280s env XDG_CURRENT_DESKTOP="$appenddesktop" HOME="$appendhome" XDG_CONFIG_HOME="$appendcfg" XDG_CACHE_HOME="$appendhome/.cache" XDG_DATA_HOME="$appendhome/.local/share" XDG_STATE_HOME="$appendhome/.local/state"                 QT_QPA_PLATFORM="$appendqpa" QT_QPA_PLATFORMTHEME="$appendtheme" "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop"                 NPP_UI_LANGUAGE="$language" PREVIEW_PLATFORM_OPENAPPEND=1 "$preview/work/kuspad-plus-plus" -nosession second.txt)
             echo "openappend $shape $language rc=$?"
         done
     done

@@ -5082,6 +5082,52 @@ void PreviewWindow::rememberUsedDir(const QString &path)
 		_preferences.setValue(QLatin1String(NppDefaultDir::lastUsedDirKey), dir);
 }
 
+// Resolving the picked filter row back to its model index. The combo items
+// are the model rows in order in BOTH shapes — probed: the Qt generic
+// fileTypeCombo carries the full qtFilter texts, the KDE KFileFilterCombo
+// the bare labels, or "Label ()" for rows whose label is not unique (the
+// KDE duplicate disambiguation — the order and the count still exactly
+// follow the filter list). The real current index is therefore authoritative
+// once the row count matches and the row text is consistent with the model
+// entry at the same position — a user defined language whose label starts
+// with the whole label of a builtin language, or duplicates it exactly,
+// keeps its own extensions instead of stealing the rows of the builtin.
+static int filterIndexByCombo(const NppSaveFilters::Model &model, QComboBox *combo)
+{
+	if (!combo || combo->count() != model.entries.size())
+		return -1;
+	const int index = combo->currentIndex();
+	if (index < 0 || index >= model.entries.size())
+		return -1;
+	const QString text = combo->itemText(index);
+	const auto &entry = model.entries.at(index);
+	if (text == entry.qtFilter || text == entry.label)
+		return index;
+	// The KDE duplicate-disambiguated form: the label followed by a
+	// parenthesised suffix — "Python file ()" in practice.
+	if (text.startsWith(entry.label + QLatin1String(" (")) && text.endsWith(u')'))
+		return index;
+	return -1;
+}
+
+// The combo-less resolution of the same contract: the exact qtFilter text of
+// the generic dialog first, the exact bare label of the KDE row second. No
+// prefix matching ever — a label that is merely the PREFIX of the picked row
+// belongs to a different filter. Exact duplicate labels stay ambiguous here
+// by construction (the first model row wins) — only the positional
+// resolution of filterIndexByCombo tells them apart, which is why the combo
+// path is always preferred when the combo is known.
+static int filterIndexExact(const NppSaveFilters::Model &model, const QString &filterText)
+{
+	for (int i = 0; i < model.entries.size(); ++i)
+		if (model.entries.at(i).qtFilter == filterText)
+			return i;
+	for (int i = 0; i < model.entries.size(); ++i)
+		if (model.entries.at(i).label == filterText)
+			return i;
+	return -1;
+}
+
 // onPreFileOk of the original CustomFileDialog.cpp:519-556 — and it DOES
 // apply to the open dialog: init() is shared by initOpen/initSave, the
 // FileDialogEventHandler constructor installHooks()s for both, and the
@@ -5279,8 +5325,21 @@ private:
 		// replacement inside its event callback, but Windows does not reenter
 		// the control there; the next-turn application is the same user-visible
 		// behavior here.
-		QObject::connect(combo, &QComboBox::currentIndexChanged, this, [this] {
-			QTimer::singleShot(0, this, [this] { typeChanged(); });
+		QObject::connect(combo, &QComboBox::currentIndexChanged, this, [this, combo] {
+			// The user-pick evidence is evaluated AT THE SIGNAL — exactly like
+			// the original inside its event callback: the platform auto-switch
+			// fires inside the keystroke processing of the location edit, so
+			// the edit holds the focus at this very moment, while a genuine
+			// combo pick never does. Only the WRITE is deferred against the
+			// reentrancy — the decision is not, or a user clicking back into
+			// the edit right after the pick would disarm the replacement.
+			bool editFocusedAtPick = false;
+			if (QLineEdit *edit = findEdit())
+				editFocusedAtPick = edit->hasFocus();
+			QTimer::singleShot(0, this, [this, editFocusedAtPick] {
+				if (!editFocusedAtPick)
+					typeChanged();
+			});
 		});
 	}
 
@@ -5289,12 +5348,7 @@ private:
 		QLineEdit *edit = findEdit();
 		if (!edit || !_wiredCombo)
 			return;
-		// The platform auto-switch of the filter is not a user pick: it fires
-		// inside the keystroke processing of the location edit — while that
-		// edit still has the focus — and must never rewrite the name being
-		// typed. Only genuine combo picks land past this guard.
-		if (edit->hasFocus())
-			return;
+
 		const QString typed = edit->text();
 		// Empty input and the quoted multi-file pick are never one name.
 		if (typed.isEmpty() || typed.contains(u'"'))
@@ -5308,21 +5362,11 @@ private:
 		if (QFileInfo(absolute).isDir())
 			return;
 		QString ext;
-		const QString filterText = _wiredCombo->currentText();
-		int index = -1;
-		for (int i = 0; i < _model.entries.size(); ++i)
-			if (_model.entries.at(i).qtFilter == filterText)
-			{
-				index = i;
-				break;
-			}
+		// The user pick landed on one concrete row of this very combo — the
+		// positional resolution first, the exact texts as the fallback.
+		int index = filterIndexByCombo(_model, _wiredCombo);
 		if (index < 0)
-			for (int i = 1; i < _model.entries.size(); ++i)
-				if (filterText.startsWith(_model.entries.at(i).label))
-				{
-					index = i;
-					break;
-				}
+			index = filterIndexExact(_model, _wiredCombo->currentText());
 		if (index >= 0)
 			ext = _model.firstExt(index);
 		// The All types wildcard ends in ".*" — firstExt is empty there and the
@@ -5363,34 +5407,24 @@ private:
 			absolute = _dialog->directory().absoluteFilePath(typed);
 		if (QFileInfo(absolute).isDir())
 			return;
-		// The first extension of the CURRENT filter — the live combo text of
-		// the platform for KDE, selectedNameFilter for the generic dialog.
-		QString filterText = _dialog->selectedNameFilter();
+		// The first extension of the CURRENT filter — resolved against the
+		// live filter combo of the dialog positionally, never by a label
+		// prefix: the KDE KFileFilterCombo displays bare labels (or the
+		// parenthesised duplicate form), the Qt generic fileTypeCombo the
+		// full qtFilter texts — both in the exact model order.
+		QComboBox *filterCombo = nullptr;
 		if (auto *window = edit->window())
 			for (auto *combo : window->findChildren<QComboBox *>())
-				if (combo->inherits("KFileFilterCombo"))
+				if (combo->inherits("KFileFilterCombo") || combo->objectName() == QLatin1String("fileTypeCombo"))
 				{
-					filterText = combo->currentText();
+					filterCombo = combo;
 					break;
 				}
-		// The exact qtFilter text of the generic dialog first; the KDE filter
-		// combo displays the bare label without the patterns — matched by the
-		// label prefix exactly like the save-side native filter tracking.
-		QString ext;
-		int index = -1;
-		for (int i = 0; i < _model.entries.size(); ++i)
-			if (_model.entries.at(i).qtFilter == filterText)
-			{
-				index = i;
-				break;
-			}
+		const QString filterText = filterCombo ? filterCombo->currentText() : _dialog->selectedNameFilter();
+		int index = filterIndexByCombo(_model, filterCombo);
 		if (index < 0)
-			for (int i = 1; i < _model.entries.size(); ++i)
-				if (filterText.startsWith(_model.entries.at(i).label))
-				{
-					index = i;
-					break;
-				}
+			index = filterIndexExact(_model, filterText);
+		QString ext;
 		if (index >= 0)
 			ext = _model.firstExt(index);
 		if (ext.isEmpty())
@@ -9826,12 +9860,15 @@ static void wireNativeSaveTypes(QFileDialog &dialog, SaveTypeDialogState &state)
 						if (auto *edit = nativeKdeLocationEditFocusHost(combo))
 							if (edit->hasFocus())
 								return;
-						for (int i = 1; i < state.model.entries.size(); ++i)
-							if (combo->currentText().startsWith(state.model.entries.at(i).label))
-							{
-								state.lastConcreteIndex = i;
-								return;
-							}
+						// The positional resolution first — a user defined
+						// language whose label duplicates or extends a
+						// builtin one keeps its own row; the exact texts are
+						// the fallback, a prefix never resolves.
+						int picked = filterIndexByCombo(state.model, combo);
+						if (picked < 0)
+							picked = filterIndexExact(state.model, combo->currentText());
+						if (picked >= 1)
+							state.lastConcreteIndex = picked;
 					});
 					break;
 				}
@@ -9986,8 +10023,13 @@ static void prepareSaveTypeDialog(QFileDialog &dialog, SaveTypeDialogState &stat
 		QObject::connect(combo, &QComboBox::currentIndexChanged, &dialog, [combo, &dialog, &state] {
 			// The combo text is definitive at the index change itself — the
 			// selectedNameFilter of the dialog lags behind it within the same
-			// event chain.
-			const int index = saveFilterIndex(state.model, combo->currentText(), state.initialIndex);
+			// event chain. The positional resolution of the very row the user
+			// picked comes first — equal or prefix-sharing labels of user
+			// defined languages never steal the rows of a builtin — the exact
+			// qtFilter text is the fallback.
+			int index = filterIndexByCombo(state.model, combo);
+			if (index < 0)
+				index = saveFilterIndex(state.model, combo->currentText(), state.initialIndex);
 			if (state.applyingInitial)
 				return;
 			if (state.model.isWildcard(index))
