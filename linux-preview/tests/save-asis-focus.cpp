@@ -435,6 +435,26 @@ void saveAsThroughShell(QMainWindow &window, ShellDriver &driver, const QString 
 	command(window, IDM_FILE_SAVEAS);
 }
 
+// The off-target neighbour of the proven KDE mangling: for a typed absolute
+// .pdf the platform derives and appends its own extension (tabwrite.pdf.p) —
+// the regression write went exactly there. Planting the decoy before the
+// trial proves the recovered write never touches the foreign file even when
+// the wrong mangled target exists on disk already.
+void plantDecoy(const QString &path)
+{
+	QFile file(path);
+	if (!file.open(QIODevice::WriteOnly))
+		qFatal("save-asis-focus: cannot plant the decoy");
+	file.write("FOREIGN-DECOY-BYTES");
+	file.close();
+}
+void checkDecoy(const QString &path)
+{
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly) || file.readAll() != "FOREIGN-DECOY-BYTES")
+		qFatal("save-asis-focus: foreign decoy overwritten — the write went OFF TARGET: %s", qPrintable(path));
+}
+
 void verify(QMainWindow &window)
 {
 	const QByteArray ui = qgetenv("NPP_UI_LANGUAGE");
@@ -477,6 +497,8 @@ void verify(QMainWindow &window)
 	// arms it through autoDefault and Enter then writes the exact bytes.
 	const QString tabName = QStringLiteral("tabwrite.pdf");
 	const QString tabTarget = QDir(area).filePath(tabName);
+	const QString tabDecoy = tabTarget + QStringLiteral(".p");
+	plantDecoy(tabDecoy);
 	KeyTrial tabbed;
 	KeyTrialWatcher watcher(ui, tabbed, KeyTrialWatcher::TabThenEnter);
 	saveAsThroughShell(window, driver, tabTarget);
@@ -490,12 +512,15 @@ void verify(QMainWindow &window)
 	check(tabbed.tabMovedToWrite, "Tab did not move focus to the write button");
 	check(tabbed.writeArmedByTab, "conscious navigation did not arm the write button");
 	check(QFile::exists(tabTarget) && diskBytes(tabTarget) == payload(), "conscious keyboard write wrong");
+	checkDecoy(tabDecoy);
 	watcher.stop();
 
 	// Explicit consent with the mouse: a real click on the write button writes
 	// the exact bytes even though the keyboard default stays on cancel.
 	const QString mouseName = QStringLiteral("mousewrite.pdf");
 	const QString mouseTarget = QDir(area).filePath(mouseName);
+	const QString mouseDecoy = mouseTarget + QStringLiteral(".p");
+	plantDecoy(mouseDecoy);
 	KeyTrial mouse;
 	KeyTrialWatcher mouseWatcher(ui, mouse, KeyTrialWatcher::MouseClickWrite);
 	saveAsThroughShell(window, driver, mouseTarget);
@@ -508,6 +533,7 @@ void verify(QMainWindow &window)
 	check(mouse.saw && mouse.acted, "mouse trial never happened");
 	check(mouse.extraWarnings == 0, "save flow re-entered during the mouse trial");
 	check(QFile::exists(mouseTarget) && diskBytes(mouseTarget) == payload(), "explicit mouse write wrong");
+	checkDecoy(mouseDecoy);
 	mouseWatcher.stop();
 	line("ALL-DONE");
 	std::fflush(stdout);

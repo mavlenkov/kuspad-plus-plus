@@ -10246,14 +10246,15 @@ static QString saveTypeFinalPath(const QString &path, QFileDialog &dialog, const
 		QString typed = state.nativeConfirmed;
 		if (typed.isEmpty())
 			typed = state.nativeTyped;
-		// Only a BARE name is ever recovered — resolved strictly inside the
-		// directory the platform actually accepted in, so a directory change
-		// inside the dialog can never cross directories, and a clicked list
-		// entry (landing in the edit as the very same bare name) stays
-		// transparent. Anything carrying a separator or an url scheme was
-		// already resolved by the platform itself.
-		if (!typed.isEmpty() && !typed.contains(u'/') && !typed.contains(u'\\')
-			&& !typed.contains(QLatin1String("://")))
+		// The recovery is strictly a FILENAME recovery inside the directory
+		// the platform actually accepted in: KDE resolves any directory part
+		// of a typed path itself — an absolute or relative-with-directory
+		// input navigates the platform, proven by the .p evidence landing in
+		// the typed directory — so a directory change inside the dialog can
+		// never cross directories here, and a clicked list entry (landing in
+		// the edit as the very same bare name) stays transparent. Only the
+		// url scheme input is left entirely to the platform.
+		if (!typed.isEmpty() && !typed.contains(QLatin1String("://")))
 		{
 			// The recovery is verified, never blind: the typed text replaces
 			// the platform-accepted name only when the accepted one is exactly
@@ -10264,6 +10265,11 @@ static QString saveTypeFinalPath(const QString &path, QFileDialog &dialog, const
 			// a stale snapshot can never override it.
 			const QFileInfo acceptedInfo(base);
 			const QString acceptedName = acceptedInfo.fileName();
+			// Only the filename part of the typed input is ever compared —
+			// the directory part was already resolved by the platform into
+			// the accepted path itself. QFileInfo of a trailing-slash input
+			// yields an empty filename — a navigation, never a write target.
+			const QString typedName = QFileInfo(typed).fileName();
 			// The hand-typed name is authoritative for the one mangling KDE
 			// performs on it — the concrete auto-appended extension — even
 			// when the WRONG mangled target happens to exist on disk already:
@@ -10274,12 +10280,22 @@ static QString saveTypeFinalPath(const QString &path, QFileDialog &dialog, const
 			const bool manual = typed == state.nativeConfirmed
 				? state.nativeConfirmedManual
 				: !typed.isEmpty() && typed == state.nativeManualText;
-			if (typed != acceptedName && acceptedName.startsWith(typed) && (manual || !acceptedInfo.exists()))
+			if (!typedName.isEmpty() && typedName != acceptedName && acceptedName.startsWith(typedName)
+				&& (manual || !acceptedInfo.exists()))
 			{
-				const QString suffix = acceptedName.mid(typed.size());
+				const QString suffix = acceptedName.mid(typedName.size());
+				// The hand-confirmed input is authoritative for ANY dotted
+				// suffix the platform added — the user never typed those
+				// characters, so whatever the derivation (the filter first
+				// extension or KDE's own mime guessing, like the proven .p
+				// for a typed .pdf) it is mangling by construction, and the
+				// finalize below re-applies the correct extension rules of
+				// the original. Only a name NOT typed by hand still needs
+				// the suffix to be a filter extension the platform could
+				// legitimately append — a snapshot mismatch never strips.
 				bool autoAppended = suffix.size() > 1 && suffix.startsWith(u'.')
 					&& !suffix.contains(u'/') && !suffix.contains(u' ');
-				if (autoAppended)
+				if (autoAppended && !manual)
 				{
 					autoAppended = false;
 					const QString bareExt = suffix.mid(1);
@@ -10289,7 +10305,7 @@ static QString saveTypeFinalPath(const QString &path, QFileDialog &dialog, const
 								autoAppended = true;
 				}
 				if (autoAppended)
-					base = acceptedInfo.absolutePath() + QLatin1Char('/') + typed;
+					base = acceptedInfo.absolutePath() + QLatin1Char('/') + typedName;
 			}
 		}
 	}

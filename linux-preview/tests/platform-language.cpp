@@ -2005,6 +2005,243 @@ void verifyPickUdlGeneric()
 	}
 }
 
+// Path-carrying typed input through the native KDE save dialog — the .pdf.p
+// data-loss class of the stage: KDE appends its own derived extension even
+// when the typed input is an absolute or a relative-with-directory path,
+// and the platform-accepted directory is correct while the filename is
+// mangled. Round 0: absolute path with a planted foreign decoy of the very
+// mangled name — the write must land at the typed path byte-exact and the
+// decoy must survive. Round 1: the absolute target exists — exactly one
+// overwrite question for the FINAL recovered path, never for the mangled
+// one. Round 2: the same for a relative path with a directory part.
+void verifyPathsave()
+{
+	auto *window = qobject_cast<QMainWindow *>(QApplication::activeWindow());
+	if (!window)
+		for (auto *w : QApplication::topLevelWidgets())
+			if (auto *candidate = qobject_cast<QMainWindow *>(w))
+				window = candidate;
+	if (!window)
+		qFatal("pathsave: no main window");
+	QAction *copyAs = nullptr;
+	for (auto *action : window->findChildren<QAction *>())
+		if (action->data().toInt() == IDM_FILE_SAVECOPYAS && action->isEnabled())
+			copyAs = action;
+	if (!copyAs)
+		qFatal("pathsave: no Save a Copy As action");
+
+	// QTest::keyClicks is ASCII-only and the project tree is Cyrillic — the
+	// harness hands over an ASCII target directory exactly like the
+	// save-asis-focus regression does.
+	const QString area = QString::fromLocal8Bit(qgetenv("PREVIEW_PATHSAVE_ABSDIR"));
+	if (area.isEmpty() || !QDir(area).exists())
+		qFatal("pathsave: ASCII target dir env missing");
+	QDir::current().mkpath(QStringLiteral("subdeep"));
+
+	struct Round {
+		QString typed;      // what the user types — absolute or relative-with-dir
+		QString target;     // the exact file that must be written
+		QString decoy;      // the foreign mangled-name neighbour that must survive — empty: none
+		bool overwrite;     // the target pre-exists — exactly one question for the final path
+	};
+	const QString copyabs = area + QStringLiteral("/copyabs.pdf");
+	const QString copyexist = area + QStringLiteral("/copyexist.pdf");
+	const QList<Round> rounds = {
+		{copyabs, copyabs, area + QStringLiteral("/copyabs.pdf.p"), false},
+		{copyexist, copyexist, area + QStringLiteral("/copyexist.pdf.p"), true},
+		{QStringLiteral("subdeep/copyrel.foo"),
+			QDir::current().absoluteFilePath(QStringLiteral("subdeep/copyrel.foo")),
+			QDir::current().absoluteFilePath(QStringLiteral("subdeep/copyrel.foo.f")), false},
+	};
+	// Plant the decoys and the overwrite target BEFORE the first dialog ever
+	// opens — visible in the listing from the start, exactly like the user's
+	// pre-existing files.
+	for (const auto &round : rounds)
+	{
+		if (!round.decoy.isEmpty())
+		{
+			QFile decoyFile(round.decoy);
+			if (!decoyFile.open(QIODevice::WriteOnly))
+				qFatal("pathsave: cannot plant the decoy");
+			decoyFile.write("FOREIGN-BYTES-MUST-SURVIVE");
+			decoyFile.close();
+		}
+		if (round.overwrite)
+		{
+			QFile targetFile(round.target);
+			if (!targetFile.open(QIODevice::WriteOnly))
+				qFatal("pathsave: cannot plant the overwrite target");
+			targetFile.write("PLANTED-TARGET-BYTES");
+			targetFile.close();
+		}
+	}
+
+	struct Shared {
+		int round = 0;
+		int phase = 0;   // 0 formed+type, 1 settle+click, 2 question/gone, 3 closed
+		int questions = 0;
+		bool needTrigger = false;
+	};
+	auto *shared = new Shared();
+	auto *driver = new QTimer(qApp);
+	const auto findEdit = [](QWidget *kfile) -> QLineEdit * {
+		if (!kfile)
+			return nullptr;
+		for (auto *le : kfile->findChildren<QLineEdit *>())
+			if (le->isVisible() && le->parentWidget()
+				&& le->parentWidget()->inherits("KUrlComboBox")
+				&& !le->parentWidget()->inherits("KFileFilterCombo"))
+				return le;
+		return nullptr;
+	};
+	const auto overwriteBox = []() -> QMessageBox * {
+		for (auto *top : QApplication::topLevelWidgets())
+			if (auto *box = qobject_cast<QMessageBox *>(top))
+				if (box->objectName() == QStringLiteral("sessionOverwriteConfirm") && box->isVisible())
+					return box;
+		return nullptr;
+	};
+	QObject::connect(driver, &QTimer::timeout, [driver, shared, copyAs, findEdit, overwriteBox, rounds] {
+		if (shared->round >= rounds.size())
+			return;
+		const Round &current = rounds.at(shared->round);
+		QWidget *kfile = pickLiveKFileWidget();
+		if (shared->phase == 0)
+		{
+			if (!kfile)
+				return;
+			QLineEdit *edit = findEdit(kfile);
+			if (!edit || edit->text().isEmpty())
+				return;
+			static int formed = 0;
+			if (++formed < 12)
+				return;
+			formed = 0;
+			// The checkbox is persisted across dialogs — drive it ON so the
+			// platform auto-extension is active exactly like the confirmed
+			// report, and wait for the platform to show the state.
+			bool ready = false;
+			for (auto *cb : kfile->findChildren<QCheckBox *>())
+				if (cb->isVisible())
+				{
+					if (!cb->isChecked())
+						cb->setChecked(true);
+					else
+						ready = true;
+				}
+			if (!ready)
+				return;
+			edit->setFocus();
+			edit->selectAll();
+			QTest::keyClicks(edit, current.typed);
+			std::fprintf(stderr, "FACT pathsave round %d typed '%s' edit='%s'\n",
+				shared->round, qPrintable(current.typed), qPrintable(edit->text()));
+			shared->phase = 1;
+			return;
+		}
+		if (shared->phase == 1)
+		{
+			static int settle = 0;
+			if (++settle < 6)
+				return;
+			settle = 0;
+			for (auto *button : kfile->findChildren<QPushButton *>())
+			{
+				const auto label = NppUiLanguage::plainCaption(button->text());
+				if (button->isVisible() && (label == QStringLiteral("Save") || label == QStringLiteral("Сохранить")))
+				{
+					button->setFocus();
+					QTest::mouseClick(button, Qt::LeftButton);
+					shared->phase = 2;
+					return;
+				}
+			}
+			return;
+		}
+		if (shared->phase == 2)
+		{
+			if (auto *box = overwriteBox())
+			{
+				// Exactly one question, about the FINAL recovered path —
+				// the mangled derivation must never be the subject. Note the
+				// mangled name contains the final one as a prefix — the
+				// negative check must name the full mangled form.
+				++shared->questions;
+				if (shared->questions > 1)
+					qFatal("pathsave round %d: more than one overwrite question", shared->round);
+				const QString text = box->text() + box->informativeText();
+				const QString finalName = QFileInfo(current.target).fileName();
+				if (!text.contains(finalName) || text.contains(finalName + QStringLiteral(".p"))
+					|| text.contains(finalName + QStringLiteral(".f")))
+					qFatal("pathsave round %d: overwrite question about the WRONG target: '%s'",
+						shared->round, qPrintable(text.left(200)));
+				for (auto *button : box->findChildren<QPushButton *>())
+					if (box->buttonRole(button) == QMessageBox::AcceptRole)
+					{
+						button->click();
+						shared->phase = 3;
+						return;
+					}
+				qFatal("pathsave round %d: overwrite question has no accept button", shared->round);
+			}
+			if (!current.overwrite && !pickLiveKFileWidget())
+				shared->phase = 3;
+			return;
+		}
+		if (shared->phase == 3)
+		{
+			if (pickLiveKFileWidget())
+				return;
+			if (overwriteBox())
+				return;
+			static int gone = 0;
+			if (++gone < 6)
+				return;
+			gone = 0;
+			// The round is over — verify the exact landing BEFORE the next
+			// one: the typed path byte-exact, the foreign decoy untouched.
+			if (!QFile::exists(current.target))
+				qFatal("pathsave round %d: typed '%s' never produced '%s'",
+					shared->round, qPrintable(current.typed), qPrintable(current.target));
+			if (!current.decoy.isEmpty())
+			{
+				QFile decoyFile(current.decoy);
+				if (!decoyFile.open(QIODevice::ReadOnly) || decoyFile.readAll() != "FOREIGN-BYTES-MUST-SURVIVE")
+					qFatal("pathsave round %d: the foreign decoy '%s' was overwritten — the write went OFF TARGET",
+						shared->round, qPrintable(current.decoy));
+			}
+			if (current.overwrite && shared->questions != 1)
+				qFatal("pathsave round %d: overwrite target written with %d questions instead of exactly one",
+					shared->round, shared->questions);
+			std::fprintf(stderr, "FACT pathsave round %d clean (%s)\n", shared->round, qPrintable(current.target));
+			++shared->round;
+			shared->phase = 0;
+			shared->questions = 0;
+			if (shared->round >= rounds.size())
+			{
+				driver->stop();
+				std::printf("PASS pathsave: absolute typed path written verbatim byte-exact in its own directory, foreign mangled-name decoys never overwritten, overwrite target asks exactly once for the FINAL recovered path, relative-with-directory input verbatim (native KDE KFileWidget)\n");
+				std::fflush(stdout);
+				::_exit(0);
+			}
+			shared->needTrigger = true;
+			return;
+		}
+	});
+	driver->start(25);
+	copyAs->trigger();
+	for (;;)
+	{
+		QApplication::processEvents();
+		QTest::qWait(20);
+		if (shared->needTrigger)
+		{
+			shared->needTrigger = false;
+			copyAs->trigger();
+		}
+	}
+}
+
 void verifyMangling()
 {
 	auto *window = qobject_cast<QMainWindow *>(QApplication::activeWindow());
@@ -2717,6 +2954,11 @@ void verify()
 	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_PICKUDL_GENERIC"))
 	{
 		verifyPickUdlGeneric();
+		return;
+	}
+	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_PATHSAVE"))
+	{
+		verifyPathsave();
 		return;
 	}
 	if (qEnvironmentVariableIsSet("PREVIEW_PLATFORM_MANGLING"))

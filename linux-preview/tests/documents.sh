@@ -613,6 +613,29 @@ UDLPFXG
     echo "pickudl generic starting"
     (cd -- "$genpickdir" && timeout 150s env XDG_CURRENT_DESKTOP=generic HOME="$genpickhome" XDG_CONFIG_HOME="$genpickcfg" XDG_CACHE_HOME="$genpickhome/.cache" XDG_DATA_HOME="$genpickhome/.local/share" XDG_STATE_HOME="$genpickhome/.local/state"                     QT_QPA_PLATFORM="$mangling_qpa" QT_QPA_PLATFORMTHEME= "${probe_env[@]}" LC_ALL=en_US.UTF-8 LANGUAGE=en_US                     NPP_UI_LANGUAGE=english PREVIEW_PLATFORM_PICKUDL_GENERIC=1 "$preview/work/kuspad-plus-plus" -nosession original.txt)
     echo "pickudl generic rc=$?"
+    # Stage 145: path-carrying typed input through the native KDE save dialog —
+    # KDE derives and appends its own extension even for absolute or
+    # relative-with-directory input (the proven tabwrite.pdf.p write-off-target),
+    # the product recovery must land the write at the typed path byte-exact.
+    # QTest typing is ASCII-only and the project tree is Cyrillic, so the
+    # absolute-path rounds target a self-created ASCII directory in /tmp —
+    # removed by this very script right after the rounds.
+    pathsave_area=$(mktemp -d -- /tmp/npppathsave.XXXXXX)
+    for language in english russian; do
+        desktop=ru_RU
+        [[ $language == english ]] || desktop=en_US
+        pathhome="$case_dir/home-pathsave-$language"
+        mkdir -p -m 700 "$pathhome"
+        npp_isolate_end
+        npp_isolate_begin "$case_dir" "$isolation_mode" kwin
+        pathsavedir="$case_dir/pathsavedir-$language"
+        mkdir -p "$pathsavedir"
+        touch "$pathsavedir/second.txt"
+        echo "pathsave $language starting"
+        (cd -- "$pathsavedir" && timeout 150s env XDG_CURRENT_DESKTOP=KDE HOME="$pathhome" XDG_CONFIG_HOME="$case_dir/home/.config" XDG_CACHE_HOME="$pathhome/.cache" XDG_DATA_HOME="$pathhome/.local/share" XDG_STATE_HOME="$pathhome/.local/state"             QT_QPA_PLATFORM="$mangling_qpa" QT_QPA_PLATFORMTHEME=kde "${probe_env[@]}" LC_ALL="$desktop.UTF-8" LANGUAGE="$desktop"             NPP_UI_LANGUAGE="$language" PREVIEW_PATHSAVE_ABSDIR="$pathsave_area" PREVIEW_PLATFORM_PATHSAVE=1 "$preview/work/kuspad-plus-plus" -nosession second.txt)
+        echo "pathsave $language rc=$?"
+    done
+    rm -rf -- "$pathsave_area"
     exit 0
 fi
 if [[ $probe == new-document ]]; then
